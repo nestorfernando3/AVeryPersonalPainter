@@ -1,6 +1,8 @@
-//! O(1) Full-Screen Triangle Viewport Presenter (60–120 fps) and Direct Canvas Export Blitter.
+//! O(1) Full-Screen Triangle Viewport Presenter (60–120 fps) with `StudioTheme`
+//! (`LightStone` warm studio linen/stone vs `DarkNeutral` calm dark desk) and Direct Canvas Blitter.
 
 use bytemuck::{Pod, Zeroable};
+use engine_core::StudioTheme;
 
 use crate::ViewportTransform;
 
@@ -17,7 +19,7 @@ struct ViewportUniformsGpu {
     flip_x: u32,
     direct_canvas_mode: u32,
     scale_factor: f32,
-    _pad: f32,
+    studio_theme: u32,
 }
 
 /// Renders the Linear Display P3 composite texture into either an interactive `CAMetalLayer`
@@ -200,6 +202,7 @@ impl ViewportRenderer {
         canvas_height: u32,
         viewport: ViewportTransform,
         scale_factor: f32,
+        studio_theme: StudioTheme,
         direct_canvas_mode: bool,
         use_rgba_export_pipeline: bool,
     ) {
@@ -215,9 +218,24 @@ impl ViewportRenderer {
             flip_x: u32::from(viewport.flip_x),
             direct_canvas_mode: u32::from(direct_canvas_mode),
             scale_factor: scale_factor.max(1.0),
-            _pad: 0.0,
+            studio_theme: studio_theme as u32,
         };
         queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&u));
+
+        let clear_color = match studio_theme {
+            StudioTheme::LightStone => wgpu::Color {
+                r: 0.640,
+                g: 0.625,
+                b: 0.600,
+                a: 1.0,
+            },
+            StudioTheme::DarkNeutral => wgpu::Color {
+                r: 0.070,
+                g: 0.066,
+                b: 0.061,
+                a: 1.0,
+            },
+        };
 
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("viewport_present_pass"),
@@ -226,12 +244,7 @@ impl ViewportRenderer {
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color {
-                        r: 0.07,
-                        g: 0.066,
-                        b: 0.061,
-                        a: 1.0,
-                    }),
+                    load: wgpu::LoadOp::Clear(clear_color),
                     store: wgpu::StoreOp::Store,
                 },
             })],

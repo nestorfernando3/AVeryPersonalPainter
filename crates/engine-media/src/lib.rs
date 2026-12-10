@@ -1,6 +1,8 @@
 //! Extensible medium modules (`MediumModule` trait per ADR-0005),
-//! sparse multi-slab `64x64` storage pools, and hybrid 3-layer GPU watercolor solver.
+//! sparse multi-slab `64x64` storage pools, hybrid 3-layer 16-slot GPU watercolor solver,
+//! observational dry graphite + kneaded eraser, and `512x512` GPU ceramic mixing tray.
 
+pub mod mixing_tray;
 pub mod support_gpu;
 pub mod tile_pool;
 pub mod watercolor;
@@ -8,16 +10,21 @@ pub mod watercolor;
 use engine_core::{LayerWetState, TILE_SIZE};
 use engine_stroke::FootprintDab;
 
+pub use mixing_tray::{CeramicMixingTray, MIXING_TRAY_SIZE};
 pub use support_gpu::{SupportGpuResources, SupportGpuUniform};
 pub use tile_pool::{
-    decode_slab_slot, encode_slab_slot, pack_f16x2, unpack_f16x2, DryRtMultiSlabPool, GpuTileEntry,
-    PingPongSlabPool, SingleSlabPool, SparseTileManager, TilePoolStats, CONC_BANK_TILE_BYTES,
-    DRY_RT_TILE_BYTES, FLUID_FULL_TILE_BYTES, FLUID_HALF_TILE_BYTES, GRAPHITE_TILE_BYTES,
-    MAX_DRY_RT_SLABS, MAX_SLAB_BYTES, MAX_TILES_PER_DRY_SLAB, TILE_FLAG_ACTIVE_WET,
-    TILE_FLAG_DIRTY_COMPOSITE, TILE_FLAG_DRY_RT_NEEDS_INIT, TILE_FLAG_HAS_DRY_PAINT,
-    UNALLOCATED_SLOT,
+    decode_slab_slot, encode_slab_slot, pack_f16x2, unpack_f16x2, CapturedTileEntry,
+    DryRtMultiSlabPool, GpuTileEntry, PingPongSlabPool, PixelPhysicalReadback, RestoreTileEntry,
+    SingleSlabPool, SparseTileChannelId, SparseTileManager, TileChannelKind, TilePoolStats,
+    CONC_BANK_TILE_BYTES, DRY_RT_TILE_BYTES, FLUID_FULL_TILE_BYTES, FLUID_HALF_TILE_BYTES,
+    GRAPHITE_TILE_BYTES, MAX_DRY_RT_SLABS, MAX_SLAB_BYTES, MAX_TILES_PER_DRY_SLAB,
+    TILE_FLAG_ACTIVE_WET, TILE_FLAG_DIRTY_COMPOSITE, TILE_FLAG_DRY_RT_NEEDS_INIT,
+    TILE_FLAG_HAS_DRY_PAINT, TILE_FLAG_HAS_GRAPHITE, UNALLOCATED_SLOT,
 };
-pub use watercolor::{BrushReservoirState, SimUniformsGpu, WatercolorMedium, COMMON_WGSL};
+pub use watercolor::{
+    create_pigment_table_buffer, write_pigment_table_buffer, BrushReservoirState, SimUniformsGpu,
+    WatercolorMedium, WatercolorPipelines, COMMON_WGSL,
+};
 
 /// Coordinates of a `64x64` sparse tile on the canvas grid.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -39,7 +46,7 @@ pub enum TileChannelFamily {
     SettledConcBank(u8),
     /// Stratified fixed dry optical pair `(R(λ), T(λ))` in 8 bands (`4xRGBA16F`).
     DryRt,
-    /// Reserved dry-media insoluble graphite channel (`RG16F`, density + burnish).
+    /// Dry-media insoluble graphite channel (`RG16F`, density + burnish).
     Graphite,
 }
 
@@ -147,7 +154,6 @@ mod tests {
                 assert_eq!(decode_slab_slot(h), (slab, local));
             }
         }
-        // Verify slab ceiling matches ADR-0005 <= 128 MiB constraint.
         assert!(MAX_TILES_PER_DRY_SLAB as u64 * DRY_RT_TILE_BYTES <= MAX_SLAB_BYTES);
     }
 }

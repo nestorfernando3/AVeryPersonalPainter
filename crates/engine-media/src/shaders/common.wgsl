@@ -1,5 +1,6 @@
-// Shared WGSL structs, packed f16 storage tile helpers, physical cold-press paper
-// sampling with deterministic 4K anti-tiling variation, and 8-band Kubelka-Munk math.
+// Shared WGSL structs, packed f16 storage tile helpers, physical cotton paper
+// sampling with deterministic 4K anti-tiling variation, 16-slot 8-band Kubelka-Munk math,
+// and observational insoluble graphite optics.
 
 const UNALLOCATED_SLOT: u32 = 0xFFFFFFFFu;
 const TILE_SIZE: u32 = 64u;
@@ -9,18 +10,30 @@ const TILE_FLAG_ACTIVE_WET: u32 = 1u << 0u;
 const TILE_FLAG_DIRTY_COMPOSITE: u32 = 1u << 1u;
 const TILE_FLAG_HAS_DRY_PAINT: u32 = 1u << 2u;
 const TILE_FLAG_DRY_RT_NEEDS_INIT: u32 = 1u << 3u;
+const TILE_FLAG_HAS_GRAPHITE: u32 = 1u << 4u;
 
 const DAB_FLAG_STROKE_START: u32 = 1u << 0u;
 const DAB_FLAG_STROKE_END: u32 = 1u << 1u;
 const DAB_FLAG_LIFTING: u32 = 1u << 2u;
+const DAB_FLAG_DRY_MEDIA: u32 = 1u << 3u;
+const DAB_FLAG_ERASE_GRAPHITE: u32 = 1u << 4u;
+const DAB_FLAG_CHISEL_FLAT: u32 = 1u << 5u;
 
 const TOOL_WATERCOLOR_ROUND: u32 = 0u;
 const TOOL_WATER_BRUSH: u32 = 1u;
 const TOOL_ABSORBENT_SPONGE: u32 = 2u;
+const TOOL_WATERCOLOR_MOP: u32 = 3u;
+const TOOL_WATERCOLOR_FLAT: u32 = 4u;
+const TOOL_WATERCOLOR_LINER: u32 = 5u;
+const TOOL_GRAPHITE_2H: u32 = 6u;
+const TOOL_GRAPHITE_2B: u32 = 7u;
+const TOOL_GRAPHITE_6B: u32 = 8u;
+const TOOL_KNEADED_ERASER: u32 = 9u;
 
 const DRYING_NORMAL: u32 = 0u;
 const DRYING_PAUSED: u32 = 1u;
 const DRYING_INSTANT_BURST: u32 = 2u;
+const DRYING_CONSOLIDATE_ALL: u32 = 3u;
 
 const TILE_STAT_EDGE_TOP: u32 = 1u << 0u;
 const TILE_STAT_EDGE_RIGHT: u32 = 1u << 1u;
@@ -31,12 +44,14 @@ const TILE_STAT_HAS_WET_PIGMENT: u32 = 1u << 4u;
 struct TileEntry {
     fluid_half_slot: u32,
     fluid_full_slot: u32,
-    wet_conc_slot: u32,
-    settled_slot: u32,
     dry_rt_slot: u32,
+    graphite_slot: u32,
+    wet_conc_slots: vec4<u32>,
+    settled_slots: vec4<u32>,
     flags: u32,
     _pad0: u32,
     _pad1: u32,
+    _pad2: u32,
 };
 
 struct SupportUniform {
@@ -91,6 +106,15 @@ struct SpectralPair8 {
     t_hi: vec4<f32>,
 };
 
+fn identity_spectral_pair() -> SpectralPair8 {
+    return SpectralPair8(
+        vec4<f32>(0.0),
+        vec4<f32>(0.0),
+        vec4<f32>(1.0),
+        vec4<f32>(1.0),
+    );
+}
+
 fn pack_rgba16f(v: vec4<f32>) -> vec2<u32> {
     let clamped = clamp(v, vec4<f32>(-65000.0), vec4<f32>(65000.0));
     return vec2<u32>(pack2x16float(clamped.xy), pack2x16float(clamped.zw));
@@ -98,6 +122,15 @@ fn pack_rgba16f(v: vec4<f32>) -> vec2<u32> {
 
 fn unpack_rgba16f(p: vec2<u32>) -> vec4<f32> {
     return vec4<f32>(unpack2x16float(p.x), unpack2x16float(p.y));
+}
+
+fn pack_rg16f(v: vec2<f32>) -> u32 {
+    let clamped = clamp(v, vec2<f32>(-65000.0), vec2<f32>(65000.0));
+    return pack2x16float(clamped);
+}
+
+fn unpack_rg16f(p: u32) -> vec2<f32> {
+    return unpack2x16float(p);
 }
 
 fn hash21(p: vec2<f32>, seed: u32) -> f32 {
@@ -126,7 +159,7 @@ fn low_freq_sheet_variation(mm: vec2<f32>, seed: u32) -> f32 {
     return 0.50 * n1 + 0.32 * n2 + 0.18 * n3;
 }
 
-// Sample physical cold-press cotton support at canvas pixel `px` using physical `px/mm`
+// Sample physical cotton support at canvas pixel `px` using physical `px/mm`
 // scaling plus deterministic low-frequency sheet variation to prevent 4K tiling artifacts.
 // Returns `vec3(height, absorbency, micro_roughness)`.
 fn sample_paper_support(
@@ -178,6 +211,11 @@ fn dry_rt_u32_idx(local_slot: u32, lx: u32, ly: u32) -> u32 {
     return (local_slot * 4096u + ly * TILE_SIZE + lx) * 8u;
 }
 
+// Compute packed `u32` offset for a Graphite RG16F 64x64 tile pixel (1 u32 per pixel = 4096 u32s/tile).
+fn graphite_tile_u32_idx(slot: u32, lx: u32, ly: u32) -> u32 {
+    return slot * 4096u + ly * TILE_SIZE + lx;
+}
+
 // Exponentially stable 2-constant Kubelka-Munk for thickness-multiplied `(K, S)` per band.
 fn km_band_rt(k_val: f32, s_val: f32) -> vec2<f32> {
     let ki = max(k_val, 0.0);
@@ -202,49 +240,120 @@ fn km_band_rt(k_val: f32, s_val: f32) -> vec2<f32> {
     return vec2<f32>(r, t);
 }
 
-// Evaluate 8-band Kubelka-Munk `(R, T)` for a 4-slot concentration vector `conc`.
-fn km_layer_from_conc4(conc: vec4<f32>, pigments: PigmentTable) -> SpectralPair8 {
-    let c = max(conc, vec4<f32>(0.0));
-    if (c.x + c.y + c.z + c.w < 1e-6) {
-        return SpectralPair8(
-            vec4<f32>(0.0),
-            vec4<f32>(0.0),
-            vec4<f32>(1.0),
-            vec4<f32>(1.0),
-        );
+// Evaluate 8-band Kubelka-Munk `(R, T)` for all 16 pigment slots (4 banks x 4 slots).
+fn km_layer_from_conc16(
+    c0: vec4<f32>,
+    c1: vec4<f32>,
+    c2: vec4<f32>,
+    c3: vec4<f32>,
+    pigments: PigmentTable,
+) -> SpectralPair8 {
+    let b0 = max(c0, vec4<f32>(0.0));
+    let b1 = max(c1, vec4<f32>(0.0));
+    let b2 = max(c2, vec4<f32>(0.0));
+    let b3 = max(c3, vec4<f32>(0.0));
+    let total = (b0.x + b0.y + b0.z + b0.w)
+              + (b1.x + b1.y + b1.z + b1.w)
+              + (b2.x + b2.y + b2.z + b2.w)
+              + (b3.x + b3.y + b3.z + b3.w);
+    if (total < 1e-6) {
+        return identity_spectral_pair();
     }
 
-    let k_lo = c.x * pigments.slots[0].k_lo
-             + c.y * pigments.slots[1].k_lo
-             + c.z * pigments.slots[2].k_lo
-             + c.w * pigments.slots[3].k_lo;
-    let k_hi = c.x * pigments.slots[0].k_hi
-             + c.y * pigments.slots[1].k_hi
-             + c.z * pigments.slots[2].k_hi
-             + c.w * pigments.slots[3].k_hi;
-    let s_lo = c.x * pigments.slots[0].s_lo
-             + c.y * pigments.slots[1].s_lo
-             + c.z * pigments.slots[2].s_lo
-             + c.w * pigments.slots[3].s_lo;
-    let s_hi = c.x * pigments.slots[0].s_hi
-             + c.y * pigments.slots[1].s_hi
-             + c.z * pigments.slots[2].s_hi
-             + c.w * pigments.slots[3].s_hi;
+    var k_lo = vec4<f32>(0.0);
+    var k_hi = vec4<f32>(0.0);
+    var s_lo = vec4<f32>(0.0);
+    var s_hi = vec4<f32>(0.0);
 
-    let b0 = km_band_rt(k_lo.x, s_lo.x);
-    let b1 = km_band_rt(k_lo.y, s_lo.y);
-    let b2 = km_band_rt(k_lo.z, s_lo.z);
-    let b3 = km_band_rt(k_lo.w, s_lo.w);
-    let b4 = km_band_rt(k_hi.x, s_hi.x);
-    let b5 = km_band_rt(k_hi.y, s_hi.y);
-    let b6 = km_band_rt(k_hi.z, s_hi.z);
-    let b7 = km_band_rt(k_hi.w, s_hi.w);
+    if (b0.x + b0.y + b0.z + b0.w > 1e-6) {
+        k_lo += b0.x * pigments.slots[0].k_lo + b0.y * pigments.slots[1].k_lo + b0.z * pigments.slots[2].k_lo + b0.w * pigments.slots[3].k_lo;
+        k_hi += b0.x * pigments.slots[0].k_hi + b0.y * pigments.slots[1].k_hi + b0.z * pigments.slots[2].k_hi + b0.w * pigments.slots[3].k_hi;
+        s_lo += b0.x * pigments.slots[0].s_lo + b0.y * pigments.slots[1].s_lo + b0.z * pigments.slots[2].s_lo + b0.w * pigments.slots[3].s_lo;
+        s_hi += b0.x * pigments.slots[0].s_hi + b0.y * pigments.slots[1].s_hi + b0.z * pigments.slots[2].s_hi + b0.w * pigments.slots[3].s_hi;
+    }
+    if (b1.x + b1.y + b1.z + b1.w > 1e-6) {
+        k_lo += b1.x * pigments.slots[4].k_lo + b1.y * pigments.slots[5].k_lo + b1.z * pigments.slots[6].k_lo + b1.w * pigments.slots[7].k_lo;
+        k_hi += b1.x * pigments.slots[4].k_hi + b1.y * pigments.slots[5].k_hi + b1.z * pigments.slots[6].k_hi + b1.w * pigments.slots[7].k_hi;
+        s_lo += b1.x * pigments.slots[4].s_lo + b1.y * pigments.slots[5].s_lo + b1.z * pigments.slots[6].s_lo + b1.w * pigments.slots[7].s_lo;
+        s_hi += b1.x * pigments.slots[4].s_hi + b1.y * pigments.slots[5].s_hi + b1.z * pigments.slots[6].s_hi + b1.w * pigments.slots[7].s_hi;
+    }
+    if (b2.x + b2.y + b2.z + b2.w > 1e-6) {
+        k_lo += b2.x * pigments.slots[8].k_lo + b2.y * pigments.slots[9].k_lo + b2.z * pigments.slots[10].k_lo + b2.w * pigments.slots[11].k_lo;
+        k_hi += b2.x * pigments.slots[8].k_hi + b2.y * pigments.slots[9].k_hi + b2.z * pigments.slots[10].k_hi + b2.w * pigments.slots[11].k_hi;
+        s_lo += b2.x * pigments.slots[8].s_lo + b2.y * pigments.slots[9].s_lo + b2.z * pigments.slots[10].s_lo + b2.w * pigments.slots[11].s_lo;
+        s_hi += b2.x * pigments.slots[8].s_hi + b2.y * pigments.slots[9].s_hi + b2.z * pigments.slots[10].s_hi + b2.w * pigments.slots[11].s_hi;
+    }
+    if (b3.x + b3.y + b3.z + b3.w > 1e-6) {
+        k_lo += b3.x * pigments.slots[12].k_lo + b3.y * pigments.slots[13].k_lo + b3.z * pigments.slots[14].k_lo + b3.w * pigments.slots[15].k_lo;
+        k_hi += b3.x * pigments.slots[12].k_hi + b3.y * pigments.slots[13].k_hi + b3.z * pigments.slots[14].k_hi + b3.w * pigments.slots[15].k_hi;
+        s_lo += b3.x * pigments.slots[12].s_lo + b3.y * pigments.slots[13].s_lo + b3.z * pigments.slots[14].s_lo + b3.w * pigments.slots[15].s_lo;
+        s_hi += b3.x * pigments.slots[12].s_hi + b3.y * pigments.slots[13].s_hi + b3.z * pigments.slots[14].s_hi + b3.w * pigments.slots[15].s_hi;
+    }
+
+    let r0 = km_band_rt(k_lo.x, s_lo.x);
+    let r1 = km_band_rt(k_lo.y, s_lo.y);
+    let r2 = km_band_rt(k_lo.z, s_lo.z);
+    let r3 = km_band_rt(k_lo.w, s_lo.w);
+    let r4 = km_band_rt(k_hi.x, s_hi.x);
+    let r5 = km_band_rt(k_hi.y, s_hi.y);
+    let r6 = km_band_rt(k_hi.z, s_hi.z);
+    let r7 = km_band_rt(k_hi.w, s_hi.w);
 
     return SpectralPair8(
-        vec4<f32>(b0.x, b1.x, b2.x, b3.x),
-        vec4<f32>(b4.x, b5.x, b6.x, b7.x),
-        vec4<f32>(b0.y, b1.y, b2.y, b3.y),
-        vec4<f32>(b4.y, b5.y, b6.y, b7.y),
+        vec4<f32>(r0.x, r1.x, r2.x, r3.x),
+        vec4<f32>(r4.x, r5.x, r6.x, r7.x),
+        vec4<f32>(r0.y, r1.y, r2.y, r3.y),
+        vec4<f32>(r4.y, r5.y, r6.y, r7.y),
+    );
+}
+
+// Neutral-warm observational graphite optical layer `(K_g, S_g)` seated directly on cotton fibers,
+// underneath watercolor glazes within the same layer (ADR-0004).
+fn km_graphite_layer(density: f32, burnish: f32) -> SpectralPair8 {
+    let d = clamp(density, 0.0, 4.5);
+    if (d < 1e-5) {
+        return identity_spectral_pair();
+    }
+    let b = clamp(burnish, 0.0, 1.0);
+    // Natural graphite carbon spectrum: very slightly warmer/softer in long wavelengths,
+    // subtle crystalline platelet scattering rising smoothly with burnish (`bruñido`).
+    let k_lo = vec4<f32>(1.42, 1.35, 1.30, 1.26) * d;
+    let k_hi = vec4<f32>(1.24, 1.22, 1.20, 1.19) * d;
+    let s_base = (0.048 + 0.082 * b) * d;
+    let s_lo = vec4<f32>(s_base * 0.96, s_base * 0.98, s_base, s_base * 1.01);
+    let s_hi = vec4<f32>(s_base * 1.02, s_base * 1.03, s_base * 1.03, s_base * 1.02);
+
+    let r0 = km_band_rt(k_lo.x, s_lo.x);
+    let r1 = km_band_rt(k_lo.y, s_lo.y);
+    let r2 = km_band_rt(k_lo.z, s_lo.z);
+    let r3 = km_band_rt(k_lo.w, s_lo.w);
+    let r4 = km_band_rt(k_hi.x, s_hi.x);
+    let r5 = km_band_rt(k_hi.y, s_hi.y);
+    let r6 = km_band_rt(k_hi.z, s_hi.z);
+    let r7 = km_band_rt(k_hi.w, s_hi.w);
+
+    return SpectralPair8(
+        vec4<f32>(r0.x, r1.x, r2.x, r3.x),
+        vec4<f32>(r4.x, r5.x, r6.x, r7.x),
+        vec4<f32>(r0.y, r1.y, r2.y, r3.y),
+        vec4<f32>(r4.y, r5.y, r6.y, r7.y),
+    );
+}
+
+// Energy-conserving optical glaze intensity scaling (`opacity` in `[0, 1]`).
+fn scale_spectral_pair_opacity(pair: SpectralPair8, opacity: f32) -> SpectralPair8 {
+    let a = clamp(opacity, 0.0, 1.0);
+    if (a >= 0.999) {
+        return pair;
+    }
+    if (a <= 0.001) {
+        return identity_spectral_pair();
+    }
+    return SpectralPair8(
+        pair.r_lo * a,
+        pair.r_hi * a,
+        mix(vec4<f32>(1.0), pair.t_lo, a),
+        mix(vec4<f32>(1.0), pair.t_hi, a),
     );
 }
 
