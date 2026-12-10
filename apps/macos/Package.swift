@@ -9,24 +9,32 @@ let workspaceRoot = packageDirectory
 let rustReleaseLibDir = workspaceRoot.appendingPathComponent("target/release").path
 let rustDebugLibDir = workspaceRoot.appendingPathComponent("target/debug").path
 
-func rustLinkerFlags(preferRelease: Bool) -> [String] {
-    let candidates = preferRelease
-        ? [rustReleaseLibDir, rustDebugLibDir]
-        : [rustDebugLibDir, rustReleaseLibDir]
-    let existing = candidates.filter { FileManager.default.fileExists(atPath: $0) }
-    let dirs = existing.isEmpty ? candidates : existing
-    return dirs.map { "-L\($0)" } + ["-lavpp_engine"]
+func resolvedRustLibDir() -> String {
+    let fm = FileManager.default
+    if let explicit = ProcessInfo.processInfo.environment["AVPP_RUST_PROFILE"]?.lowercased() {
+        if explicit == "release" { return rustReleaseLibDir }
+        if explicit == "debug" { return rustDebugLibDir }
+    }
+    let debugLib = "\(rustDebugLibDir)/libavpp_engine.a"
+    let releaseLib = "\(rustReleaseLibDir)/libavpp_engine.a"
+    let debugDate = (try? fm.attributesOfItem(atPath: debugLib)[.modificationDate]) as? Date
+    let releaseDate = (try? fm.attributesOfItem(atPath: releaseLib)[.modificationDate]) as? Date
+    switch (debugDate, releaseDate) {
+    case let (d?, r?):
+        return r > d ? rustReleaseLibDir : rustDebugLibDir
+    case (.some, .none):
+        return rustDebugLibDir
+    case (.none, .some):
+        return rustReleaseLibDir
+    case (.none, .none):
+        return rustDebugLibDir
+    }
 }
 
+let activeRustLibDir = resolvedRustLibDir()
+
 let engineLinkerSettings: [LinkerSetting] = [
-    .unsafeFlags(
-        rustLinkerFlags(preferRelease: true),
-        .when(configuration: .release)
-    ),
-    .unsafeFlags(
-        rustLinkerFlags(preferRelease: false),
-        .when(configuration: .debug)
-    ),
+    .unsafeFlags(["-L\(activeRustLibDir)", "-lavpp_engine"]),
     .linkedFramework("Metal"),
     .linkedFramework("QuartzCore"),
     .linkedFramework("AppKit"),

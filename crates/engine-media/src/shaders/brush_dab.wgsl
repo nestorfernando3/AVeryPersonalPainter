@@ -288,6 +288,9 @@ fn apply_dab_tiles(@builtin(global_invocation_id) gid: vec3<u32>) {
             let perp_vel = vel_angle + 1.5707963;
             let tilt_follow = clamp((dab_u.tilt_factor - 0.28) / 0.45, 0.0, 1.0);
             axis_angle = lerp_angle(perp_vel, dab_u.angle_rad, tilt_follow);
+        } else if (is_fan && (dab_u.flags & DAB_FLAG_STROKE_START) != 0u) {
+            // Avoid stamping an unoriented sideways tick before the first fan sweep velocity arrives.
+            return;
         }
     } else if (!is_flat && speed > 12.0) {
         axis_angle = lerp_angle(dab_u.angle_rad, vel_angle, clamp((speed - 12.0) / 100.0, 0.0, 0.88));
