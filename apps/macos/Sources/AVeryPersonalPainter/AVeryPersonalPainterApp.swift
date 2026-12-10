@@ -10,8 +10,36 @@ final class StudioAppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Explicitly tracks the single main studio window so auxiliary windows ("about*", "reference*")
+    /// can never hijack window styling, metadata, or close/save prompts.
+    weak var mainStudioWindow: NSWindow?
+
     /// Holds `.avpp` URLs only if macOS delivers `application(_:open:)` before `studioModel` is attached.
     private var earlyOpenURLs: [URL] = []
+
+    func isAuxiliaryWindow(_ window: NSWindow) -> Bool {
+        guard let raw = window.identifier?.rawValue else { return false }
+        return raw.hasPrefix("about") || raw.hasPrefix("reference")
+    }
+
+    func registerMainStudioWindow(_ window: NSWindow) {
+        guard !isAuxiliaryWindow(window), !(window is NSPanel) else { return }
+        mainStudioWindow = window
+        configureMainWindow(theme: studioModel?.studioTheme ?? .lightStone)
+    }
+
+    private func resolvedMainStudioWindow() -> NSWindow? {
+        if let mainStudioWindow, !isAuxiliaryWindow(mainStudioWindow) {
+            return mainStudioWindow
+        }
+        let discovered = NSApplication.shared.windows.first { win in
+            !isAuxiliaryWindow(win) && !(win is NSPanel)
+        }
+        if let discovered {
+            mainStudioWindow = discovered
+        }
+        return discovered
+    }
 
     private func flushEarlyOpenURLsIntoModel() {
         guard !earlyOpenURLs.isEmpty, let model = studioModel else { return }
@@ -21,6 +49,7 @@ final class StudioAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        NSWindow.allowsAutomaticWindowTabbing = false
         NSApplication.shared.setActivationPolicy(.regular)
         NSApplication.shared.activate(ignoringOtherApps: true)
         flushEarlyOpenURLsIntoModel()
@@ -55,16 +84,16 @@ final class StudioAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func configureMainWindow(theme: StudioThemeChoice) {
-        for window in NSApplication.shared.windows where window.identifier?.rawValue != "about" {
-            window.titleVisibility = .hidden
-            window.titlebarAppearsTransparent = true
-            window.isMovableByWindowBackground = false
-            window.backgroundColor = theme.windowBackgroundColor
-            window.appearance = NSAppearance(named: theme == .lightStone ? .aqua : .darkAqua)
-            if let closeButton = window.standardWindowButton(.closeButton) {
-                closeButton.target = self
-                closeButton.action = #selector(handleMainWindowCloseButton(_:))
-            }
+        guard let window = resolvedMainStudioWindow() else { return }
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.isMovableByWindowBackground = false
+        window.tabbingMode = .disallowed
+        window.backgroundColor = theme.windowBackgroundColor
+        window.appearance = NSAppearance(named: theme == .lightStone ? .aqua : .darkAqua)
+        if let closeButton = window.standardWindowButton(.closeButton) {
+            closeButton.target = self
+            closeButton.action = #selector(handleMainWindowCloseButton(_:))
         }
         if let model = studioModel {
             updateMainWindowMetadata(
@@ -73,13 +102,31 @@ final class StudioAppDelegate: NSObject, NSApplicationDelegate {
                 representedURL: model.currentDocumentURL
             )
         }
-        NSApplication.shared.windows.first?.makeKeyAndOrderFront(nil)
+        if !window.isKeyWindow && NSApplication.shared.keyWindow == nil {
+            window.makeKeyAndOrderFront(nil)
+        }
+    }
+
+    /// Routes `⌘W` cleanly: closes an auxiliary key window directly ("Acerca de" / "Imagen de referencia"),
+    /// or performs the guarded close of the single main studio window.
+    func performCloseActiveWindow() {
+        if let keyWindow = NSApplication.shared.keyWindow, isAuxiliaryWindow(keyWindow) {
+            keyWindow.performClose(nil)
+            return
+        }
+        closeMainStudioWindow(usePerformClose: true)
     }
 
     @objc private func handleMainWindowCloseButton(_ sender: Any?) {
-        let targetWindow = (sender as? NSButton)?.window
-            ?? NSApplication.shared.windows.first { $0.identifier?.rawValue != "about" }
-        guard let window = targetWindow else { return }
+        if let senderWindow = (sender as? NSButton)?.window, isAuxiliaryWindow(senderWindow) {
+            senderWindow.close()
+            return
+        }
+        closeMainStudioWindow(usePerformClose: false)
+    }
+
+    private func closeMainStudioWindow(usePerformClose: Bool) {
+        guard let window = resolvedMainStudioWindow() else { return }
 
         if let model = studioModel {
             guard StudioFilePanels.confirmDiscardOrSaveIfNeeded(model: model) else {
@@ -88,15 +135,24 @@ final class StudioAppDelegate: NSObject, NSApplicationDelegate {
             model.hasUnsavedChanges = false
             model.prepareForCleanTermination()
         }
-        window.close()
+
+        // Close auxiliary windows (Reference / About) so quitting via closing the studio window is clean.
+        for aux in NSApplication.shared.windows where isAuxiliaryWindow(aux) {
+            aux.close()
+        }
+
+        if usePerformClose {
+            window.performClose(nil)
+        } else {
+            window.close()
+        }
     }
 
     func updateMainWindowMetadata(title: String, isEdited: Bool, representedURL: URL?) {
-        for window in NSApplication.shared.windows where window.identifier?.rawValue != "about" {
-            window.title = title
-            window.isDocumentEdited = isEdited
-            window.representedURL = representedURL
-        }
+        guard let window = resolvedMainStudioWindow() else { return }
+        window.title = title
+        window.isDocumentEdited = isEdited
+        window.representedURL = representedURL
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -116,6 +172,35 @@ final class StudioAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
+    }
+}
+
+/// Captures the exact AppKit `NSWindow` hosting the main studio view without touching auxiliary windows.
+private struct MainStudioWindowRegistrar: NSViewRepresentable {
+    let onWindowAttached: @MainActor (NSWindow) -> Void
+
+    final class RegistrarNSView: NSView {
+        var onWindowAttached: (@MainActor (NSWindow) -> Void)?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let window {
+                onWindowAttached?(window)
+            }
+        }
+    }
+
+    func makeNSView(context: Context) -> RegistrarNSView {
+        let view = RegistrarNSView(frame: .zero)
+        view.onWindowAttached = onWindowAttached
+        return view
+    }
+
+    func updateNSView(_ nsView: RegistrarNSView, context: Context) {
+        nsView.onWindowAttached = onWindowAttached
+        if let window = nsView.window {
+            onWindowAttached(window)
+        }
     }
 }
 
@@ -140,8 +225,14 @@ struct AVeryPersonalPainterApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("AVeryPersonalPainter") {
+        Window("AVeryPersonalPainter", id: "studio") {
             StudioView(model: model)
+                .background(
+                    MainStudioWindowRegistrar { window in
+                        appDelegate.registerMainStudioWindow(window)
+                    }
+                    .frame(width: 0, height: 0)
+                )
                 .onAppear {
                     appDelegate.studioModel = model
                     appDelegate.configureMainWindow(theme: model.studioTheme)
@@ -205,13 +296,27 @@ struct AVeryPersonalPainterApp: App {
                 }
                 .keyboardShortcut("s", modifiers: [.command, .shift])
 
+                Button("Volver a lo guardado") {
+                    StudioFilePanels.revertToSavedDocument(model: model)
+                }
+                .disabled(model.currentDocumentURL == nil || !model.hasUnsavedChanges)
+
                 Divider()
 
                 Button("Exportar imagen…") {
                     model.isExportImageSheetOpen = true
                 }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
+
+                Divider()
+
+                Button("Cerrar ventana") {
+                    appDelegate.performCloseActiveWindow()
+                }
+                .keyboardShortcut("w", modifiers: [.command])
             }
+
+            CommandGroup(replacing: .printItem) {}
 
             // MARK: Edición
             CommandGroup(replacing: .undoRedo) {
@@ -228,16 +333,103 @@ struct AVeryPersonalPainterApp: App {
                 .disabled(!model.telemetry.canRedo)
             }
 
+            CommandGroup(replacing: .pasteboard) {}
+
             CommandGroup(after: .undoRedo) {
                 Divider()
-
-                Button("Muestreo físico del lienzo (I)") {
-                    model.requestPhysicalCanvasSample()
-                }
 
                 Button("Limpiar capa activa") {
                     model.clearCanvas()
                 }
+            }
+
+            // MARK: Visualización (Native macOS View Menu — Zero Duplicate "Vista")
+            CommandGroup(after: .toolbar) {
+                Button("Acercar") {
+                    model.zoomIn()
+                }
+                .keyboardShortcut("=", modifiers: [.command])
+
+                Button("Alejar") {
+                    model.zoomOut()
+                }
+                .keyboardShortcut("-", modifiers: [.command])
+
+                Button("Ajustar a ventana") {
+                    model.resetCamera()
+                }
+                .keyboardShortcut("0", modifiers: [.command])
+
+                Button("Tamaño real 100 %") {
+                    model.zoomToActualSize()
+                }
+                .keyboardShortcut("1", modifiers: [.command])
+
+                Divider()
+
+                Button("Rotar −15°") {
+                    model.rotateBy(degrees: -15.0)
+                }
+                .keyboardShortcut("[", modifiers: [.command, .option])
+
+                Button("Rotar +15°") {
+                    model.rotateBy(degrees: 15.0)
+                }
+                .keyboardShortcut("]", modifiers: [.command, .option])
+
+                Button("Restablecer rotación 0°") {
+                    model.resetRotation()
+                }
+                .keyboardShortcut("0", modifiers: [.command, .option])
+
+                Button("Volteo espejo horizontal") {
+                    model.toggleFlipX()
+                }
+                .keyboardShortcut("f", modifiers: [.command, .shift])
+
+                Divider()
+
+                Menu("Tema del estudio") {
+                    ForEach(StudioThemeChoice.allCases) { theme in
+                        Toggle(theme.label, isOn: Binding(
+                            get: { model.studioTheme == theme },
+                            set: { if $0 { model.studioTheme = theme } }
+                        ))
+                    }
+                }
+
+                Menu("Posición de la barra") {
+                    Toggle("Barra izquierda", isOn: Binding(
+                        get: { model.handedness == .rightHanded },
+                        set: { if $0 { model.handedness = .rightHanded } }
+                    ))
+                    Toggle("Barra derecha", isOn: Binding(
+                        get: { model.handedness == .leftHanded },
+                        set: { if $0 { model.handedness = .leftHanded } }
+                    ))
+                }
+
+                Toggle("Mapa de humedad", isOn: Binding(
+                    get: { model.renderMoistureMap },
+                    set: { model.renderMoistureMap = $0 }
+                ))
+
+                Divider()
+
+                Button("Imagen de referencia…") {
+                    openWindow(id: "reference")
+                }
+                .keyboardShortcut("r", modifiers: [.command, .shift])
+
+                Toggle("Modo enfoque", isOn: Binding(
+                    get: { model.isFocusMode },
+                    set: { _ in model.toggleFocusMode() }
+                ))
+
+                Toggle("HUD de telemetría", isOn: Binding(
+                    get: { model.showTelemetryHUD },
+                    set: { model.showTelemetryHUD = $0 }
+                ))
             }
 
             // MARK: Capas
@@ -290,7 +482,7 @@ struct AVeryPersonalPainterApp: App {
 
                 Divider()
 
-                Button("Secar capa al instante (D)") {
+                Button("Secar capa al instante") {
                     model.dryInstantly()
                 }
                 .keyboardShortcut("d", modifiers: [.command])
@@ -302,8 +494,15 @@ struct AVeryPersonalPainterApp: App {
 
             // MARK: Útiles (18 Curated Physical Studio Instruments)
             CommandMenu("Útiles") {
-                Button("Galería de útiles (B)") {
+                Button("Galería de útiles") {
                     model.toggleBrushGallery()
+                }
+
+                Button("Dinámica del útil…") {
+                    if model.isFocusMode {
+                        model.isFocusMode = false
+                    }
+                    model.isBrushDynamicsPopoverOpen = true
                 }
 
                 Divider()
@@ -337,13 +536,18 @@ struct AVeryPersonalPainterApp: App {
 
                 Divider()
 
-                Button("Aumentar tamaño (])") {
+                Button("Aumentar tamaño") {
                     model.adjustBrushSize(byMultiplier: 1.15)
                 }
 
-                Button("Reducir tamaño ([)") {
+                Button("Reducir tamaño") {
                     model.adjustBrushSize(byMultiplier: 1.0 / 1.15)
                 }
+
+                Button("Muestreo físico del lienzo") {
+                    model.requestPhysicalCanvasSample()
+                }
+                .keyboardShortcut("i", modifiers: [.command, .option])
 
                 Divider()
 
@@ -361,7 +565,7 @@ struct AVeryPersonalPainterApp: App {
 
             // MARK: Paleta
             CommandMenu("Paleta") {
-                Button(model.isPaletteOpen ? "Ocultar Paleta física (P)" : "Mostrar Paleta física (P)") {
+                Button(model.isPaletteOpen ? "Ocultar Paleta física" : "Mostrar Paleta física") {
                     model.togglePalette()
                 }
 
@@ -376,7 +580,7 @@ struct AVeryPersonalPainterApp: App {
 
                 Divider()
 
-                Button("Vaso de agua · Enjuagar útil (W)") {
+                Button("Vaso de agua · Enjuagar útil") {
                     model.rinseBrush()
                 }
 
@@ -417,83 +621,6 @@ struct AVeryPersonalPainterApp: App {
                 Button("Restablecer inclinación 0°") {
                     model.resetGravity()
                 }
-
-                Toggle("Mapa de humedad", isOn: Binding(
-                    get: { model.renderMoistureMap },
-                    set: { model.renderMoistureMap = $0 }
-                ))
-            }
-
-            // MARK: Vista
-            CommandMenu("Vista") {
-                Button("Acercar") {
-                    model.zoomIn()
-                }
-                .keyboardShortcut("+", modifiers: [.command])
-
-                Button("Alejar") {
-                    model.zoomOut()
-                }
-                .keyboardShortcut("-", modifiers: [.command])
-
-                Button("Ajustar a ventana") {
-                    model.resetCamera()
-                }
-                .keyboardShortcut("0", modifiers: [.command])
-
-                Button("Tamaño real 100 %") {
-                    model.zoomToActualSize()
-                }
-                .keyboardShortcut("1", modifiers: [.command])
-
-                Divider()
-
-                Button("Rotar −15°") {
-                    model.rotateBy(degrees: -15.0)
-                }
-
-                Button("Rotar +15°") {
-                    model.rotateBy(degrees: 15.0)
-                }
-
-                Button("Volteo espejo (F)") {
-                    model.toggleFlipX()
-                }
-                .keyboardShortcut("f", modifiers: [.command, .shift])
-
-                Divider()
-
-                Menu("Tema del estudio") {
-                    ForEach(StudioThemeChoice.allCases) { theme in
-                        Toggle(theme.label, isOn: Binding(
-                            get: { model.studioTheme == theme },
-                            set: { if $0 { model.studioTheme = theme } }
-                        ))
-                    }
-                }
-
-                Menu("Posición de la barra") {
-                    Toggle("Barra izquierda", isOn: Binding(
-                        get: { model.handedness == .rightHanded },
-                        set: { if $0 { model.handedness = .rightHanded } }
-                    ))
-                    Toggle("Barra derecha", isOn: Binding(
-                        get: { model.handedness == .leftHanded },
-                        set: { if $0 { model.handedness = .leftHanded } }
-                    ))
-                }
-
-                Divider()
-
-                Toggle("Modo enfoque (Tab)", isOn: Binding(
-                    get: { model.isFocusMode },
-                    set: { _ in model.toggleFocusMode() }
-                ))
-
-                Toggle("HUD de telemetría", isOn: Binding(
-                    get: { model.showTelemetryHUD },
-                    set: { model.showTelemetryHUD = $0 }
-                ))
             }
 
             // MARK: Ayuda
@@ -510,5 +637,11 @@ struct AVeryPersonalPainterApp: App {
                 .preferredColorScheme(model.studioTheme.colorScheme)
         }
         .windowResizability(.contentSize)
+
+        Window("Imagen de referencia", id: "reference") {
+            ReferenceImageWindowView(model: model)
+                .preferredColorScheme(model.studioTheme.colorScheme)
+        }
+        .defaultSize(width: 360, height: 440)
     }
 }

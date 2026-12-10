@@ -2,13 +2,14 @@ import AVeryPersonalPainterCore
 import AppKit
 import SwiftUI
 
-/// Museum-calm, refined native macOS Atelier Studio UI:
-/// - Full-bleed Metal watercolor, gouache/ink & dry-media canvas
-/// - Floating frosted-glass Top Studio Bar (safe clearance from macOS traffic lights)
-/// - Elevated 248 pt floating Atelier Rail with live pigment orb, active GPU brush showcase card,
-///   6-favorite quick dock, bespoke tactile `AtelierSlider`s, and illustrated Vaso/Secar actions
-/// - Visual 18-Brush Gallery (`B`) & spacious horizontal Sculpted Porcelain Palette (`P`)
-/// - Popovers for Layers / Support / Preferences, Radial Quick Menu, and Shortcuts Guide (`⌘/`)
+/// Museum-calm, non-redundant native macOS Atelier Studio UI:
+/// - Full-bleed Metal watercolor, gouache/ink & dry-media canvas framed cleanly via safe viewport insets
+/// - Floating frosted-glass Top Studio Bar owning Document, Undo/Redo, Layers, Support, Zoom,
+///   Reference Image, Theme, Preferences, and Shortcuts with direct popover anchoring
+/// - Content-hugging 248 pt Floating Studio Rail owning ONLY painting controls: active pigment card,
+///   active GPU brush showcase (with Dynamics popover + Gallery trigger), 6 customizable favorites,
+///   contextual `AtelierSlider`s, and illustrated Vaso/Secar actions — zero duplication, zero dead space
+/// - Artist-First wetness whisper pill by default (full developer Telemetry HUD opt-in only)
 struct StudioView: View {
     @Bindable var model: StudioModel
     @Environment(\.colorScheme) private var colorScheme
@@ -21,8 +22,22 @@ struct StudioView: View {
         railOnRight ? .leading : .trailing
     }
 
+    private var computedSafeInsets: ViewportSafeInsetsModel {
+        if model.isFocusMode {
+            return .zero
+        }
+        return ViewportSafeInsetsModel(
+            top: 56,
+            left: railOnRight ? 16 : 272,
+            bottom: 16,
+            right: railOnRight ? 272 : 16
+        )
+    }
+
     var body: some View {
         GeometryReader { proxy in
+            let maxChromeHeight = max(proxy.size.height - 76, 320)
+
             ZStack {
                 // Full-bleed Metal watercolor & dry-media surface
                 CanvasRepresentable(model: model)
@@ -44,7 +59,7 @@ struct StudioView: View {
 
                 // Floating Studio Rail + Visual Brush Gallery / Collapsible Physical Palette
                 if !model.isFocusMode {
-                    studioChromeLayer
+                    studioChromeLayer(maxChromeHeight: maxChromeHeight)
                         .transition(
                             .move(edge: railOnRight ? .trailing : .leading)
                                 .combined(with: .opacity)
@@ -103,21 +118,25 @@ struct StudioView: View {
                         .allowsHitTesting(false)
                 }
 
-                // Opposite-corner discreet telemetry HUD
-                if model.showTelemetryHUD && !model.isFocusMode {
-                    VStack {
-                        Spacer()
-                        HStack {
-                            if !railOnRight { Spacer() }
+                // Bottom opposite-corner HUD: Technical Telemetry (opt-in) OR serene Artist Wetness Whisper
+                if !model.isFocusMode {
+                    if model.showTelemetryHUD {
+                        bottomOppositeCorner {
                             TelemetryHUDView(model: model)
-                                .padding(railOnRight ? .leading : .trailing, 16)
-                                .padding(.bottom, 14)
-                            if railOnRight { Spacer() }
                         }
+                        .opacity(model.isActivelyPainting ? 0.26 : 0.96)
+                        .allowsHitTesting(false)
+                        .animation(.easeOut(duration: 0.16), value: model.isActivelyPainting)
+                    } else if model.telemetry.wetStatus != .dry || model.isActivelyPainting {
+                        bottomOppositeCorner {
+                            ArtistWetnessWhisperPill(model: model)
+                        }
+                        .opacity(model.isActivelyPainting ? 0.58 : 0.92)
+                        .allowsHitTesting(false)
+                        .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                        .animation(.easeOut(duration: 0.18), value: model.isActivelyPainting)
+                        .animation(.easeOut(duration: 0.20), value: model.telemetry.wetStatus)
                     }
-                    .opacity(model.isActivelyPainting ? 0.26 : 0.96)
-                    .allowsHitTesting(false)
-                    .animation(.easeOut(duration: 0.16), value: model.isActivelyPainting)
                 }
 
                 // Radial Quick Menu (stylus barrel / secondary button)
@@ -132,6 +151,12 @@ struct StudioView: View {
         }
         .frame(minWidth: 1020, minHeight: 680)
         .preferredColorScheme(model.studioTheme.colorScheme)
+        .onAppear {
+            model.updateViewportSafeInsets(computedSafeInsets)
+        }
+        .onChange(of: computedSafeInsets) { _, nextInsets in
+            model.updateViewportSafeInsets(nextInsets)
+        }
         .sheet(isPresented: $model.isNewDocumentSheetOpen) {
             NewDocumentSheet(model: model, isPresented: $model.isNewDocumentSheetOpen)
         }
@@ -143,22 +168,35 @@ struct StudioView: View {
         }
     }
 
+    private func bottomOppositeCorner<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        VStack {
+            Spacer()
+            HStack {
+                if !railOnRight { Spacer() }
+                content()
+                    .padding(railOnRight ? .leading : .trailing, 16)
+                    .padding(.bottom, 14)
+                if railOnRight { Spacer() }
+            }
+        }
+    }
+
     // MARK: - Floating Rail, Brush Gallery & Porcelain Palette Assembly
 
-    private var studioChromeLayer: some View {
+    private func studioChromeLayer(maxChromeHeight: CGFloat) -> some View {
         HStack(alignment: .top, spacing: 12) {
             if railOnRight {
                 Spacer(minLength: 0)
 
                 if model.isBrushGalleryOpen {
-                    BrushGalleryView(model: model)
+                    BrushGalleryView(model: model, maxAvailableHeight: maxChromeHeight)
                         .padding(.top, 58)
                         .padding(.bottom, 16)
                         .opacity(model.isActivelyPainting ? 0.26 : 1.0)
                         .allowsHitTesting(!model.isActivelyPainting)
                         .transition(.move(edge: .trailing).combined(with: .opacity))
                 } else if model.isPaletteOpen {
-                    PhysicalPaletteView(model: model)
+                    PhysicalPaletteView(model: model, maxAvailableHeight: maxChromeHeight)
                         .padding(.top, 58)
                         .padding(.bottom, 16)
                         .opacity(model.isActivelyPainting ? 0.26 : 1.0)
@@ -166,14 +204,14 @@ struct StudioView: View {
                         .transition(.move(edge: .trailing).combined(with: .opacity))
                 }
 
-                studioRail
+                studioRail(maxHeight: maxChromeHeight)
                     .padding(.trailing, 14)
                     .padding(.top, 58)
                     .padding(.bottom, 16)
                     .opacity(model.isActivelyPainting ? 0.26 : 1.0)
                     .allowsHitTesting(!model.isActivelyPainting)
             } else {
-                studioRail
+                studioRail(maxHeight: maxChromeHeight)
                     .padding(.leading, 14)
                     .padding(.top, 58)
                     .padding(.bottom, 16)
@@ -181,14 +219,14 @@ struct StudioView: View {
                     .allowsHitTesting(!model.isActivelyPainting)
 
                 if model.isBrushGalleryOpen {
-                    BrushGalleryView(model: model)
+                    BrushGalleryView(model: model, maxAvailableHeight: maxChromeHeight)
                         .padding(.top, 58)
                         .padding(.bottom, 16)
                         .opacity(model.isActivelyPainting ? 0.26 : 1.0)
                         .allowsHitTesting(!model.isActivelyPainting)
                         .transition(.move(edge: .leading).combined(with: .opacity))
                 } else if model.isPaletteOpen {
-                    PhysicalPaletteView(model: model)
+                    PhysicalPaletteView(model: model, maxAvailableHeight: maxChromeHeight)
                         .padding(.top, 58)
                         .padding(.bottom, 16)
                         .opacity(model.isActivelyPainting ? 0.26 : 1.0)
@@ -234,23 +272,33 @@ struct StudioView: View {
         .animation(.easeOut(duration: 0.16), value: model.isActivelyPainting)
     }
 
-    // MARK: - Elevated 248 pt Floating Atelier Rail
+    // MARK: - Content-Hugging 248 pt Floating Atelier Rail (Zero Dead Space, Only Painting Controls)
 
-    private var studioRail: some View {
-        ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 14) {
-                activePigmentCard
-                hairlineDivider
-                activeBrushShowcaseSection
-                hairlineDivider
-                contextualSlidersSection
-                hairlineDivider
-                tactileActionsAndPopoversSection
+    private var railContent: some View {
+        VStack(alignment: .leading, spacing: 13) {
+            activePigmentCard
+            hairlineDivider
+            activeBrushShowcaseSection
+            hairlineDivider
+            contextualSlidersSection
+            hairlineDivider
+            tactileWaterAndDrySection
+        }
+        .padding(14)
+    }
+
+    private func studioRail(maxHeight: CGFloat) -> some View {
+        ViewThatFits(in: .vertical) {
+            railContent
+                .fixedSize(horizontal: false, vertical: true)
+
+            ScrollView(.vertical, showsIndicators: false) {
+                railContent
             }
-            .padding(14)
+            .frame(maxHeight: maxHeight)
         }
         .frame(width: 248)
-        .fixedSize(horizontal: true, vertical: false)
+        .frame(maxHeight: maxHeight, alignment: .top)
         .background(
             ZStack {
                 RoundedRectangle(cornerRadius: 20, style: .continuous)
@@ -279,7 +327,7 @@ struct StudioView: View {
             model.togglePalette()
         } label: {
             VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 11) {
+                HStack(alignment: .center, spacing: 11) {
                     ZStack {
                         // Subtle concentric water-moisture halo proportional to brushWater
                         Circle()
@@ -325,11 +373,12 @@ struct StudioView: View {
                     }
 
                     VStack(alignment: .leading, spacing: 2.5) {
-                        HStack(spacing: 4) {
+                        HStack(alignment: .top, spacing: 4) {
                             Text(model.activeRecipeTitle)
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(.primary)
-                                .lineLimit(1)
+                                .lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 2)
                             Text("P")
                                 .font(.system(size: 9, weight: .semibold, design: .monospaced))
@@ -345,7 +394,8 @@ struct StudioView: View {
                         Text(model.activeRecipeSubtitle)
                             .font(.system(size: 9.5))
                             .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
 
@@ -389,7 +439,7 @@ struct StudioView: View {
         .help("Abrir o cerrar la Paleta física y mesa de mezcla (P)")
     }
 
-    // MARK: - 2. Active Brush Showcase Card & 6-Favorite Studio Dock
+    // MARK: - 2. Active Brush Showcase Card (with Dynamics Popover + Gallery) & 6 Customizable Favorites
 
     private var activeBrushShowcaseSection: some View {
         let strokeAccent = model.selectedTool.isDryMedia
@@ -397,65 +447,115 @@ struct StudioView: View {
             : (model.activeRecipe.isCleanWater ? AtelierPalette.ceruleanWet : model.activeDisplayRecipeColor)
 
         return VStack(alignment: .leading, spacing: 9) {
-            // Active Brush Showcase Card -> opens visual 18-brush Gallery
-            Button {
-                model.toggleBrushGallery()
-            } label: {
-                VStack(alignment: .leading, spacing: 7) {
-                    BrushStrokePreviewStrip(
-                        tool: model.selectedTool,
-                        previewImage: model.brushPreviews[model.selectedTool],
-                        accentColor: strokeAccent,
-                        height: 40,
-                        cornerRadius: 8.5
-                    )
+            // Active Brush Showcase Card with Header Icon Pills (Dinámica & Galería B)
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 5) {
+                    Image(systemName: model.selectedTool.symbolName)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(model.isBrushGalleryOpen ? Color.accentColor : .primary)
 
-                    HStack(alignment: .center, spacing: 6) {
-                        Image(systemName: model.selectedTool.symbolName)
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(model.isBrushGalleryOpen ? Color.accentColor : .primary)
+                    Text(model.selectedTool.name)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.84)
 
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(model.selectedTool.name)
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-                            Text(model.selectedTool.subtitle)
-                                .font(.system(size: 9))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
+                    Spacer(minLength: 2)
+
+                    // Dinámica popover trigger anchored directly on this pill
+                    Button {
+                        model.isBrushDynamicsPopoverOpen.toggle()
+                    } label: {
+                        ZStack(alignment: .topTrailing) {
+                            Image(systemName: "slider.vertical.3")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .frame(width: 22, height: 19)
+                                .background(
+                                    Capsule()
+                                        .fill(
+                                            model.isBrushDynamicsPopoverOpen || !model.brushDynamics.isDefault
+                                                ? Color.accentColor.opacity(0.18)
+                                                : Color.primary.opacity(0.06)
+                                        )
+                                )
+                                .foregroundStyle(
+                                    model.isBrushDynamicsPopoverOpen || !model.brushDynamics.isDefault
+                                        ? Color.accentColor
+                                        : .secondary
+                                )
+                            if !model.brushDynamics.isDefault {
+                                Circle()
+                                    .fill(Color.accentColor)
+                                    .frame(width: 4.5, height: 4.5)
+                                    .offset(x: -1, y: 1)
+                            }
                         }
+                    }
+                    .buttonStyle(.plain)
+                    .help("Dinámica del útil (cuerpo, flujo, granulación, espaciado, dispersión)")
+                    .popover(isPresented: $model.isBrushDynamicsPopoverOpen, arrowEdge: popoverEdge) {
+                        BrushDynamicsPopoverView(model: model)
+                    }
 
-                        Spacer(minLength: 2)
+                    // Galería (B) trigger pill
+                    Button {
+                        model.toggleBrushGallery()
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "square.grid.2x2")
+                                .font(.system(size: 8.5, weight: .semibold))
+                            Text("B")
+                                .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                        }
+                        .foregroundStyle(model.isBrushGalleryOpen ? Color.accentColor : .secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2.5)
+                        .background(
+                            Capsule()
+                                .fill(model.isBrushGalleryOpen ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.06))
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .help("Explorar los 18 útiles pictóricos en la Galería (B)")
+                }
 
-                        Text("B")
-                            .font(.system(size: 9, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(model.isBrushGalleryOpen ? Color.accentColor : .secondary)
-                            .padding(.horizontal, 5.5)
-                            .padding(.vertical, 2)
-                            .background(
-                                Capsule()
-                                    .fill(model.isBrushGalleryOpen ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.06))
-                            )
+                // Tappable GPU stroke strip + full 2-line wrap subtitle (NEVER truncated with ...)
+                Button {
+                    model.toggleBrushGallery()
+                } label: {
+                    VStack(alignment: .leading, spacing: 6) {
+                        BrushStrokePreviewStrip(
+                            tool: model.selectedTool,
+                            previewImage: model.brushPreviews[model.selectedTool],
+                            accentColor: strokeAccent,
+                            height: 40,
+                            cornerRadius: 8.5
+                        )
+
+                        Text(model.selectedTool.subtitle)
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .padding(8.5)
-                .background(
-                    RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        .fill(model.isBrushGalleryOpen ? Color.accentColor.opacity(0.11) : Color.primary.opacity(0.04))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        .strokeBorder(
-                            model.isBrushGalleryOpen ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.085),
-                            lineWidth: model.isBrushGalleryOpen ? 1.1 : 0.75
-                        )
-                )
+                .buttonStyle(.plain)
+                .help("Abrir Galería de 18 útiles (B)")
             }
-            .buttonStyle(.plain)
-            .help("Explorar los 18 útiles pictóricos en la Galería (B)")
+            .padding(8.5)
+            .background(
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .fill(model.isBrushGalleryOpen ? Color.accentColor.opacity(0.11) : Color.primary.opacity(0.04))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .strokeBorder(
+                        model.isBrushGalleryOpen ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.085),
+                        lineWidth: model.isBrushGalleryOpen ? 1.1 : 0.75
+                    )
+            )
 
-            // Quick 6-Favorite Studio Dock (keys 1..6)
+            // Customizable 6-Favorite Studio Dock (keys 1..6)
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
                     Text("FAVORITOS")
@@ -481,7 +581,7 @@ struct StudioView: View {
                     ],
                     spacing: 5
                 ) {
-                    ForEach(Array(ToolChoice.favoriteStudioTools.enumerated()), id: \.element.id) { idx, tool in
+                    ForEach(Array(model.favoriteTools.enumerated()), id: \.element.id) { idx, tool in
                         favoriteToolChip(tool, shortcutDigit: idx + 1)
                     }
                 }
@@ -525,9 +625,9 @@ struct StudioView: View {
                 Text(tool.compactChipLabel)
                     .font(.system(size: 9.5, weight: active ? .semibold : .medium))
                     .lineLimit(1)
-                    .minimumScaleFactor(0.85)
+                    .minimumScaleFactor(0.74)
             }
-            .padding(.horizontal, 5)
+            .padding(.horizontal, 4)
             .padding(.vertical, 6)
             .frame(maxWidth: .infinity)
             .background(
@@ -544,7 +644,7 @@ struct StudioView: View {
             .foregroundStyle(active ? Color.accentColor : .primary)
         }
         .buttonStyle(.plain)
-        .help("\(tool.name) (\(shortcutDigit))")
+        .help("\(tool.name) (tecla \(shortcutDigit))")
     }
 
     // MARK: - 3. Contextual Bespoke Atelier Sliders
@@ -598,34 +698,17 @@ struct StudioView: View {
                     style: .ink
                 )
 
-                // Quick 5-grade dry media selector (2H / 2B / 6B / Carboncillo / Borrador)
-                HStack(spacing: 4) {
-                    ForEach(ToolChoice.dryMediaTools) { tool in
-                        let active = model.selectedTool == tool
-                        Button {
-                            model.selectTool(tool)
-                        } label: {
-                            Text(tool.compactChipLabel)
-                                .font(.system(size: 9.5, weight: active ? .semibold : .medium))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.8)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 5.5)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                                        .fill(active ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.05))
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                                        .strokeBorder(
-                                            active ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.07),
-                                            lineWidth: 0.75
-                                        )
-                                )
-                                .foregroundStyle(active ? Color.accentColor : .primary)
+                // Crisp 5-grade dry media selector (row 1: 2H / 2B / 6B; row 2: Carbón / Borrador — zero truncation!)
+                VStack(spacing: 4.5) {
+                    HStack(spacing: 4.5) {
+                        ForEach([ToolChoice.graphite2H, .graphite2B, .graphite6B]) { tool in
+                            dryToolChip(tool)
                         }
-                        .buttonStyle(.plain)
-                        .help(tool.name)
+                    }
+                    HStack(spacing: 4.5) {
+                        ForEach([ToolChoice.willowCharcoal, .kneadedEraser]) { tool in
+                            dryToolChip(tool)
+                        }
                     }
                 }
 
@@ -635,6 +718,33 @@ struct StudioView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+    }
+
+    private func dryToolChip(_ tool: ToolChoice) -> some View {
+        let active = model.selectedTool == tool
+        return Button {
+            model.selectTool(tool)
+        } label: {
+            Text(tool.compactChipLabel)
+                .font(.system(size: 9.5, weight: active ? .semibold : .medium))
+                .lineLimit(1)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 5.5)
+                .background(
+                    RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                        .fill(active ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.05))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                        .strokeBorder(
+                            active ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.07),
+                            lineWidth: 0.75
+                        )
+                )
+                .foregroundStyle(active ? Color.accentColor : .primary)
+        }
+        .buttonStyle(.plain)
+        .help(tool.name)
     }
 
     private var dryMediaNote: String {
@@ -648,184 +758,128 @@ struct StudioView: View {
         }
     }
 
-    // MARK: - 4. Tactile Quick Actions (Vaso / Secar) & Studio Popovers
+    // MARK: - 4. Tactile Vaso (W) & Secar (D) Illustrated Buttons
 
-    private var tactileActionsAndPopoversSection: some View {
-        let isWet = model.telemetry.wetStatus != .dry
+    private var tactileWaterAndDrySection: some View {
+        let isWetActive = model.telemetry.wetStatus == .wetActive
+        let isWetPaused = model.telemetry.wetStatus == .wetPaused
+        let isWet = isWetActive || isWetPaused
 
-        return VStack(spacing: 8) {
-            // Illustrated Vaso (W) & Secar (D) tiles
-            HStack(spacing: 6) {
-                Button {
-                    model.rinseBrush()
-                } label: {
-                    HStack(spacing: 6) {
+        return HStack(spacing: 6) {
+            Button {
+                model.rinseBrush()
+            } label: {
+                HStack(spacing: 6) {
+                    ZStack {
+                        Circle()
+                            .fill(
+                                RadialGradient(
+                                    colors: [
+                                        AtelierPalette.ceruleanLight.opacity(0.85),
+                                        AtelierPalette.ceruleanWet.opacity(0.35),
+                                    ],
+                                    center: UnitPoint(x: 0.32, y: 0.28),
+                                    startRadius: 1,
+                                    endRadius: 12
+                                )
+                            )
+                            .frame(width: 20, height: 20)
+                        Image(systemName: "drop.fill")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(AtelierPalette.ceruleanWet)
+                    }
+
+                    Text("Vaso")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.primary)
+
+                    Spacer(minLength: 0)
+
+                    Text("W")
+                        .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 7)
+                .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.085), lineWidth: 0.75)
+                )
+            }
+            .buttonStyle(.plain)
+            .help("Enjuagar el útil en el vaso de agua (W)")
+
+            Button {
+                model.dryInstantly()
+            } label: {
+                HStack(spacing: 6) {
+                    ZStack(alignment: .topTrailing) {
                         ZStack {
                             Circle()
                                 .fill(
-                                    RadialGradient(
-                                        colors: [
-                                            AtelierPalette.ceruleanLight.opacity(0.85),
-                                            AtelierPalette.ceruleanWet.opacity(0.35),
-                                        ],
-                                        center: UnitPoint(x: 0.32, y: 0.28),
-                                        startRadius: 1,
-                                        endRadius: 12
-                                    )
+                                    isWetActive
+                                        ? AtelierPalette.ceruleanWet.opacity(0.18)
+                                        : (isWetPaused ? AtelierPalette.amberUnsaved.opacity(0.18) : Color.primary.opacity(0.06))
                                 )
-                                .frame(width: 20, height: 20)
-                            Image(systemName: "drop.fill")
-                                .font(.system(size: 9.5, weight: .semibold))
-                                .foregroundStyle(AtelierPalette.ceruleanWet)
-                        }
-
-                        Text("Vaso")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(.primary)
-
-                        Spacer(minLength: 0)
-
-                        Text("W")
-                            .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6.5)
-                    .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.085), lineWidth: 0.75)
-                    )
-                }
-                .buttonStyle(.plain)
-                .help("Enjuagar el útil en el vaso de agua (W)")
-
-                Button {
-                    model.dryInstantly()
-                } label: {
-                    HStack(spacing: 6) {
-                        ZStack {
-                            Circle()
-                                .fill(isWet ? AtelierPalette.ceruleanWet.opacity(0.18) : Color.primary.opacity(0.06))
                                 .frame(width: 20, height: 20)
                             Image(systemName: "wind")
                                 .font(.system(size: 9.5, weight: .semibold))
-                                .foregroundStyle(isWet ? AtelierPalette.ceruleanWet : .secondary)
+                                .foregroundStyle(
+                                    isWetActive
+                                        ? AtelierPalette.ceruleanWet
+                                        : (isWetPaused ? AtelierPalette.amberUnsaved : .secondary)
+                                )
                         }
 
-                        Text("Secar")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(.primary)
-
-                        Spacer(minLength: 0)
-
-                        Text("D")
-                            .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(.secondary)
+                        if isWet {
+                            ZStack {
+                                if isWetActive {
+                                    Circle()
+                                        .fill(AtelierPalette.ceruleanWet.opacity(0.35))
+                                        .frame(width: 9, height: 9)
+                                }
+                                Circle()
+                                    .fill(isWetActive ? AtelierPalette.ceruleanWet : AtelierPalette.amberUnsaved)
+                                    .frame(width: 5, height: 5)
+                            }
+                            .offset(x: 2.5, y: -2)
+                        }
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6.5)
-                    .background(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(isWet ? AtelierPalette.ceruleanWet.opacity(0.09) : Color.primary.opacity(0.045))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(
-                                isWet ? AtelierPalette.ceruleanWet.opacity(0.36) : Color.primary.opacity(0.085),
-                                lineWidth: 0.75
-                            )
-                    )
-                }
-                .buttonStyle(.plain)
-                .help("Secar capa al instante (D)")
-            }
 
-            // Bottom popover triggers: Capas, Soporte, Ajustes
-            HStack(spacing: 6) {
-                Button {
-                    model.isLayersPopoverOpen.toggle()
-                } label: {
-                    railBottomTile(
-                        title: "Capas (\(model.telemetry.layerCount))",
-                        symbol: "square.3.layers.3d",
-                        isActive: model.isLayersPopoverOpen,
-                        showWetDot: isWet
-                    )
-                }
-                .buttonStyle(.plain)
-                .popover(isPresented: $model.isLayersPopoverOpen, arrowEdge: popoverEdge) {
-                    LayersPopoverView(model: model)
-                }
+                    Text("Secar")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.primary)
 
-                Button {
-                    model.isSupportPopoverOpen.toggle()
-                } label: {
-                    railBottomTile(
-                        title: model.supportKind.shortLabel,
-                        symbol: "doc.richtext",
-                        isActive: model.isSupportPopoverOpen,
-                        showWetDot: false
-                    )
-                }
-                .buttonStyle(.plain)
-                .popover(isPresented: $model.isSupportPopoverOpen, arrowEdge: popoverEdge) {
-                    SupportPopoverView(model: model)
-                }
+                    Spacer(minLength: 0)
 
-                Button {
-                    model.isPreferencesPopoverOpen.toggle()
-                } label: {
-                    railBottomTile(
-                        title: "Ajustes",
-                        symbol: "slider.horizontal.3",
-                        isActive: model.isPreferencesPopoverOpen,
-                        showWetDot: false
-                    )
+                    Text("D")
+                        .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.secondary)
                 }
-                .buttonStyle(.plain)
-                .popover(isPresented: $model.isPreferencesPopoverOpen, arrowEdge: popoverEdge) {
-                    PreferencesPopoverView(model: model)
-                }
-            }
-        }
-    }
-
-    private func railBottomTile(
-        title: String,
-        symbol: String,
-        isActive: Bool,
-        showWetDot: Bool
-    ) -> some View {
-        VStack(spacing: 3) {
-            ZStack(alignment: .topTrailing) {
-                Image(systemName: symbol)
-                    .font(.system(size: 12, weight: .medium))
-                if showWetDot {
-                    Circle()
-                        .fill(AtelierPalette.ceruleanWet)
-                        .frame(width: 5.5, height: 5.5)
-                        .offset(x: 4.5, y: -2)
-                }
-            }
-            Text(title)
-                .font(.system(size: 9.5, weight: .medium))
-                .lineLimit(1)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 7)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(isActive ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.045))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(
-                    isActive ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.08),
-                    lineWidth: 0.75
+                .padding(.horizontal, 8)
+                .padding(.vertical, 7)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(
+                            isWetActive
+                                ? AtelierPalette.ceruleanWet.opacity(0.09)
+                                : (isWetPaused ? AtelierPalette.amberUnsaved.opacity(0.09) : Color.primary.opacity(0.045))
+                        )
                 )
-        )
-        .foregroundStyle(isActive ? Color.accentColor : .primary)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(
+                            isWetActive
+                                ? AtelierPalette.ceruleanWet.opacity(0.38)
+                                : (isWetPaused ? AtelierPalette.amberUnsaved.opacity(0.38) : Color.primary.opacity(0.085)),
+                            lineWidth: 0.75
+                        )
+                )
+            }
+            .buttonStyle(.plain)
+            .help("Secar capa al instante (D / ⌘D)")
+        }
     }
 
     // MARK: - Transient On-Canvas HUDs

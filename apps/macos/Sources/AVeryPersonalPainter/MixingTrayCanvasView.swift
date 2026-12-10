@@ -3,12 +3,15 @@ import AppKit
 import CoreGraphics
 import SwiftUI
 
-/// AppKit-backed interactive `512×512` sculpted porcelain mixing tray rendered at a true 1:1 square
-/// aspect ratio (`336×336 pt`). Supports genuine stylus pressure (`NSEvent.pressure`), all 4
-/// interactive tray modes (`Mezclar`, `Agua`, `Esponja`, `Muestrear`), live hover cursor rings via
-/// `NSTrackingArea`, and right-click / Option-click instant sampling in any mode.
+/// AppKit-backed interactive Retina (`672×672`) sculpted porcelain mixing tray rendered at a true
+/// 1:1 square aspect ratio (`336×336 pt`). Supports genuine stylus pressure (`NSEvent.pressure`),
+/// all 4 interactive tray modes (`Mezclar`, `Agua`, `Esponja`, `Muestrear`), live hover cursor rings
+/// synchronized to `engine_mixing_tray_brush_radius_norm`, direct drag-and-drop pigment pan deposits
+/// (`"avpp-pigment:<slot>"`), and right-click / Option-click instant sampling in any mode.
 @MainActor
 final class MixingTrayNSView: NSView {
+    private static let pigmentDragPrefix = "avpp-pigment:"
+
     private let model: StudioModel
     private var currentImage: CGImage?
     private var activeMode: MixingTrayModeChoice = .mixBrush
@@ -17,9 +20,14 @@ final class MixingTrayNSView: NSView {
 
     private var lastTrayPoint: CGPoint?
     private var isStroking: Bool = false
+    private var lastPressure: Float = 0.68
     private var hoverTrackingArea: NSTrackingArea?
     private var isPointerInside: Bool = false
     private var hoverPointView: CGPoint = .zero
+
+    private var isDropTargeted: Bool = false
+    private var dropHoverPointView: CGPoint = .zero
+    private var dropPreviewColor: NSColor?
 
     init(model: StudioModel) {
         self.model = model
@@ -27,6 +35,10 @@ final class MixingTrayNSView: NSView {
         wantsLayer = true
         layer?.cornerRadius = 13
         layer?.masksToBounds = true
+        registerForDraggedTypes([
+            .string,
+            NSPasteboard.PasteboardType("public.utf8-plain-text"),
+        ])
     }
 
     @available(*, unavailable)
@@ -64,7 +76,77 @@ final class MixingTrayNSView: NSView {
         hoverTrackingArea = area
     }
 
+    // MARK: - Drag-and-Drop Pan-to-Well Pigment Deposit
+
+    private func parseDraggedPigmentSlot(from info: NSDraggingInfo) -> Int? {
+        let pb = info.draggingPasteboard
+        let raw = pb.string(forType: .string)
+            ?? pb.string(forType: NSPasteboard.PasteboardType("public.utf8-plain-text"))
+        guard let raw, raw.hasPrefix(Self.pigmentDragPrefix) else { return nil }
+        let suffix = raw.dropFirst(Self.pigmentDragPrefix.count)
+        guard let slot = Int(suffix), slot >= 0, slot < PigmentRecipeModel.slotCount else { return nil }
+        return slot
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard let slot = parseDraggedPigmentSlot(from: sender) else {
+            return []
+        }
+        isDropTargeted = true
+        dropHoverPointView = convert(sender.draggingLocation, from: nil)
+        if let meta = model.pigmentMetadata(forSlot: slot) {
+            dropPreviewColor = NSColor(
+                displayP3Red: CGFloat(meta.previewR),
+                green: CGFloat(meta.previewG),
+                blue: CGFloat(meta.previewB),
+                alpha: 1.0
+            )
+        } else {
+            dropPreviewColor = activeTint
+        }
+        needsDisplay = true
+        return .copy
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard parseDraggedPigmentSlot(from: sender) != nil else {
+            return []
+        }
+        isDropTargeted = true
+        dropHoverPointView = convert(sender.draggingLocation, from: nil)
+        needsDisplay = true
+        return .copy
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        isDropTargeted = false
+        dropPreviewColor = nil
+        needsDisplay = true
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        defer {
+            isDropTargeted = false
+            dropPreviewColor = nil
+            needsDisplay = true
+        }
+        guard let slot = parseDraggedPigmentSlot(from: sender) else { return false }
+        let ptView = convert(sender.draggingLocation, from: nil)
+        let logical = trayPoint(fromViewPoint: ptView)
+        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+        model.depositPigmentOnTray(slot: slot, x: Float(logical.x), y: Float(logical.y))
+        currentImage = model.mixingTrayImage
+        return true
+    }
+
     // MARK: - Porcelain Surface & Live Mode Cursor Drawing
+
+    private func syncedCursorRadius(for mode: MixingTrayModeChoice) -> CGFloat {
+        let effectivePressure: Float = isStroking ? lastPressure : 0.68
+        let norm = EngineBridge.mixingTrayBrushRadiusNorm(pressure: effectivePressure, mode: mode)
+        let baseWidth = max(bounds.width, 1.0)
+        return min(max(CGFloat(norm) * baseWidth, 6.0), baseWidth * 0.28)
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
@@ -88,8 +170,12 @@ final class MixingTrayNSView: NSView {
         let rimRect = bounds.insetBy(dx: 0.5, dy: 0.5)
         let rimPath = CGPath(roundedRect: rimRect, cornerWidth: 12.5, cornerHeight: 12.5, transform: nil)
         ctx.addPath(rimPath)
-        ctx.setStrokeColor(NSColor.black.withAlphaComponent(0.11).cgColor)
-        ctx.setLineWidth(1.0)
+        ctx.setStrokeColor(
+            isDropTargeted
+                ? NSColor.controlAccentColor.withAlphaComponent(0.82).cgColor
+                : NSColor.black.withAlphaComponent(0.11).cgColor
+        )
+        ctx.setLineWidth(isDropTargeted ? 2.2 : 1.0)
         ctx.strokePath()
 
         let innerHighlight = bounds.insetBy(dx: 1.5, dy: 1.5)
@@ -99,18 +185,40 @@ final class MixingTrayNSView: NSView {
         ctx.setLineWidth(0.8)
         ctx.strokePath()
 
-        if isPointerInside {
+        if isDropTargeted {
+            drawDropPreview(in: ctx, at: dropHoverPointView)
+        } else if isPointerInside {
             drawHoverCursor(in: ctx, at: hoverPointView)
         }
+    }
+
+    private func drawDropPreview(in ctx: CGContext, at point: CGPoint) {
+        ctx.saveGState()
+        ctx.setShouldAntialias(true)
+        let radius = syncedCursorRadius(for: .mixBrush)
+        let rect = CGRect(x: point.x - radius, y: point.y - radius, width: radius * 2, height: radius * 2)
+        let tint = (dropPreviewColor ?? activeTint)
+
+        ctx.setFillColor(tint.withAlphaComponent(0.28).cgColor)
+        ctx.fillEllipse(in: rect)
+
+        ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.90).cgColor)
+        ctx.setLineWidth(2.6)
+        ctx.strokeEllipse(in: rect)
+
+        ctx.setStrokeColor(tint.withAlphaComponent(0.96).cgColor)
+        ctx.setLineWidth(1.5)
+        ctx.strokeEllipse(in: rect)
+        ctx.restoreGState()
     }
 
     private func drawHoverCursor(in ctx: CGContext, at point: CGPoint) {
         ctx.saveGState()
         ctx.setShouldAntialias(true)
+        let radius = syncedCursorRadius(for: activeMode)
 
         switch activeMode {
         case .mixBrush:
-            let radius: CGFloat = isStroking ? 14.5 : 12.5
             let ringRect = CGRect(
                 x: point.x - radius,
                 y: point.y - radius,
@@ -136,12 +244,11 @@ final class MixingTrayNSView: NSView {
             ctx.fillEllipse(in: pipRect)
 
         case .waterDropper:
-            let outerRadius: CGFloat = isStroking ? 15.5 : 13.5
             let outerRect = CGRect(
-                x: point.x - outerRadius,
-                y: point.y - outerRadius,
-                width: outerRadius * 2.0,
-                height: outerRadius * 2.0
+                x: point.x - radius,
+                y: point.y - radius,
+                width: radius * 2.0,
+                height: radius * 2.0
             )
             let aqua = NSColor(displayP3Red: 0.14, green: 0.60, blue: 0.94, alpha: 0.96)
             let aquaLight = NSColor(displayP3Red: 0.45, green: 0.82, blue: 0.99, alpha: 0.85)
@@ -155,7 +262,7 @@ final class MixingTrayNSView: NSView {
             ctx.strokeEllipse(in: outerRect)
 
             // Concentric water ripple ring
-            let innerRadius: CGFloat = 7.0
+            let innerRadius = max(radius * 0.52, 4.5)
             let innerRect = CGRect(
                 x: point.x - innerRadius,
                 y: point.y - innerRadius,
@@ -167,7 +274,6 @@ final class MixingTrayNSView: NSView {
             ctx.strokeEllipse(in: innerRect)
 
         case .cleanWipe:
-            let radius: CGFloat = isStroking ? 16.5 : 14.5
             let ringRect = CGRect(
                 x: point.x - radius,
                 y: point.y - radius,
@@ -184,7 +290,6 @@ final class MixingTrayNSView: NSView {
             ctx.strokeEllipse(in: ringRect)
 
         case .sampleOnly:
-            let radius: CGFloat = 10.5
             let ringRect = CGRect(
                 x: point.x - radius,
                 y: point.y - radius,
@@ -200,8 +305,8 @@ final class MixingTrayNSView: NSView {
             ctx.strokeEllipse(in: ringRect)
 
             // Precision loupe crosshairs
-            let innerGap: CGFloat = 4.0
-            let outerTick: CGFloat = 15.0
+            let innerGap: CGFloat = 3.5
+            let outerTick: CGFloat = radius + 4.5
             ctx.beginPath()
             ctx.move(to: CGPoint(x: point.x - outerTick, y: point.y))
             ctx.addLine(to: CGPoint(x: point.x - innerGap, y: point.y))
@@ -223,13 +328,16 @@ final class MixingTrayNSView: NSView {
 
     // MARK: - Pointer & Tablet Handling
 
-    private func trayPoint(from event: NSEvent) -> CGPoint {
-        let pt = convert(event.locationInWindow, from: nil)
+    private func trayPoint(fromViewPoint pt: CGPoint) -> CGPoint {
         let w = max(bounds.width, 1.0)
         let h = max(bounds.height, 1.0)
         let tx = min(max(pt.x / w, 0.0), 1.0) * 512.0
         let ty = min(max(pt.y / h, 0.0), 1.0) * 512.0
         return CGPoint(x: tx, y: ty)
+    }
+
+    private func trayPoint(from event: NSEvent) -> CGPoint {
+        trayPoint(fromViewPoint: convert(event.locationInWindow, from: nil))
     }
 
     private func resolvedPressure(from event: NSEvent) -> Float {
@@ -271,12 +379,13 @@ final class MixingTrayNSView: NSView {
 
         isStroking = true
         lastTrayPoint = pt
+        lastPressure = resolvedPressure(from: event)
         model.strokeMixingTray(
             x: Float(pt.x),
             y: Float(pt.y),
             prevX: Float(pt.x),
             prevY: Float(pt.y),
-            pressure: resolvedPressure(from: event),
+            pressure: lastPressure,
             isStart: true,
             mode: model.mixingTrayMode
         )
@@ -295,12 +404,13 @@ final class MixingTrayNSView: NSView {
         let pt = trayPoint(from: event)
         let prev = lastTrayPoint ?? pt
         lastTrayPoint = pt
+        lastPressure = resolvedPressure(from: event)
         model.strokeMixingTray(
             x: Float(pt.x),
             y: Float(pt.y),
             prevX: Float(prev.x),
             prevY: Float(prev.y),
-            pressure: resolvedPressure(from: event),
+            pressure: lastPressure,
             isStart: false,
             mode: model.mixingTrayMode
         )
@@ -311,6 +421,7 @@ final class MixingTrayNSView: NSView {
     override func mouseUp(with event: NSEvent) {
         isStroking = false
         lastTrayPoint = nil
+        lastPressure = 0.68
         hoverPointView = convert(event.locationInWindow, from: nil)
         needsDisplay = true
     }

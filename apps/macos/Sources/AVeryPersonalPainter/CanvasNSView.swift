@@ -736,9 +736,9 @@ final class CanvasNSView: NSView {
             return
         }
 
-        // Spring-loaded `R` + drag -> Rotate
+        // Spring-loaded `R` + drag -> Rotate around the safe desk center
         if isRHeld {
-            let center = CGPoint(x: bounds.width * 0.5, y: bounds.height * 0.5)
+            let center = model.camera.safeCenter(in: bounds.size)
             let startAngle = Float(atan2(screenYDown.y - center.y, screenYDown.x - center.x))
             rotationSnapEngaged = abs(model.camera.rotationRad) < 1e-4
             interactionMode = .rotating(
@@ -1149,7 +1149,7 @@ final class CanvasNSView: NSView {
             return true
         case "1", "2", "3", "4", "5", "6":
             if !event.isARepeat, let digit = Int(chars) {
-                let favorites = ToolChoice.favoriteStudioTools
+                let favorites = model.favoriteTools
                 let index = digit - 1
                 if index >= 0 && index < favorites.count {
                     model.selectTool(favorites[index])

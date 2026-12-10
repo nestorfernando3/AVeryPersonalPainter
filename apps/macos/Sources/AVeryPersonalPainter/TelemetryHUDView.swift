@@ -1,7 +1,79 @@
 import AVeryPersonalPainterCore
 import SwiftUI
 
-/// Discreet bottom telemetry strip with wet status, live brush reservoir meters, and engine stats.
+/// Serene Artist-First Wetness & Reservoir Whisper Pill shown by default ONLY while a layer is wet
+/// or while painting — zero FPS/ms/Hz/tiles/MiB developer clutter.
+struct ArtistWetnessWhisperPill: View {
+    let model: StudioModel
+
+    var body: some View {
+        let t = model.telemetry
+        let isWet = t.wetStatus != .dry
+
+        HStack(spacing: 9) {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(wetDotColor(t.wetStatus))
+                    .frame(width: 6, height: 6)
+                Text(t.wetStatus.label)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(isWet ? .primary : .secondary)
+            }
+
+            if !model.selectedTool.isDryMedia {
+                Rectangle()
+                    .fill(Color.primary.opacity(0.11))
+                    .frame(width: 0.75, height: 11)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    whisperHairline(
+                        value: model.selectedTool == .absorbentSponge ? 0.0 : t.brushWaterRemaining,
+                        tint: AtelierPalette.ceruleanWet
+                    )
+                    whisperHairline(
+                        value: (!model.selectedTool.usesPigmentLoad || model.stylusEraserActive || model.activeRecipe.isCleanWater)
+                            ? 0.0
+                            : t.brushPigmentRemaining,
+                        tint: model.activeDisplayRecipeColor
+                    )
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(
+            Capsule()
+                .strokeBorder(Color.primary.opacity(0.085), lineWidth: 0.75)
+        )
+        .shadow(color: .black.opacity(0.08), radius: 8, y: 2)
+    }
+
+    private func whisperHairline(value: Float, tint: Color) -> some View {
+        let clamped = CGFloat(min(max(value, 0.0), 1.0))
+        return ZStack(alignment: .leading) {
+            Capsule()
+                .fill(Color.primary.opacity(0.10))
+                .frame(width: 34, height: 2.5)
+            Capsule()
+                .fill(tint)
+                .frame(width: max(34 * clamped, clamped > 0.01 ? 2.5 : 0), height: 2.5)
+        }
+    }
+
+    private func wetDotColor(_ status: WetStatus) -> Color {
+        switch status {
+        case .dry:
+            Color.secondary.opacity(0.48)
+        case .wetActive:
+            AtelierPalette.ceruleanWet
+        case .wetPaused:
+            AtelierPalette.amberUnsaved
+        }
+    }
+}
+
+/// Optional technical telemetry strip enabled from `Visualización → HUD de telemetría`.
 struct TelemetryHUDView: View {
     let model: StudioModel
 
@@ -140,7 +212,7 @@ struct ViewportStatusPill: View {
             }
             .buttonStyle(.plain)
             .background(Color.primary.opacity(0.08), in: Capsule())
-            .help("Restablecer vista y rotación (0)")
+            .help("Restablecer vista y rotación (⌘0)")
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
