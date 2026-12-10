@@ -195,13 +195,6 @@ struct AquaToolDockView: View {
             reduceMotion ? .easeOut(duration: 0.12) : LiquidGlassMotion.lensSpring,
             value: activeDockToolID
         )
-        .popover(
-            isPresented: $model.isBrushDynamicsPopoverOpen,
-            attachmentAnchor: .point(UnitPoint(x: popoverEdge == .trailing ? 1.0 : 0.0, y: 0.855)),
-            arrowEdge: popoverEdge
-        ) {
-            BrushDynamicsPopoverView(model: model)
-        }
         .opacity(model.isActivelyPainting ? 0.22 : 1.0)
         .allowsHitTesting(!model.isActivelyPainting)
         .animation(LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
@@ -222,7 +215,9 @@ struct AquaToolDockView: View {
                 : "Dinámica del útil y curva de presión",
             accessibilityLabel: "Dinámica del útil"
         ) {
-            model.isBrushDynamicsPopoverOpen.toggle()
+            withAnimation(reduceMotion ? .easeOut(duration: 0.14) : LiquidGlassMotion.morphSpring) {
+                model.isBrushDynamicsPopoverOpen.toggle()
+            }
         } icon: { isHighlighted in
             ZStack(alignment: .topTrailing) {
                 AquaDockIcon(.dynamicsSliders, size: 27, isActive: isHighlighted)

@@ -83,8 +83,13 @@ final class MainStudioWindowDelegate: NSObject, NSWindowDelegate {
 final class StudioAppDelegate: NSObject, NSApplicationDelegate {
     weak var studioModel: StudioModel? {
         didSet {
-            if let model = studioModel, referencePanelController == nil {
-                referencePanelController = ReferencePanelController(model: model)
+            if let model = studioModel {
+                if referencePanelController == nil {
+                    referencePanelController = ReferencePanelController(model: model)
+                }
+                if aboutWindowController == nil {
+                    aboutWindowController = AboutWindowController(model: model)
+                }
             }
             flushEarlyOpenURLsIntoModel()
         }
@@ -96,6 +101,9 @@ final class StudioAppDelegate: NSObject, NSApplicationDelegate {
 
     /// Dedicated non-activating floating `NSPanel` controller for the Reference Image.
     private var referencePanelController: ReferencePanelController?
+
+    /// Dedicated translucent Liquid Glass `NSWindow` controller for the About window.
+    private var aboutWindowController: AboutWindowController?
 
     /// Retained `NSWindowDelegate` installed once on the main studio window.
     private var mainWindowDelegate: MainStudioWindowDelegate?
@@ -151,9 +159,18 @@ final class StudioAppDelegate: NSObject, NSApplicationDelegate {
         referencePanelController?.showOrFront(relativeTo: resolvedMainStudioWindow())
     }
 
+    func openAboutWindow() {
+        guard let model = studioModel else { return }
+        if aboutWindowController == nil {
+            aboutWindowController = AboutWindowController(model: model)
+        }
+        aboutWindowController?.showOrFront(relativeTo: resolvedMainStudioWindow())
+    }
+
     func finalizeCloseOfMainStudioWindow() {
         studioModel?.prepareForCleanTermination()
         referencePanelController?.close()
+        aboutWindowController?.close()
         for aux in NSApplication.shared.windows where isAuxiliaryWindow(aux) {
             aux.close()
         }
@@ -226,6 +243,7 @@ final class StudioAppDelegate: NSObject, NSApplicationDelegate {
 
     func configureMainWindow(theme: StudioThemeChoice) {
         referencePanelController?.updateTheme(theme)
+        aboutWindowController?.updateTheme(theme)
         guard let window = resolvedMainStudioWindow() else { return }
         if !window.styleMask.contains(.fullSizeContentView) {
             window.styleMask.insert(.fullSizeContentView)
@@ -354,77 +372,131 @@ private struct MainStudioWindowRegistrar: NSViewRepresentable {
     }
 }
 
-/// Configures the auxiliary `Window("Acerca de AVeryPersonalPainter", id: "about")` scene as a
-/// translucent Liquid Glass window without ever touching `mainStudioWindow`.
-private struct AboutWindowGlassConfigurator: NSViewRepresentable {
-    let theme: StudioThemeChoice
+/// Dedicated native AppKit `NSWindow` controller for `Acerca de AVeryPersonalPainter`.
+/// Using native `NSWindow` + `NSHostingController` (matching `ReferencePanelController`) guarantees
+/// gleaming standard macOS traffic-light close/minimize buttons over translucent Liquid Glass
+/// without SwiftUI's secondary-scene titlebar wrapper hiding them, and never touches `mainStudioWindow`.
+@MainActor
+final class AboutWindowController: NSObject, NSWindowDelegate {
+    private let model: StudioModel
+    private var window: NSWindow?
+    private var hasPositionedInitially: Bool = false
 
-    final class ConfigNSView: NSView {
-        var theme: StudioThemeChoice = .lightStone
+    init(model: StudioModel) {
+        self.model = model
+        super.init()
+    }
 
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            applyGlassWindowConfiguration()
+    func showOrFront(relativeTo mainWindow: NSWindow? = nil) {
+        let targetWindow = ensureWindow()
+        syncAppearance(on: targetWindow, theme: model.studioTheme)
+        if !hasPositionedInitially {
+            positionWindow(targetWindow, centeredOver: mainWindow)
+            hasPositionedInitially = true
+        }
+        targetWindow.makeKeyAndOrderFront(nil)
+        NSApplication.shared.activate(ignoringOtherApps: true)
+    }
+
+    func close() {
+        window?.close()
+    }
+
+    func updateTheme(_ theme: StudioThemeChoice) {
+        guard let window else { return }
+        syncAppearance(on: window, theme: theme)
+    }
+
+    private func ensureWindow() -> NSWindow {
+        if let existing = window {
+            return existing
         }
 
-        func applyGlassWindowConfiguration() {
-            guard let window else { return }
-            if let raw = window.identifier?.rawValue, raw.hasPrefix("studio") {
-                return
-            }
-            if !window.styleMask.contains(.fullSizeContentView) {
-                window.styleMask.insert(.fullSizeContentView)
-            }
-            if window.titleVisibility != .hidden {
-                window.titleVisibility = .hidden
-            }
-            if window.isOpaque {
-                window.isOpaque = false
-            }
-            if window.backgroundColor != .clear {
-                window.backgroundColor = .clear
-            }
-            if !window.titlebarAppearsTransparent {
-                window.titlebarAppearsTransparent = true
-            }
-            if window.titlebarSeparatorStyle != .none {
-                window.titlebarSeparatorStyle = .none
-            }
-            if !window.hasShadow {
-                window.hasShadow = true
-            }
-            if !window.isMovableByWindowBackground {
-                window.isMovableByWindowBackground = true
-            }
-            if window.tabbingMode != .disallowed {
-                window.tabbingMode = .disallowed
-            }
-            window.standardWindowButton(.closeButton)?.isHidden = false
-            window.standardWindowButton(.miniaturizeButton)?.isHidden = false
-            window.standardWindowButton(.zoomButton)?.isHidden = false
-            let targetAppearanceName: NSAppearance.Name = theme == .lightStone ? .aqua : .darkAqua
-            if window.appearance?.name != targetAppearanceName {
-                window.appearance = NSAppearance(named: targetAppearanceName)
-            }
+        let size = NSSize(width: 560, height: 492)
+        let styleMask: NSWindow.StyleMask = [
+            .titled,
+            .closable,
+            .miniaturizable,
+            .fullSizeContentView,
+        ]
+        let created = NSWindow(
+            contentRect: NSRect(origin: .zero, size: size),
+            styleMask: styleMask,
+            backing: .buffered,
+            defer: false
+        )
+        created.title = "Acerca de AVeryPersonalPainter"
+        created.identifier = NSUserInterfaceItemIdentifier("about-window")
+        created.titleVisibility = .hidden
+        created.titlebarAppearsTransparent = true
+        created.titlebarSeparatorStyle = .none
+        created.isOpaque = false
+        created.backgroundColor = .clear
+        created.hasShadow = true
+        created.isMovableByWindowBackground = true
+        created.isRestorable = false
+        created.tabbingMode = .disallowed
+        created.isReleasedWhenClosed = false
+        created.delegate = self
+
+        let hosting = NSHostingController(rootView: AboutView(model: model))
+        hosting.sizingOptions = []
+        created.contentViewController = hosting
+        created.setContentSize(size)
+        syncAppearance(on: created, theme: model.studioTheme)
+        window = created
+        return created
+    }
+
+    private func syncAppearance(on targetWindow: NSWindow, theme: StudioThemeChoice) {
+        if targetWindow.isOpaque {
+            targetWindow.isOpaque = false
+        }
+        if targetWindow.backgroundColor != .clear {
+            targetWindow.backgroundColor = .clear
+        }
+        if !targetWindow.titlebarAppearsTransparent {
+            targetWindow.titlebarAppearsTransparent = true
+        }
+        if targetWindow.titlebarSeparatorStyle != .none {
+            targetWindow.titlebarSeparatorStyle = .none
+        }
+        if !targetWindow.hasShadow {
+            targetWindow.hasShadow = true
+        }
+        targetWindow.standardWindowButton(.closeButton)?.isHidden = false
+        targetWindow.standardWindowButton(.miniaturizeButton)?.isHidden = false
+        targetWindow.standardWindowButton(.zoomButton)?.isHidden = false
+        let targetAppearanceName: NSAppearance.Name = theme == .lightStone ? .aqua : .darkAqua
+        if targetWindow.appearance?.name != targetAppearanceName {
+            targetWindow.appearance = NSAppearance(named: targetAppearanceName)
         }
     }
 
-    func makeNSView(context: Context) -> ConfigNSView {
-        let view = ConfigNSView(frame: .zero)
-        view.theme = theme
-        return view
-    }
+    private func positionWindow(_ targetWindow: NSWindow, centeredOver mainWindow: NSWindow?) {
+        let frameSize = targetWindow.frame.size
+        let visible = mainWindow?.screen?.visibleFrame ?? NSScreen.main?.visibleFrame
+        let anchor = mainWindow?.frame ?? visible
 
-    func updateNSView(_ nsView: ConfigNSView, context: Context) {
-        nsView.theme = theme
-        nsView.applyGlassWindowConfiguration()
+        guard let anchor else {
+            targetWindow.center()
+            return
+        }
+
+        var x = anchor.midX - frameSize.width * 0.5
+        var y = anchor.midY - frameSize.height * 0.5
+        if let visible {
+            let margin: CGFloat = 16
+            x = min(max(x, visible.minX + margin), max(visible.minX + margin, visible.maxX - frameSize.width - margin))
+            y = min(max(y, visible.minY + margin), max(visible.minY + margin, visible.maxY - frameSize.height - margin))
+        }
+        targetWindow.setFrameOrigin(NSPoint(x: x.rounded(), y: y.rounded()))
     }
 }
 
 @main
 struct AVeryPersonalPainterApp: App {
     @NSApplicationDelegateAdaptor(StudioAppDelegate.self) private var appDelegate
-    @Environment(\.openWindow) private var openWindow
     private let model = StudioModel()
 
     init() {
@@ -441,6 +513,9 @@ struct AVeryPersonalPainterApp: App {
         }
         model.onOpenReferencePanelRequested = { [weak appDelegate] in
             appDelegate?.openReferencePanel()
+        }
+        model.onOpenAboutWindow = { [weak appDelegate] in
+            appDelegate?.openAboutWindow()
         }
     }
 
@@ -464,7 +539,7 @@ struct AVeryPersonalPainterApp: App {
             // MARK: AVeryPersonalPainter (App Menu)
             CommandGroup(replacing: .appInfo) {
                 Button("Acerca de AVeryPersonalPainter") {
-                    openWindow(id: "about")
+                    appDelegate.openAboutWindow()
                 }
             }
 
@@ -865,16 +940,5 @@ struct AVeryPersonalPainterApp: App {
                 .keyboardShortcut("/", modifiers: [.command])
             }
         }
-
-        Window("Acerca de AVeryPersonalPainter", id: "about") {
-            AboutView(model: model)
-                .preferredColorScheme(model.studioTheme.colorScheme)
-                .background(
-                    AboutWindowGlassConfigurator(theme: model.studioTheme)
-                        .frame(width: 0, height: 0)
-                )
-        }
-        .windowStyle(.hiddenTitleBar)
-        .windowResizability(.contentSize)
     }
 }
