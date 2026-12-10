@@ -105,14 +105,14 @@ private enum CanvasInteractionMode {
 }
 
 @MainActor
-final class CanvasNSView: NSView, CAMetalDisplayLinkDelegate {
+final class CanvasNSView: NSView {
     private let model: StudioModel
 
     private var metalLayerRef: CAMetalLayer?
     private let cursorShadowLayer = CAShapeLayer()
     private let cursorRingLayer = CAShapeLayer()
 
-    private var metalDisplayLink: CAMetalDisplayLink?
+    private var displayLink: CADisplayLink?
     private var lastDisplayTimestamp: CFTimeInterval = 0
     private var lastTelemetryPollTime: CFTimeInterval = 0
     private var lastSurfaceWidth: UInt32 = 0
@@ -367,7 +367,7 @@ final class CanvasNSView: NSView, CAMetalDisplayLinkDelegate {
                 lastSurfaceHeight = pixelHeight
                 lastScaleFactor = scaleFloat
                 model.syncEngineConfiguration()
-                startDisplayLink(metalLayer: metalLayer)
+                startDisplayLink()
             } else {
                 canvasLogger.error("Failed to attach Rust engine to CAMetalLayer")
             }
@@ -386,33 +386,30 @@ final class CanvasNSView: NSView, CAMetalDisplayLinkDelegate {
         }
     }
 
-    // MARK: - ProMotion CAMetalDisplayLink (60–120 Hz)
+    // MARK: - ProMotion CADisplayLink (macOS 14+, 60–120 Hz, wgpu-compatible)
 
-    private func startDisplayLink(metalLayer: CAMetalLayer) {
+    private func startDisplayLink() {
         stopDisplayLink()
-        let link = CAMetalDisplayLink(metalLayer: metalLayer)
+        // Use macOS 14+ NSView.displayLink(target:selector:) (`CADisplayLink`) rather than
+        // `CAMetalDisplayLink(metalLayer:)` because QuartzCore forbids calling
+        // `-[CAMetalLayer nextDrawable]` (used internally by wgpu's Metal Surface) when a
+        // `CAMetalDisplayLink` owns the layer. `CADisplayLink` still delivers full ProMotion
+        // 120 Hz pacing synchronized to the view's display.
+        let link = self.displayLink(target: self, selector: #selector(handleDisplayLink(_:)))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
-        link.preferredFrameLatency = 1
-        link.delegate = self
         link.add(to: .main, forMode: .common)
-        metalDisplayLink = link
+        displayLink = link
         lastDisplayTimestamp = 0
         lastTelemetryPollTime = 0
     }
 
     private func stopDisplayLink() {
-        metalDisplayLink?.invalidate()
-        metalDisplayLink = nil
+        displayLink?.invalidate()
+        displayLink = nil
     }
 
-    nonisolated func metalDisplayLink(
-        _ link: CAMetalDisplayLink,
-        needsUpdate update: CAMetalDisplayLink.Update
-    ) {
-        let targetTimestamp = update.targetTimestamp
-        MainActor.assumeIsolated {
-            self.renderDisplayLinkFrame(targetTimestamp: targetTimestamp)
-        }
+    @objc private func handleDisplayLink(_ link: CADisplayLink) {
+        renderDisplayLinkFrame(targetTimestamp: link.targetTimestamp)
     }
 
     private func renderDisplayLinkFrame(targetTimestamp: CFTimeInterval) {

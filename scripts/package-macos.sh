@@ -69,6 +69,7 @@ if [[ -f "$ROOT_DIR/NOTICE" ]]; then
 fi
 
 echo "==> Ad-hoc codesigning $APP_DIR..."
+xattr -cr "$APP_DIR" 2>/dev/null || true
 codesign --force --deep --sign - "$APP_DIR"
 codesign --verify --deep --strict "$APP_DIR"
 
