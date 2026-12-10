@@ -12,7 +12,10 @@ use engine_core::{
     LayerWetState, PigmentCatalog, PigmentGpuData, PigmentRecipe, SupportMap, ToolKind,
     HALF_TILE_SIZE, MAX_PIGMENT_SLOTS, MAX_SLOT_BANKS, TILE_SIZE,
 };
-use engine_stroke::{FootprintDab, DAB_FLAG_DRY_MEDIA, DAB_FLAG_ERASE_GRAPHITE, DAB_FLAG_LIFTING};
+use engine_stroke::{
+    FootprintDab, DAB_FLAG_DRY_MEDIA, DAB_FLAG_ERASE_GRAPHITE, DAB_FLAG_GOUACHE_BODY,
+    DAB_FLAG_LIFTING,
+};
 use glam::Vec2;
 
 use crate::support_gpu::SupportGpuResources;
@@ -1797,8 +1800,16 @@ impl MediumModule for WatercolorMedium {
                 let is_water_or_sponge = (dab.flags & DAB_FLAG_LIFTING) != 0
                     || dab.tool_kind == ToolKind::WaterBrush as u32
                     || dab.tool_kind == ToolKind::AbsorbentSponge as u32;
+                let is_gouache = (dab.flags & DAB_FLAG_GOUACHE_BODY) != 0
+                    || dab.tool_kind == ToolKind::GouacheOpaque as u32;
                 let mut bank_mask = if is_water_or_sponge {
                     self.tiles.active_wet_banks_mask() | self.tiles.active_settled_banks_mask()
+                } else if is_gouache {
+                    recipe_bank_mask
+                        | (1u8 << ((dab.pigment_slot as usize).min(15) / 4))
+                        | self.tiles.active_wet_banks_mask()
+                        | self.tiles.active_settled_banks_mask()
+                        | (1u8 << 3)
                 } else {
                     recipe_bank_mask | (1u8 << ((dab.pigment_slot as usize).min(15) / 4))
                 };

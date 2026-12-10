@@ -143,7 +143,11 @@ fn pigment_face_flux(
     let adv_in = min(v_slot, vec4<f32>(0.0)) * c_q;
     let adv = adv_out + adv_in;
 
-    let d_coeff = clamp(diff_rates * (0.14 * film_link * wet_link), vec4<f32>(0.0), vec4<f32>(0.145));
+    // Enhanced luminous wet-on-wet inter-bloom diffusion inside deep wet puddles (`ff.x > 0.25`)
+    // while keeping crisp capillary edges near dry boundaries.
+    let deep_wet = min(smoothstep(0.20, 0.52, ff_p.x), smoothstep(0.20, 0.52, ff_q.x));
+    let diff_base = mix(0.14, 0.185, deep_wet);
+    let d_coeff = clamp(diff_rates * (diff_base * film_link * wet_link), vec4<f32>(0.0), vec4<f32>(0.19));
     let diff = d_coeff * (c_p - c_q);
 
     return clamp(adv + diff, -cap_in * c_q, cap_out * c_p);

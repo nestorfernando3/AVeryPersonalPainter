@@ -18,6 +18,14 @@ const DAB_FLAG_LIFTING: u32 = 1u << 2u;
 const DAB_FLAG_DRY_MEDIA: u32 = 1u << 3u;
 const DAB_FLAG_ERASE_GRAPHITE: u32 = 1u << 4u;
 const DAB_FLAG_CHISEL_FLAT: u32 = 1u << 5u;
+const DAB_FLAG_FILBERT: u32 = 1u << 6u;
+const DAB_FLAG_FAN_BRISTLES: u32 = 1u << 7u;
+const DAB_FLAG_DRY_BRISTLE: u32 = 1u << 8u;
+const DAB_FLAG_SPLATTER: u32 = 1u << 9u;
+const DAB_FLAG_GOUACHE_BODY: u32 = 1u << 10u;
+const DAB_FLAG_SUMI_INK: u32 = 1u << 11u;
+const DAB_FLAG_DIP_PEN: u32 = 1u << 12u;
+const DAB_FLAG_CHARCOAL: u32 = 1u << 13u;
 
 const TOOL_WATERCOLOR_ROUND: u32 = 0u;
 const TOOL_WATER_BRUSH: u32 = 1u;
@@ -29,6 +37,14 @@ const TOOL_GRAPHITE_2H: u32 = 6u;
 const TOOL_GRAPHITE_2B: u32 = 7u;
 const TOOL_GRAPHITE_6B: u32 = 8u;
 const TOOL_KNEADED_ERASER: u32 = 9u;
+const TOOL_WATERCOLOR_FILBERT: u32 = 10u;
+const TOOL_WATERCOLOR_FAN: u32 = 11u;
+const TOOL_WATERCOLOR_DRY_BRISTLE: u32 = 12u;
+const TOOL_WATERCOLOR_SPLATTER: u32 = 13u;
+const TOOL_GOUACHE_OPAQUE: u32 = 14u;
+const TOOL_SUMI_CALLIGRAPHY: u32 = 15u;
+const TOOL_DIP_PEN_INK: u32 = 16u;
+const TOOL_WILLOW_CHARCOAL: u32 = 17u;
 
 const DRYING_NORMAL: u32 = 0u;
 const DRYING_PAUSED: u32 = 1u;
@@ -315,11 +331,13 @@ fn km_graphite_layer(density: f32, burnish: f32) -> SpectralPair8 {
         return identity_spectral_pair();
     }
     let b = clamp(burnish, 0.0, 1.0);
-    // Natural graphite carbon spectrum: very slightly warmer/softer in long wavelengths,
-    // subtle crystalline platelet scattering rising smoothly with burnish (`bruñido`).
-    let k_lo = vec4<f32>(1.42, 1.35, 1.30, 1.26) * d;
-    let k_hi = vec4<f32>(1.24, 1.22, 1.20, 1.19) * d;
-    let s_base = (0.048 + 0.082 * b) * d;
+    // Natural graphite/charcoal carbon spectrum: graphite builds crystalline platelet sheen
+    // with burnish (`bruñido`), while ultra-matte willow charcoal (`b ~ 0` at high density)
+    // stays deeply light-absorbing velvet carbon!
+    let charcoal_matte = (1.0 - smoothstep(0.0, 0.12, b)) * smoothstep(1.2, 2.8, d);
+    let k_lo = vec4<f32>(1.42, 1.35, 1.30, 1.26) * (d * (1.0 + 0.14 * charcoal_matte));
+    let k_hi = vec4<f32>(1.24, 1.22, 1.20, 1.19) * (d * (1.0 + 0.14 * charcoal_matte));
+    let s_base = (mix(0.048, 0.018, charcoal_matte) + 0.082 * b) * d;
     let s_lo = vec4<f32>(s_base * 0.96, s_base * 0.98, s_base, s_base * 1.01);
     let s_hi = vec4<f32>(s_base * 1.02, s_base * 1.03, s_base * 1.03, s_base * 1.02);
 
