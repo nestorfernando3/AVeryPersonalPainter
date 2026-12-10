@@ -38,13 +38,25 @@ final class ReferencePanelController: NSObject, NSWindowDelegate {
     }
 
     func updateTheme(_ theme: StudioThemeChoice) {
+        guard let panel else { return }
         let targetAppearanceName: NSAppearance.Name = theme == .lightStone ? .aqua : .darkAqua
-        if panel?.appearance?.name != targetAppearanceName {
-            panel?.appearance = NSAppearance(named: targetAppearanceName)
+        if panel.appearance?.name != targetAppearanceName {
+            panel.appearance = NSAppearance(named: targetAppearanceName)
         }
-        let targetBg = theme.windowBackgroundColor
-        if panel?.backgroundColor != targetBg {
-            panel?.backgroundColor = targetBg
+        if panel.isOpaque {
+            panel.isOpaque = false
+        }
+        if panel.backgroundColor != .clear {
+            panel.backgroundColor = .clear
+        }
+        if !panel.titlebarAppearsTransparent {
+            panel.titlebarAppearsTransparent = true
+        }
+        if panel.titlebarSeparatorStyle != .none {
+            panel.titlebarSeparatorStyle = .none
+        }
+        if !panel.hasShadow {
+            panel.hasShadow = true
         }
     }
 
@@ -67,6 +79,7 @@ final class ReferencePanelController: NSObject, NSWindowDelegate {
             .resizable,
             .utilityWindow,
             .nonactivatingPanel,
+            .fullSizeContentView,
         ]
         let created = NSPanel(
             contentRect: initialPanelFrame(relativeTo: mainWindow),
@@ -76,7 +89,11 @@ final class ReferencePanelController: NSObject, NSWindowDelegate {
         )
         created.title = "Imagen de referencia"
         created.identifier = NSUserInterfaceItemIdentifier("reference-panel")
+        created.isOpaque = false
+        created.backgroundColor = .clear
         created.titlebarAppearsTransparent = true
+        created.titlebarSeparatorStyle = .none
+        created.hasShadow = true
         created.isFloatingPanel = true
         created.hidesOnDeactivate = false
         created.becomesKeyOnlyIfNeeded = true
@@ -97,10 +114,25 @@ final class ReferencePanelController: NSObject, NSWindowDelegate {
     private func syncAppearanceAndLevel(on targetPanel: NSPanel) {
         targetPanel.level = model.referenceAlwaysOnTop ? .floating : .normal
         targetPanel.alphaValue = 1.0
-        targetPanel.backgroundColor = model.studioTheme.windowBackgroundColor
-        targetPanel.appearance = NSAppearance(
-            named: model.studioTheme == .lightStone ? .aqua : .darkAqua
-        )
+        if targetPanel.isOpaque {
+            targetPanel.isOpaque = false
+        }
+        if targetPanel.backgroundColor != .clear {
+            targetPanel.backgroundColor = .clear
+        }
+        if !targetPanel.titlebarAppearsTransparent {
+            targetPanel.titlebarAppearsTransparent = true
+        }
+        if targetPanel.titlebarSeparatorStyle != .none {
+            targetPanel.titlebarSeparatorStyle = .none
+        }
+        if !targetPanel.hasShadow {
+            targetPanel.hasShadow = true
+        }
+        let targetAppearanceName: NSAppearance.Name = model.studioTheme == .lightStone ? .aqua : .darkAqua
+        if targetPanel.appearance?.name != targetAppearanceName {
+            targetPanel.appearance = NSAppearance(named: targetAppearanceName)
+        }
     }
 
     private func initialPanelFrame(relativeTo mainWindow: NSWindow?) -> NSRect {
@@ -144,13 +176,15 @@ final class ReferencePanelController: NSObject, NSWindowDelegate {
     }
 }
 
-/// Keeps the hosting `NSPanel` floating level synced and guarantees `alphaValue = 1.0`
-/// so panel titlebar and Liquid Glass controls remain crisp regardless of image opacity.
+/// Keeps the hosting `NSPanel` floating level, translucent Liquid Glass window attributes,
+/// and `alphaValue = 1.0` synced so panel titlebar and controls remain crisp regardless of image opacity.
 private struct ReferencePanelConfigurator: NSViewRepresentable {
     let alwaysOnTop: Bool
+    let theme: StudioThemeChoice
 
     final class ConfigNSView: NSView {
         var alwaysOnTop: Bool = true
+        var theme: StudioThemeChoice = .lightStone
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
@@ -162,6 +196,25 @@ private struct ReferencePanelConfigurator: NSViewRepresentable {
             window.tabbingMode = .disallowed
             window.level = alwaysOnTop ? .floating : .normal
             window.alphaValue = 1.0
+            if window.isOpaque {
+                window.isOpaque = false
+            }
+            if window.backgroundColor != .clear {
+                window.backgroundColor = .clear
+            }
+            if !window.titlebarAppearsTransparent {
+                window.titlebarAppearsTransparent = true
+            }
+            if window.titlebarSeparatorStyle != .none {
+                window.titlebarSeparatorStyle = .none
+            }
+            if !window.hasShadow {
+                window.hasShadow = true
+            }
+            let targetAppearanceName: NSAppearance.Name = theme == .lightStone ? .aqua : .darkAqua
+            if window.appearance?.name != targetAppearanceName {
+                window.appearance = NSAppearance(named: targetAppearanceName)
+            }
             window.collectionBehavior.insert(.moveToActiveSpace)
         }
     }
@@ -169,11 +222,13 @@ private struct ReferencePanelConfigurator: NSViewRepresentable {
     func makeNSView(context: Context) -> ConfigNSView {
         let view = ConfigNSView(frame: .zero)
         view.alwaysOnTop = alwaysOnTop
+        view.theme = theme
         return view
     }
 
     func updateNSView(_ nsView: ConfigNSView, context: Context) {
         nsView.alwaysOnTop = alwaysOnTop
+        nsView.theme = theme
         nsView.applyConfiguration()
     }
 }
@@ -204,40 +259,48 @@ struct ReferenceImageWindowView: View {
             : Color(.displayP3, red: 0.91, green: 0.90, blue: 0.88, opacity: 1.0)
     }
 
+    private var accentForeground: Color {
+        LiquidGlassTokens.accentForeground(for: colorScheme)
+    }
+
+    private var isZoomOrPanModified: Bool {
+        abs(model.referenceZoom - 1.0) > 0.01
+            || abs(model.referencePanOffset.width) > 0.5
+            || abs(model.referencePanOffset.height) > 0.5
+    }
+
     var body: some View {
         ZStack {
-            neutralGalleryBacking
+            StudioGlassBackdropView(theme: model.studioTheme, intensity: .utilityPanel)
                 .ignoresSafeArea()
 
             VStack(spacing: 8) {
                 topToolbar
                     .padding(.horizontal, 8)
-                    .padding(.top, 6)
+                    .padding(.top, 4)
 
                 // Pure, color-faithful reference image viewport (ZERO glass blur/refraction over photo)
                 imageViewport
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(
-                                colorScheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.08),
-                                lineWidth: 0.75
-                            )
-                            .allowsHitTesting(false)
-                    )
                     .padding(.horizontal, 8)
 
                 bottomControls
                     .padding(.horizontal, 8)
                     .padding(.bottom, 8)
             }
+
+            LiquidGlassWindowBezel(cornerRadiusOverride: 14)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
         }
         .frame(minWidth: 324, minHeight: 400)
         .preferredColorScheme(model.studioTheme.colorScheme)
         .background(
-            ReferencePanelConfigurator(alwaysOnTop: model.referenceAlwaysOnTop)
-                .frame(width: 0, height: 0)
+            ReferencePanelConfigurator(
+                alwaysOnTop: model.referenceAlwaysOnTop,
+                theme: model.studioTheme
+            )
+            .frame(width: 0, height: 0)
         )
         .onAppear {
             model.isReferenceWindowOpen = true
@@ -258,20 +321,23 @@ struct ReferenceImageWindowView: View {
                 Button {
                     openReferenceImageSheet()
                 } label: {
-                    Label(
-                        model.referenceImage == nil ? "Cargar imagen…" : "Cambiar…",
-                        systemImage: "photo.badge.plus"
-                    )
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .padding(.horizontal, 9.5)
+                    HStack(spacing: 5) {
+                        Image(systemName: "photo.badge.plus")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(accentForeground)
+                        Text(model.referenceImage == nil ? "Cargar imagen…" : "Cambiar…")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.primary)
+                    }
+                    .padding(.horizontal, 10)
                     .padding(.vertical, 5)
                     .background(
-                        Capsule()
+                        Capsule(style: .continuous)
                             .fill(LiquidGlassTokens.innerCardFill(for: colorScheme))
                     )
                     .overlay(
-                        Capsule()
-                            .strokeBorder(LiquidGlassTokens.bezelRim(for: colorScheme), lineWidth: 0.7)
+                        Capsule(style: .continuous)
+                            .strokeBorder(LiquidGlassTokens.bezelRim(for: colorScheme), lineWidth: 0.75)
                     )
                 }
                 .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.95))
@@ -338,12 +404,15 @@ struct ReferenceImageWindowView: View {
         help: String,
         action: @escaping () -> Void
     ) -> some View {
-        Button(action: action) {
+        Button {
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+            action()
+        } label: {
             Image(systemName: symbol)
                 .font(.system(size: 11, weight: .semibold))
                 .frame(width: 27, height: 25)
-                .liquidGlassCard(cornerRadius: 8, isSelected: isActive, accent: .accentColor)
-                .foregroundStyle(isActive ? LiquidGlassTokens.accentForeground(for: colorScheme) : .primary)
+                .liquidGlassCard(cornerRadius: 8, isSelected: isActive, accent: accentForeground)
+                .foregroundStyle(isActive ? accentForeground : .primary)
         }
         .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.92))
         .help(help)
@@ -352,11 +421,16 @@ struct ReferenceImageWindowView: View {
     // MARK: - Reference Canvas Viewport (100 % Untouched Display P3 Color Fidelity)
 
     private var imageViewport: some View {
-        GeometryReader { proxy in
-            ZStack {
-                neutralGalleryBacking
+        let viewportShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let hasImage = model.referenceImage != nil
 
+        return GeometryReader { proxy in
+            ZStack {
                 if let nsImage = model.referenceImage {
+                    // Strict 100 % opaque neutral Display P3 gallery mat strictly behind the photo
+                    // (ZERO glass tint, blur, or refraction over the reference photograph).
+                    neutralGalleryBacking
+
                     let cachedCG = model.displayReferenceCGImage(for: model.referenceToneMode)
                     let displaySize = cachedCG.map { CGSize(width: $0.width, height: $0.height) } ?? nsImage.size
                     let fittedRect = aspectFitRect(imageSize: displaySize, in: proxy.size)
@@ -472,15 +546,16 @@ struct ReferenceImageWindowView: View {
                             HStack(spacing: 5) {
                                 Image(systemName: "eyedropper.halffull")
                                     .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(LiquidGlassTokens.accentForeground(for: colorScheme))
+                                    .foregroundStyle(accentForeground)
                                 Text("Haz clic para tomar receta física del pigmento")
                                     .font(.system(size: 10, weight: .medium))
+                                    .foregroundStyle(.primary)
                             }
                             .padding(.horizontal, 11)
                             .padding(.vertical, 5.5)
                             .liquidGlassCapsule(
                                 tone: .regular,
-                                tint: Color.accentColor.opacity(0.12),
+                                tint: accentForeground.opacity(colorScheme == .dark ? 0.16 : 0.10),
                                 interactive: false,
                                 shadowRadius: 10,
                                 shadowY: 3
@@ -491,19 +566,31 @@ struct ReferenceImageWindowView: View {
                     }
                 } else {
                     emptyDropPlaceholder
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .liquidGlassWell(cornerRadius: 12)
                 }
 
                 if model.isReferenceDropTargeted {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .strokeBorder(
-                            LiquidGlassTokens.accentForeground(for: colorScheme),
+                            accentForeground,
                             style: StrokeStyle(lineWidth: 2, dash: [6, 4])
                         )
                         .padding(6)
                         .allowsHitTesting(false)
                 }
             }
-            .clipped()
+            .clipShape(viewportShape)
+            .overlay {
+                if hasImage {
+                    viewportShape
+                        .strokeBorder(
+                            colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.10),
+                            lineWidth: 0.75
+                        )
+                        .allowsHitTesting(false)
+                }
+            }
             .onDrop(of: [.fileURL], isTargeted: $model.isReferenceDropTargeted) { providers in
                 handleDroppedFileProviders(providers)
             }
@@ -531,11 +618,17 @@ struct ReferenceImageWindowView: View {
             ZStack {
                 Circle()
                     .fill(Color.clear)
-                    .frame(width: 56, height: 56)
-                    .liquidGlassCircle(tone: .regular, interactive: false, shadowRadius: 10, shadowY: 3)
+                    .frame(width: 58, height: 58)
+                    .liquidGlassCircle(
+                        tone: .regular,
+                        tint: accentForeground.opacity(colorScheme == .dark ? 0.14 : 0.08),
+                        interactive: false,
+                        shadowRadius: 10,
+                        shadowY: 3
+                    )
                 Image(systemName: "photo.on.rectangle.angled")
-                    .font(.system(size: 24, weight: .light))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 23, weight: .medium))
+                    .foregroundStyle(accentForeground)
             }
 
             VStack(spacing: 4) {
@@ -612,20 +705,38 @@ struct ReferenceImageWindowView: View {
                     style: .water
                 )
 
-                Button("100%") {
+                Button {
+                    NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
                     model.resetReferenceView()
+                } label: {
+                    Text("100%")
+                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(isZoomOrPanModified ? accentForeground : .secondary)
+                        .padding(.horizontal, 8.5)
+                        .padding(.vertical, 4.5)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(
+                                    LiquidGlassTokens.innerCardFill(
+                                        for: colorScheme,
+                                        isSelected: isZoomOrPanModified,
+                                        accent: accentForeground
+                                    )
+                                )
+                        )
+                        .overlay(
+                            Capsule(style: .continuous)
+                                .strokeBorder(
+                                    LiquidGlassTokens.bezelRim(
+                                        for: colorScheme,
+                                        accent: accentForeground,
+                                        isSelected: isZoomOrPanModified
+                                    ),
+                                    lineWidth: isZoomOrPanModified ? 0.9 : 0.7
+                                )
+                        )
                 }
-                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4.5)
-                .background(
-                    Capsule()
-                        .fill(LiquidGlassTokens.innerCardFill(for: colorScheme))
-                )
-                .overlay(
-                    Capsule()
-                        .strokeBorder(LiquidGlassTokens.bezelRim(for: colorScheme), lineWidth: 0.7)
-                )
                 .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.94))
                 .help("Restablecer zoom al 100 % y centrar la imagen")
             }

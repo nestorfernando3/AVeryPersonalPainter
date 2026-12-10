@@ -102,6 +102,13 @@ struct AquaKidneyPaletteView: View {
     private var _isHoveringCenterTerrace = SwiftUI.State<Bool>(initialValue: false)
     private var _isHoveringPlate = SwiftUI.State<Bool>(initialValue: false)
     private var _isHoveringCapsule = SwiftUI.State<Bool>(initialValue: false)
+    private var _ripplePigmentColor = SwiftUI.State<Color?>(initialValue: nil)
+    private var _ripplePigmentHighlight = SwiftUI.State<Color?>(initialValue: nil)
+    private var _rippleOrigin = SwiftUI.State<CGPoint>(initialValue: .zero)
+    private var _rippleInwardUnit = SwiftUI.State<CGVector>(initialValue: .zero)
+    private var _rippleProgress = SwiftUI.State<CGFloat>(initialValue: 0)
+    private var _rippleVisible = SwiftUI.State<Bool>(initialValue: false)
+    private var _rippleGeneration = SwiftUI.State<Int>(initialValue: 0)
 
     private var hoveredPigmentID: Int? {
         get { _hoveredPigmentID.wrappedValue }
@@ -121,6 +128,41 @@ struct AquaKidneyPaletteView: View {
     private var isHoveringCapsule: Bool {
         get { _isHoveringCapsule.wrappedValue }
         nonmutating set { _isHoveringCapsule.wrappedValue = newValue }
+    }
+
+    private var ripplePigmentColor: Color? {
+        get { _ripplePigmentColor.wrappedValue }
+        nonmutating set { _ripplePigmentColor.wrappedValue = newValue }
+    }
+
+    private var ripplePigmentHighlight: Color? {
+        get { _ripplePigmentHighlight.wrappedValue }
+        nonmutating set { _ripplePigmentHighlight.wrappedValue = newValue }
+    }
+
+    private var rippleOrigin: CGPoint {
+        get { _rippleOrigin.wrappedValue }
+        nonmutating set { _rippleOrigin.wrappedValue = newValue }
+    }
+
+    private var rippleInwardUnit: CGVector {
+        get { _rippleInwardUnit.wrappedValue }
+        nonmutating set { _rippleInwardUnit.wrappedValue = newValue }
+    }
+
+    private var rippleProgress: CGFloat {
+        get { _rippleProgress.wrappedValue }
+        nonmutating set { _rippleProgress.wrappedValue = newValue }
+    }
+
+    private var rippleVisible: Bool {
+        get { _rippleVisible.wrappedValue }
+        nonmutating set { _rippleVisible.wrappedValue = newValue }
+    }
+
+    private var rippleGeneration: Int {
+        get { _rippleGeneration.wrappedValue }
+        nonmutating set { _rippleGeneration.wrappedValue = newValue }
     }
 
     init(model: StudioModel) {
@@ -571,6 +613,22 @@ struct AquaKidneyPaletteView: View {
                     value: model.activeRecipe
                 )
             }
+
+            // Layer D: Live wet selection ripple — gentle inward translucent pigment shimmer
+            //          flowing from the tapped well into the central watercolor wash
+            if rippleVisible, let pulseColor = ripplePigmentColor, let pulseHighlight = ripplePigmentHighlight {
+                InwardPigmentShimmerRipple(
+                    progress: rippleProgress,
+                    origin: rippleOrigin,
+                    terraceCenter: terraceCenter,
+                    inwardUnit: rippleInwardUnit,
+                    pigmentColor: pulseColor,
+                    pigmentHighlight: pulseHighlight,
+                    isDark: dark,
+                    reduceMotion: reduceMotion
+                )
+                .allowsHitTesting(false)
+            }
         }
     }
 
@@ -715,10 +773,10 @@ struct AquaKidneyPaletteView: View {
                     LinearGradient(
                         colors: dark
                             ? [
-                                Color.white.opacity(0.30),
-                                Color.white.opacity(0.06),
-                                Color.black.opacity(0.34),
-                                Color(.displayP3, red: 0.62, green: 0.88, blue: 1.0, opacity: 0.34),
+                                Color.white.opacity(0.38),
+                                Color.white.opacity(0.09),
+                                Color.black.opacity(0.30),
+                                Color(.displayP3, red: 0.68, green: 0.90, blue: 1.0, opacity: 0.42),
                             ]
                             : [
                                 Color(.displayP3, red: 0.32, green: 0.45, blue: 0.58, opacity: 0.32),
@@ -836,7 +894,7 @@ struct AquaKidneyPaletteView: View {
                     with: .linearGradient(
                         Gradient(colors: [
                             Color.white.opacity(0.0),
-                            Color.white.opacity(dark ? 0.48 : 0.90),
+                            Color.white.opacity(dark ? 0.60 : 0.90),
                             Color.white.opacity(0.0),
                         ]),
                         startPoint: CGPoint(x: w * 0.19, y: h * 0.79),
@@ -924,6 +982,7 @@ struct AquaKidneyPaletteView: View {
         return Button {
             NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
             model.selectPigmentWell(slot: pigment.id)
+            triggerSelectionRipple(for: well)
         } label: {
             ZStack {
                 // 1. Refined glowing crystal-refraction halo behind the active carved dish
@@ -960,9 +1019,9 @@ struct AquaKidneyPaletteView: View {
                         LinearGradient(
                             colors: dark
                                 ? [
-                                    Color.black.opacity(0.36),
-                                    Color.clear,
-                                    Color.white.opacity(0.14),
+                                    Color.black.opacity(0.38),
+                                    Color(.displayP3, red: 0.72, green: 0.88, blue: 1.0, opacity: 0.08),
+                                    Color.white.opacity(0.28),
                                 ]
                                 : [
                                     Color(.displayP3, red: 0.28, green: 0.40, blue: 0.52, opacity: 0.16),
@@ -1077,9 +1136,9 @@ struct AquaKidneyPaletteView: View {
                         with: .linearGradient(
                             Gradient(colors: dark
                                 ? [
-                                    Color.black.opacity(0.62),
-                                    Color(.displayP3, red: 0.54, green: 0.78, blue: 0.96, opacity: 0.28),
-                                    Color.white.opacity(0.56),
+                                    Color.black.opacity(0.54),
+                                    Color(.displayP3, red: 0.68, green: 0.88, blue: 1.0, opacity: 0.46),
+                                    Color.white.opacity(0.82),
                                 ]
                                 : [
                                     Color(.displayP3, red: 0.24, green: 0.35, blue: 0.47, opacity: 0.44),
@@ -1093,15 +1152,15 @@ struct AquaKidneyPaletteView: View {
                         style: StrokeStyle(lineWidth: 1.45)
                     )
 
-                    // Inner concave glass bowl specular catchlight rim
+                    // Inner concave glass bowl specular catchlight rim (Murano smoked-crystal gleam in Dark Mode)
                     context.stroke(
                         Path(ellipseIn: rect.insetBy(dx: 2.3, dy: 2.3)),
                         with: .linearGradient(
                             Gradient(colors: dark
                                 ? [
-                                    Color.white.opacity(0.28),
-                                    Color.clear,
-                                    Color(.displayP3, red: 0.66, green: 0.88, blue: 1.0, opacity: 0.32),
+                                    Color.white.opacity(0.52),
+                                    Color.white.opacity(0.10),
+                                    Color(.displayP3, red: 0.78, green: 0.93, blue: 1.0, opacity: 0.58),
                                 ]
                                 : [
                                     Color.white.opacity(0.76),
@@ -1112,7 +1171,7 @@ struct AquaKidneyPaletteView: View {
                             startPoint: CGPoint(x: size.width * 0.15, y: size.height * 0.15),
                             endPoint: CGPoint(x: size.width * 0.85, y: size.height * 0.85)
                         ),
-                        style: StrokeStyle(lineWidth: 0.85)
+                        style: StrokeStyle(lineWidth: dark ? 1.05 : 0.85)
                     )
 
                     // Delicate curved wet liquid meniscus specular reflection on upper-left surface
@@ -1124,19 +1183,42 @@ struct AquaKidneyPaletteView: View {
                     )
                     context.stroke(
                         meniscusArc,
-                        with: .color(Color.white.opacity(dark ? 0.72 : 0.84)),
-                        style: StrokeStyle(lineWidth: 1.25, lineCap: .round)
+                        with: .color(Color.white.opacity(dark ? 0.92 : 0.84)),
+                        style: StrokeStyle(lineWidth: dark ? 1.38 : 1.25, lineCap: .round)
                     )
 
+                    // Delicate lower-right wet concave glass rim bounce in Dark Mode Murano crystal
+                    if dark {
+                        var lowerBowlGlint = Path()
+                        lowerBowlGlint.move(to: CGPoint(x: size.width * 0.56, y: size.height * 0.85))
+                        lowerBowlGlint.addQuadCurve(
+                            to: CGPoint(x: size.width * 0.85, y: size.height * 0.56),
+                            control: CGPoint(x: size.width * 0.80, y: size.height * 0.80)
+                        )
+                        context.stroke(
+                            lowerBowlGlint,
+                            with: .linearGradient(
+                                Gradient(colors: [
+                                    Color.white.opacity(0.0),
+                                    Color.white.opacity(0.48),
+                                    Color.white.opacity(0.0),
+                                ]),
+                                startPoint: CGPoint(x: size.width * 0.56, y: size.height * 0.85),
+                                endPoint: CGPoint(x: size.width * 0.85, y: size.height * 0.56)
+                            ),
+                            style: StrokeStyle(lineWidth: 1.05, lineCap: .round)
+                        )
+                    }
+
                     // Micro wet crystal sparkle beside the meniscus
-                    let sparkR: CGFloat = 0.9
+                    let sparkR: CGFloat = dark ? 1.05 : 0.9
                     let sparkRect = CGRect(
                         x: size.width * 0.59 - sparkR,
                         y: size.height * 0.22 - sparkR,
                         width: sparkR * 2,
                         height: sparkR * 2
                     )
-                    context.fill(Path(ellipseIn: sparkRect), with: .color(Color.white.opacity(dark ? 0.76 : 0.90)))
+                    context.fill(Path(ellipseIn: sparkRect), with: .color(Color.white.opacity(dark ? 0.94 : 0.90)))
                 }
                 .frame(width: bowlSize, height: bowlSize)
                 .allowsHitTesting(false)
@@ -1258,11 +1340,46 @@ struct AquaKidneyPaletteView: View {
 
     // MARK: - Helpers
 
+    /// Fires a subtle inward translucent pigment shimmer flowing from the tapped concave dish
+    /// into the central watercolor mixing terrace (`reduceMotion`-safe).
+    private func triggerSelectionRipple(for well: PositionedWell) {
+        let generation = rippleGeneration &+ 1
+        rippleGeneration = generation
+
+        ripplePigmentColor = well.pigment.swatchColor
+        ripplePigmentHighlight = well.pigment.swatchHighlight
+        rippleOrigin = well.center
+        rippleInwardUnit = well.inwardUnit
+        rippleProgress = 0
+        rippleVisible = true
+
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(16))
+            guard !Task.isCancelled, rippleGeneration == generation else { return }
+
+            if reduceMotion {
+                withAnimation(.easeOut(duration: 0.34)) {
+                    rippleProgress = 1.0
+                }
+                try? await Task.sleep(for: .milliseconds(360))
+            } else {
+                withAnimation(.timingCurve(0.22, 0.86, 0.36, 1.0, duration: 0.56)) {
+                    rippleProgress = 1.0
+                }
+                try? await Task.sleep(for: .milliseconds(580))
+            }
+
+            guard !Task.isCancelled, rippleGeneration == generation else { return }
+            rippleVisible = false
+            rippleProgress = 0
+        }
+    }
+
     private func updateHoverState(_ update: () -> Void) {
         if reduceMotion {
             update()
         } else {
-            withAnimation(.easeOut(duration: 0.16)) {
+            withAnimation(LiquidGlassMotion.hoverEase) {
                 update()
             }
         }
@@ -1288,6 +1405,98 @@ struct AquaKidneyPaletteView: View {
         case 5: [0, 1, 3, 4, 6]
         case 6: [0, 1, 2, 3, 4, 6]
         default: [0, 1, 2, 3, 4, 5, 6]
+        }
+    }
+}
+
+// MARK: - Live Inward Translucent Watercolor Selection Shimmer Ripple
+
+/// Smooth GPU-interpolated translucent watercolor pulse flowing inward from a tapped pigment well
+/// into the central mixing terrace, dissolving gently without obscuring Display P3 pigment accuracy.
+private struct InwardPigmentShimmerRipple: View, Animatable {
+    var progress: CGFloat
+    let origin: CGPoint
+    let terraceCenter: CGPoint
+    let inwardUnit: CGVector
+    let pigmentColor: Color
+    let pigmentHighlight: Color
+    let isDark: Bool
+    let reduceMotion: Bool
+
+    nonisolated var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    var body: some View {
+        let t = min(max(progress, 0.0), 1.0)
+        // Smooth bell envelope: 0 -> peak (~0.42) -> 0 with zero hard edge snap
+        let envelope = sin(Double(t) * .pi)
+
+        if reduceMotion {
+            Ellipse()
+                .fill(
+                    RadialGradient(
+                        colors: [
+                            pigmentHighlight.opacity((isDark ? 0.30 : 0.22) * envelope),
+                            pigmentColor.opacity((isDark ? 0.16 : 0.12) * envelope),
+                            Color.clear,
+                        ],
+                        center: .center,
+                        startRadius: 2,
+                        endRadius: 34
+                    )
+                )
+                .frame(width: 68, height: 50)
+                .position(terraceCenter)
+                .blur(radius: 4.0)
+        } else {
+            let startX = origin.x + inwardUnit.dx * 13
+            let startY = origin.y + inwardUnit.dy * 13
+            let posX = startX + (terraceCenter.x - startX) * t
+            let posY = startY + (terraceCenter.y - startY) * t
+            let angle = Angle(radians: Double(atan2(inwardUnit.dy, inwardUnit.dx)))
+
+            let plumeWidth: CGFloat = 34 + 34 * t
+            let plumeHeight: CGFloat = 22 + 24 * t
+
+            ZStack {
+                Ellipse()
+                    .fill(
+                        RadialGradient(
+                            colors: [
+                                pigmentHighlight.opacity((isDark ? 0.42 : 0.32) * envelope),
+                                pigmentColor.opacity((isDark ? 0.28 : 0.20) * envelope),
+                                Color.clear,
+                            ],
+                            center: .center,
+                            startRadius: 1,
+                            endRadius: plumeWidth * 0.55
+                        )
+                    )
+                    .frame(width: plumeWidth, height: plumeHeight)
+                    .rotationEffect(angle)
+                    .position(x: posX, y: posY)
+                    .blur(radius: 3.8)
+
+                Ellipse()
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity((isDark ? 0.34 : 0.42) * envelope),
+                                pigmentHighlight.opacity((isDark ? 0.38 : 0.28) * envelope),
+                                Color.clear,
+                            ],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        ),
+                        lineWidth: 1.15
+                    )
+                    .frame(width: plumeWidth * 0.84, height: plumeHeight * 0.84)
+                    .rotationEffect(angle)
+                    .position(x: posX, y: posY)
+                    .blur(radius: 1.3)
+            }
         }
     }
 }

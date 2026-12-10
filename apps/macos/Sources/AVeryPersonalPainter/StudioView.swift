@@ -110,13 +110,15 @@ struct StudioView: View {
                 }
 
                 // Canvas-corner camera transform badge (when rotated/mirrored, or in Focus mode)
+                // Always clears Top Capsule (`y = 10..64pt`), Left/Right Dock (`74pt`), Sidebar (`274pt`),
+                // and macOS top-left traffic lights (`y = 12..28pt`) in both Right- and Left-Handed modes.
                 if !model.camera.isDefault && (model.isFocusMode || abs(model.camera.rotationDegrees) >= 0.5 || model.camera.flipX) {
                     VStack {
                         HStack {
                             if !sidebarOnRight { Spacer() }
                             ViewportStatusPill(model: model)
-                                .padding(.top, model.isFocusMode ? 42 : 78)
-                                .padding(sidebarOnRight ? .leading : .trailing, model.isFocusMode ? 16 : 86)
+                                .padding(.top, model.isFocusMode ? (sidebarOnRight ? 44 : 14) : 78)
+                                .padding(sidebarOnRight ? .leading : .trailing, model.isFocusMode ? 14 : 86)
                             if sidebarOnRight { Spacer() }
                         }
                         Spacer()
@@ -345,11 +347,12 @@ struct StudioView: View {
                 .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.96))
                 .liquidGlassCapsule(tone: .regular, interactive: true, shadowRadius: 12, shadowY: 4)
                 .padding(sidebarOnRight ? .trailing : .leading, 14)
-                .padding(.top, sidebarOnRight ? 14 : 40)
+                .padding(.top, sidebarOnRight ? 14 : 44)
                 if !sidebarOnRight { Spacer() }
             }
             Spacer()
         }
+        .ignoresSafeArea(.container, edges: .top)
         .opacity(model.isActivelyPainting ? 0.14 : 0.84)
         .allowsHitTesting(!model.isActivelyPainting)
         .animation(LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
@@ -436,7 +439,7 @@ struct StudioView: View {
                     .font(.system(size: 10.5, weight: .semibold))
                     .padding(.horizontal, 10)
                     .padding(.vertical, 4.5)
-                    .background(Color.accentColor.opacity(colorScheme == .dark ? 0.30 : 0.16), in: Capsule())
+                    .background(accentFg.opacity(colorScheme == .dark ? 0.24 : 0.14), in: Capsule())
                     .overlay(
                         Capsule()
                             .strokeBorder(accentFg.opacity(0.55), lineWidth: 0.75)
@@ -464,7 +467,7 @@ struct StudioView: View {
         .padding(.vertical, 8.5)
         .liquidGlassCapsule(
             tone: .regular,
-            tint: Color.accentColor.opacity(0.08),
+            tint: LiquidGlassTokens.aquaCeruleanLight.opacity(colorScheme == .dark ? 0.10 : 0.08),
             interactive: false,
             shadowRadius: 16,
             shadowY: 6

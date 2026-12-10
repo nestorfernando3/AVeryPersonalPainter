@@ -167,6 +167,121 @@ enum StudioFilePanels {
     }
 }
 
+// MARK: - Shared Editorial Sheet Header & Proportional Sheet Silhouette
+
+private struct SheetHeaderMedallion: View {
+    let symbol: String
+    let title: String
+    let subtitle: String
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let accentForeground = LiquidGlassTokens.accentForeground(for: colorScheme)
+
+        HStack(alignment: .center, spacing: 11) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .fill(Color.clear)
+                    .frame(width: 36, height: 36)
+                    .liquidGlassCard(cornerRadius: 11, isSelected: true, accent: accentForeground)
+                Image(systemName: symbol)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(accentForeground)
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.primary)
+                Text(subtitle)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
+private struct SheetProportionSilhouette: View {
+    let preset: CanvasPresetChoice
+    let isSelected: Bool
+    let accent: Color
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var silhouetteSize: CGSize {
+        let px = preset.pixelSize
+        let maxW: CGFloat = 28
+        let maxH: CGFloat = 21
+        let aspect = max(px.width, 1) / max(px.height, 1)
+        let baseScale: CGFloat = preset == .preset2K ? 0.82 : 1.0
+        let fittedW: CGFloat
+        let fittedH: CGFloat
+        if aspect >= maxW / maxH {
+            fittedW = maxW * baseScale
+            fittedH = fittedW / aspect
+        } else {
+            fittedH = maxH * baseScale
+            fittedW = fittedH * aspect
+        }
+        return CGSize(width: fittedW, height: fittedH)
+    }
+
+    var body: some View {
+        let size = silhouetteSize
+        let sheetShape = RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+        let paperFill: LinearGradient = colorScheme == .dark
+            ? LinearGradient(
+                colors: [
+                    Color(.displayP3, red: 0.94, green: 0.93, blue: 0.90, opacity: isSelected ? 0.96 : 0.78),
+                    Color(.displayP3, red: 0.86, green: 0.85, blue: 0.81, opacity: isSelected ? 0.92 : 0.70),
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            : LinearGradient(
+                colors: [
+                    Color(.displayP3, red: 0.995, green: 0.992, blue: 0.985, opacity: 1.0),
+                    Color(.displayP3, red: 0.945, green: 0.938, blue: 0.920, opacity: 1.0),
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+
+        ZStack {
+            sheetShape
+                .fill(paperFill)
+                .overlay(
+                    sheetShape
+                        .inset(by: 2.2)
+                        .strokeBorder(
+                            (isSelected ? accent : Color.black).opacity(isSelected ? 0.24 : 0.08),
+                            lineWidth: 0.5
+                        )
+                )
+                .overlay(
+                    sheetShape
+                        .strokeBorder(
+                            isSelected
+                                ? accent.opacity(colorScheme == .dark ? 0.92 : 0.82)
+                                : (colorScheme == .dark ? Color.white.opacity(0.32) : Color.black.opacity(0.22)),
+                            lineWidth: isSelected ? 1.15 : 0.75
+                        )
+                )
+                .frame(width: size.width, height: size.height)
+                .shadow(
+                    color: isSelected
+                        ? accent.opacity(colorScheme == .dark ? 0.34 : 0.20)
+                        : Color.black.opacity(colorScheme == .dark ? 0.34 : 0.14),
+                    radius: isSelected ? 3.5 : 2.0,
+                    y: 1.0
+                )
+        }
+        .frame(width: 30, height: 22, alignment: .center)
+    }
+}
+
 // MARK: - Liquid Glass New Document Sheet (⌘N) with 1-Click Recents Resume
 
 struct NewDocumentSheet: View {
@@ -174,15 +289,19 @@ struct NewDocumentSheet: View {
     @Binding var isPresented: Bool
     @Environment(\.colorScheme) private var colorScheme
 
+    private var accentForeground: Color {
+        LiquidGlassTokens.accentForeground(for: colorScheme)
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 15) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Nuevo pliego")
-                    .font(.system(size: 16, weight: .semibold))
-                Text("Elige el formato y el soporte de algodón físico para iniciar una nueva obra.")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-            }
+        VStack(alignment: .leading, spacing: 14) {
+            SheetHeaderMedallion(
+                symbol: "doc.badge.plus",
+                title: "Nuevo pliego",
+                subtitle: "Elige el formato y el soporte de algodón físico para iniciar una nueva obra."
+            )
+
+            LiquidGlassDivider(.horizontal)
 
             // Sheet Format
             VStack(alignment: .leading, spacing: 7) {
@@ -205,17 +324,28 @@ struct NewDocumentSheet: View {
                             NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
                             model.newDocPresetDraft = preset
                         } label: {
-                            VStack(spacing: 3) {
-                                Text(preset.label)
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(.primary)
-                                Text(preset.detailLabel)
-                                    .font(.system(size: 9.5, design: .monospaced))
-                                    .foregroundStyle((selected && colorScheme == .dark) ? Color.primary.opacity(0.78) : Color.secondary)
+                            VStack(spacing: 5) {
+                                SheetProportionSilhouette(
+                                    preset: preset,
+                                    isSelected: selected,
+                                    accent: accentForeground
+                                )
+
+                                VStack(spacing: 2) {
+                                    Text(preset.label)
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(selected ? accentForeground : .primary)
+                                        .lineLimit(1)
+                                    Text(preset.detailLabel)
+                                        .font(.system(size: 9.5, design: .monospaced))
+                                        .monospacedDigit()
+                                        .foregroundStyle((selected && colorScheme == .dark) ? Color.primary.opacity(0.82) : Color.secondary)
+                                }
                             }
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 9)
-                            .liquidGlassCard(cornerRadius: 11, isSelected: selected, accent: .accentColor)
+                            .padding(.horizontal, 6)
+                            .liquidGlassCard(cornerRadius: 11, isSelected: selected, accent: accentForeground)
                         }
                         .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.96))
                     }
@@ -253,16 +383,16 @@ struct NewDocumentSheet: View {
                                 VStack(alignment: .leading, spacing: 1.5) {
                                     Text(kind.label)
                                         .font(.system(size: 11, weight: .semibold))
-                                        .foregroundStyle(.primary)
+                                        .foregroundStyle(selected ? accentForeground : .primary)
                                     Text(kind.caption)
                                         .font(.system(size: 9.5))
-                                        .foregroundStyle((selected && colorScheme == .dark) ? Color.primary.opacity(0.78) : Color.secondary)
+                                        .foregroundStyle((selected && colorScheme == .dark) ? Color.primary.opacity(0.82) : Color.secondary)
                                         .lineLimit(1)
                                 }
                                 Spacer(minLength: 0)
                             }
                             .padding(8)
-                            .liquidGlassCard(cornerRadius: 11, isSelected: selected, accent: .accentColor)
+                            .liquidGlassCard(cornerRadius: 11, isSelected: selected, accent: accentForeground)
                         }
                         .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.97))
                     }
@@ -278,7 +408,8 @@ struct NewDocumentSheet: View {
                     set: { model.newDocWarmthDraft = Float($0) }
                 ),
                 range: 0.0...1.0,
-                style: .warmth
+                style: .warmth,
+                detentValue: Double(model.newDocSupportDraft.defaultWarmth)
             )
 
             // Compact 1-Click Recents Resume Section
@@ -405,15 +536,19 @@ struct ExportImageSheet: View {
     @Binding var isPresented: Bool
     @Environment(\.colorScheme) private var colorScheme
 
+    private var accentForeground: Color {
+        LiquidGlassTokens.accentForeground(for: colorScheme)
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 15) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Exportar imagen")
-                    .font(.system(size: 16, weight: .semibold))
-                Text("Compone todas las capas visibles sobre el grano del soporte con colorimetría fiel.")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-            }
+        VStack(alignment: .leading, spacing: 14) {
+            SheetHeaderMedallion(
+                symbol: "square.and.arrow.up",
+                title: "Exportar imagen",
+                subtitle: "Compone todas las capas visibles sobre el grano del soporte con colorimetría fiel."
+            )
+
+            LiquidGlassDivider(.horizontal)
 
             VStack(spacing: 7.5) {
                 ForEach(ExportFormatChoice.allCases) { format in
@@ -425,30 +560,43 @@ struct ExportImageSheet: View {
                         HStack(spacing: 10) {
                             Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                                 .font(.system(size: 14))
-                                .foregroundStyle(selected ? LiquidGlassTokens.accentForeground(for: colorScheme) : .secondary)
+                                .foregroundStyle(selected ? accentForeground : .secondary)
 
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(format.label)
                                     .font(.system(size: 11.5, weight: .semibold))
-                                    .foregroundStyle(.primary)
+                                    .foregroundStyle(selected ? accentForeground : .primary)
                                 Text(format.caption)
                                     .font(.system(size: 10))
-                                    .foregroundStyle((selected && colorScheme == .dark) ? Color.primary.opacity(0.78) : Color.secondary)
+                                    .foregroundStyle((selected && colorScheme == .dark) ? Color.primary.opacity(0.82) : Color.secondary)
                             }
                             Spacer()
                             Text(".\(format.fileExtension)")
                                 .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                                .foregroundStyle((selected && colorScheme == .dark) ? Color.primary.opacity(0.82) : Color.secondary)
-                                .padding(.horizontal, 6.5)
-                                .padding(.vertical, 2)
+                                .foregroundStyle(selected ? accentForeground : Color.secondary)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2.5)
                                 .background(
-                                    Capsule()
-                                        .fill(colorScheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.055))
+                                    Capsule(style: .continuous)
+                                        .fill(
+                                            selected
+                                                ? accentForeground.opacity(colorScheme == .dark ? 0.20 : 0.12)
+                                                : (colorScheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.055))
+                                        )
+                                )
+                                .overlay(
+                                    Capsule(style: .continuous)
+                                        .strokeBorder(
+                                            selected
+                                                ? accentForeground.opacity(colorScheme == .dark ? 0.45 : 0.30)
+                                                : Color.clear,
+                                            lineWidth: 0.65
+                                        )
                                 )
                         }
                         .padding(.horizontal, 10.5)
                         .padding(.vertical, 8.5)
-                        .liquidGlassCard(cornerRadius: 11, isSelected: selected, accent: .accentColor)
+                        .liquidGlassCard(cornerRadius: 11, isSelected: selected, accent: accentForeground)
                     }
                     .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.98))
                 }
@@ -456,11 +604,33 @@ struct ExportImageSheet: View {
 
             LiquidGlassDivider(.horizontal)
 
-            HStack {
-                Text("\(Int(model.activeCanvasSize.width)) × \(Int(model.activeCanvasSize.height)) px")
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(.secondary)
+            HStack(spacing: 8) {
+                // Crystal dimensions & Display P3 badge
+                HStack(spacing: 5) {
+                    Image(systemName: "viewfinder")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(accentForeground)
+                    Text("\(Int(model.activeCanvasSize.width)) × \(Int(model.activeCanvasSize.height)) px")
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(.primary)
+                    Text("· Display P3")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 9.5)
+                .padding(.vertical, 4.5)
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(LiquidGlassTokens.innerCardFill(for: colorScheme))
+                )
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(LiquidGlassTokens.bezelRim(for: colorScheme), lineWidth: 0.7)
+                )
+
                 Spacer()
+
                 Button("Cancelar") {
                     isPresented = false
                 }
@@ -479,7 +649,7 @@ struct ExportImageSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 444)
+        .frame(width: 472)
         .liquidGlassPopoverSurface()
     }
 }
@@ -502,6 +672,11 @@ private enum AboutDocumentTab: Int, CaseIterable, Identifiable, Hashable {
 
 struct AboutView: View {
     @Bindable var model: StudioModel
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var accentForeground: Color {
+        LiquidGlassTokens.accentForeground(for: colorScheme)
+    }
 
     private var selectedTabBinding: Binding<AboutDocumentTab> {
         Binding(
@@ -525,51 +700,123 @@ struct AboutView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 14) {
-                Image(nsImage: NSApplication.shared.applicationIconImage)
-                    .resizable()
-                    .interpolation(.high)
+        ZStack {
+            StudioGlassBackdropView(theme: model.studioTheme, intensity: .utilityPanel)
+                .ignoresSafeArea()
+
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(alignment: .center, spacing: 16) {
+                    // 64×64 App Icon with subtle crystal specular bevel highlight ring
+                    ZStack {
+                        Image(nsImage: NSApplication.shared.applicationIconImage)
+                            .resizable()
+                            .interpolation(.high)
+                            .frame(width: 64, height: 64)
+                            .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+
+                        RoundedRectangle(cornerRadius: 15, style: .continuous)
+                            .inset(by: 0.9)
+                            .strokeBorder(
+                                LiquidGlassTokens.innerBevelCatchlight(for: colorScheme),
+                                lineWidth: 0.85
+                            )
+                            .allowsHitTesting(false)
+
+                        RoundedRectangle(cornerRadius: 15, style: .continuous)
+                            .strokeBorder(
+                                LiquidGlassTokens.bezelRim(for: colorScheme),
+                                lineWidth: 1.15
+                            )
+                            .allowsHitTesting(false)
+                    }
                     .frame(width: 64, height: 64)
-                    .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
-                    .shadow(color: .black.opacity(0.20), radius: 8, y: 3)
+                    .shadow(
+                        color: Color.black.opacity(colorScheme == .dark ? 0.36 : 0.18),
+                        radius: 10,
+                        y: 4
+                    )
 
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("AVeryPersonalPainter")
-                        .font(.system(size: 18, weight: .semibold))
-                    Text("Versión \(appVersion) · macOS Apple Silicon (Metal · Display P3)")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                    Text("Estudio pictórico nativo de acuarela física (8 bandas Kubelka-Munk) y grafito seco, bajo licencia Apache-2.0.")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    VStack(alignment: .leading, spacing: 4.5) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text("AVeryPersonalPainter")
+                                .font(.system(size: 19, weight: .semibold))
+                                .tracking(-0.2)
+                                .foregroundStyle(.primary)
+
+                            Text("v\(appVersion)")
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .monospacedDigit()
+                                .foregroundStyle(accentForeground)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(
+                                    Capsule(style: .continuous)
+                                        .fill(accentForeground.opacity(colorScheme == .dark ? 0.18 : 0.11))
+                                )
+                                .overlay(
+                                    Capsule(style: .continuous)
+                                        .strokeBorder(
+                                            accentForeground.opacity(colorScheme == .dark ? 0.42 : 0.30),
+                                            lineWidth: 0.65
+                                        )
+                                )
+                        }
+
+                        Text("macOS Apple Silicon · Metal · Display P3")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
+
+                        Text("Estudio pictórico nativo de acuarela física (8 bandas Kubelka-Munk) y grafito seco, bajo licencia Apache-2.0.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.primary.opacity(colorScheme == .dark ? 0.80 : 0.75))
+                            .lineSpacing(1.5)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
-            }
 
-            LiquidGlassSegmentedControl(
-                options: Array(AboutDocumentTab.allCases),
-                selection: selectedTabBinding,
-                cornerRadius: 8.5,
-                padding: 3,
-                spacing: 3
-            ) { tab, selected in
-                Text(tab.label)
-                    .font(.system(size: 11, weight: selected ? .semibold : .medium))
-                    .foregroundStyle(selected ? .primary : .secondary)
-                    .padding(.vertical, 5)
-            }
+                LiquidGlassDivider(.horizontal)
 
-            ScrollView {
-                Text(model.aboutShowsLicense ? licenseText : noticeText)
-                    .font(.system(size: 11, design: .monospaced))
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(12)
+                LiquidGlassSegmentedControl(
+                    options: Array(AboutDocumentTab.allCases),
+                    selection: selectedTabBinding,
+                    cornerRadius: 8.5,
+                    padding: 3,
+                    spacing: 3
+                ) { tab, selected in
+                    Text(tab.label)
+                        .font(.system(size: 11, weight: selected ? .semibold : .medium))
+                        .foregroundStyle(selected ? .primary : .secondary)
+                        .padding(.vertical, 5)
+                }
+
+                ScrollView {
+                    Text(model.aboutShowsLicense ? licenseText : noticeText)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.primary.opacity(colorScheme == .dark ? 0.90 : 0.88))
+                        .lineSpacing(2.0)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(13)
+                }
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(
+                            colorScheme == .dark
+                                ? Color.black.opacity(0.16)
+                                : Color.white.opacity(0.36)
+                        )
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .liquidGlassWell(cornerRadius: 12)
             }
-            .liquidGlassWell(cornerRadius: 12)
+            .padding(.horizontal, 20)
+            .padding(.top, 14)
+            .padding(.bottom, 20)
+
+            LiquidGlassWindowBezel(cornerRadiusOverride: 14)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
         }
-        .padding(20)
         .frame(width: 560, height: 484)
     }
 

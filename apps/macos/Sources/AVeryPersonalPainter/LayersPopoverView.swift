@@ -10,6 +10,10 @@ struct LayersPopoverView: View {
     @Environment(\.colorScheme) private var colorScheme
     @FocusState private var focusedRenamingLayerID: UInt64?
 
+    private var accentForeground: Color {
+        LiquidGlassTokens.accentForeground(for: colorScheme)
+    }
+
     private var activeLayer: LayerItem? {
         guard model.activeLayerIndex >= 0, model.activeLayerIndex < model.layers.count else {
             return model.layers.first
@@ -33,25 +37,10 @@ struct LayersPopoverView: View {
 
                 Spacer()
 
-                Button {
+                LayerNewPillButton(accent: accentForeground) {
                     NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
                     model.addLayer()
-                } label: {
-                    Label("Nueva", systemImage: "plus")
-                        .font(.system(size: 11, weight: .semibold))
-                        .padding(.horizontal, 9.5)
-                        .padding(.vertical, 4.5)
-                        .background(
-                            Capsule()
-                                .fill(Color.accentColor.opacity(colorScheme == .dark ? 0.25 : 0.16))
-                        )
-                        .overlay(
-                            Capsule()
-                                .strokeBorder(LiquidGlassTokens.accentForeground(for: colorScheme).opacity(0.48), lineWidth: 0.75)
-                        )
-                        .foregroundStyle(LiquidGlassTokens.accentForeground(for: colorScheme))
                 }
-                .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.94))
                 .help("Añadir nueva capa encima de la capa activa")
             }
 
@@ -70,7 +59,7 @@ struct LayersPopoverView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(8.5)
-                .liquidGlassCard(cornerRadius: 10, isSelected: true, accent: .orange)
+                .liquidGlassCard(cornerRadius: 10, isSelected: true, accent: advisoryAmber)
             }
 
             // Top-to-bottom layer stack
@@ -126,7 +115,11 @@ struct LayersPopoverView: View {
                         physicalActionButton("Secar (D)", symbol: "wind") {
                             model.dryInstantly()
                         }
-                        physicalActionButton("Mojar capa", symbol: "humidity.fill") {
+                        physicalActionButton(
+                            "Mojar capa",
+                            symbol: "humidity.fill",
+                            iconTint: colorScheme == .dark ? accentForeground : AtelierPalette.ceruleanWet
+                        ) {
                             model.wetEntireSupport()
                         }
                         physicalActionButton("Limpiar", symbol: "doc") {
@@ -324,7 +317,7 @@ struct LayersPopoverView: View {
         }
         .padding(.horizontal, 8.5)
         .padding(.vertical, 6.5)
-        .liquidGlassCard(cornerRadius: 11, isSelected: isActive, accent: .accentColor)
+        .modifier(LayerRowGlassModifier(isActive: isActive, accent: accentFg))
         .contentShape(Rectangle())
         .onTapGesture {
             if model.renamingLayerID != layer.id {
@@ -453,38 +446,287 @@ struct LayersPopoverView: View {
         destructive: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
-        let destructiveTint: Color = colorScheme == .dark
+        LayerCompactIconButton(
+            systemImage: systemImage,
+            helpText: help,
+            disabled: disabled,
+            destructive: destructive,
+            accent: accentForeground,
+            action: action
+        )
+    }
+
+    private func physicalActionButton(
+        _ title: String,
+        symbol: String,
+        iconTint: Color? = nil,
+        action: @escaping () -> Void
+    ) -> some View {
+        LayerPhysicalActionButton(
+            title: title,
+            symbol: symbol,
+            iconTint: iconTint,
+            accent: accentForeground,
+            action: action
+        )
+    }
+}
+
+// MARK: - Sculpted Liquid Glass Layer Row & Hover-Polished Controls
+
+private struct LayerRowGlassModifier: ViewModifier {
+    let isActive: Bool
+    let accent: Color
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var _isHovered = SwiftUI.State<Bool>(initialValue: false)
+    private var isHovered: Bool {
+        get { _isHovered.wrappedValue }
+        nonmutating set { _isHovered.wrappedValue = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+        let dark = colorScheme == .dark
+
+        content
+            .liquidGlassCard(cornerRadius: 11, isSelected: isActive, accent: accent)
+            .overlay(
+                // Sculpted upper specular sheen on active row & crisp hover lift on inactive rows
+                ZStack(alignment: .leading) {
+                    if isActive {
+                        shape
+                            .inset(by: 0.8)
+                            .fill(
+                                LinearGradient(
+                                    colors: [
+                                        Color.white.opacity(dark ? 0.16 : 0.44),
+                                        accent.opacity(dark ? 0.08 : 0.04),
+                                        Color.clear,
+                                    ],
+                                    startPoint: .top,
+                                    endPoint: UnitPoint(x: 0.5, y: 0.58)
+                                )
+                            )
+
+                        Capsule(style: .continuous)
+                            .fill(accent)
+                            .frame(width: 2.5, height: 22)
+                            .shadow(color: accent.opacity(dark ? 0.72 : 0.45), radius: 3.5, x: 0.5)
+                            .padding(.leading, 3.2)
+                    } else if isHovered {
+                        shape
+                            .fill(Color.white.opacity(dark ? 0.065 : 0.30))
+                        shape
+                            .strokeBorder(
+                                Color.white.opacity(dark ? 0.24 : 0.78),
+                                lineWidth: 0.85
+                            )
+                    }
+                }
+                .allowsHitTesting(false)
+            )
+            .onHover { hovering in
+                if reduceMotion {
+                    isHovered = hovering
+                } else {
+                    withAnimation(LiquidGlassMotion.hoverEase) {
+                        isHovered = hovering
+                    }
+                }
+            }
+    }
+}
+
+private struct LayerNewPillButton: View {
+    let accent: Color
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var _isHovered = SwiftUI.State<Bool>(initialValue: false)
+    private var isHovered: Bool {
+        get { _isHovered.wrappedValue }
+        nonmutating set { _isHovered.wrappedValue = newValue }
+    }
+
+    var body: some View {
+        let dark = colorScheme == .dark
+        Button(action: action) {
+            Label("Nueva", systemImage: "plus")
+                .font(.system(size: 11, weight: .semibold))
+                .padding(.horizontal, 9.5)
+                .padding(.vertical, 4.5)
+                .background(
+                    ZStack {
+                        Capsule()
+                            .fill(
+                                LiquidGlassTokens.innerCardFill(
+                                    for: colorScheme,
+                                    isSelected: true,
+                                    accent: accent
+                                )
+                            )
+                        if isHovered {
+                            Capsule()
+                                .fill(accent.opacity(dark ? 0.14 : 0.10))
+                        }
+                    }
+                )
+                .overlay(
+                    Capsule()
+                        .strokeBorder(
+                            LiquidGlassTokens.bezelRim(for: colorScheme, accent: accent, isSelected: true),
+                            lineWidth: isHovered ? 1.05 : 0.85
+                        )
+                )
+                .foregroundStyle(accent)
+                .shadow(
+                    color: accent.opacity(isHovered ? (dark ? 0.34 : 0.22) : (dark ? 0.16 : 0.10)),
+                    radius: isHovered ? 5 : 2.5,
+                    y: 1
+                )
+        }
+        .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.94))
+        .onHover { hovering in
+            if reduceMotion {
+                isHovered = hovering
+            } else {
+                withAnimation(LiquidGlassMotion.hoverEase) {
+                    isHovered = hovering
+                }
+            }
+        }
+    }
+}
+
+private struct LayerCompactIconButton: View {
+    let systemImage: String
+    let helpText: String
+    let disabled: Bool
+    let destructive: Bool
+    let accent: Color
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var _isHovered = SwiftUI.State<Bool>(initialValue: false)
+    private var isHovered: Bool {
+        get { _isHovered.wrappedValue }
+        nonmutating set { _isHovered.wrappedValue = newValue }
+    }
+
+    var body: some View {
+        let dark = colorScheme == .dark
+        let destructiveTint: Color = dark
             ? Color(.displayP3, red: 1.0, green: 0.46, blue: 0.44, opacity: 0.96)
             : Color.red.opacity(0.88)
-        return Button(action: action) {
+        let activeHover = isHovered && !disabled
+        let hoverAccent = destructive ? destructiveTint : accent
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+
+        Button(action: action) {
             Image(systemName: systemImage)
                 .font(.system(size: 11, weight: .medium))
                 .frame(width: 28, height: 25)
-                .liquidGlassCard(cornerRadius: 8)
+                .liquidGlassCard(cornerRadius: 8, isSelected: activeHover && destructive, accent: hoverAccent)
+                .overlay(
+                    Group {
+                        if activeHover {
+                            shape
+                                .fill(hoverAccent.opacity(dark ? 0.12 : 0.08))
+                            shape
+                                .strokeBorder(
+                                    hoverAccent.opacity(dark ? 0.56 : 0.42),
+                                    lineWidth: 0.9
+                                )
+                        }
+                    }
+                    .allowsHitTesting(false)
+                )
                 .foregroundStyle(
                     disabled
-                        ? Color.secondary.opacity(colorScheme == .dark ? 0.45 : 0.35)
-                        : (destructive ? destructiveTint : Color.primary)
+                        ? Color.secondary.opacity(dark ? 0.45 : 0.35)
+                        : (destructive ? destructiveTint : (activeHover ? hoverAccent : Color.primary))
                 )
         }
         .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.92))
         .disabled(disabled)
-        .help(help)
+        .onHover { hovering in
+            if reduceMotion {
+                isHovered = hovering
+            } else {
+                withAnimation(LiquidGlassMotion.hoverEase) {
+                    isHovered = hovering
+                }
+            }
+        }
+        .help(helpText)
+    }
+}
+
+private struct LayerPhysicalActionButton: View {
+    let title: String
+    let symbol: String
+    let iconTint: Color?
+    let accent: Color
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var _isHovered = SwiftUI.State<Bool>(initialValue: false)
+    private var isHovered: Bool {
+        get { _isHovered.wrappedValue }
+        nonmutating set { _isHovered.wrappedValue = newValue }
     }
 
-    private func physicalActionButton(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+    var body: some View {
+        let dark = colorScheme == .dark
+        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+        let hoverAccent = iconTint ?? accent
+
         Button(action: action) {
             HStack(spacing: 4) {
                 Image(systemName: symbol)
-                    .font(.system(size: 10))
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(iconTint ?? (isHovered ? accent : Color.secondary))
                 Text(title)
                     .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.primary)
                     .lineLimit(1)
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 6)
-            .liquidGlassCard(cornerRadius: 9)
+            .liquidGlassCard(cornerRadius: 9, isSelected: false, accent: hoverAccent)
+            .overlay(
+                Group {
+                    if isHovered {
+                        shape
+                            .fill(Color.white.opacity(dark ? 0.08 : 0.34))
+                        shape
+                            .strokeBorder(
+                                hoverAccent.opacity(dark ? 0.50 : 0.38),
+                                lineWidth: 0.85
+                            )
+                    }
+                }
+                .allowsHitTesting(false)
+            )
         }
         .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.95))
+        .onHover { hovering in
+            if reduceMotion {
+                isHovered = hovering
+            } else {
+                withAnimation(LiquidGlassMotion.hoverEase) {
+                    isHovered = hovering
+                }
+            }
+        }
     }
 }

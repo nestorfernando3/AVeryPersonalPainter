@@ -39,20 +39,20 @@ struct BrushDynamicsPopoverView: View {
             ScrollView(.vertical, showsIndicators: false) {
                 popoverContent
             }
-            .frame(maxHeight: 452)
+            .frame(maxHeight: 420)
         }
         .frame(width: 300)
-        .frame(maxHeight: 452)
+        .frame(maxHeight: 420)
         .liquidGlassPopoverSurface()
     }
 
     private var popoverContent: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 5) {
             headerSection
 
             LiquidGlassDivider(.horizontal)
 
-            VStack(alignment: .leading, spacing: 4.5) {
+            VStack(alignment: .leading, spacing: 3.5) {
                 AtelierSlider(
                     title: "Opacidad / Cuerpo",
                     valueText: "\(Int((model.brushDynamics.opacity * 100.0).rounded()))%",
@@ -95,7 +95,8 @@ struct BrushDynamicsPopoverView: View {
                             set: { model.brushDynamics.spacingScale = Float($0) }
                         ),
                         range: 0.40...2.50,
-                        style: .ink
+                        style: .ink,
+                        detentValue: 1.0
                     )
 
                     AtelierSlider(
@@ -115,8 +116,6 @@ struct BrushDynamicsPopoverView: View {
 
             pressureCurveSection
 
-            LiquidGlassDivider(.horizontal)
-
             Button {
                 NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
                 model.resetActiveToolToDefaults()
@@ -124,8 +123,8 @@ struct BrushDynamicsPopoverView: View {
                 Label("Restablecer útil", systemImage: "arrow.counterclockwise")
                     .font(.system(size: 10.5, weight: .semibold))
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 5.5)
-                    .liquidGlassCard(cornerRadius: 9, isSelected: isToolModified, accent: .accentColor)
+                    .padding(.vertical, 4.5)
+                    .liquidGlassCard(cornerRadius: 9, isSelected: isToolModified, accent: accentForeground)
                     .foregroundStyle(isToolModified ? accentForeground : .secondary)
             }
             .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.97))
@@ -134,7 +133,7 @@ struct BrushDynamicsPopoverView: View {
             .help("Restablece tamaño, agua, carga y dinámica de \(model.selectedTool.name) a sus valores de taller")
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .padding(.vertical, 9)
     }
 
     private var headerSection: some View {
@@ -152,22 +151,22 @@ struct BrushDynamicsPopoverView: View {
 
             Spacer()
 
-            ToolGlyph(tool: model.selectedTool, size: 16, tint: accentForeground)
-                .frame(width: 27, height: 27)
+            ToolGlyph(tool: model.selectedTool, size: 15, tint: accentForeground)
+                .frame(width: 25, height: 25)
                 .background(
                     Circle()
                         .fill(
                             LiquidGlassTokens.innerCardFill(
                                 for: colorScheme,
                                 isSelected: true,
-                                accent: .accentColor
+                                accent: accentForeground
                             )
                         )
                 )
                 .overlay(
                     Circle()
                         .strokeBorder(
-                            LiquidGlassTokens.bezelRim(for: colorScheme, accent: .accentColor, isSelected: true),
+                            LiquidGlassTokens.bezelRim(for: colorScheme, accent: accentForeground, isSelected: true),
                             lineWidth: 0.85
                         )
                 )
@@ -175,7 +174,7 @@ struct BrushDynamicsPopoverView: View {
     }
 
     private var pressureCurveSection: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 Text("Curva de presión")
                     .font(.system(size: 10.5, weight: .semibold))
@@ -189,7 +188,7 @@ struct BrushDynamicsPopoverView: View {
                         .foregroundStyle(accentForeground)
                         .padding(.horizontal, 6.5)
                         .padding(.vertical, 2)
-                        .background(Color.accentColor.opacity(colorScheme == .dark ? 0.26 : 0.14), in: Capsule())
+                        .background(accentForeground.opacity(colorScheme == .dark ? 0.24 : 0.14), in: Capsule())
                         .overlay(
                             Capsule()
                                 .strokeBorder(accentForeground.opacity(0.48), lineWidth: 0.65)
@@ -210,15 +209,15 @@ struct BrushDynamicsPopoverView: View {
                         Text(preset.label)
                             .font(.system(size: 10, weight: isSelected ? .semibold : .medium))
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 4.5)
-                            .liquidGlassCard(cornerRadius: 8, isSelected: isSelected, accent: .accentColor)
+                            .padding(.vertical, 3.5)
+                            .liquidGlassCard(cornerRadius: 8, isSelected: isSelected, accent: accentForeground)
                             .foregroundStyle(isSelected ? accentForeground : .primary)
                     }
                     .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.95))
                 }
             }
 
-            // Interactive 2-Handle Draggable Cubic Bézier Pressure Curve Editor (112 pt)
+            // Interactive 2-Handle Draggable Cubic Bézier Pressure Curve Editor (100 pt)
             DynamicsPressureCurveEditorView(
                 spline: Binding(
                     get: { model.pressureSpline },
@@ -226,7 +225,7 @@ struct BrushDynamicsPopoverView: View {
                 ),
                 liveStylusPressure: model.liveStylusPressure
             )
-            .frame(height: 112)
+            .frame(height: 100)
         }
     }
 }

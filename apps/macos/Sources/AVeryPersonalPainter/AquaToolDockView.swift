@@ -16,10 +16,30 @@ struct AquaToolDockView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var dockNamespace
     @StateObject private var hoverState = AquaDockHoverState()
 
     private var isToolModified: Bool {
         model.isToolModifiedFromDefault(model.selectedTool)
+    }
+
+    /// Single mutually-exclusive active tool slot ID so the traveling crystal droplet lens
+    /// (`matchedGeometryEffect`) glides cleanly without duplicate-ID collisions when the
+    /// Brush Dynamics popover is simultaneously open.
+    private var activeDockToolID: String? {
+        if model.stylusEraserActive {
+            return model.selectedTool.isDryMedia ? nil : "absorbentSponge"
+        }
+        switch model.selectedTool {
+        case .waterBrush: return "waterBrush"
+        case .watercolorSplatter: return "watercolorSplatter"
+        case .watercolorFlat: return "watercolorFlat"
+        case .watercolorRound: return "watercolorRound"
+        case .watercolorLiner: return "watercolorLiner"
+        case .absorbentSponge: return "absorbentSponge"
+        case .gouacheOpaque: return "gouacheOpaque"
+        default: return nil
+        }
     }
 
     var body: some View {
@@ -171,6 +191,17 @@ struct AquaToolDockView: View {
         .frame(width: 60)
         .liquidGlassCapsule(tone: .regular, interactive: false, shadowRadius: 22, shadowY: 9)
         .overlay(leadingSkylightCatchlight)
+        .animation(
+            reduceMotion ? .easeOut(duration: 0.12) : LiquidGlassMotion.lensSpring,
+            value: activeDockToolID
+        )
+        .popover(
+            isPresented: $model.isBrushDynamicsPopoverOpen,
+            attachmentAnchor: .point(UnitPoint(x: popoverEdge == .trailing ? 1.0 : 0.0, y: 0.62)),
+            arrowEdge: popoverEdge
+        ) {
+            BrushDynamicsPopoverView(model: model)
+        }
         .opacity(model.isActivelyPainting ? 0.22 : 1.0)
         .allowsHitTesting(!model.isActivelyPainting)
         .animation(LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
@@ -185,6 +216,7 @@ struct AquaToolDockView: View {
         return dockButton(
             id: "dynamicsSliders",
             isActive: isPopoverOpen,
+            usesMatchedDockLens: false,
             help: isToolModified
                 ? "Dinámica del útil (útil ajustado · clic para afinar o restablecer)"
                 : "Dinámica del útil y curva de presión",
@@ -210,34 +242,38 @@ struct AquaToolDockView: View {
                 }
             }
         }
-        .popover(isPresented: $model.isBrushDynamicsPopoverOpen, arrowEdge: popoverEdge) {
-            BrushDynamicsPopoverView(model: model)
-        }
     }
 
     private func dockButton<Icon: View>(
         id: String,
         isActive: Bool,
+        usesMatchedDockLens: Bool = true,
         help: String,
         accessibilityLabel: String,
         action: @escaping () -> Void,
         @ViewBuilder icon: @escaping (Bool) -> Icon
     ) -> some View {
         let isHovered = hoverState.hoveredID == id
+        let shouldShowMatchedLens = usesMatchedDockLens && activeDockToolID == id
+        let shouldShowIndependentLens = !usesMatchedDockLens && isActive
 
         return Button {
             NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
-            action()
+            if usesMatchedDockLens && !reduceMotion {
+                withAnimation(LiquidGlassMotion.lensSpring) {
+                    action()
+                }
+            } else {
+                action()
+            }
         } label: {
             ZStack {
-                if isActive {
-                    Circle()
-                        .fill(Color.clear)
-                        .frame(width: 42, height: 42)
-                        .liquidGlassLens(
-                            in: Circle(),
-                            tint: AtelierPalette.ceruleanWet.opacity(colorScheme == .dark ? 0.34 : 0.24)
-                        )
+                if shouldShowMatchedLens {
+                    activeCrystalDropletLens
+                        .matchedGeometryEffect(id: "aquaActiveDockLens", in: dockNamespace)
+                        .transition(.scale(scale: 0.84).combined(with: .opacity))
+                } else if shouldShowIndependentLens {
+                    activeCrystalDropletLens
                         .transition(.scale(scale: 0.84).combined(with: .opacity))
                 } else if isHovered {
                     Circle()
@@ -259,14 +295,22 @@ struct AquaToolDockView: View {
                 }
 
                 icon(isActive)
+                    .scaleEffect(isHovered && !isActive && !reduceMotion ? 1.06 : 1.0)
+                    .animation(
+                        reduceMotion ? .none : LiquidGlassMotion.hoverEase,
+                        value: isHovered && !isActive
+                    )
             }
             .frame(width: 42, height: 42)
             .contentShape(Circle())
             .animation(
                 reduceMotion ? .easeOut(duration: 0.12) : LiquidGlassMotion.lensSpring,
-                value: isActive
+                value: shouldShowIndependentLens
             )
-            .animation(.easeOut(duration: 0.12), value: isHovered)
+            .animation(
+                reduceMotion ? .none : LiquidGlassMotion.hoverEase,
+                value: isHovered
+            )
         }
         .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.91))
         .onHover { hovering in
@@ -281,10 +325,23 @@ struct AquaToolDockView: View {
         .accessibilityAddTraits(isActive ? .isSelected : [])
     }
 
-    /// Lush curved leading skylight highlight + thick blown-crystal vertical Fresnel bevel along the 60pt glass tube.
+    private var activeCrystalDropletLens: some View {
+        Circle()
+            .fill(Color.clear)
+            .frame(width: 42, height: 42)
+            .liquidGlassLens(
+                in: Circle(),
+                tint: AtelierPalette.ceruleanWet.opacity(colorScheme == .dark ? 0.34 : 0.24)
+            )
+    }
+
+    /// Lush curved outer-edge skylight highlight + thick blown-crystal vertical Fresnel bevel along
+    /// the 60pt glass tube, cleanly mirrored when the dock sits on the RIGHT edge in Left-Handed mode.
     private var leadingSkylightCatchlight: some View {
-        ZStack {
-            // Outer-inner sculpted Fresnel crystal rim catching top-left studio light & lower icy bounce
+        let dockOnRight = popoverEdge == .leading
+
+        return ZStack {
+            // Outer-inner sculpted Fresnel crystal rim catching outer studio light & lower icy bounce
             Capsule(style: .continuous)
                 .strokeBorder(
                     LinearGradient(
@@ -301,15 +358,19 @@ struct AquaToolDockView: View {
                                 Color.white.opacity(0.24),
                                 Color(.displayP3, red: 0.68, green: 0.90, blue: 1.0, opacity: 0.44),
                             ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
+                        startPoint: dockOnRight ? .topTrailing : .topLeading,
+                        endPoint: dockOnRight ? .bottomLeading : .bottomTrailing
                     ),
                     lineWidth: 1.35
                 )
                 .padding(1.2)
 
-            // Glossy curved left-side specular skylight column running along the blown glass cylinder
+            // Glossy curved outer-side specular skylight column running along the blown glass cylinder
             HStack(spacing: 0) {
+                if dockOnRight {
+                    Spacer(minLength: 0)
+                }
+
                 Capsule(style: .continuous)
                     .fill(
                         LinearGradient(
@@ -334,9 +395,11 @@ struct AquaToolDockView: View {
                     )
                     .frame(width: 4.5)
                     .padding(.vertical, 20)
-                    .padding(.leading, 3.5)
+                    .padding(dockOnRight ? .trailing : .leading, 3.5)
 
-                Spacer(minLength: 0)
+                if !dockOnRight {
+                    Spacer(minLength: 0)
+                }
             }
 
             // Delicate top-cap overhead skylight crescent

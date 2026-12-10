@@ -354,6 +354,64 @@ private struct MainStudioWindowRegistrar: NSViewRepresentable {
     }
 }
 
+/// Configures the auxiliary `Window("Acerca de AVeryPersonalPainter", id: "about")` scene as a
+/// translucent Liquid Glass window without ever touching `mainStudioWindow`.
+private struct AboutWindowGlassConfigurator: NSViewRepresentable {
+    let theme: StudioThemeChoice
+
+    final class ConfigNSView: NSView {
+        var theme: StudioThemeChoice = .lightStone
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            applyGlassWindowConfiguration()
+        }
+
+        func applyGlassWindowConfiguration() {
+            guard let window else { return }
+            if let raw = window.identifier?.rawValue, raw.hasPrefix("studio") {
+                return
+            }
+            if !window.styleMask.contains(.fullSizeContentView) {
+                window.styleMask.insert(.fullSizeContentView)
+            }
+            if window.isOpaque {
+                window.isOpaque = false
+            }
+            if window.backgroundColor != .clear {
+                window.backgroundColor = .clear
+            }
+            if !window.titlebarAppearsTransparent {
+                window.titlebarAppearsTransparent = true
+            }
+            if window.titlebarSeparatorStyle != .none {
+                window.titlebarSeparatorStyle = .none
+            }
+            if !window.hasShadow {
+                window.hasShadow = true
+            }
+            if window.tabbingMode != .disallowed {
+                window.tabbingMode = .disallowed
+            }
+            let targetAppearanceName: NSAppearance.Name = theme == .lightStone ? .aqua : .darkAqua
+            if window.appearance?.name != targetAppearanceName {
+                window.appearance = NSAppearance(named: targetAppearanceName)
+            }
+        }
+    }
+
+    func makeNSView(context: Context) -> ConfigNSView {
+        let view = ConfigNSView(frame: .zero)
+        view.theme = theme
+        return view
+    }
+
+    func updateNSView(_ nsView: ConfigNSView, context: Context) {
+        nsView.theme = theme
+        nsView.applyGlassWindowConfiguration()
+    }
+}
+
 @main
 struct AVeryPersonalPainterApp: App {
     @NSApplicationDelegateAdaptor(StudioAppDelegate.self) private var appDelegate
@@ -802,6 +860,10 @@ struct AVeryPersonalPainterApp: App {
         Window("Acerca de AVeryPersonalPainter", id: "about") {
             AboutView(model: model)
                 .preferredColorScheme(model.studioTheme.colorScheme)
+                .background(
+                    AboutWindowGlassConfigurator(theme: model.studioTheme)
+                        .frame(width: 0, height: 0)
+                )
         }
         .windowResizability(.contentSize)
     }
