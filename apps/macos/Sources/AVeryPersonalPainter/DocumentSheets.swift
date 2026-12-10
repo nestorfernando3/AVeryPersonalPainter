@@ -387,10 +387,12 @@ struct NewDocumentSheet: View {
                                     Text(kind.caption)
                                         .font(.system(size: 9.5))
                                         .foregroundStyle((selected && colorScheme == .dark) ? Color.primary.opacity(0.82) : Color.secondary)
-                                        .lineLimit(1)
+                                        .lineLimit(2)
+                                        .fixedSize(horizontal: false, vertical: true)
                                 }
                                 Spacer(minLength: 0)
                             }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                             .padding(8)
                             .liquidGlassCard(cornerRadius: 11, isSelected: selected, accent: accentForeground)
                         }
@@ -610,7 +612,7 @@ struct ExportImageSheet: View {
                     Image(systemName: "viewfinder")
                         .font(.system(size: 9.5, weight: .semibold))
                         .foregroundStyle(accentForeground)
-                    Text("\(Int(model.activeCanvasSize.width)) × \(Int(model.activeCanvasSize.height)) px")
+                    Text(verbatim: "\(Int(model.activeCanvasSize.width)) × \(Int(model.activeCanvasSize.height)) px")
                         .font(.system(size: 10, weight: .semibold, design: .monospaced))
                         .monospacedDigit()
                         .foregroundStyle(.primary)
@@ -810,8 +812,9 @@ struct AboutView: View {
                 .liquidGlassWell(cornerRadius: 12)
             }
             .padding(.horizontal, 20)
-            .padding(.top, 14)
+            .padding(.top, 32)
             .padding(.bottom, 20)
+            .ignoresSafeArea(.container, edges: .top)
 
             LiquidGlassWindowBezel(cornerRadiusOverride: 14)
                 .ignoresSafeArea()
