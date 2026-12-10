@@ -1,0 +1,179 @@
+// Observational Dry Graphite (2H / 2B / 6B) & Kneaded Eraser compute pass
+// following Sousa & Buchanan (1999/2000) over the shared R16Unorm cotton heightfield.
+// Writes EXCLUSIVELY to sparse `graphite RG16F` (`[density, burnish]`), leaving all
+// watercolor channels (`fluid_full`, `wet_conc`, `settled_conc`, `dry_RT`) 100% untouched.
+
+struct GraphiteDabUniform {
+    pos: vec2<f32>,
+    vel: vec2<f32>,
+    radius_major: f32,
+    radius_minor: f32,
+    angle_rad: f32,
+    pressure: f32,
+    water_amount: f32,
+    pigment_load: f32,
+    pigment_slot: u32,
+    tool_kind: u32,
+    flags: u32,
+    tilt_factor: f32,
+    bristle_seed: f32,
+    tool_param: f32,
+
+    tile_offset: u32,
+    tile_count: u32,
+    wet_amount_override: f32,
+    _pad2: u32,
+
+    recipe0: vec4<f32>,
+    recipe1: vec4<f32>,
+    recipe2: vec4<f32>,
+    recipe3: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> sim: SimUniforms;
+@group(0) @binding(1) var<uniform> support_u: SupportUniform;
+@group(0) @binding(2) var<uniform> dab_u: GraphiteDabUniform;
+
+@group(0) @binding(3) var<storage, read> tile_table: array<TileEntry>;
+@group(0) @binding(4) var<storage, read> dab_tiles: array<u32>;
+@group(0) @binding(5) var<storage, read_write> graphite: array<u32>;
+
+@group(0) @binding(6) var paper_height_tex: texture_2d<f32>;
+@group(0) @binding(7) var paper_aux_tex: texture_2d<f32>;
+@group(0) @binding(8) var paper_sampler: sampler;
+
+@compute @workgroup_size(8, 8, 1)
+fn apply_graphite_dab(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let list_idx = gid.z;
+    if (list_idx >= dab_u.tile_count) {
+        return;
+    }
+    let tile_idx = dab_tiles[dab_u.tile_offset + list_idx];
+    let entry = tile_table[tile_idx];
+    if (entry.graphite_slot == UNALLOCATED_SLOT) {
+        return;
+    }
+
+    let tx = tile_idx % sim.grid_w;
+    let ty = tile_idx / sim.grid_w;
+    let lx = gid.x;
+    let ly = gid.y;
+    let px_u = tx * TILE_SIZE + lx;
+    let py_u = ty * TILE_SIZE + ly;
+    if (px_u >= sim.canvas_w || py_u >= sim.canvas_h) {
+        return;
+    }
+
+    let px = vec2<f32>(f32(px_u) + 0.5, f32(py_u) + 0.5);
+    let delta = px - dab_u.pos;
+    let r_maj = max(dab_u.radius_major, 1.2);
+    let r_min = max(dab_u.radius_minor, 1.2);
+
+    let ca = cos(dab_u.angle_rad);
+    let sa = sin(dab_u.angle_rad);
+    let local_x = (delta.x * ca + delta.y * sa) / r_maj;
+    let local_y = (-delta.x * sa + delta.y * ca) / r_min;
+    let dist = length(vec2<f32>(local_x, local_y));
+    if (dist > 1.15) {
+        return;
+    }
+
+    let paper = sample_paper_support(px, support_u, sim.paper_seed, paper_height_tex, paper_aux_tex, paper_sampler);
+    let paper_h = paper.x;
+    let micro_rough = paper.z;
+
+    let g_idx = graphite_tile_u32_idx(entry.graphite_slot, lx, ly);
+    let g_cur = max(unpack_rg16f(graphite[g_idx]), vec2<f32>(0.0));
+    var density = g_cur.x;
+    var burnish = clamp(g_cur.y, 0.0, 1.0);
+
+    let pressure = clamp(dab_u.pressure, 0.02, 1.0);
+    let is_eraser = (dab_u.flags & DAB_FLAG_ERASE_GRAPHITE) != 0u || dab_u.tool_kind == TOOL_KNEADED_ERASER;
+
+    if (is_eraser) {
+        // Soft kneaded rubber eraser: lifts graphite preferentially from raised paper crests first,
+        // gradually cleaning valleys at higher pressure and restoring tooth by reducing burnish.
+        let tooth_edge = (paper_h - 0.5) * 0.14;
+        let eraser_mask = smoothstep(1.06 + tooth_edge, 0.20, dist);
+        if (eraser_mask <= 0.001) {
+            return;
+        }
+        let crest_reach = mix(0.45 + 0.55 * paper_h, 1.0, smoothstep(0.45, 0.95, pressure));
+        let lift_frac = clamp(eraser_mask * (0.28 + 0.62 * pressure) * crest_reach, 0.0, 0.88);
+        let floor_lift = 0.032 * eraser_mask * pressure * crest_reach;
+        density = max(density * (1.0 - lift_frac) - floor_lift, 0.0);
+        burnish = max(burnish * (1.0 - lift_frac * 0.78), 0.0);
+        graphite[g_idx] = pack_rg16f(vec2<f32>(density, burnish));
+        return;
+    }
+
+    // Lead-grade observational physics (Sousa & Buchanan 1999/2000):
+    // 2H = high clay / hard fine crest bite; 2B = balanced expressive; 6B = rich velvety + high burnish.
+    var max_density = 1.95;
+    var crest_lo = 0.44;
+    var crest_hi = 0.14;
+    var deposit_rate = 0.36;
+    var burnish_gain = max(dab_u.tool_param, 0.08);
+    var tip_sharpness = 0.42;
+
+    if (dab_u.tool_kind == TOOL_GRAPHITE_2H) {
+        max_density = 0.95;
+        crest_lo = 0.58;
+        crest_hi = 0.28;
+        deposit_rate = 0.22;
+        burnish_gain = 0.09;
+        tip_sharpness = 0.62;
+    } else if (dab_u.tool_kind == TOOL_GRAPHITE_6B) {
+        max_density = 3.45;
+        crest_lo = 0.30;
+        crest_hi = 0.04;
+        deposit_rate = 0.54;
+        burnish_gain = 0.74;
+        tip_sharpness = 0.28;
+    } else {
+        // Graphite2B default
+        max_density = 2.05;
+        crest_lo = 0.44;
+        crest_hi = 0.14;
+        deposit_rate = 0.38;
+        burnish_gain = 0.32;
+        tip_sharpness = 0.45;
+    }
+
+    // Tilt side-shading (`altitude < 45°`): broad pencil flank glides gently over paper crowns,
+    // revealing luminous cotton valleys between shaded graphite ridges!
+    let side_shade = clamp((dab_u.tilt_factor - 0.32) / 0.68, 0.0, 1.0);
+    let eff_pressure = pressure * mix(1.0, 0.62, side_shade);
+
+    // Subtle organic graphite-grain micro-striations along pencil lead contact.
+    let grain_n = value_noise_2d(
+        vec2<f32>(local_x * 3.5 + dab_u.bristle_seed * 4.1, local_y * 7.5 + dab_u.bristle_seed * 2.3),
+        sim.paper_seed ^ 0x5A17u,
+    );
+    let edge_soft = mix(0.24, tip_sharpness, 1.0 - side_shade * 0.65);
+    let core_mask = smoothstep(1.02 + (grain_n - 0.5) * 0.14, edge_soft, dist);
+    if (core_mask <= 0.001) {
+        return;
+    }
+
+    // Tooth-compaction feedback: burnishing (`bruñido`) flattens paper crests slightly so
+    // subsequent heavy 6B passes fill micro-valleys smoothly and build satin graphite sheen!
+    let compacted_h = mix(paper_h, 0.74, burnish * 0.58);
+    let tooth_thresh = mix(crest_lo, crest_hi, eff_pressure) + side_shade * 0.14;
+    let grain_bite = smoothstep(
+        tooth_thresh - 0.10,
+        tooth_thresh + 0.16,
+        compacted_h + (micro_rough - 0.5) * 0.12 + (grain_n - 0.5) * 0.10,
+    );
+
+    // Paper-cavity saturation prevents unnatural digital over-blackening while allowing rich 6B darks.
+    let capacity_rem = clamp(1.0 - density / max_density, 0.04, 1.0);
+    let dep = deposit_rate * core_mask * grain_bite * (0.28 + 0.72 * eff_pressure) * capacity_rem;
+    density = clamp(density + dep, 0.0, max_density);
+
+    // Burnishing builds fastest on high pressure & high graphite load (6B), flattening crests.
+    let burnish_drive = dep * burnish_gain * smoothstep(0.28, 0.88, pressure) * (0.45 + 0.55 * compacted_h);
+    burnish = clamp(burnish + burnish_drive * 0.72, 0.0, 1.0);
+
+    graphite[g_idx] = pack_rg16f(vec2<f32>(density, burnish));
+}

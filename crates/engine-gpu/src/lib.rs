@@ -1,5 +1,7 @@
-//! wgpu v31 engine runtime, sparse storage tile pools, 3-level spectral Display P3
-//! compositor, and 60–120 fps viewport presenter.
+//! wgpu v31 engine runtime, multi-layer independent wet layers (ADR-0003),
+//! 16-slot watercolor & insoluble graphite/eraser, 512x512 GPU ceramic mixing tray,
+//! true 3-level spectral Display P3 compositor, CoW LZ4 undo/redo, physical sampling,
+//! `.avpp` persistence, and 60–120 fps viewport presenter.
 
 mod compositor;
 pub mod document;
@@ -8,27 +10,38 @@ pub mod snapshot;
 mod viewport;
 
 use core::ffi::c_void;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Instant;
 
 use engine_core::{
-    BrushConfig, CanvasSizePreset, ColorP3, CustomOpacityLevel, EngineTelemetry, ExportFormat,
-    LayerInfo, LayerWetState, PigmentCatalog, PigmentGpuData, PigmentId, PigmentRecipe,
-    ProceduralColdPressSupport, SampledRecipeResult, StudioTheme, SupportDescriptor, SupportKind,
-    ToolKind, SUPPORT_TEXTURE_SIZE,
+    kubelka_compose_layers, nnls_match_pigments, recipe_preview_p3, saunderson_apply,
+    saunderson_k2_for_water, BrushConfig, CanvasSizePreset, ColorP3, CustomOpacityLevel,
+    CustomPigmentEntry, EngineTelemetry, ExportFormat, LayerInfo, LayerWetState, PigmentCatalog,
+    PigmentGpuData, PigmentId, PigmentRecipe, PigmentSetKind, ProceduralColdPressSupport,
+    SampledRecipeResult, Spectral8, SpectralPair, StudioTheme, SupportDescriptor, SupportKind,
+    ToolKind, MAX_PIGMENT_SLOTS, SUPPORT_TEXTURE_SIZE,
 };
 use engine_media::{
-    tile_grid_dims, DryingMode, MediumModule, WatercolorMedium, WatercolorSimParams,
+    create_pigment_table_buffer, tile_grid_dims, write_pigment_table_buffer, CeramicMixingTray,
+    DryingMode, MediumModule, SupportGpuResources, TileChannelKind, WatercolorMedium,
+    WatercolorPipelines, WatercolorSimParams, MIXING_TRAY_SIZE,
 };
 use engine_stroke::{
-    FootprintDab, PressureCurvePreset, PressureSpline, StabilizationMode, StrokePipeline,
-    StrokePipelineConfig, StrokeSample,
+    FootprintDab, PressureCurvePreset, PressureSpline, StabilizationMode, StrokePhase,
+    StrokePipeline, StrokePipelineConfig, StrokeSample,
 };
 use glam::Vec2;
 use half::f16;
 use thiserror::Error;
 
 use crate::compositor::SpectralCompositor;
+use crate::history::UndoHistory;
+use crate::snapshot::{
+    AvppArchiveData, CompressedTilePayload, DocumentManifest, LayerTileArchive, MixingTraySnapshot,
+    SnapshotChannel, StructuralStateSnapshot, TileChannelKey, UndoDelta,
+};
 use crate::viewport::ViewportRenderer;
 
 /// Display visualization mode for the canvas viewport.
@@ -134,25 +147,115 @@ struct SurfaceContext {
     needs_reconfigure: bool,
 }
 
-/// Main GPU watercolor painting engine (wgpu v31 sparse storage pools, WGSL hybrid solver,
-/// live GPU brush reservoir, 3-level spectral Display P3 compositor, and 60–120 fps viewport).
+struct LayerState {
+    id: u64,
+    name: String,
+    visible: bool,
+    opacity: f32,
+    locked: bool,
+    medium: WatercolorMedium,
+}
+
+impl LayerState {
+    fn info(&self) -> LayerInfo {
+        LayerInfo {
+            id: self.id,
+            name: self.name.clone(),
+            visible: self.visible,
+            opacity: self.opacity,
+            locked: self.locked,
+            wet_state: self.medium.wet_state(),
+            has_graphite: self.medium.tiles().has_any_graphite(),
+            has_paint: self.medium.tiles().has_any_paint(),
+        }
+    }
+}
+
+struct ActiveStrokeUndo {
+    layer_id: u64,
+    label: String,
+    captured_tiles: std::collections::HashSet<u32>,
+    before_tiles: BTreeMap<TileChannelKey, CompressedTilePayload>,
+}
+
+const ALL_TILE_CHANNELS: [TileChannelKind; 12] = [
+    TileChannelKind::DryRt,
+    TileChannelKind::SettledBank(0),
+    TileChannelKind::SettledBank(1),
+    TileChannelKind::SettledBank(2),
+    TileChannelKind::SettledBank(3),
+    TileChannelKind::Graphite,
+    TileChannelKind::FluidHalf,
+    TileChannelKind::FluidFull,
+    TileChannelKind::WetBank(0),
+    TileChannelKind::WetBank(1),
+    TileChannelKind::WetBank(2),
+    TileChannelKind::WetBank(3),
+];
+
+fn to_snapshot_channel(ch: TileChannelKind) -> SnapshotChannel {
+    match ch {
+        TileChannelKind::DryRt => SnapshotChannel::DryRt,
+        TileChannelKind::SettledBank(b) => SnapshotChannel::SettledBank(b),
+        TileChannelKind::Graphite => SnapshotChannel::Graphite,
+        TileChannelKind::FluidHalf => SnapshotChannel::FluidHalf,
+        TileChannelKind::FluidFull => SnapshotChannel::FluidFull,
+        TileChannelKind::WetBank(b) => SnapshotChannel::WetBank(b),
+    }
+}
+
+fn from_snapshot_channel(ch: SnapshotChannel) -> TileChannelKind {
+    match ch {
+        SnapshotChannel::DryRt => TileChannelKind::DryRt,
+        SnapshotChannel::SettledBank(b) => TileChannelKind::SettledBank(b),
+        SnapshotChannel::Graphite => TileChannelKind::Graphite,
+        SnapshotChannel::FluidHalf => TileChannelKind::FluidHalf,
+        SnapshotChannel::FluidFull => TileChannelKind::FluidFull,
+        SnapshotChannel::WetBank(b) => TileChannelKind::WetBank(b),
+    }
+}
+
+/// Main GPU watercolor & mixed-media studio engine (wgpu v31 sparse storage pools,
+/// 16-slot WGSL hybrid solver, insoluble graphite/eraser, independent wet layers with
+/// 3-level spectral Display P3 cache, 512x512 ceramic mixing tray, CoW LZ4 undo/redo,
+/// physical sampling, `.avpp` I/O, and 60–120 fps viewport).
 pub struct WatercolorEngine {
     config: EngineConfig,
     brush: BrushConfig,
     viewport: ViewportTransform,
     render_mode: RenderMode,
+    studio_theme: StudioTheme,
     stroke_pipeline: StrokePipeline,
     pending_dabs: Vec<FootprintDab>,
     gravity: Vec2,
     drying_paused: bool,
+    drying_speed: f32,
+    support_kind: SupportKind,
+    support_warmth: f32,
+    pigment_set: PigmentSetKind,
+    catalog: PigmentCatalog,
+    custom_pigments: [Option<CustomPigmentEntry>; 2],
     telemetry: EngineTelemetry,
 
-    // wgpu v31 runtime & pipelines
+    // wgpu v31 runtime & shared resources
     _instance: wgpu::Instance,
     device: wgpu::Device,
     queue: wgpu::Queue,
     surface_ctx: Option<SurfaceContext>,
-    medium: WatercolorMedium,
+    support_gpu: Arc<SupportGpuResources>,
+    pigment_uniform_buffer: Arc<wgpu::Buffer>,
+    pipelines: Arc<WatercolorPipelines>,
+
+    // Multi-layer stack (bottom = 0 .. top = len-1), single active simulation invariant (ADR-0003)
+    layers: Vec<LayerState>,
+    active_layer_index: usize,
+    next_layer_id: u64,
+
+    // Live 512x512 GPU ceramic mixing tray & CoW LZ4 Undo/Redo
+    mixing_tray: CeramicMixingTray,
+    undo_history: UndoHistory,
+    active_stroke_undo: Option<ActiveStrokeUndo>,
+
     compositor: SpectralCompositor,
     viewport_renderer: ViewportRenderer,
     sim_accumulator: f32,
@@ -279,9 +382,17 @@ impl WatercolorEngine {
 
         let (cw, ch) = config.canvas_preset.dimensions();
         let px_per_mm = config.canvas_preset.px_per_mm();
-        let support_desc = SupportDescriptor::cold_press_cotton(px_per_mm, config.paper_seed);
+        let support_kind = SupportKind::ColdPressCotton;
+        let support_warmth = support_kind.default_warmth();
+        let support_desc =
+            SupportDescriptor::for_kind(support_kind, px_per_mm, support_warmth, config.paper_seed);
         let support_map = ProceduralColdPressSupport::generate(SUPPORT_TEXTURE_SIZE, support_desc);
-        let catalog = PigmentCatalog::prototype_triad();
+        let support_gpu = Arc::new(SupportGpuResources::upload(&device, &queue, &support_map));
+
+        let catalog = PigmentCatalog::v1_full();
+        let gpu_slots = catalog.to_gpu_slot_table();
+        let pigment_uniform_buffer = create_pigment_table_buffer(&device, &queue, &gpu_slots);
+        let pipelines = Arc::new(WatercolorPipelines::new(&device, &queue));
 
         let sim_params = WatercolorSimParams {
             paper_px_per_mm: px_per_mm,
@@ -289,8 +400,20 @@ impl WatercolorEngine {
             ..WatercolorSimParams::default()
         };
 
-        let mut medium =
-            WatercolorMedium::new(&device, &queue, cw, ch, &support_map, &catalog, sim_params);
+        let brush = BrushConfig::default();
+        let mut layer0_medium = WatercolorMedium::new_shared(
+            &device,
+            &queue,
+            cw,
+            ch,
+            Arc::clone(&support_gpu),
+            Arc::clone(&pigment_uniform_buffer),
+            Arc::clone(&pipelines),
+            sim_params,
+        );
+        layer0_medium.set_active_recipe(Some(brush.recipe));
+
+        let mixing_tray = CeramicMixingTray::new(&device, Arc::clone(&pigment_uniform_buffer));
         let mut compositor = SpectralCompositor::new(&device, cw, ch);
 
         let surface_format = surface_ctx
@@ -300,7 +423,6 @@ impl WatercolorEngine {
         let mut viewport_renderer = ViewportRenderer::new(&device, surface_format);
         viewport_renderer.bind_composite(&device, compositor.composite_view());
 
-        // Perform initial full-sheet clean paper composite so the very first frame is crisp cotton paper.
         {
             let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("initial_paper_composite"),
@@ -309,16 +431,21 @@ impl WatercolorEngine {
                 &device,
                 &queue,
                 &mut enc,
-                &mut medium,
+                &mut layer0_medium,
+                1,
+                1.0,
                 RenderMode::StudioPaper,
             );
             queue.submit(Some(enc.finish()));
         }
 
         let (tx, ty) = tile_grid_dims(cw, ch);
-        let vram_bytes = medium.estimated_vram_bytes() + compositor.vram_bytes();
+        let vram_bytes = layer0_medium.estimated_vram_bytes()
+            + support_gpu.vram_bytes
+            + compositor.vram_bytes()
+            + mixing_tray.vram_bytes();
         log::info!(
-            "Initialized WatercolorEngine ({}x{}, adapter={:?}, vram={:.1} MiB, rgba16f_px_bytes={})",
+            "Initialized WatercolorEngine v1 ({}x{}, adapter={:?}, vram={:.1} MiB, rgba16f_px_bytes={})",
             cw,
             ch,
             adapter.get_info().name,
@@ -326,15 +453,38 @@ impl WatercolorEngine {
             4 * core::mem::size_of::<f16>(),
         );
 
+        let layers = vec![LayerState {
+            id: 1,
+            name: "Capa 1".to_string(),
+            visible: true,
+            opacity: 1.0,
+            locked: false,
+            medium: layer0_medium,
+        }];
+
+        let active_recipe_p3 = recipe_preview_p3(
+            &brush.recipe,
+            &catalog,
+            &[],
+            &support_gpu.descriptor.paper_reflectance,
+        );
+
         Ok(Self {
             config,
-            brush: BrushConfig::default(),
+            brush,
             viewport: ViewportTransform::default(),
             render_mode: RenderMode::StudioPaper,
+            studio_theme: StudioTheme::LightStone,
             stroke_pipeline: StrokePipeline::new(StrokePipelineConfig::default()),
             pending_dabs: Vec::new(),
             gravity: Vec2::ZERO,
             drying_paused: false,
+            drying_speed: 1.0,
+            support_kind,
+            support_warmth,
+            pigment_set: PigmentSetKind::Classic14,
+            catalog,
+            custom_pigments: [None, None],
             telemetry: EngineTelemetry {
                 fps: 120.0,
                 gpu_frame_ms: 0.0,
@@ -349,19 +499,339 @@ impl WatercolorEngine {
                 brush_pigment_remaining: 1.0,
                 layer_count: 1,
                 active_layer_index: 0,
-                ..Default::default()
+                can_undo: false,
+                can_redo: false,
+                undo_steps: 0,
+                redo_steps: 0,
+                undo_ram_bytes: 0,
+                active_recipe_p3,
             },
             _instance: instance,
             device,
             queue,
             surface_ctx,
-            medium,
+            support_gpu,
+            pigment_uniform_buffer,
+            pipelines,
+            layers,
+            active_layer_index: 0,
+            next_layer_id: 2,
+            mixing_tray,
+            undo_history: UndoHistory::default(),
+            active_stroke_undo: None,
             compositor,
             viewport_renderer,
             sim_accumulator: 0.0,
             ema_fps: 120.0,
             ema_frame_ms: 0.0,
         })
+    }
+
+    #[inline]
+    fn active_layer(&self) -> &LayerState {
+        &self.layers[self.active_layer_index]
+    }
+
+    #[inline]
+    fn active_layer_mut(&mut self) -> &mut LayerState {
+        &mut self.layers[self.active_layer_index]
+    }
+
+    fn custom_gpu_slots(&self) -> [PigmentGpuData; 2] {
+        [
+            self.custom_pigments[0]
+                .as_ref()
+                .map(CustomPigmentEntry::to_gpu_data)
+                .unwrap_or_default(),
+            self.custom_pigments[1]
+                .as_ref()
+                .map(CustomPigmentEntry::to_gpu_data)
+                .unwrap_or_default(),
+        ]
+    }
+
+    fn upload_pigment_table(&self) {
+        let custom = self.custom_gpu_slots();
+        let table = self.catalog.to_gpu_slot_table_with_custom(&custom);
+        write_pigment_table_buffer(&self.queue, &self.pigment_uniform_buffer, &table);
+    }
+
+    fn current_sim_params(&self) -> WatercolorSimParams {
+        WatercolorSimParams {
+            drying_rate: self.drying_speed,
+            gravity: [self.gravity.x, self.gravity.y],
+            paper_px_per_mm: self.config.canvas_preset.px_per_mm(),
+            paper_seed: self.config.paper_seed as u32,
+            ..WatercolorSimParams::default()
+        }
+    }
+
+    fn create_fresh_layer(&self, id: u64, name: String) -> LayerState {
+        let (cw, ch) = self.config.canvas_preset.dimensions();
+        let mut medium = WatercolorMedium::new_shared(
+            &self.device,
+            &self.queue,
+            cw,
+            ch,
+            Arc::clone(&self.support_gpu),
+            Arc::clone(&self.pigment_uniform_buffer),
+            Arc::clone(&self.pipelines),
+            self.current_sim_params(),
+        );
+        medium.set_active_recipe(Some(self.brush.recipe));
+        medium.set_drying_mode(if self.drying_paused {
+            DryingMode::Paused
+        } else {
+            DryingMode::Normal
+        });
+        LayerState {
+            id,
+            name,
+            visible: true,
+            opacity: 1.0,
+            locked: false,
+            medium,
+        }
+    }
+
+    fn sync_active_layer_controls(&mut self) {
+        let gravity = self.gravity;
+        let drying_mode = if self.drying_paused {
+            DryingMode::Paused
+        } else {
+            DryingMode::Normal
+        };
+        let speed = self.drying_speed;
+        let recipe = self.brush.recipe;
+        for (i, layer) in self.layers.iter_mut().enumerate() {
+            layer
+                .medium
+                .set_paused_inactive(i != self.active_layer_index);
+            layer.medium.set_drying_speed(speed);
+        }
+        let active = self.active_layer_mut();
+        active.medium.set_gravity(gravity.x, gravity.y);
+        active.medium.set_drying_mode(drying_mode);
+        active.medium.set_active_recipe(Some(recipe));
+    }
+
+    fn rebuild_level_caches(&mut self) {
+        let idx = self.active_layer_index;
+        let below: Vec<(&WatercolorMedium, f32)> = self.layers[..idx]
+            .iter()
+            .filter(|l| l.visible && l.opacity > 0.001)
+            .map(|l| (&l.medium, l.opacity))
+            .collect();
+        let above: Vec<(&WatercolorMedium, f32)> = self.layers[idx + 1..]
+            .iter()
+            .filter(|l| l.visible && l.opacity > 0.001)
+            .map(|l| (&l.medium, l.opacity))
+            .collect();
+        self.compositor
+            .rebuild_level_caches(&self.device, &self.queue, &below, &above);
+    }
+
+    fn composite_active_dirty_now(&mut self) {
+        let active_id = self.active_layer().id;
+        let active_opacity = if self.active_layer().visible {
+            self.active_layer().opacity
+        } else {
+            0.0
+        };
+        let render_mode = self.render_mode;
+        let mut enc = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("composite_active_dirty_now"),
+            });
+        self.compositor.composite_dirty(
+            &self.device,
+            &self.queue,
+            &mut enc,
+            &mut self.layers[self.active_layer_index].medium,
+            active_id,
+            active_opacity,
+            render_mode,
+        );
+        self.queue.submit(Some(enc.finish()));
+    }
+
+    fn rebuild_caches_and_recomposite(&mut self) {
+        self.rebuild_level_caches();
+        self.active_layer_mut().medium.mark_all_tiles_dirty();
+        self.composite_active_dirty_now();
+    }
+
+    fn capture_structural_snapshot(&self, include_tray: bool) -> StructuralStateSnapshot {
+        StructuralStateSnapshot {
+            support_kind: self.support_kind,
+            support_warmth: self.support_warmth,
+            active_layer_index: self.active_layer_index,
+            layers: self.layers.iter().map(LayerState::info).collect(),
+            tray: if include_tray {
+                Some(MixingTraySnapshot {
+                    width: MIXING_TRAY_SIZE,
+                    height: MIXING_TRAY_SIZE,
+                    pigment_set: self.pigment_set,
+                    active_recipe: self.brush.recipe,
+                    tray_lz4: self
+                        .mixing_tray
+                        .capture_lz4_snapshot(&self.device, &self.queue),
+                })
+            } else {
+                None
+            },
+        }
+    }
+
+    fn capture_layer_tiles_compressed(
+        &self,
+        layer_idx: usize,
+        tile_indices: &[u32],
+    ) -> BTreeMap<TileChannelKey, CompressedTilePayload> {
+        let layer = &self.layers[layer_idx];
+        let mut reqs = Vec::with_capacity(tile_indices.len() * ALL_TILE_CHANNELS.len());
+        for &ti in tile_indices {
+            for &ch in &ALL_TILE_CHANNELS {
+                reqs.push((ti, ch));
+            }
+        }
+        let captured = layer
+            .medium
+            .tiles()
+            .capture_tiles_bytes(&self.device, &self.queue, &reqs);
+        let mut map = BTreeMap::new();
+        for ((ti, ch), bytes_opt) in captured {
+            let key = TileChannelKey {
+                layer_id: layer.id,
+                tile_idx: ti,
+                channel: to_snapshot_channel(ch),
+            };
+            let payload = match bytes_opt {
+                Some(raw) => CompressedTilePayload::from_raw(&raw),
+                None => CompressedTilePayload::empty(),
+            };
+            map.insert(key, payload);
+        }
+        map
+    }
+
+    fn capture_all_layer_tiles_compressed(
+        &self,
+        layer_idx: usize,
+    ) -> BTreeMap<TileChannelKey, CompressedTilePayload> {
+        let layer = &self.layers[layer_idx];
+        let captured = layer
+            .medium
+            .tiles()
+            .capture_layer_tile_bytes(&self.device, &self.queue);
+        let mut map = BTreeMap::new();
+        for ((ti, ch), raw) in captured {
+            map.insert(
+                TileChannelKey {
+                    layer_id: layer.id,
+                    tile_idx: ti,
+                    channel: to_snapshot_channel(ch),
+                },
+                CompressedTilePayload::from_raw(&raw),
+            );
+        }
+        map
+    }
+
+    fn capture_before_tiles_for_active_stroke(&mut self, tile_indices: &[u32]) {
+        let Some(active_undo) = self.active_stroke_undo.as_ref() else {
+            return;
+        };
+        let target_layer_id = active_undo.layer_id;
+        let Some(layer_idx) = self.layers.iter().position(|l| l.id == target_layer_id) else {
+            return;
+        };
+        let mut new_tiles: Vec<u32> = Vec::new();
+        for &ti in tile_indices {
+            if !active_undo.captured_tiles.contains(&ti) {
+                new_tiles.push(ti);
+            }
+        }
+        if new_tiles.is_empty() {
+            return;
+        }
+        new_tiles.sort_unstable();
+        new_tiles.dedup();
+
+        let captured = self.capture_layer_tiles_compressed(layer_idx, &new_tiles);
+        if let Some(active_undo) = self.active_stroke_undo.as_mut() {
+            for ti in new_tiles {
+                active_undo.captured_tiles.insert(ti);
+            }
+            for (k, v) in captured {
+                active_undo.before_tiles.entry(k).or_insert(v);
+            }
+        }
+    }
+
+    fn flush_pending_dabs_on_active(&mut self) {
+        if self.pending_dabs.is_empty() {
+            return;
+        }
+        let dabs = core::mem::take(&mut self.pending_dabs);
+        let touched = self.active_layer().medium.predict_touched_tiles(&dabs);
+        self.capture_before_tiles_for_active_stroke(&touched);
+
+        let mut enc = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("flush_pending_dabs"),
+            });
+        self.layers[self.active_layer_index].medium.apply_dabs(
+            &self.device,
+            &self.queue,
+            &mut enc,
+            &dabs,
+        );
+        self.queue.submit(Some(enc.finish()));
+    }
+
+    fn finalize_active_stroke_undo(&mut self) {
+        let Some(active_undo) = self.active_stroke_undo.take() else {
+            return;
+        };
+        if active_undo.captured_tiles.is_empty() {
+            return;
+        }
+        let Some(layer_idx) = self
+            .layers
+            .iter()
+            .position(|l| l.id == active_undo.layer_id)
+        else {
+            return;
+        };
+        let mut tiles: Vec<u32> = active_undo.captured_tiles.into_iter().collect();
+        tiles.sort_unstable();
+        let after_tiles = self.capture_layer_tiles_compressed(layer_idx, &tiles);
+
+        // Trim unchanged empty-to-empty pairs to keep CoW LZ4 memory super lean!
+        let mut trimmed_before = BTreeMap::new();
+        let mut trimmed_after = BTreeMap::new();
+        for (key, b_val) in active_undo.before_tiles {
+            let a_val = after_tiles
+                .get(&key)
+                .cloned()
+                .unwrap_or_else(CompressedTilePayload::empty);
+            if b_val != a_val {
+                trimmed_before.insert(key, b_val);
+                trimmed_after.insert(key, a_val);
+            }
+        }
+        if !trimmed_before.is_empty() {
+            self.undo_history.push(UndoDelta {
+                label: active_undo.label,
+                before_tiles: trimmed_before,
+                after_tiles: trimmed_after,
+                before_meta: None,
+                after_meta: None,
+            });
+        }
     }
 
     pub fn resize_surface(&mut self, width: u32, height: u32, scale_factor: f32) {
@@ -386,42 +856,55 @@ impl WatercolorEngine {
         if self.config.canvas_preset == preset {
             return;
         }
+        self.reset_document_internal(
+            preset,
+            self.support_kind,
+            self.support_warmth,
+            self.config.paper_seed,
+        );
+    }
+
+    fn reset_document_internal(
+        &mut self,
+        preset: CanvasSizePreset,
+        support: SupportKind,
+        warmth: f32,
+        seed: u64,
+    ) {
         self.config.canvas_preset = preset;
+        self.config.paper_seed = seed;
+        self.support_kind = support;
+        self.support_warmth = warmth.clamp(0.0, 1.0);
+
         let (cw, ch) = preset.dimensions();
         let px_per_mm = preset.px_per_mm();
-        let support_desc = SupportDescriptor::cold_press_cotton(px_per_mm, self.config.paper_seed);
+        let support_desc =
+            SupportDescriptor::for_kind(self.support_kind, px_per_mm, self.support_warmth, seed);
         let support_map = ProceduralColdPressSupport::generate(SUPPORT_TEXTURE_SIZE, support_desc);
+        self.support_gpu = Arc::new(SupportGpuResources::upload(
+            &self.device,
+            &self.queue,
+            &support_map,
+        ));
 
         self.pending_dabs.clear();
         self.stroke_pipeline.reset();
+        self.active_stroke_undo = None;
+        self.undo_history.clear();
         self.sim_accumulator = 0.0;
 
-        self.medium
-            .reset_for_canvas(&self.device, &self.queue, cw, ch, &support_map);
-        self.medium.set_gravity(self.gravity.x, self.gravity.y);
-        self.medium.set_drying_mode(if self.drying_paused {
-            DryingMode::Paused
-        } else {
-            DryingMode::Normal
-        });
+        self.layers.clear();
+        self.next_layer_id = 2;
+        self.active_layer_index = 0;
+        let layer0 = self.create_fresh_layer(1, "Capa 1".to_string());
+        self.layers.push(layer0);
+        self.sync_active_layer_controls();
 
         self.compositor.resize_canvas(&self.device, cw, ch);
         self.viewport_renderer
             .bind_composite(&self.device, self.compositor.composite_view());
 
-        let mut enc = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("preset_change_composite"),
-            });
-        self.compositor.composite_dirty(
-            &self.device,
-            &self.queue,
-            &mut enc,
-            &mut self.medium,
-            self.render_mode,
-        );
-        self.queue.submit(Some(enc.finish()));
+        self.rebuild_caches_and_recomposite();
         self.refresh_telemetry(60.0);
     }
 
@@ -439,18 +922,36 @@ impl WatercolorEngine {
 
     pub fn set_pigment(&mut self, pigment: PigmentId) {
         self.brush.pigment = pigment;
+        let recipe = PigmentRecipe::single(pigment, self.brush.water, self.brush.load);
+        self.brush.recipe = recipe;
+        self.layers[self.active_layer_index]
+            .medium
+            .set_active_recipe(Some(recipe));
+        self.refresh_telemetry(self.telemetry.sim_hz.max(30.0));
     }
 
     pub fn set_brush_size(&mut self, size_px: f32) {
-        self.brush.size_px = size_px.clamp(4.0, 320.0);
+        self.brush.size_px = size_px.clamp(2.0, 320.0);
     }
 
     pub fn set_brush_water(&mut self, water: f32) {
-        self.brush.water = water.clamp(0.0, 1.0);
+        let w = water.clamp(0.0, 1.0);
+        self.brush.water = w;
+        self.brush.recipe.water = w;
+        let recipe = self.brush.recipe;
+        self.layers[self.active_layer_index]
+            .medium
+            .set_active_recipe(Some(recipe));
     }
 
     pub fn set_brush_load(&mut self, load: f32) {
-        self.brush.load = load.clamp(0.0, 1.0);
+        let l = load.clamp(0.0, 1.0);
+        self.brush.load = l;
+        self.brush.recipe.load = l;
+        let recipe = self.brush.recipe;
+        self.layers[self.active_layer_index]
+            .medium
+            .set_active_recipe(Some(recipe));
     }
 
     pub fn set_stabilization(&mut self, mode: StabilizationMode) {
@@ -462,111 +963,221 @@ impl WatercolorEngine {
     }
 
     pub fn set_gravity(&mut self, tilt_x: f32, tilt_y: f32) {
-        self.gravity = Vec2::new(tilt_x, tilt_y).clamp(Vec2::splat(-1.0), Vec2::splat(1.0));
-        self.medium.set_gravity(self.gravity.x, self.gravity.y);
+        let g = Vec2::new(tilt_x, tilt_y).clamp(Vec2::splat(-1.0), Vec2::splat(1.0));
+        self.gravity = g;
+        self.layers[self.active_layer_index]
+            .medium
+            .set_gravity(g.x, g.y);
     }
 
     pub fn set_drying_paused(&mut self, paused: bool) {
         self.drying_paused = paused;
-        self.medium.set_drying_mode(if paused {
+        self.active_layer_mut().medium.set_drying_mode(if paused {
             DryingMode::Paused
         } else {
             DryingMode::Normal
         });
-        self.telemetry.wet_state = self.medium.wet_state();
+        self.telemetry.wet_state = self.active_layer().medium.wet_state();
     }
 
     pub fn set_render_mode(&mut self, mode: RenderMode) {
         if self.render_mode != mode {
             self.render_mode = mode;
-            self.medium.mark_all_tiles_dirty();
+            self.active_layer_mut().medium.mark_all_tiles_dirty();
         }
     }
 
     pub fn push_stroke_samples(&mut self, samples: &[StrokeSample]) {
-        self.stroke_pipeline
-            .process_samples(samples, &self.brush, &mut self.pending_dabs);
+        if samples.is_empty() || self.active_layer().locked {
+            return;
+        }
+        // Process sample-by-sample around Down/Up/Cancel boundaries so single-call strokes
+        // and multi-frame streaming strokes both record exact CoW LZ4 Undo deltas!
+        for sample in samples {
+            match sample.phase {
+                StrokePhase::Hover => continue,
+                StrokePhase::Cancel => {
+                    self.stroke_pipeline.process_samples(
+                        &[*sample],
+                        &self.brush,
+                        &mut self.pending_dabs,
+                    );
+                    self.active_stroke_undo = None;
+                    continue;
+                }
+                StrokePhase::Down => {
+                    if self.active_stroke_undo.is_some() {
+                        self.flush_pending_dabs_on_active();
+                        self.finalize_active_stroke_undo();
+                    }
+                    let label = if self.brush.tool.is_dry_media() {
+                        format!("Trazo {}", self.brush.tool.profile().name)
+                    } else {
+                        format!("Pincelada {}", self.brush.tool.profile().name)
+                    };
+                    self.active_stroke_undo = Some(ActiveStrokeUndo {
+                        layer_id: self.active_layer().id,
+                        label,
+                        captured_tiles: std::collections::HashSet::new(),
+                        before_tiles: BTreeMap::new(),
+                    });
+                    self.stroke_pipeline.process_samples(
+                        &[*sample],
+                        &self.brush,
+                        &mut self.pending_dabs,
+                    );
+                }
+                StrokePhase::Move => {
+                    if self.active_stroke_undo.is_none() {
+                        self.active_stroke_undo = Some(ActiveStrokeUndo {
+                            layer_id: self.active_layer().id,
+                            label: "Trazo".to_string(),
+                            captured_tiles: std::collections::HashSet::new(),
+                            before_tiles: BTreeMap::new(),
+                        });
+                    }
+                    self.stroke_pipeline.process_samples(
+                        &[*sample],
+                        &self.brush,
+                        &mut self.pending_dabs,
+                    );
+                }
+                StrokePhase::Up => {
+                    self.stroke_pipeline.process_samples(
+                        &[*sample],
+                        &self.brush,
+                        &mut self.pending_dabs,
+                    );
+                    self.flush_pending_dabs_on_active();
+                    self.finalize_active_stroke_undo();
+                    self.refresh_telemetry(self.target_sim_hz());
+                }
+            }
+        }
     }
 
     pub fn wet_entire_support(&mut self, amount: f32) {
+        if self.active_layer().locked {
+            return;
+        }
+        self.flush_pending_dabs_on_active();
+        let before_tiles = self.capture_all_layer_tiles_compressed(self.active_layer_index);
+
         let mut enc = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("wet_entire_support"),
             });
-        self.medium
+        self.layers[self.active_layer_index]
+            .medium
             .wet_entire_support(&self.device, &self.queue, &mut enc, amount);
-        self.compositor.composite_dirty(
-            &self.device,
-            &self.queue,
-            &mut enc,
-            &mut self.medium,
-            self.render_mode,
-        );
         self.queue.submit(Some(enc.finish()));
+        self.composite_active_dirty_now();
+
+        let after_tiles = self.capture_all_layer_tiles_compressed(self.active_layer_index);
+        let mut diff_before = BTreeMap::new();
+        let mut diff_after = BTreeMap::new();
+        for (k, a_val) in after_tiles {
+            let b_val = before_tiles
+                .get(&k)
+                .cloned()
+                .unwrap_or_else(CompressedTilePayload::empty);
+            if b_val != a_val {
+                diff_before.insert(k, b_val);
+                diff_after.insert(k, a_val);
+            }
+        }
+        if !diff_before.is_empty() {
+            self.undo_history.push(UndoDelta {
+                label: "Humedecer soporte".to_string(),
+                before_tiles: diff_before,
+                after_tiles: diff_after,
+                before_meta: None,
+                after_meta: None,
+            });
+        }
         self.refresh_telemetry(self.target_sim_hz());
     }
 
     pub fn dry_instantly(&mut self) {
-        // Apply any queued dabs first so instant dry settles the artist's latest stroke cleanly!
-        if !self.pending_dabs.is_empty() {
-            let dabs = core::mem::take(&mut self.pending_dabs);
-            let mut enc = self
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("pre_dry_dabs"),
-                });
-            self.medium
-                .apply_dabs(&self.device, &self.queue, &mut enc, &dabs);
-            self.queue.submit(Some(enc.finish()));
+        self.flush_pending_dabs_on_active();
+        let wet_tiles: Vec<u32> = self.active_layer().medium.tiles().active_tiles().to_vec();
+        if wet_tiles.is_empty() {
+            self.layers[self.active_layer_index]
+                .medium
+                .dry_instantly(&self.device, &self.queue);
+            self.refresh_telemetry(60.0);
+            return;
         }
 
-        self.medium.dry_instantly(&self.device, &self.queue);
-        self.sim_accumulator = 0.0;
+        let before_tiles = self.capture_layer_tiles_compressed(self.active_layer_index, &wet_tiles);
 
-        // Re-composite dried tiles immediately so wet specular sheen fades cleanly.
-        let mut enc = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("post_dry_composite"),
+        self.layers[self.active_layer_index]
+            .medium
+            .dry_instantly(&self.device, &self.queue);
+        self.sim_accumulator = 0.0;
+        self.composite_active_dirty_now();
+
+        let after_tiles = self.capture_layer_tiles_compressed(self.active_layer_index, &wet_tiles);
+        let mut diff_before = BTreeMap::new();
+        let mut diff_after = BTreeMap::new();
+        for (k, b_val) in before_tiles {
+            let a_val = after_tiles
+                .get(&k)
+                .cloned()
+                .unwrap_or_else(CompressedTilePayload::empty);
+            if b_val != a_val {
+                diff_before.insert(k, b_val);
+                diff_after.insert(k, a_val);
+            }
+        }
+        if !diff_before.is_empty() {
+            self.undo_history.push(UndoDelta {
+                label: "Secar al instante".to_string(),
+                before_tiles: diff_before,
+                after_tiles: diff_after,
+                before_meta: None,
+                after_meta: None,
             });
-        self.compositor.composite_dirty(
-            &self.device,
-            &self.queue,
-            &mut enc,
-            &mut self.medium,
-            self.render_mode,
-        );
-        self.queue.submit(Some(enc.finish()));
+        }
         self.refresh_telemetry(60.0);
     }
 
     pub fn clear_canvas(&mut self) {
+        if self.active_layer().locked {
+            return;
+        }
         self.pending_dabs.clear();
         self.stroke_pipeline.reset();
+        self.active_stroke_undo = None;
         self.sim_accumulator = 0.0;
-        self.medium.clear_with_device(&self.device, &self.queue);
-        self.compositor.invalidate_bind_group();
 
-        let mut enc = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("clear_canvas_composite"),
+        let before_tiles = self.capture_all_layer_tiles_compressed(self.active_layer_index);
+        self.layers[self.active_layer_index]
+            .medium
+            .clear_with_device(&self.device, &self.queue);
+        self.compositor.invalidate_bind_group();
+        self.composite_active_dirty_now();
+
+        if !before_tiles.is_empty() {
+            let after_tiles: BTreeMap<TileChannelKey, CompressedTilePayload> = before_tiles
+                .keys()
+                .map(|&k| (k, CompressedTilePayload::empty()))
+                .collect();
+            self.undo_history.push(UndoDelta {
+                label: "Limpiar capa".to_string(),
+                before_tiles,
+                after_tiles,
+                before_meta: None,
+                after_meta: None,
             });
-        self.compositor.composite_dirty(
-            &self.device,
-            &self.queue,
-            &mut enc,
-            &mut self.medium,
-            self.render_mode,
-        );
-        self.queue.submit(Some(enc.finish()));
+        }
         self.refresh_telemetry(60.0);
     }
 
     fn target_sim_hz(&self) -> f32 {
         if self.config.canvas_preset == CanvasSizePreset::Canvas4K
-            && self.medium.active_tile_fraction() > 0.65
+            && self.active_layer().medium.active_tile_fraction() > 0.65
         {
             30.0
         } else {
@@ -582,8 +1193,23 @@ impl WatercolorEngine {
             1.0 / 60.0
         };
 
-        // 1. Poll any completed async tile-stats & reservoir readback (non-blocking, zero stall!).
-        self.medium.poll_async_readback(&self.device, &self.queue);
+        // 1. Poll async tile-stats & reservoir readback on the SINGLE active layer (ADR-0003).
+        self.layers[self.active_layer_index]
+            .medium
+            .poll_async_readback(&self.device, &self.queue);
+
+        // If a stroke is active in-flight, capture pre-stroke tiles before mutating GPU pools!
+        if !self.pending_dabs.is_empty() {
+            let touched = self
+                .active_layer()
+                .medium
+                .predict_touched_tiles(&self.pending_dabs);
+            self.capture_before_tiles_for_active_stroke(&touched);
+        }
+        if self.active_stroke_undo.is_some() && self.active_layer().medium.active_tile_count() > 0 {
+            let active_list = self.active_layer().medium.tiles().active_tiles().to_vec();
+            self.capture_before_tiles_for_active_stroke(&active_list);
+        }
 
         let sim_hz = self.target_sim_hz();
         let step_dt = 1.0 / sim_hz;
@@ -597,18 +1223,26 @@ impl WatercolorEngine {
         // 2. Apply queued brush dabs into sparse pools + live GPU brush reservoir.
         if !self.pending_dabs.is_empty() {
             let dabs = core::mem::take(&mut self.pending_dabs);
-            self.medium
-                .apply_dabs(&self.device, &self.queue, &mut encoder, &dabs);
+            self.layers[self.active_layer_index].medium.apply_dabs(
+                &self.device,
+                &self.queue,
+                &mut encoder,
+                &dabs,
+            );
         }
 
-        // 3. Decoupled fixed-timestep physics clock (60 Hz nominal, auto 30 Hz on heavy 4K washes).
+        // 3. Single Active Simulation Invariant (ADR-0003): ONLY active layer advances physics!
         let mut stepped = false;
-        if self.medium.active_tile_count() > 0 {
+        if self.active_layer().medium.active_tile_count() > 0 {
             self.sim_accumulator = (self.sim_accumulator + dt_clamped).min(step_dt * 3.0);
             let mut substeps = 0u32;
             while self.sim_accumulator >= step_dt && substeps < 3 {
-                self.medium
-                    .step_simulation(&self.device, &self.queue, &mut encoder, step_dt);
+                self.layers[self.active_layer_index].medium.step_simulation(
+                    &self.device,
+                    &self.queue,
+                    &mut encoder,
+                    step_dt,
+                );
                 self.sim_accumulator -= step_dt;
                 substeps += 1;
                 stepped = true;
@@ -617,20 +1251,28 @@ impl WatercolorEngine {
             self.sim_accumulator = 0.0;
         }
 
-        // Schedule non-blocking tile-stats + reservoir readback periodically.
         let readback_slot = if stepped {
-            self.medium
+            self.layers[self.active_layer_index]
+                .medium
                 .encode_stats_readback_if_due(&mut encoder, false)
         } else {
             None
         };
 
-        // 4. Incrementally composite ONLY dirty tiles into Linear Display P3 texture.
+        // 4. Incrementally composite ONLY dirty tiles via 3-level spectral cache!
+        let active_id = self.active_layer().id;
+        let active_opacity = if self.active_layer().visible {
+            self.active_layer().opacity
+        } else {
+            0.0
+        };
         self.compositor.composite_dirty(
             &self.device,
             &self.queue,
             &mut encoder,
-            &mut self.medium,
+            &mut self.layers[self.active_layer_index].medium,
+            active_id,
+            active_opacity,
             self.render_mode,
         );
 
@@ -663,7 +1305,10 @@ impl WatercolorEngine {
                 let view = frame
                     .texture
                     .create_view(&wgpu::TextureViewDescriptor::default());
-                let (cw, ch) = self.medium.tiles().canvas_dims();
+                let (cw, ch) = self.layers[self.active_layer_index]
+                    .medium
+                    .tiles()
+                    .canvas_dims();
                 self.viewport_renderer.render_to_view(
                     &self.queue,
                     &mut encoder,
@@ -674,6 +1319,7 @@ impl WatercolorEngine {
                     ch,
                     self.viewport,
                     self.config.scale_factor,
+                    self.studio_theme,
                     false,
                     false,
                 );
@@ -683,13 +1329,14 @@ impl WatercolorEngine {
         self.queue.submit(Some(encoder.finish()));
 
         if let Some(slot_idx) = readback_slot {
-            self.medium.arm_stats_readback(slot_idx);
+            self.layers[self.active_layer_index]
+                .medium
+                .arm_stats_readback(slot_idx);
         }
         if let Some(frame) = acquired_frame {
             self.queue.present(frame);
         }
 
-        // Update EMA frame timing & live telemetry.
         let elapsed_ms = frame_start.elapsed().as_secs_f32() * 1000.0;
         let inst_fps = if dt_clamped > 1e-4 {
             (1.0 / dt_clamped).clamp(1.0, 240.0)
@@ -710,21 +1357,10 @@ impl WatercolorEngine {
             1.0 / 60.0
         };
 
-        if !self.pending_dabs.is_empty() {
-            let dabs = core::mem::take(&mut self.pending_dabs);
-            let mut enc = self
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("headless_apply_dabs"),
-                });
-            self.medium
-                .apply_dabs(&self.device, &self.queue, &mut enc, &dabs);
-            self.queue.submit(Some(enc.finish()));
-        }
+        self.flush_pending_dabs_on_active();
 
-        // Step in compact batches, syncing sparse frontier expansion & dry retirement every 8 steps.
         let mut remaining = steps;
-        while remaining > 0 && self.medium.active_tile_count() > 0 {
+        while remaining > 0 && self.active_layer().medium.active_tile_count() > 0 {
             let batch = remaining.min(8);
             let mut enc = self
                 .device
@@ -732,31 +1368,22 @@ impl WatercolorEngine {
                     label: Some("headless_sim_batch"),
                 });
             for _ in 0..batch {
-                self.medium
-                    .step_simulation(&self.device, &self.queue, &mut enc, step_dt);
+                self.layers[self.active_layer_index].medium.step_simulation(
+                    &self.device,
+                    &self.queue,
+                    &mut enc,
+                    step_dt,
+                );
             }
             self.queue.submit(Some(enc.finish()));
-            self.medium
+            self.layers[self.active_layer_index]
+                .medium
                 .sync_tile_stats_blocking(&self.device, &self.queue);
             remaining -= batch;
         }
 
-        // Composite all dirty tiles so headless readback reflects the exact updated state.
-        let mut enc = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("headless_post_sim_composite"),
-            });
-        self.compositor.composite_dirty(
-            &self.device,
-            &self.queue,
-            &mut enc,
-            &mut self.medium,
-            self.render_mode,
-        );
-        self.queue.submit(Some(enc.finish()));
+        self.composite_active_dirty_now();
         let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
-
         self.refresh_telemetry(1.0 / step_dt);
     }
 
@@ -769,7 +1396,6 @@ impl WatercolorEngine {
         self.render_offscreen_rgba8(out_width, out_height, true)
     }
 
-    /// Render using either direct 1:1 canvas mapping or the full interactive studio viewport transform.
     fn render_offscreen_rgba8(
         &mut self,
         out_width: u32,
@@ -779,23 +1405,27 @@ impl WatercolorEngine {
         let w = out_width.max(1);
         let h = out_height.max(1);
 
+        self.flush_pending_dabs_on_active();
+
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("render_to_rgba8_display_p3"),
             });
 
-        if !self.pending_dabs.is_empty() {
-            let dabs = core::mem::take(&mut self.pending_dabs);
-            self.medium
-                .apply_dabs(&self.device, &self.queue, &mut encoder, &dabs);
-        }
-
+        let active_id = self.active_layer().id;
+        let active_opacity = if self.active_layer().visible {
+            self.active_layer().opacity
+        } else {
+            0.0
+        };
         self.compositor.composite_dirty(
             &self.device,
             &self.queue,
             &mut encoder,
-            &mut self.medium,
+            &mut self.layers[self.active_layer_index].medium,
+            active_id,
+            active_opacity,
             self.render_mode,
         );
 
@@ -816,7 +1446,7 @@ impl WatercolorEngine {
         });
         let target_view = target_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
-        let (cw, ch) = self.medium.tiles().canvas_dims();
+        let (cw, ch) = self.active_layer().medium.tiles().canvas_dims();
         self.viewport_renderer.render_to_view(
             &self.queue,
             &mut encoder,
@@ -827,6 +1457,7 @@ impl WatercolorEngine {
             ch,
             self.viewport,
             self.config.scale_factor,
+            self.studio_theme,
             direct_canvas_mode,
             true,
         );
@@ -908,38 +1539,63 @@ impl WatercolorEngine {
     }
 
     fn refresh_telemetry(&mut self, sim_hz: f32) {
-        let (cw, ch) = self.medium.tiles().canvas_dims();
-        let res = self.medium.reservoir_state();
+        let active = self.active_layer();
+        let (cw, ch) = active.medium.tiles().canvas_dims();
+        let res = active.medium.reservoir_state();
+        let layers_vram: u64 = self
+            .layers
+            .iter()
+            .map(|l| l.medium.estimated_vram_bytes())
+            .sum();
+        let vram_bytes = layers_vram
+            + self.support_gpu.vram_bytes
+            + self.compositor.vram_bytes()
+            + self.mixing_tray.vram_bytes();
+        let custom = self.custom_gpu_slots();
+        let active_recipe_p3 = recipe_preview_p3(
+            &self.brush.recipe,
+            &self.catalog,
+            &custom,
+            &self.support_gpu.descriptor.paper_reflectance,
+        );
+
         self.telemetry = EngineTelemetry {
             fps: self.ema_fps,
             gpu_frame_ms: self.ema_frame_ms,
             sim_hz,
-            active_tiles: self.medium.active_tile_count(),
-            total_tiles: self.medium.total_tile_count(),
-            vram_bytes: self.medium.estimated_vram_bytes() + self.compositor.vram_bytes(),
-            wet_state: self.medium.wet_state(),
+            active_tiles: active.medium.active_tile_count(),
+            total_tiles: active.medium.total_tile_count(),
+            vram_bytes,
+            wet_state: active.medium.wet_state(),
             canvas_width: cw,
             canvas_height: ch,
             brush_water_remaining: res.water_remaining,
             brush_pigment_remaining: res.pigment_remaining,
-            layer_count: 1,
-            active_layer_index: 0,
-            can_undo: false,
-            can_redo: false,
-            undo_steps: 0,
-            redo_steps: 0,
-            undo_ram_bytes: 0,
-            active_recipe_p3: PigmentCatalog::default().get(self.brush.pigment).preview_p3,
+            layer_count: self.layers.len() as u32,
+            active_layer_index: self.active_layer_index as u32,
+            can_undo: self.undo_history.can_undo(),
+            can_redo: self.undo_history.can_redo(),
+            undo_steps: self.undo_history.undo_len() as u32,
+            redo_steps: self.undo_history.redo_len() as u32,
+            undo_ram_bytes: self.undo_history.total_bytes(),
+            active_recipe_p3,
         };
     }
 
-    // ---- Frozen v1 Studio Public API (implemented by v1-media-gpu & v1-doc-history) ----
+    // ---- Complete v1 Studio Public API ----
 
     pub fn set_pigment_recipe(&mut self, recipe: PigmentRecipe) {
         self.brush.recipe = recipe;
-        self.brush.pigment = PigmentId::from_u32(recipe.dominant_slot() as u32);
+        let dom = recipe.dominant_slot();
+        if dom < 14 {
+            self.brush.pigment = PigmentId::from_u32(dom as u32);
+        }
         self.brush.water = recipe.water.clamp(0.0, 1.0);
         self.brush.load = recipe.load.clamp(0.0, 1.0);
+        self.layers[self.active_layer_index]
+            .medium
+            .set_active_recipe(Some(recipe));
+        self.refresh_telemetry(self.telemetry.sim_hz.max(30.0));
     }
 
     pub fn active_recipe(&self) -> PigmentRecipe {
@@ -948,34 +1604,68 @@ impl WatercolorEngine {
 
     pub fn set_custom_pigment(
         &mut self,
-        _slot: usize,
+        slot: usize,
         color_p3: ColorP3,
         opacity: CustomOpacityLevel,
-        _name: &str,
+        name: &str,
     ) -> Result<PigmentGpuData, EngineError> {
+        let target_slot = if slot >= 15 { 15 } else { 14 };
         let (k, s) = engine_core::upsample_p3_to_pigment_ks(color_p3, opacity);
-        let entry = engine_core::CustomPigmentEntry {
-            slot: 14,
-            name: "Personalizado".to_string(),
+        let clean_name = if name.trim().is_empty() {
+            if target_slot == 14 {
+                "Personalizado 1".to_string()
+            } else {
+                "Personalizado 2".to_string()
+            }
+        } else {
+            name.trim().to_string()
+        };
+        let entry = CustomPigmentEntry {
+            slot: target_slot as u32,
+            name: clean_name,
             k,
             s,
             opacity,
             preview_p3: color_p3,
         };
-        Ok(entry.to_gpu_data())
+        let gpu_data = entry.to_gpu_data();
+        self.custom_pigments[target_slot - 14] = Some(entry);
+        self.upload_pigment_table();
+
+        // Automatically load the newly created custom pigment into the active brush recipe!
+        let recipe =
+            PigmentRecipe::single_slot(target_slot, self.brush.water, self.brush.load.max(0.65));
+        self.set_pigment_recipe(recipe);
+        self.active_layer_mut().medium.mark_all_tiles_dirty();
+        Ok(gpu_data)
     }
 
     pub fn rinse_brush(&mut self) {
         self.brush.load = 0.0;
         self.brush.water = 0.78;
         self.brush.recipe = PigmentRecipe {
-            slots: [0.0; engine_core::MAX_PIGMENT_SLOTS],
+            slots: [0.0; MAX_PIGMENT_SLOTS],
             water: 0.78,
             load: 0.0,
         };
+        let q = &self.queue;
+        let active = &mut self.layers[self.active_layer_index];
+        active.medium.set_active_recipe(Some(self.brush.recipe));
+        active.medium.reset_reservoir_for_rinse(q);
+        self.refresh_telemetry(self.telemetry.sim_hz.max(30.0));
     }
 
-    pub fn set_drying_speed(&mut self, _speed: f32) {}
+    pub fn set_drying_speed(&mut self, speed: f32) {
+        let clamped = if speed.is_finite() {
+            speed.clamp(0.25, 3.0)
+        } else {
+            1.0
+        };
+        self.drying_speed = clamped;
+        for layer in &mut self.layers {
+            layer.medium.set_drying_speed(clamped);
+        }
+    }
 
     pub fn set_pressure_spline(
         &mut self,
@@ -994,141 +1684,843 @@ impl WatercolorEngine {
         });
     }
 
-    pub fn set_studio_theme(&mut self, _theme: StudioTheme) {}
+    pub fn set_studio_theme(&mut self, theme: StudioTheme) {
+        self.studio_theme = theme;
+    }
 
-    pub fn set_support(&mut self, _kind: SupportKind, _warmth: f32) {}
+    pub fn set_support(&mut self, kind: SupportKind, warmth: f32) {
+        let w = if warmth.is_finite() {
+            warmth.clamp(0.0, 1.0)
+        } else {
+            kind.default_warmth()
+        };
+        if self.support_kind == kind && (self.support_warmth - w).abs() < 1e-4 {
+            return;
+        }
+        let before_meta = self.capture_structural_snapshot(false);
+        self.apply_support_internal(kind, w);
+        let after_meta = self.capture_structural_snapshot(false);
+        self.undo_history.push(UndoDelta {
+            label: "Cambiar soporte".to_string(),
+            before_tiles: BTreeMap::new(),
+            after_tiles: BTreeMap::new(),
+            before_meta: Some(before_meta),
+            after_meta: Some(after_meta),
+        });
+        self.refresh_telemetry(self.telemetry.sim_hz.max(30.0));
+    }
+
+    fn apply_support_internal(&mut self, kind: SupportKind, warmth: f32) {
+        let w = warmth.clamp(0.0, 1.0);
+        let px_per_mm = self.config.canvas_preset.px_per_mm();
+        let desc = SupportDescriptor::for_kind(kind, px_per_mm, w, self.config.paper_seed);
+
+        if kind == self.support_kind {
+            // Fast live warmth slider update: rewrites uniform buffer in <0.01ms without regenerating 1024² maps!
+            self.support_warmth = w;
+            self.support_gpu
+                .write_descriptor_uniform(&self.queue, &desc);
+            if let Some(mut_gpu) = Arc::get_mut(&mut self.support_gpu) {
+                mut_gpu.descriptor = desc;
+            } else {
+                // Shared Arc across layers: upload lightweight descriptor mirror cleanly when multi-layer.
+                let support_map = ProceduralColdPressSupport::generate(SUPPORT_TEXTURE_SIZE, desc);
+                self.support_gpu = Arc::new(SupportGpuResources::upload(
+                    &self.device,
+                    &self.queue,
+                    &support_map,
+                ));
+                for layer in &mut self.layers {
+                    layer.medium.set_support_gpu(Arc::clone(&self.support_gpu));
+                }
+            }
+        } else {
+            self.support_kind = kind;
+            self.support_warmth = w;
+            let support_map = ProceduralColdPressSupport::generate(SUPPORT_TEXTURE_SIZE, desc);
+            self.support_gpu = Arc::new(SupportGpuResources::upload(
+                &self.device,
+                &self.queue,
+                &support_map,
+            ));
+            for layer in &mut self.layers {
+                layer.medium.set_support_gpu(Arc::clone(&self.support_gpu));
+            }
+        }
+        self.compositor.invalidate_bind_group();
+        self.active_layer_mut().medium.mark_all_tiles_dirty();
+        self.composite_active_dirty_now();
+    }
 
     pub fn support_kind(&self) -> SupportKind {
-        SupportKind::ColdPressCotton
+        self.support_kind
     }
 
     pub fn support_warmth(&self) -> f32 {
-        0.35
+        self.support_warmth
     }
 
     pub fn layer_count(&self) -> usize {
-        1
+        self.layers.len()
     }
 
     pub fn active_layer_index(&self) -> usize {
-        0
+        self.active_layer_index
     }
 
     pub fn layer_info(&self, idx: usize) -> Option<LayerInfo> {
-        if idx == 0 {
-            Some(LayerInfo {
-                id: 1,
-                name: "Capa 1".to_string(),
-                visible: true,
-                opacity: 1.0,
-                locked: false,
-                wet_state: self.medium.wet_state(),
-                has_graphite: false,
-                has_paint: self.medium.active_tile_count() > 0,
-            })
+        self.layers.get(idx).map(LayerState::info)
+    }
+
+    pub fn add_layer(&mut self, name: &str) -> usize {
+        self.flush_pending_dabs_on_active();
+        let before_meta = self.capture_structural_snapshot(false);
+
+        let id = self.next_layer_id;
+        self.next_layer_id += 1;
+        let clean_name = if name.trim().is_empty() {
+            format!("Capa {}", self.layers.len() + 1)
         } else {
-            None
+            name.trim().to_string()
+        };
+        let insert_idx = (self.active_layer_index + 1).min(self.layers.len());
+        let new_layer = self.create_fresh_layer(id, clean_name);
+        self.layers.insert(insert_idx, new_layer);
+        self.active_layer_index = insert_idx;
+        self.sync_active_layer_controls();
+        self.rebuild_caches_and_recomposite();
+
+        let after_meta = self.capture_structural_snapshot(false);
+        self.undo_history.push(UndoDelta {
+            label: "Nueva capa".to_string(),
+            before_tiles: BTreeMap::new(),
+            after_tiles: BTreeMap::new(),
+            before_meta: Some(before_meta),
+            after_meta: Some(after_meta),
+        });
+        self.refresh_telemetry(self.target_sim_hz());
+        insert_idx
+    }
+
+    pub fn duplicate_layer(&mut self, idx: usize) -> Option<usize> {
+        if idx >= self.layers.len() {
+            return None;
         }
+        self.flush_pending_dabs_on_active();
+        let before_meta = self.capture_structural_snapshot(false);
+
+        let id = self.next_layer_id;
+        self.next_layer_id += 1;
+        let src_info = self.layers[idx].info();
+        let mut dup = self.create_fresh_layer(id, format!("{} copia", src_info.name));
+        dup.visible = src_info.visible;
+        dup.opacity = src_info.opacity;
+        dup.locked = false;
+
+        {
+            let mut enc = self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("duplicate_layer_gpu_clone"),
+                });
+            self.layers[idx].medium.tiles().clone_gpu_tiles_into(
+                &self.device,
+                &self.queue,
+                &mut enc,
+                dup.medium.tiles_mut(),
+            );
+            self.queue.submit(Some(enc.finish()));
+            dup.medium.refresh_wet_state();
+        }
+
+        let insert_idx = idx + 1;
+        self.layers.insert(insert_idx, dup);
+        self.active_layer_index = insert_idx;
+        self.sync_active_layer_controls();
+        self.rebuild_caches_and_recomposite();
+
+        let after_tiles = self.capture_all_layer_tiles_compressed(insert_idx);
+        let after_meta = self.capture_structural_snapshot(false);
+        self.undo_history.push(UndoDelta {
+            label: "Duplicar capa".to_string(),
+            before_tiles: BTreeMap::new(),
+            after_tiles,
+            before_meta: Some(before_meta),
+            after_meta: Some(after_meta),
+        });
+        self.refresh_telemetry(self.target_sim_hz());
+        Some(insert_idx)
     }
 
-    pub fn add_layer(&mut self, _name: &str) -> usize {
-        0
-    }
+    pub fn delete_layer(&mut self, idx: usize) -> bool {
+        if self.layers.len() <= 1 || idx >= self.layers.len() {
+            return false;
+        }
+        self.flush_pending_dabs_on_active();
+        let before_meta = self.capture_structural_snapshot(false);
+        let before_tiles = self.capture_all_layer_tiles_compressed(idx);
 
-    pub fn duplicate_layer(&mut self, _idx: usize) -> Option<usize> {
-        None
-    }
+        self.layers.remove(idx);
+        if self.active_layer_index >= self.layers.len() {
+            self.active_layer_index = self.layers.len() - 1;
+        } else if idx < self.active_layer_index {
+            self.active_layer_index -= 1;
+        }
+        self.sync_active_layer_controls();
+        self.rebuild_caches_and_recomposite();
 
-    pub fn delete_layer(&mut self, _idx: usize) -> bool {
-        false
+        let after_meta = self.capture_structural_snapshot(false);
+        self.undo_history.push(UndoDelta {
+            label: "Eliminar capa".to_string(),
+            before_tiles,
+            after_tiles: BTreeMap::new(),
+            before_meta: Some(before_meta),
+            after_meta: Some(after_meta),
+        });
+        self.refresh_telemetry(self.target_sim_hz());
+        true
     }
 
     pub fn select_layer(&mut self, idx: usize) -> bool {
-        idx == 0
+        if idx >= self.layers.len() {
+            return false;
+        }
+        if idx == self.active_layer_index {
+            return true;
+        }
+        self.flush_pending_dabs_on_active();
+        self.finalize_active_stroke_undo();
+        self.active_layer_index = idx;
+        self.sync_active_layer_controls();
+        self.rebuild_caches_and_recomposite();
+        self.refresh_telemetry(self.target_sim_hz());
+        true
     }
 
-    pub fn move_layer(&mut self, _from: usize, _to: usize) -> bool {
-        false
+    pub fn move_layer(&mut self, from: usize, to: usize) -> bool {
+        if from >= self.layers.len() || to >= self.layers.len() || from == to {
+            return false;
+        }
+        self.flush_pending_dabs_on_active();
+        let before_meta = self.capture_structural_snapshot(false);
+        let active_id = self.active_layer().id;
+
+        let layer = self.layers.remove(from);
+        self.layers.insert(to, layer);
+        self.active_layer_index = self
+            .layers
+            .iter()
+            .position(|l| l.id == active_id)
+            .unwrap_or(0);
+        self.sync_active_layer_controls();
+        self.rebuild_caches_and_recomposite();
+
+        let after_meta = self.capture_structural_snapshot(false);
+        self.undo_history.push(UndoDelta {
+            label: "Reordenar capa".to_string(),
+            before_tiles: BTreeMap::new(),
+            after_tiles: BTreeMap::new(),
+            before_meta: Some(before_meta),
+            after_meta: Some(after_meta),
+        });
+        self.refresh_telemetry(self.target_sim_hz());
+        true
     }
 
-    pub fn set_layer_visibility(&mut self, _idx: usize, _visible: bool) {}
+    pub fn set_layer_visibility(&mut self, idx: usize, visible: bool) {
+        let Some(layer) = self.layers.get_mut(idx) else {
+            return;
+        };
+        if layer.visible == visible {
+            return;
+        }
+        layer.visible = visible;
+        if idx == self.active_layer_index {
+            self.active_layer_mut().medium.mark_all_tiles_dirty();
+            self.composite_active_dirty_now();
+        } else {
+            self.rebuild_caches_and_recomposite();
+        }
+    }
 
-    pub fn set_layer_opacity(&mut self, _idx: usize, _opacity: f32) {}
+    pub fn set_layer_opacity(&mut self, idx: usize, opacity: f32) {
+        let op = if opacity.is_finite() {
+            opacity.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let Some(layer) = self.layers.get_mut(idx) else {
+            return;
+        };
+        if (layer.opacity - op).abs() < 1e-4 {
+            return;
+        }
+        layer.opacity = op;
+        if idx == self.active_layer_index {
+            self.active_layer_mut().medium.mark_all_tiles_dirty();
+            self.composite_active_dirty_now();
+        } else {
+            self.rebuild_caches_and_recomposite();
+        }
+    }
 
-    pub fn set_layer_locked(&mut self, _idx: usize, _locked: bool) {}
+    pub fn set_layer_locked(&mut self, idx: usize, locked: bool) {
+        if let Some(layer) = self.layers.get_mut(idx) {
+            layer.locked = locked;
+        }
+    }
 
-    pub fn rename_layer(&mut self, _idx: usize, _name: &str) {}
+    pub fn rename_layer(&mut self, idx: usize, name: &str) {
+        if let Some(layer) = self.layers.get_mut(idx) {
+            let trimmed = name.trim();
+            if !trimmed.is_empty() {
+                layer.name = trimmed.to_string();
+            }
+        }
+    }
 
-    pub fn merge_layer_down(&mut self, _idx: usize) -> bool {
-        false
+    pub fn merge_layer_down(&mut self, idx: usize) -> bool {
+        if idx == 0 || idx >= self.layers.len() {
+            return false;
+        }
+        if self.layers[idx].locked || self.layers[idx - 1].locked {
+            return false;
+        }
+        self.flush_pending_dabs_on_active();
+        self.finalize_active_stroke_undo();
+
+        let before_meta = self.capture_structural_snapshot(false);
+        let mut before_tiles = self.capture_all_layer_tiles_compressed(idx - 1);
+        before_tiles.extend(self.capture_all_layer_tiles_compressed(idx));
+
+        // ADR-0003: Run dry_instantly + full settled->dry_RT consolidation on BOTH layers before merging!
+        self.layers[idx]
+            .medium
+            .consolidate_settled_into_dry_rt(&self.device, &self.queue);
+        self.layers[idx - 1]
+            .medium
+            .consolidate_settled_into_dry_rt(&self.device, &self.queue);
+
+        let top_opacity = if self.layers[idx].visible {
+            self.layers[idx].opacity
+        } else {
+            0.0
+        };
+        if top_opacity > 0.001 {
+            let (left, right) = self.layers.split_at_mut(idx);
+            let bottom = &mut left[idx - 1].medium;
+            let top = &right[0].medium;
+            self.compositor.merge_layer_down_gpu(
+                &self.device,
+                &self.queue,
+                bottom,
+                top,
+                top_opacity,
+            );
+        }
+
+        self.layers.remove(idx);
+        self.active_layer_index = idx - 1;
+        self.sync_active_layer_controls();
+        self.rebuild_caches_and_recomposite();
+
+        let after_tiles = self.capture_all_layer_tiles_compressed(self.active_layer_index);
+        let after_meta = self.capture_structural_snapshot(false);
+        self.undo_history.push(UndoDelta {
+            label: "Fusionar hacia abajo".to_string(),
+            before_tiles,
+            after_tiles,
+            before_meta: Some(before_meta),
+            after_meta: Some(after_meta),
+        });
+        self.refresh_telemetry(self.target_sim_hz());
+        true
     }
 
     pub fn stroke_mixing_tray(
         &mut self,
-        _x: f32,
-        _y: f32,
-        _prev_x: f32,
-        _prev_y: f32,
-        _pressure: f32,
-        _is_start: bool,
+        x: f32,
+        y: f32,
+        prev_x: f32,
+        prev_y: f32,
+        pressure: f32,
+        is_start: bool,
     ) {
+        let picked = self.mixing_tray.stroke(
+            &self.device,
+            &self.queue,
+            x,
+            y,
+            prev_x,
+            prev_y,
+            pressure,
+            is_start,
+            &self.brush.recipe,
+        );
+        self.set_pigment_recipe(picked);
     }
 
-    pub fn sample_mixing_tray(&mut self, _x: f32, _y: f32) -> PigmentRecipe {
-        self.brush.recipe
+    pub fn sample_mixing_tray(&mut self, x: f32, y: f32) -> PigmentRecipe {
+        let sampled = self
+            .mixing_tray
+            .sample(&self.device, &self.queue, x, y, &self.brush.recipe);
+        self.set_pigment_recipe(sampled);
+        sampled
     }
 
-    pub fn clear_mixing_tray(&mut self) {}
+    pub fn clear_mixing_tray(&mut self) {
+        let before_meta = self.capture_structural_snapshot(true);
+        self.mixing_tray.clear(&self.device, &self.queue);
+        let after_meta = self.capture_structural_snapshot(true);
+        self.undo_history.push(UndoDelta {
+            label: "Limpiar bandeja de mezcla".to_string(),
+            before_tiles: BTreeMap::new(),
+            after_tiles: BTreeMap::new(),
+            before_meta: Some(before_meta),
+            after_meta: Some(after_meta),
+        });
+        self.refresh_telemetry(self.telemetry.sim_hz.max(30.0));
+    }
 
     pub fn render_mixing_tray_rgba8(&mut self) -> Result<Vec<u8>, EngineError> {
-        Ok(vec![246u8; 512 * 512 * 4])
+        self.mixing_tray
+            .render_rgba8(&self.device, &self.queue)
+            .map_err(EngineError::Readback)
     }
 
-    pub fn sample_canvas_physical(&mut self, _x: f32, _y: f32) -> SampledRecipeResult {
-        SampledRecipeResult {
-            recipe: self.brush.recipe,
-            preview_p3: PigmentCatalog::default().get(self.brush.pigment).preview_p3,
-            exact_wet_sample: false,
-            used_custom_fallback: false,
-            perceptual_delta: 0.0,
-            fallback_ks: None,
+    pub fn sample_canvas_physical(&mut self, x: f32, y: f32) -> SampledRecipeResult {
+        self.flush_pending_dabs_on_active();
+        let (cw, ch) = self.active_layer().medium.tiles().canvas_dims();
+        let px = if x.is_finite() {
+            (x.floor() as i32).clamp(0, cw.saturating_sub(1) as i32) as u32
+        } else {
+            cw / 2
+        };
+        let py = if y.is_finite() {
+            (y.floor() as i32).clamp(0, ch.saturating_sub(1) as i32) as u32
+        } else {
+            ch / 2
+        };
+
+        let paper_refl = self.support_gpu.descriptor.paper_reflectance;
+        let custom_slots = self.custom_gpu_slots();
+
+        // 1. Check active layer first for exact wet or liftable settled pigment concentrations!
+        let active_read = self.active_layer().medium.tiles().read_pixel_physical(
+            &self.device,
+            &self.queue,
+            px,
+            py,
+        );
+        let mut combined_conc = [0.0f32; MAX_PIGMENT_SLOTS];
+        let mut conc_sum = 0.0f32;
+        for i in 0..MAX_PIGMENT_SLOTS {
+            let v = active_read.wet_conc[i] + active_read.settled_conc[i];
+            combined_conc[i] = v;
+            conc_sum += v;
         }
+        // Only treat as exact wet sample if there is significant wet/settled pigment and no heavy dry layer obscuring it,
+        // OR if active wet fluid is present!
+        if conc_sum > 0.02 && (!active_read.has_dry_rt || active_read.free_water > 0.01) {
+            let mut slots = [0.0f32; MAX_PIGMENT_SLOTS];
+            for (dst, &v) in slots.iter_mut().zip(combined_conc.iter()) {
+                *dst = v / conc_sum;
+            }
+            let recipe = PigmentRecipe {
+                slots,
+                water: (active_read.free_water * 0.85 + active_read.cap_water * 0.45)
+                    .clamp(0.35, 0.95),
+                load: (conc_sum / 1.1).clamp(0.25, 0.98),
+            };
+            let preview_p3 = recipe_preview_p3(&recipe, &self.catalog, &custom_slots, &paper_refl);
+            self.set_pigment_recipe(recipe);
+            return SampledRecipeResult {
+                recipe,
+                preview_p3,
+                exact_wet_sample: true,
+                used_custom_fallback: false,
+                perceptual_delta: 0.0,
+                fallback_ks: None,
+            };
+        }
+
+        // 2. Otherwise compose 8-band dried reflectance across all visible layers and run CPU NNLS (< 0.2 ms)!
+        let mut stack = SpectralPair::CLEAR;
+        let mut any_paint = false;
+        let gpu_table = self.catalog.to_gpu_slot_table_with_custom(&custom_slots);
+        for layer in &self.layers {
+            if !layer.visible || layer.opacity <= 0.001 {
+                continue;
+            }
+            let r = layer
+                .medium
+                .tiles()
+                .read_pixel_physical(&self.device, &self.queue, px, py);
+            let mut layer_pair = SpectralPair::CLEAR;
+            if r.has_dry_rt {
+                layer_pair = SpectralPair {
+                    r: Spectral8::new(r.dry_r),
+                    t: Spectral8::new(r.dry_t),
+                };
+                any_paint = true;
+            }
+            let mut k_sum = [0.0f32; 8];
+            let mut s_sum = [0.0f32; 8];
+            let mut w_tot = 0.0f32;
+            for i in 0..MAX_PIGMENT_SLOTS {
+                let c = r.wet_conc[i] + r.settled_conc[i];
+                if c > 1e-5 {
+                    w_tot += c;
+                    for b in 0..8 {
+                        k_sum[b] += c * gpu_table[i].k[b];
+                        s_sum[b] += c * gpu_table[i].s[b];
+                    }
+                }
+            }
+            if w_tot > 1e-4 {
+                let ws_pair = engine_core::kubelka_munk_layer(
+                    &Spectral8::new(k_sum),
+                    &Spectral8::new(s_sum),
+                    1.0,
+                );
+                layer_pair = kubelka_compose_layers(&layer_pair, &ws_pair);
+                any_paint = true;
+            }
+            if layer.opacity < 0.999 {
+                let a = layer.opacity.clamp(0.0, 1.0);
+                for b in 0..8 {
+                    layer_pair.r.bands[b] *= a;
+                    layer_pair.t.bands[b] = 1.0 - a + a * layer_pair.t.bands[b];
+                }
+            }
+            stack = kubelka_compose_layers(&stack, &layer_pair);
+        }
+
+        if !any_paint {
+            // Bare paper sampled -> return current brush recipe unchanged without fallback noise.
+            let preview_p3 = recipe_preview_p3(
+                &self.brush.recipe,
+                &self.catalog,
+                &custom_slots,
+                &paper_refl,
+            );
+            return SampledRecipeResult {
+                recipe: self.brush.recipe,
+                preview_p3,
+                exact_wet_sample: false,
+                used_custom_fallback: false,
+                perceptual_delta: 0.0,
+                fallback_ks: None,
+            };
+        }
+
+        let over_paper = kubelka_compose_layers(&SpectralPair::opaque(paper_refl), &stack);
+        let dry_refl = saunderson_apply(&over_paper.r, 0.03, saunderson_k2_for_water(0.0));
+        let mut matched =
+            nnls_match_pigments(&dry_refl, &paper_refl, self.catalog.all_pigments(), 2.0);
+
+        if matched.used_custom_fallback {
+            if let Some((fk, fs)) = matched.fallback_ks {
+                let entry = CustomPigmentEntry {
+                    slot: 15,
+                    name: "Muestra".to_string(),
+                    k: fk,
+                    s: fs,
+                    opacity: CustomOpacityLevel::Transparent,
+                    preview_p3: matched.preview_p3,
+                };
+                self.custom_pigments[1] = Some(entry);
+                self.upload_pigment_table();
+                matched.recipe =
+                    PigmentRecipe::single_slot(15, matched.recipe.water, matched.recipe.load);
+            }
+        }
+        self.set_pigment_recipe(matched.recipe);
+        matched
+    }
+
+    fn apply_undo_state(
+        &mut self,
+        target_meta: Option<&StructuralStateSnapshot>,
+        target_tiles: &BTreeMap<TileChannelKey, CompressedTilePayload>,
+    ) {
+        self.pending_dabs.clear();
+        self.stroke_pipeline.reset();
+        self.active_stroke_undo = None;
+        self.sim_accumulator = 0.0;
+
+        let mut rebuild_caches = false;
+        if let Some(meta) = target_meta {
+            if meta.support_kind != self.support_kind
+                || (meta.support_warmth - self.support_warmth).abs() > 1e-4
+            {
+                self.apply_support_internal(meta.support_kind, meta.support_warmth);
+            }
+            if let Some(tray) = meta.tray.as_ref() {
+                let _ = self.mixing_tray.restore_lz4_snapshot(
+                    &self.device,
+                    &self.queue,
+                    &tray.tray_lz4,
+                );
+                self.pigment_set = tray.pigment_set;
+                self.set_pigment_recipe(tray.active_recipe);
+            }
+
+            // Reconstruct exact layer list order, metadata, and IDs while preserving GPU layers!
+            let mut existing: HashMap<u64, LayerState> =
+                self.layers.drain(..).map(|l| (l.id, l)).collect();
+            let mut rebuilt = Vec::with_capacity(meta.layers.len().max(1));
+            for info in &meta.layers {
+                let mut layer = existing
+                    .remove(&info.id)
+                    .unwrap_or_else(|| self.create_fresh_layer(info.id, info.name.clone()));
+                layer.name = info.name.clone();
+                layer.visible = info.visible;
+                layer.opacity = info.opacity;
+                layer.locked = info.locked;
+                rebuilt.push(layer);
+            }
+            if rebuilt.is_empty() {
+                rebuilt.push(self.create_fresh_layer(1, "Capa 1".to_string()));
+            }
+            self.layers = rebuilt;
+            self.active_layer_index = meta.active_layer_index.min(self.layers.len() - 1);
+            rebuild_caches = true;
+        }
+
+        // Group tile payloads by `layer_id` and batch-restore each affected layer!
+        let mut per_layer: BTreeMap<u64, Vec<engine_media::CapturedTileEntry>> = BTreeMap::new();
+        for (key, payload) in target_tiles {
+            if let Ok(decompressed) = payload.decompress() {
+                per_layer.entry(key.layer_id).or_default().push((
+                    (key.tile_idx, from_snapshot_channel(key.channel)),
+                    decompressed,
+                ));
+            }
+        }
+        for (layer_id, entries) in per_layer {
+            if let Some(idx) = self.layers.iter().position(|l| l.id == layer_id) {
+                let borrowed: Vec<engine_media::RestoreTileEntry<'_>> =
+                    entries.iter().map(|(k, v)| (*k, v.as_deref())).collect();
+                self.layers[idx].medium.tiles_mut().restore_tiles_bytes(
+                    &self.device,
+                    &self.queue,
+                    &borrowed,
+                );
+                self.layers[idx].medium.refresh_wet_state();
+                if idx != self.active_layer_index {
+                    rebuild_caches = true;
+                }
+            }
+        }
+
+        self.sync_active_layer_controls();
+        self.compositor.invalidate_bind_group();
+        if rebuild_caches {
+            self.rebuild_caches_and_recomposite();
+        } else {
+            self.composite_active_dirty_now();
+        }
+        self.refresh_telemetry(self.target_sim_hz());
     }
 
     pub fn undo(&mut self) -> bool {
-        false
+        self.flush_pending_dabs_on_active();
+        self.finalize_active_stroke_undo();
+        let Some(delta) = self.undo_history.pop_undo() else {
+            return false;
+        };
+        self.apply_undo_state(delta.before_meta.as_ref(), &delta.before_tiles);
+        self.undo_history.push_redo(delta);
+        self.refresh_telemetry(self.target_sim_hz());
+        true
     }
 
     pub fn redo(&mut self) -> bool {
-        false
+        self.flush_pending_dabs_on_active();
+        self.finalize_active_stroke_undo();
+        let Some(delta) = self.undo_history.pop_redo() else {
+            return false;
+        };
+        self.apply_undo_state(delta.after_meta.as_ref(), &delta.after_tiles);
+        self.undo_history.push_undo_without_clearing_redo(delta);
+        self.refresh_telemetry(self.target_sim_hz());
+        true
     }
 
     pub fn can_undo(&self) -> bool {
-        false
+        self.undo_history.can_undo()
     }
 
     pub fn can_redo(&self) -> bool {
-        false
+        self.undo_history.can_redo()
     }
 
     pub fn save_avpp(&mut self, path: &Path) -> Result<(), EngineError> {
-        let _ = path;
-        Err(EngineError::Io("save_avpp stub".to_string()))
+        self.flush_pending_dabs_on_active();
+        self.finalize_active_stroke_undo();
+        self.composite_active_dirty_now();
+
+        let (cw, ch) = self.config.canvas_preset.dimensions();
+        let max_dim = cw.max(ch).max(1) as f32;
+        let preview_w = ((cw as f32 / max_dim) * 512.0).round().max(64.0) as u32;
+        let preview_h = ((ch as f32 / max_dim) * 512.0).round().max(64.0) as u32;
+        let preview_rgba8_p3 = self.render_to_rgba8_display_p3(preview_w, preview_h)?;
+
+        let custom_pigments: Vec<CustomPigmentEntry> = self
+            .custom_pigments
+            .iter()
+            .filter_map(Clone::clone)
+            .collect();
+
+        let manifest = DocumentManifest {
+            schema_version: 1,
+            app_version: env!("CARGO_PKG_VERSION").to_string(),
+            canvas_preset: self.config.canvas_preset,
+            width: cw,
+            height: ch,
+            px_per_mm: self.config.canvas_preset.px_per_mm(),
+            support_kind: self.support_kind,
+            support_warmth: self.support_warmth,
+            support_seed: self.config.paper_seed,
+            pigment_set: self.pigment_set,
+            custom_pigments,
+            active_layer_index: self.active_layer_index,
+            layers: self.layers.iter().map(LayerState::info).collect(),
+        };
+
+        let mixing_tray = MixingTraySnapshot {
+            width: MIXING_TRAY_SIZE,
+            height: MIXING_TRAY_SIZE,
+            pigment_set: self.pigment_set,
+            active_recipe: self.brush.recipe,
+            tray_lz4: self
+                .mixing_tray
+                .capture_lz4_snapshot(&self.device, &self.queue),
+        };
+
+        let mut layer_archives = Vec::with_capacity(self.layers.len());
+        for layer in &self.layers {
+            let raw_tiles = layer
+                .medium
+                .tiles()
+                .capture_layer_tile_bytes(&self.device, &self.queue);
+            let mut tiles = BTreeMap::new();
+            for ((ti, ch), raw) in raw_tiles {
+                tiles.insert(
+                    (ti, to_snapshot_channel(ch)),
+                    lz4_flex::compress_prepend_size(&raw),
+                );
+            }
+            layer_archives.push(LayerTileArchive {
+                info: layer.info(),
+                tiles,
+            });
+        }
+
+        let archive = AvppArchiveData {
+            manifest,
+            preview_width: preview_w,
+            preview_height: preview_h,
+            preview_rgba8_p3,
+            mixing_tray,
+            layer_archives,
+        };
+        crate::document::save_avpp_atomic(path, &archive)
     }
 
     pub fn load_avpp(&mut self, path: &Path) -> Result<(), EngineError> {
-        let _ = path;
-        Err(EngineError::Io("load_avpp stub".to_string()))
+        let archive = crate::document::load_avpp(path)?;
+        let m = &archive.manifest;
+
+        self.reset_document_internal(
+            m.canvas_preset,
+            m.support_kind,
+            m.support_warmth,
+            m.support_seed,
+        );
+        self.pigment_set = m.pigment_set;
+
+        // Restore custom `+` pigments (slots 14..15).
+        self.custom_pigments = [None, None];
+        for cp in &m.custom_pigments {
+            if cp.slot == 14 {
+                self.custom_pigments[0] = Some(cp.clone());
+            } else if cp.slot == 15 {
+                self.custom_pigments[1] = Some(cp.clone());
+            }
+        }
+        self.upload_pigment_table();
+
+        // Restore 512x512 ceramic mixing tray & active recipe.
+        self.mixing_tray
+            .restore_lz4_snapshot(&self.device, &self.queue, &archive.mixing_tray.tray_lz4)
+            .map_err(EngineError::Io)?;
+        self.set_pigment_recipe(archive.mixing_tray.active_recipe);
+
+        // Restore full multi-layer stack & sparse LZ4 tile payloads.
+        let mut restored_layers = Vec::with_capacity(archive.layer_archives.len().max(1));
+        let mut max_id = 0u64;
+        for la in &archive.layer_archives {
+            max_id = max_id.max(la.info.id);
+            let mut layer = self.create_fresh_layer(la.info.id, la.info.name.clone());
+            layer.visible = la.info.visible;
+            layer.opacity = la.info.opacity.clamp(0.0, 1.0);
+            layer.locked = la.info.locked;
+
+            let mut decoded = Vec::with_capacity(la.tiles.len());
+            for (&(ti, ch), lz4_bytes) in &la.tiles {
+                let raw = lz4_flex::decompress_size_prepended(lz4_bytes)
+                    .map_err(|e| EngineError::Io(format!("layer tile lz4 decompress: {e}")))?;
+                decoded.push(((ti, from_snapshot_channel(ch)), raw));
+            }
+            layer
+                .medium
+                .tiles_mut()
+                .restore_layer_tile_bytes(&self.device, &self.queue, &decoded);
+            layer.medium.refresh_wet_state();
+            restored_layers.push(layer);
+        }
+
+        if restored_layers.is_empty() {
+            restored_layers.push(self.create_fresh_layer(1, "Capa 1".to_string()));
+            max_id = 1;
+        }
+        self.layers = restored_layers;
+        self.next_layer_id = max_id + 1;
+        self.active_layer_index = m.active_layer_index.min(self.layers.len() - 1);
+        self.sync_active_layer_controls();
+        self.undo_history.clear();
+        self.rebuild_caches_and_recomposite();
+        self.refresh_telemetry(self.target_sim_hz());
+        Ok(())
     }
 
     pub fn export_image(&mut self, path: &Path, format: ExportFormat) -> Result<(), EngineError> {
-        let _ = (path, format);
-        Err(EngineError::Io("export_image stub".to_string()))
+        self.flush_pending_dabs_on_active();
+        self.composite_active_dirty_now();
+        let (cw, ch) = self.config.canvas_preset.dimensions();
+        let linear_p3 = self
+            .compositor
+            .readback_linear_p3_f32(&self.device, &self.queue)?;
+        crate::document::export_linear_p3_image(path, cw, ch, &linear_p3, format)
     }
 
-    pub fn new_document(&mut self, preset: CanvasSizePreset, _support: SupportKind, _warmth: f32) {
-        self.set_canvas_preset(preset);
-        self.clear_canvas();
+    pub fn new_document(&mut self, preset: CanvasSizePreset, support: SupportKind, warmth: f32) {
+        self.mixing_tray.clear(&self.device, &self.queue);
+        self.custom_pigments = [None, None];
+        self.upload_pigment_table();
+        self.reset_document_internal(preset, support, warmth, self.config.paper_seed);
+    }
+
+    /// Expose active-layer active bank count for verification/diagnostics.
+    pub fn active_layer_wet_banks_mask(&self) -> u8 {
+        self.active_layer().medium.tiles().active_wet_banks_mask()
+    }
+
+    /// Expose active-layer graphite tile count for verification/diagnostics.
+    pub fn active_layer_graphite_tiles(&self) -> u32 {
+        self.active_layer().medium.tile_stats().graphite_tiles
     }
 }
 
@@ -1158,21 +2550,35 @@ mod tests {
     }
 
     #[test]
-    fn headless_studio_viewport_renders_desk_and_paper() {
+    fn headless_studio_viewport_renders_both_themes_and_paper() {
         let mut engine =
             WatercolorEngine::new_headless(EngineConfig::default()).expect("headless GPU init");
-        let rgba = engine
+
+        // Default LightStone theme: warm stone desk (~185..230 sRGB), lighter cotton paper in center (>220).
+        let light_rgba = engine
             .render_offscreen_rgba8(320, 200, false)
-            .expect("viewport render");
-        // Top-left corner (0, 0) should be warm neutral studio desk (dark gray ~60..85 sRGB).
-        let corner = &rgba[0..4];
-        assert!(corner[0] > 35 && corner[0] < 105, "corner desk={corner:?}");
-        // Center pixel (160, 100) should be warm cotton paper (> 220 sRGB).
+            .expect("light viewport render");
+        let light_corner = &light_rgba[0..4];
+        assert!(
+            light_corner[0] > 180 && light_corner[0] < 235,
+            "LightStone corner desk={light_corner:?}"
+        );
         let center_idx = (100 * 320 + 160) * 4;
-        let center = &rgba[center_idx..center_idx + 4];
+        let center = &light_rgba[center_idx..center_idx + 4];
         assert!(
             center[0] > 215 && center[1] > 215 && center[2] > 205,
             "center paper={center:?}"
+        );
+
+        // DarkNeutral theme: calm dark desk (~35..105 sRGB).
+        engine.set_studio_theme(StudioTheme::DarkNeutral);
+        let dark_rgba = engine
+            .render_offscreen_rgba8(320, 200, false)
+            .expect("dark viewport render");
+        let dark_corner = &dark_rgba[0..4];
+        assert!(
+            dark_corner[0] > 35 && dark_corner[0] < 105,
+            "DarkNeutral corner desk={dark_corner:?}"
         );
     }
 
@@ -1191,7 +2597,6 @@ mod tests {
         engine.wet_entire_support(0.6);
         assert_eq!(engine.telemetry().wet_state, LayerWetState::WetActive);
         assert_eq!(engine.telemetry().active_tiles, 4096);
-        // Active wet fraction is 100% > 65% in 4K -> adaptive 30 Hz physics clock!
         assert!((engine.telemetry().sim_hz - 30.0).abs() < 0.1);
 
         engine.clear_canvas();
@@ -1204,7 +2609,6 @@ mod tests {
         let mut engine =
             WatercolorEngine::new_headless(EngineConfig::default()).expect("headless GPU init");
 
-        // Paint Ultramarine stroke and pause drying -> stays WetPaused while fluid evolves.
         engine.set_tool(ToolKind::WatercolorRound);
         engine.set_pigment(PigmentId::UltramarineBlue);
         engine.set_brush_size(120.0);
@@ -1224,11 +2628,11 @@ mod tests {
                 barrel_rotation: 0.0,
                 time_sec: i as f64 * 0.01,
                 phase: if i == 0 {
-                    engine_stroke::StrokePhase::Down
+                    StrokePhase::Down
                 } else if i == 12 {
-                    engine_stroke::StrokePhase::Up
+                    StrokePhase::Up
                 } else {
-                    engine_stroke::StrokePhase::Move
+                    StrokePhase::Move
                 },
                 pointer_kind: engine_stroke::PointerKind::Pen,
                 buttons_mask: 1,
@@ -1247,7 +2651,6 @@ mod tests {
             + 0.6917 * before[idx + 1] as f32
             + 0.0793 * before[idx + 2] as f32;
 
-        // Lift center with AbsorbentSponge (stylus eraser) -> measurably lighter!
         engine.set_tool(ToolKind::AbsorbentSponge);
         engine.set_brush_size(110.0);
         let mut sponge = Vec::new();
@@ -1262,11 +2665,11 @@ mod tests {
                 barrel_rotation: 0.0,
                 time_sec: 1.0 + i as f64 * 0.01,
                 phase: if i == 0 {
-                    engine_stroke::StrokePhase::Down
+                    StrokePhase::Down
                 } else if i == 10 {
-                    engine_stroke::StrokePhase::Up
+                    StrokePhase::Up
                 } else {
-                    engine_stroke::StrokePhase::Move
+                    StrokePhase::Move
                 },
                 pointer_kind: engine_stroke::PointerKind::Eraser,
                 buttons_mask: 1,

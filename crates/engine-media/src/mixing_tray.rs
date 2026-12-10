@@ -1,0 +1,578 @@
+//! Dedicated `512x512` GPU Ceramic Mixing Tray running the exact same 16-slot 8-band
+//! Kubelka-Munk spectral model with zero paper absorption, zero drying, smooth silky
+//! brush blending, bidirectional recipe pickup, Display P3 RGBA8 preview rendering,
+//! and LZ4 snapshot/restore for `.avpp` persistence & undo (ADR-0005/0006).
+
+use std::sync::Arc;
+
+use bytemuck::{Pod, Zeroable};
+use engine_core::{spectral_to_linear_p3_matrix, PigmentRecipe, MAX_PIGMENT_SLOTS};
+
+use crate::tile_pool::unpack_f16x2;
+use crate::watercolor::COMMON_WGSL;
+
+const MIXING_TRAY_WGSL: &str = include_str!("shaders/mixing_tray.wgsl");
+
+/// Canonical resolution of the studio ceramic mixing tray (`512x512`).
+pub const MIXING_TRAY_SIZE: u32 = 512;
+const TRAY_STRIDE_U32: usize = 10;
+const TRAY_BUFFER_BYTES: u64 =
+    (MIXING_TRAY_SIZE as u64) * (MIXING_TRAY_SIZE as u64) * (TRAY_STRIDE_U32 as u64) * 4;
+const TRAY_RGBA8_BYTES: u64 = (MIXING_TRAY_SIZE as u64) * (MIXING_TRAY_SIZE as u64) * 4;
+
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Pod, Zeroable)]
+struct TrayStrokeUniformGpu {
+    pos: [f32; 2],
+    prev_pos: [f32; 2],
+    radius: f32,
+    pressure: f32,
+    water: f32,
+    load: f32,
+
+    recipe: [f32; MAX_PIGMENT_SLOTS],
+
+    p3_r_lo: [f32; 4],
+    p3_r_hi: [f32; 4],
+    p3_g_lo: [f32; 4],
+    p3_g_hi: [f32; 4],
+    p3_b_lo: [f32; 4],
+    p3_b_hi: [f32; 4],
+}
+
+/// Live `512x512` non-absorbent GPU ceramic mixing tray.
+pub struct CeramicMixingTray {
+    pigment_uniform_buffer: Arc<wgpu::Buffer>,
+    uniform_buffer: wgpu::Buffer,
+    tray_buffers: [wgpu::Buffer; 2],
+    read_idx: usize,
+    rgba8_buffer: wgpu::Buffer,
+    bgl: wgpu::BindGroupLayout,
+    stroke_pipeline: wgpu::ComputePipeline,
+    render_pipeline: wgpu::ComputePipeline,
+    p3_matrix: [[f32; 8]; 3],
+}
+
+impl CeramicMixingTray {
+    pub fn new(device: &wgpu::Device, pigment_uniform_buffer: Arc<wgpu::Buffer>) -> Self {
+        let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("mixing_tray_uniform"),
+            size: std::mem::size_of::<TrayStrokeUniformGpu>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        let make_tray_buf = |label| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: TRAY_BUFFER_BYTES,
+                usage: wgpu::BufferUsages::STORAGE
+                    | wgpu::BufferUsages::COPY_SRC
+                    | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let tray_buffers = [
+            make_tray_buf("mixing_tray_buf_a"),
+            make_tray_buf("mixing_tray_buf_b"),
+        ];
+
+        let rgba8_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("mixing_tray_rgba8_out"),
+            size: TRAY_RGBA8_BYTES,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+
+        let source = format!("{COMMON_WGSL}\n{MIXING_TRAY_WGSL}");
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("mixing_tray_shader"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+
+        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("mixing_tray_bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: false },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: false },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+
+        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("mixing_tray_pl"),
+            bind_group_layouts: &[Some(&bgl)],
+            immediate_size: 0,
+        });
+
+        let stroke_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("tray_stroke_pass"),
+            layout: Some(&pl),
+            module: &module,
+            entry_point: Some("tray_stroke_pass"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            cache: None,
+        });
+
+        let render_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("tray_render_rgba8"),
+            layout: Some(&pl),
+            module: &module,
+            entry_point: Some("tray_render_rgba8"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            cache: None,
+        });
+
+        Self {
+            pigment_uniform_buffer,
+            uniform_buffer,
+            tray_buffers,
+            read_idx: 0,
+            rgba8_buffer,
+            bgl,
+            stroke_pipeline,
+            render_pipeline,
+            p3_matrix: spectral_to_linear_p3_matrix(),
+        }
+    }
+
+    pub fn vram_bytes(&self) -> u64 {
+        TRAY_BUFFER_BYTES * 2 + TRAY_RGBA8_BYTES
+    }
+
+    fn create_bind_group(&self, device: &wgpu::Device) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("mixing_tray_bg"),
+            layout: &self.bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.uniform_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: self.pigment_uniform_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: self.tray_buffers[self.read_idx].as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: self.tray_buffers[1 - self.read_idx].as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: self.rgba8_buffer.as_entire_binding(),
+                },
+            ],
+        })
+    }
+
+    fn build_uniform(
+        &self,
+        pos: [f32; 2],
+        prev_pos: [f32; 2],
+        radius: f32,
+        pressure: f32,
+        recipe: &PigmentRecipe,
+    ) -> TrayStrokeUniformGpu {
+        let mut slots = [0.0f32; MAX_PIGMENT_SLOTS];
+        let sum: f32 = recipe
+            .slots
+            .iter()
+            .copied()
+            .filter(|w| w.is_finite() && *w > 0.0)
+            .sum();
+        if sum > 1e-5 {
+            for (dst, &w) in slots.iter_mut().zip(recipe.slots.iter()) {
+                if w.is_finite() && w > 0.0 {
+                    *dst = w / sum;
+                }
+            }
+        }
+        let m = self.p3_matrix;
+        TrayStrokeUniformGpu {
+            pos,
+            prev_pos,
+            radius,
+            pressure: pressure.clamp(0.05, 1.0),
+            water: recipe.water.clamp(0.05, 1.0),
+            load: recipe.load.clamp(0.0, 1.0),
+            recipe: slots,
+            p3_r_lo: [m[0][0], m[0][1], m[0][2], m[0][3]],
+            p3_r_hi: [m[0][4], m[0][5], m[0][6], m[0][7]],
+            p3_g_lo: [m[1][0], m[1][1], m[1][2], m[1][3]],
+            p3_g_hi: [m[1][4], m[1][5], m[1][6], m[1][7]],
+            p3_b_lo: [m[2][0], m[2][1], m[2][2], m[2][3]],
+            p3_b_hi: [m[2][4], m[2][5], m[2][6], m[2][7]],
+        }
+    }
+
+    /// Stroke the `512x512` ceramic tray in pixel coordinates `[0.0, 512.0]` (Y-down),
+    /// blending `active_recipe` smoothly on porcelain and returning the bidirectionally picked-up recipe!
+    #[allow(clippy::too_many_arguments)]
+    pub fn stroke(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        x: f32,
+        y: f32,
+        prev_x: f32,
+        prev_y: f32,
+        pressure: f32,
+        is_start: bool,
+        active_recipe: &PigmentRecipe,
+    ) -> PigmentRecipe {
+        let max_c = (MIXING_TRAY_SIZE - 1) as f32;
+        let cx = if x.is_finite() {
+            x.clamp(0.0, max_c)
+        } else {
+            256.0
+        };
+        let cy = if y.is_finite() {
+            y.clamp(0.0, max_c)
+        } else {
+            256.0
+        };
+        let px = if is_start || !prev_x.is_finite() {
+            cx
+        } else {
+            prev_x.clamp(0.0, max_c)
+        };
+        let py = if is_start || !prev_y.is_finite() {
+            cy
+        } else {
+            prev_y.clamp(0.0, max_c)
+        };
+        let press = if pressure.is_finite() {
+            pressure.clamp(0.10, 1.0)
+        } else {
+            0.75
+        };
+
+        let radius = 24.0 + 18.0 * press;
+        let u = self.build_uniform([cx, cy], [px, py], radius, press, active_recipe);
+        queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&u));
+
+        let bg = self.create_bind_group(device);
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("mixing_tray_stroke"),
+        });
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("tray_stroke_pass"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.stroke_pipeline);
+            pass.set_bind_group(0, &bg, &[]);
+            pass.dispatch_workgroups(MIXING_TRAY_SIZE / 8, MIXING_TRAY_SIZE / 8, 1);
+        }
+        queue.submit(Some(enc.finish()));
+        self.read_idx = 1 - self.read_idx;
+
+        // Read back the swirled mixture at `(cx, cy)` for authentic bidirectional brush pickup!
+        // Preserve brush load when laying paint across fresh porcelain so a loaded brush
+        // doesn't starve on step 1, while a clean wet brush (`load < 0.05`) lifts directly
+        // from an existing porcelain puddle.
+        let picked = self.sample(device, queue, cx, cy, active_recipe);
+        if picked.total_weight() > 1e-4 {
+            if active_recipe.load > 0.05 {
+                let mut blended = picked;
+                blended.load = (active_recipe.load * 0.72 + picked.load * 0.28)
+                    .max(picked.load)
+                    .clamp(0.20, 1.0);
+                blended.water = (active_recipe.water * 0.5 + picked.water * 0.5).clamp(0.10, 1.0);
+                blended
+            } else {
+                picked
+            }
+        } else {
+            *active_recipe
+        }
+    }
+
+    /// Sample exact 16-slot pigment recipe at tray pixel coordinate `(x, y)` in `[0.0, 512.0]`.
+    pub fn sample(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        x: f32,
+        y: f32,
+        fallback: &PigmentRecipe,
+    ) -> PigmentRecipe {
+        let max_i = (MIXING_TRAY_SIZE - 1) as i32;
+        let cx = if x.is_finite() {
+            (x.round() as i32).clamp(0, max_i)
+        } else {
+            256
+        };
+        let cy = if y.is_finite() {
+            (y.round() as i32).clamp(0, max_i)
+        } else {
+            256
+        };
+
+        // Sample 3x3 pixel block around `(cx, cy)` for smooth noise-free recipe pickup!
+        let offsets = [
+            (cx, cy),
+            ((cx - 2).clamp(0, max_i), cy),
+            ((cx + 2).clamp(0, max_i), cy),
+            (cx, (cy - 2).clamp(0, max_i)),
+            (cx, (cy + 2).clamp(0, max_i)),
+        ];
+        let stride_bytes = (TRAY_STRIDE_U32 * 4) as u64;
+        let staging = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("mixing_tray_sample_staging"),
+            size: stride_bytes * offsets.len() as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("mixing_tray_sample"),
+        });
+        for (i, &(sx, sy)) in offsets.iter().enumerate() {
+            let src_off = ((sy as u64) * (MIXING_TRAY_SIZE as u64) + (sx as u64)) * stride_bytes;
+            enc.copy_buffer_to_buffer(
+                &self.tray_buffers[self.read_idx],
+                src_off,
+                &staging,
+                (i as u64) * stride_bytes,
+                stride_bytes,
+            );
+        }
+        queue.submit(Some(enc.finish()));
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        staging.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        if !matches!(rx.recv(), Ok(Ok(()))) {
+            return *fallback;
+        }
+
+        let mut acc_slots = [0.0f32; MAX_PIGMENT_SLOTS];
+        let mut acc_water = 0.0f32;
+        if let Ok(mapped) = staging.slice(..).get_mapped_range() {
+            let u32s: &[u32] = bytemuck::cast_slice(&mapped);
+            for i in 0..offsets.len() {
+                let base = i * TRAY_STRIDE_U32;
+                for b in 0..4 {
+                    let [a, c] = unpack_f16x2(u32s[base + b * 2]);
+                    let [d, e] = unpack_f16x2(u32s[base + b * 2 + 1]);
+                    acc_slots[b * 4] += a.max(0.0);
+                    acc_slots[b * 4 + 1] += c.max(0.0);
+                    acc_slots[b * 4 + 2] += d.max(0.0);
+                    acc_slots[b * 4 + 3] += e.max(0.0);
+                }
+                let [w, _] = unpack_f16x2(u32s[base + 8]);
+                acc_water += w.max(0.0);
+            }
+        }
+        staging.unmap();
+
+        let n = offsets.len() as f32;
+        for v in &mut acc_slots {
+            *v /= n;
+        }
+        let avg_water = (acc_water / n).clamp(0.0, 1.0);
+        let total_conc: f32 = acc_slots.iter().copied().sum();
+        if total_conc < 1e-3 {
+            // Bare clean porcelain -> keep fallback pigments or return clean water if wet.
+            return if avg_water > 0.05 {
+                PigmentRecipe {
+                    slots: [0.0; MAX_PIGMENT_SLOTS],
+                    water: avg_water.clamp(0.25, 1.0),
+                    load: 0.0,
+                }
+            } else {
+                *fallback
+            };
+        }
+
+        let mut norm_slots = [0.0f32; MAX_PIGMENT_SLOTS];
+        for (dst, &v) in norm_slots.iter_mut().zip(acc_slots.iter()) {
+            *dst = v / total_conc;
+        }
+        PigmentRecipe {
+            slots: norm_slots,
+            water: avg_water.max(0.35).clamp(0.10, 1.0),
+            load: (total_conc / 1.05).clamp(0.25, 1.0),
+        }
+    }
+
+    /// Clear all pools on the ceramic tray back to pristine porcelain white.
+    pub fn clear(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("mixing_tray_clear"),
+        });
+        enc.clear_buffer(&self.tray_buffers[0], 0, None);
+        enc.clear_buffer(&self.tray_buffers[1], 0, None);
+        queue.submit(Some(enc.finish()));
+    }
+
+    /// Render the `512x512` ceramic mixing tray directly into Display P3 RGBA8 bytes (`512*512*4`).
+    pub fn render_rgba8(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Result<Vec<u8>, String> {
+        let u = self.build_uniform([0.0, 0.0], [0.0, 0.0], 16.0, 0.5, &PigmentRecipe::default());
+        queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&u));
+
+        let staging = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("mixing_tray_rgba8_staging"),
+            size: TRAY_RGBA8_BYTES,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+
+        let bg = self.create_bind_group(device);
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("mixing_tray_render_rgba8"),
+        });
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("tray_render_rgba8"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.render_pipeline);
+            pass.set_bind_group(0, &bg, &[]);
+            pass.dispatch_workgroups(MIXING_TRAY_SIZE / 8, MIXING_TRAY_SIZE / 8, 1);
+        }
+        enc.copy_buffer_to_buffer(&self.rgba8_buffer, 0, &staging, 0, TRAY_RGBA8_BYTES);
+        queue.submit(Some(enc.finish()));
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        staging.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        match rx.recv() {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => return Err(format!("mixing tray map_async failed: {e}")),
+            Err(e) => return Err(format!("mixing tray channel error: {e}")),
+        }
+
+        let mapped = staging
+            .slice(..)
+            .get_mapped_range()
+            .map_err(|e| format!("mixing tray get_mapped_range failed: {e}"))?;
+        let out = mapped.to_vec();
+        drop(mapped);
+        staging.unmap();
+        Ok(out)
+    }
+
+    /// Capture the full `512x512` 16-slot ceramic tray GPU state as LZ4-compressed bytes (for `.avpp` & undo).
+    pub fn capture_lz4_snapshot(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Vec<u8> {
+        let staging = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("mixing_tray_snapshot_staging"),
+            size: TRAY_BUFFER_BYTES,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("mixing_tray_snapshot"),
+        });
+        enc.copy_buffer_to_buffer(
+            &self.tray_buffers[self.read_idx],
+            0,
+            &staging,
+            0,
+            TRAY_BUFFER_BYTES,
+        );
+        queue.submit(Some(enc.finish()));
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        staging.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let compressed = if matches!(rx.recv(), Ok(Ok(()))) {
+            if let Ok(mapped) = staging.slice(..).get_mapped_range() {
+                lz4_flex::compress_prepend_size(&mapped)
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        };
+        staging.unmap();
+        compressed
+    }
+
+    /// Restore a previously captured LZ4-compressed ceramic tray snapshot back to GPU.
+    pub fn restore_lz4_snapshot(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        lz4_bytes: &[u8],
+    ) -> Result<(), String> {
+        if lz4_bytes.is_empty() {
+            self.clear(device, queue);
+            return Ok(());
+        }
+        let raw = lz4_flex::decompress_size_prepended(lz4_bytes)
+            .map_err(|e| format!("mixing tray lz4 decompress failed: {e}"))?;
+        if raw.len() as u64 != TRAY_BUFFER_BYTES {
+            return Err(format!(
+                "mixing tray snapshot size mismatch: got {}, expected {}",
+                raw.len(),
+                TRAY_BUFFER_BYTES
+            ));
+        }
+        queue.write_buffer(&self.tray_buffers[0], 0, &raw);
+        queue.write_buffer(&self.tray_buffers[1], 0, &raw);
+        Ok(())
+    }
+}

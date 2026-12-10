@@ -1,10 +1,6 @@
 // O(1) Full-Screen Triangle Viewport Presenter (60–120 fps).
-// Exact ViewportTransform screen-to-canvas inverse aligned 1:1 with macOS CanvasNSView:
-//   fitScale = 0.90 * min(viewW / canvasW, viewH / canvasH)
-//   1. dx = (sx - viewW * 0.5) / (fitScale * zoom), dy = (sy - viewH * 0.5) / (fitScale * zoom)
-//   2. If flip_x: dx = -dx
-//   3. Rotate by -rotation_rad: rx = dx * cos(rot) + dy * sin(rot), ry = -dx * sin(rot) + dy * cos(rot)
-//   4. cx = canvasW * 0.5 + rx - pan_x, cy = canvasH * 0.5 + ry - pan_y
+// Supports both `StudioTheme::LightStone` (0: warm studio stone/linen surround)
+// and `StudioTheme::DarkNeutral` (1: calm neutral dark desk surround).
 
 struct ViewportUniforms {
     view_size: vec2<f32>,
@@ -15,7 +11,7 @@ struct ViewportUniforms {
     flip_x: u32,
     direct_canvas_mode: u32,
     scale_factor: f32,
-    _pad: f32,
+    studio_theme: u32,
 };
 
 @group(0) @binding(0) var<uniform> u: ViewportUniforms;
@@ -72,22 +68,35 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let cy = u.canvas_size.y * 0.5 + ry - u.pan.y;
     let uv = vec2<f32>(cx / max(u.canvas_size.x, 1.0), cy / max(u.canvas_size.y, 1.0));
 
-    // Neutral warm-stone architectural studio desk surround (Linear Display P3) + gentle vignette.
+    // Neutral architectural studio desk surround (Linear Display P3):
+    //   0 = LightStone (calm warm gallery linen/stone)
+    //   1 = DarkNeutral (calm neutral warm charcoal)
     let norm_screen = (pos.xy / max(u.view_size, vec2<f32>(1.0))) * 2.0 - vec2<f32>(1.0);
-    let vignette = 1.0 - 0.14 * dot(norm_screen, norm_screen);
-    var desk_col = vec3<f32>(0.070, 0.066, 0.061) * clamp(vignette, 0.78, 1.02);
+    let dist_sq = dot(norm_screen, norm_screen);
+    let is_dark = u.studio_theme == 1u;
 
-    // Analytical soft drop shadow cast by the cotton watercolor sheet onto the desk.
+    let vig_strength = select(0.055, 0.14, is_dark);
+    let vignette = clamp(1.0 - vig_strength * dist_sq, 0.78, 1.02);
+    let base_desk = select(
+        vec3<f32>(0.640, 0.625, 0.600),
+        vec3<f32>(0.070, 0.066, 0.061),
+        is_dark,
+    );
+    var desk_col = base_desk * vignette;
+
+    // Analytical soft drop shadow cast by the cotton watercolor sheet onto the studio desk.
     let half_ext = u.canvas_size * 0.5;
     let sheet_rel = vec2<f32>(cx, cy) - half_ext;
     let sheet_sdf = sd_box(sheet_rel, half_ext);
     let shadow_sdf = sd_box(sheet_rel - vec2<f32>(10.0, 20.0) / max(u.zoom, 0.5), half_ext);
     let shadow_blur = 38.0 / max(u.zoom, 0.4);
-    let shadow_alpha = smoothstep(shadow_blur, -6.0, shadow_sdf) * 0.52;
-    let contact_shadow = smoothstep(7.0 / max(u.zoom, 0.4), -1.0, sheet_sdf) * 0.25;
+    let shadow_mult = select(0.18, 0.52, is_dark);
+    let contact_mult = select(0.12, 0.25, is_dark);
+    let shadow_alpha = smoothstep(shadow_blur, -6.0, shadow_sdf) * shadow_mult;
+    let contact_shadow = smoothstep(7.0 / max(u.zoom, 0.4), -1.0, sheet_sdf) * contact_mult;
     desk_col *= (1.0 - max(shadow_alpha, contact_shadow));
 
-    // Anti-aliased 1-screen-pixel crisp paper edge.
+    // Anti-aliased 1-screen-pixel crisp cotton paper edge.
     let px_in_canvas = 1.0 / eff_scale;
     let paper_cov = smoothstep(px_in_canvas * 0.65, -px_in_canvas * 0.65, sheet_sdf);
 

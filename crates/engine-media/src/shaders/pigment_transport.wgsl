@@ -1,23 +1,32 @@
 // Pass C: Full-resolution (64x64 per tile) conservative face-flux pigment advection,
 // wet-in-wet diffusion, edge-darkening convective piling, differential valley granulation,
-// sedimentation into `settled_conc`, and selective progressive rewetting.
+// sedimentation into `settled_conc`, and selective progressive rewetting — parameterized per
+// active pigment bank (`0..4` = all 16 pigment slots!).
+
+struct BankUniform {
+    bank_index: u32,
+    _pad0: u32,
+    _pad1: u32,
+    _pad2: u32,
+};
 
 @group(0) @binding(0) var<uniform> sim: SimUniforms;
 @group(0) @binding(1) var<uniform> support_u: SupportUniform;
 @group(0) @binding(2) var<uniform> pigments: PigmentTable;
+@group(0) @binding(3) var<uniform> bank_u: BankUniform;
 
-@group(0) @binding(3) var<storage, read> tile_table: array<TileEntry>;
-@group(0) @binding(4) var<storage, read> active_tiles: array<u32>;
-@group(0) @binding(5) var<storage, read> fluid_half_src: array<u32>;
-@group(0) @binding(6) var<storage, read> fluid_full_src: array<u32>;
-@group(0) @binding(7) var<storage, read> wet_conc_src: array<u32>;
-@group(0) @binding(8) var<storage, read_write> wet_conc_dst: array<u32>;
-@group(0) @binding(9) var<storage, read_write> settled_conc: array<u32>;
-@group(0) @binding(10) var<storage, read_write> tile_stats_flags: array<atomic<u32>>;
+@group(0) @binding(4) var<storage, read> tile_table: array<TileEntry>;
+@group(0) @binding(5) var<storage, read> active_tiles: array<u32>;
+@group(0) @binding(6) var<storage, read> fluid_half_src: array<u32>;
+@group(0) @binding(7) var<storage, read> fluid_full_src: array<u32>;
+@group(0) @binding(8) var<storage, read> wet_conc_src: array<u32>;
+@group(0) @binding(9) var<storage, read_write> wet_conc_dst: array<u32>;
+@group(0) @binding(10) var<storage, read_write> settled_conc: array<u32>;
+@group(0) @binding(11) var<storage, read_write> tile_stats_flags: array<atomic<u32>>;
 
-@group(0) @binding(11) var paper_height_tex: texture_2d<f32>;
-@group(0) @binding(12) var paper_aux_tex: texture_2d<f32>;
-@group(0) @binding(13) var paper_sampler: sampler;
+@group(0) @binding(12) var paper_height_tex: texture_2d<f32>;
+@group(0) @binding(13) var paper_aux_tex: texture_2d<f32>;
+@group(0) @binding(14) var paper_sampler: sampler;
 
 var<workgroup> wg_has_pigment: atomic<u32>;
 
@@ -37,19 +46,20 @@ fn read_full(px: i32, py: i32) -> vec4<f32> {
     return unpack_rgba16f(vec2<u32>(fluid_full_src[idx], fluid_full_src[idx + 1u]));
 }
 
-fn read_conc(px: i32, py: i32) -> vec4<f32> {
+fn read_conc(px: i32, py: i32, bank: u32) -> vec4<f32> {
     if (px < 0 || py < 0 || px >= i32(sim.canvas_w) || py >= i32(sim.canvas_h)) {
         return vec4<f32>(0.0);
     }
     let tx = u32(px) / TILE_SIZE;
     let ty = u32(py) / TILE_SIZE;
     let entry = tile_table[ty * sim.grid_w + tx];
-    if (entry.wet_conc_slot == UNALLOCATED_SLOT) {
+    let slot = entry.wet_conc_slots[bank];
+    if (slot == UNALLOCATED_SLOT) {
         return vec4<f32>(0.0);
     }
     let lx = u32(px) % TILE_SIZE;
     let ly = u32(py) % TILE_SIZE;
-    let idx = full_tile_u32_idx(entry.wet_conc_slot, lx, ly);
+    let idx = full_tile_u32_idx(slot, lx, ly);
     return max(unpack_rgba16f(vec2<u32>(wet_conc_src[idx], wet_conc_src[idx + 1u])), vec4<f32>(0.0));
 }
 
@@ -82,8 +92,8 @@ fn sample_vel(px: i32, py: i32) -> vec2<f32> {
     return mix(mix(v00, v10, f.x), mix(v01, v11, f.x), f.y);
 }
 
-// Strictly symmetric, mass-conserving face flux for all 4 pigment slots simultaneously:
-// includes fluid advection + evaporative edge suction + backrun radial push + wet-in-wet diffusion
+// Strictly symmetric, mass-conserving face flux for the active bank's 4 pigment slots:
+// fluid advection + evaporative edge suction + backrun radial push + wet-in-wet diffusion
 // + differential valley-settling drift (granulation)!
 fn pigment_face_flux(
     c_p: vec4<f32>,
@@ -99,13 +109,10 @@ fn pigment_face_flux(
     is_outside_canvas: bool,
 ) -> vec4<f32> {
     if (is_outside_canvas) {
-        // Open outer boundary: pigment drains cleanly off the canvas edge with outward water flow.
         let out_rate = clamp(v_face + max(grav_align, 0.0) * 0.30, 0.0, 0.22) * smoothstep(0.02, 0.15, ff_p.x);
         return c_p * out_rate;
     }
 
-    // Wet-to-dry face gating: pigment NEVER crosses into dry paper — instead it accumulates crisply
-    // against the pinned perimeter, forming unmistakable watercolor edge darkening!
     let wet_link = min(smoothstep(0.015, 0.10, ff_p.z), smoothstep(0.015, 0.10, ff_q.z));
     if (wet_link < 0.001) {
         return vec4<f32>(0.0);
@@ -116,11 +123,6 @@ fn pigment_face_flux(
     let film_link = min(film_p, film_q);
     let h_mid = 0.5 * (h_p + h_q);
 
-    // Shared antisymmetric convective speed across face (p -> q):
-    // 1. Half-res fluid velocity (carries gravity drips, brush momentum, pressure projection)
-    // 2. Smooth harmonic capillary edge suction toward `evap_edge` (borde de secado, zero streaks!)
-    // 3. Backrun pressure wave when fresh high free_w surges into a lower free_w semi-wet wash (coliflores!)
-    // 4. Donor-gated downhill gravity bead transport so pigment rides ALL THE WAY down with running water!
     let v_edge = 0.74 * sim.edge_darkening_strength * (ff_q.w - ff_p.w);
     let backrun_tooth = 1.38 - 0.78 * h_mid;
     let v_backrun = 1.15 * sim.backrun_strength * (ff_p.x - ff_q.x) * film_link * backrun_tooth;
@@ -130,22 +132,17 @@ fn pigment_face_flux(
     let v_slope = (h_p - h_q) * (0.28 * length(sim.gravity) * film_link);
     let v_base = (v_face + v_edge + v_backrun + v_slope + v_grav_out - v_grav_in) * wet_link;
 
-    // 5. Differential granulation valley drift (heavy granulating pigments migrate off crests into valleys!)
     let valley_slope = (h_p - h_q) * (0.34 * sim.granulation_strength * film_link * wet_link);
-    // Strictly mass-conserving CFL face caps for ANY gravity direction:
-    // flat board: 4 * 0.22 = 0.88 <= 1.0; tilted board: max 2 downhill (2 * 0.36) + 2 other (2 * 0.13) = 0.98 <= 1.0!
     let is_tilted = length(sim.gravity) > 0.10;
     let base_cap = select(0.22, 0.13, is_tilted);
     let cap_out = select(base_cap, 0.36, grav_align > 0.15);
     let cap_in = select(base_cap, 0.36, grav_align < -0.15);
     let v_slot = clamp(vec4<f32>(v_base) + gran_drift_rates * valley_slope, vec4<f32>(-cap_in), vec4<f32>(cap_out));
 
-    // Upwind advective flux per slot.
     let adv_out = max(v_slot, vec4<f32>(0.0)) * c_p;
     let adv_in = min(v_slot, vec4<f32>(0.0)) * c_q;
     let adv = adv_out + adv_in;
 
-    // Wet-in-wet lateral diffusion scaled by each pigment's `diffusion_rate`.
     let d_coeff = clamp(diff_rates * (0.14 * film_link * wet_link), vec4<f32>(0.0), vec4<f32>(0.145));
     let diff = d_coeff * (c_p - c_q);
 
@@ -162,12 +159,16 @@ fn pigment_transport_step(
     }
     workgroupBarrier();
 
+    let bank = min(bank_u.bank_index, 3u);
+    let p_base = bank * 4u;
+
     var valid_tile = false;
     var tile_idx = 0u;
     if (gid.z < sim.active_count) {
         tile_idx = active_tiles[gid.z];
         let entry = tile_table[tile_idx];
-        if (entry.wet_conc_slot != UNALLOCATED_SLOT && entry.fluid_full_slot != UNALLOCATED_SLOT) {
+        let wet_slot = entry.wet_conc_slots[bank];
+        if (wet_slot != UNALLOCATED_SLOT && entry.fluid_full_slot != UNALLOCATED_SLOT) {
             valid_tile = true;
             let tx = tile_idx % sim.grid_w;
             let ty = tile_idx / sim.grid_w;
@@ -175,7 +176,7 @@ fn pigment_transport_step(
             let ly = gid.y;
             let px = i32(tx * TILE_SIZE + lx);
             let py = i32(ty * TILE_SIZE + ly);
-            let dst_idx = full_tile_u32_idx(entry.wet_conc_slot, lx, ly);
+            let dst_idx = full_tile_u32_idx(wet_slot, lx, ly);
 
             if (px >= i32(sim.canvas_w) || py >= i32(sim.canvas_h)) {
                 let z = pack_rgba16f(vec4<f32>(0.0));
@@ -188,11 +189,11 @@ fn pigment_transport_step(
                 let ff_d = read_full(px, py + 1);
                 let ff_u = read_full(px, py - 1);
 
-                let c_c = read_conc(px, py);
-                let c_r = read_conc(px + 1, py);
-                let c_l = read_conc(px - 1, py);
-                let c_d = read_conc(px, py + 1);
-                let c_u = read_conc(px, py - 1);
+                let c_c = read_conc(px, py, bank);
+                let c_r = read_conc(px + 1, py, bank);
+                let c_l = read_conc(px - 1, py, bank);
+                let c_d = read_conc(px, py + 1, bank);
+                let c_u = read_conc(px, py - 1, bank);
 
                 let pxf = vec2<f32>(f32(px) + 0.5, f32(py) + 0.5);
                 let h_c = sample_paper_support(pxf, support_u, sim.paper_seed, paper_height_tex, paper_aux_tex, paper_sampler).x;
@@ -213,28 +214,28 @@ fn pigment_transport_step(
                 let v_u = -0.5 * (vel_c.y + vel_u.y);
 
                 let diff_rates = vec4<f32>(
-                    pigments.slots[0].phys_b.x,
-                    pigments.slots[1].phys_b.x,
-                    pigments.slots[2].phys_b.x,
-                    pigments.slots[3].phys_b.x,
+                    pigments.slots[p_base + 0u].phys_b.x,
+                    pigments.slots[p_base + 1u].phys_b.x,
+                    pigments.slots[p_base + 2u].phys_b.x,
+                    pigments.slots[p_base + 3u].phys_b.x,
                 );
                 let gran_vec = vec4<f32>(
-                    pigments.slots[0].phys_a.x,
-                    pigments.slots[1].phys_a.x,
-                    pigments.slots[2].phys_a.x,
-                    pigments.slots[3].phys_a.x,
+                    pigments.slots[p_base + 0u].phys_a.x,
+                    pigments.slots[p_base + 1u].phys_a.x,
+                    pigments.slots[p_base + 2u].phys_a.x,
+                    pigments.slots[p_base + 3u].phys_a.x,
                 );
                 let stain_vec = vec4<f32>(
-                    pigments.slots[0].phys_a.y,
-                    pigments.slots[1].phys_a.y,
-                    pigments.slots[2].phys_a.y,
-                    pigments.slots[3].phys_a.y,
+                    pigments.slots[p_base + 0u].phys_a.y,
+                    pigments.slots[p_base + 1u].phys_a.y,
+                    pigments.slots[p_base + 2u].phys_a.y,
+                    pigments.slots[p_base + 3u].phys_a.y,
                 );
                 let density_vec = vec4<f32>(
-                    pigments.slots[0].phys_a.w,
-                    pigments.slots[1].phys_a.w,
-                    pigments.slots[2].phys_a.w,
-                    pigments.slots[3].phys_a.w,
+                    pigments.slots[p_base + 0u].phys_a.w,
+                    pigments.slots[p_base + 1u].phys_a.w,
+                    pigments.slots[p_base + 2u].phys_a.w,
+                    pigments.slots[p_base + 3u].phys_a.w,
                 );
                 let gran_drift_rates = gran_vec * density_vec;
 
@@ -245,12 +246,12 @@ fn pigment_transport_step(
 
                 var conc = clamp(c_c - (f_r + f_l + f_d + f_u), vec4<f32>(0.0), vec4<f32>(5.0));
 
-                // Read liftable settled pigment bank 0.
-                let has_settled = entry.settled_slot != UNALLOCATED_SLOT;
+                let settled_slot = entry.settled_slots[bank];
+                let has_settled = settled_slot != UNALLOCATED_SLOT;
                 var sc_idx = 0u;
                 var settled = vec4<f32>(0.0);
                 if (has_settled) {
-                    sc_idx = full_tile_u32_idx(entry.settled_slot, lx, ly);
+                    sc_idx = full_tile_u32_idx(settled_slot, lx, ly);
                     settled = max(unpack_rgba16f(vec2<u32>(settled_conc[sc_idx], settled_conc[sc_idx + 1u])), vec4<f32>(0.0));
                 }
 
@@ -259,13 +260,9 @@ fn pigment_transport_step(
                 let cap_w = ff_c.y;
                 let evap_e = ff_c.w;
 
-                // Differential granulation & sedimentation into cotton paper valleys (`wet_conc -> settled_conc`).
-                // Keep pigment mobile while glistening wet (`free_w > 0.22`) so edge darkening & blooms
-                // sweep freely, then lock sharply into valleys & rims as the film thins!
                 let valley = pow(clamp(1.0 - h_c, 0.0, 1.0), 1.40);
                 let gran_bias = mix(vec4<f32>(1.0), vec4<f32>(0.14 + 2.45 * valley), clamp(gran_vec * sim.granulation_strength, vec4<f32>(0.0), vec4<f32>(1.0)));
 
-                // Flowing gravity bead suppresses premature settling while the bead is actively sliding downhill!
                 let grav_mag = length(sim.gravity);
                 let flow_keep_suspended = 1.0 - 0.80 * clamp(grav_mag, 0.0, 1.0) * smoothstep(0.05, 0.22, free_w);
 
@@ -293,7 +290,6 @@ fn pigment_transport_step(
                 conc = max(conc - delta_settle, vec4<f32>(0.0));
                 settled = clamp(settled + delta_settle, vec4<f32>(0.0), vec4<f32>(5.0));
 
-                // Progressive selective rewetting (`settled_conc -> wet_conc`).
                 if (has_settled && free_w > 0.14 && sim.drying_mode != DRYING_INSTANT_BURST) {
                     let rewet_drive = smoothstep(0.14, 0.55, free_w) * sim.rewet_rate * 0.34 * dt;
                     let lift_ability = clamp(vec4<f32>(1.0) - stain_vec, vec4<f32>(0.0), vec4<f32>(1.0));

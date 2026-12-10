@@ -28,6 +28,8 @@ pub struct SupportGpuResources {
     pub sampler: wgpu::Sampler,
     pub uniform_buffer: wgpu::Buffer,
     pub descriptor: SupportDescriptor,
+    height_bias: f32,
+    height_gain: f32,
     pub vram_bytes: u64,
 }
 
@@ -182,17 +184,22 @@ impl SupportGpuResources {
             sampler,
             uniform_buffer,
             descriptor: desc,
+            height_bias,
+            height_gain,
             vram_bytes,
         }
+    }
+
+    /// Update only the GPU uniform buffer (e.g., live warmth slider) without re-uploading 1024² maps.
+    pub fn write_descriptor_uniform(&self, queue: &wgpu::Queue, desc: &SupportDescriptor) {
+        let uniform = Self::build_uniform(desc, self.height_bias, self.height_gain);
+        queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniform));
     }
 
     pub fn update_scale_and_seed(&mut self, queue: &wgpu::Queue, px_per_mm: f32, seed: u64) {
         self.descriptor.px_per_mm = px_per_mm;
         self.descriptor.seed = seed;
-        // Keep existing calibration gain by recomputing conservative neutral defaults only when re-uploaded;
-        // update_scale_and_seed is normally followed by a fresh upload on preset change,
-        // but keep uniform synced if called directly.
-        let uniform = Self::build_uniform(&self.descriptor, 0.5, 1.0);
+        let uniform = Self::build_uniform(&self.descriptor, self.height_bias, self.height_gain);
         queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniform));
     }
 
