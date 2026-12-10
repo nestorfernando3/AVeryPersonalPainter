@@ -99,19 +99,28 @@ fn apply_graphite_dab(@builtin(global_invocation_id) gid: vec3<u32>) {
     let is_eraser = (dab_u.flags & DAB_FLAG_ERASE_GRAPHITE) != 0u || dab_u.tool_kind == TOOL_KNEADED_ERASER;
 
     if (is_eraser) {
-        // Tactile soft kneaded rubber eraser: gentle Gaussian press-lift profile (~18-26% per dab),
-        // lifting graphite preferentially off raised cotton crests first, building smoothly across
-        // passes, and gently lifting highlights on a single stationary "dab lift" tap!
-        let gauss = exp(-dist * dist * 2.6) * smoothstep(1.16, 0.88, dist);
+        // Tactile soft kneaded rubber eraser:
+        // - Normal pressure (`pressure <= 0.85`): gentle Gaussian press-lift (~18-26% per dab),
+        //   lifting graphite preferentially off raised cotton crests first, building smoothly across
+        //   passes, and gently lifting highlights on a single stationary "dab lift" tap.
+        // - High-pressure `"pinch lift"` (`pressure > 0.85`): smoothly tightens the eraser core and
+        //   ramps lift cleanly up to ~82-90% for crisp specular highlights on graphite/charcoal!
+        let pinch = smoothstep(0.84, 0.98, pressure);
+        let core_falloff = mix(2.6, 3.35, pinch);
+        let outer_cut = mix(1.16, 1.02, pinch);
+        let inner_cut = mix(0.88, 0.72, pinch);
+        let gauss = exp(-dist * dist * core_falloff) * smoothstep(outer_cut, inner_cut, dist);
         if (gauss <= 0.002) {
             return;
         }
-        let crest_reach = mix(0.32 + 0.68 * paper_h, 0.92, pressure);
-        let lift_rate = (0.18 + 0.14 * pressure) * dyn_opacity * dyn_flow;
-        let lift_frac = clamp(gauss * lift_rate * crest_reach, 0.0, 0.32);
-        let floor_lift = 0.030 * gauss * (0.45 + 0.55 * pressure) * crest_reach * dyn_opacity;
+        let crest_reach = mix(mix(0.32 + 0.68 * paper_h, 0.92, pressure), 1.0, pinch);
+        let base_lift_rate = 0.18 + 0.14 * pressure;
+        let eff_lift_rate = mix(base_lift_rate, 0.88, pinch) * dyn_opacity * dyn_flow;
+        let max_lift = mix(0.32, 0.90, pinch);
+        let lift_frac = clamp(gauss * eff_lift_rate * crest_reach, 0.0, max_lift);
+        let floor_lift = mix(0.030, 0.14, pinch) * gauss * (0.45 + 0.55 * pressure) * crest_reach * dyn_opacity;
         density = max(density * (1.0 - lift_frac) - floor_lift, 0.0);
-        burnish = max(burnish * (1.0 - lift_frac * 0.60), 0.0);
+        burnish = max(burnish * (1.0 - lift_frac * mix(0.60, 0.88, pinch)), 0.0);
         graphite[g_idx] = pack_rg16f(vec2<f32>(density, burnish));
         return;
     }

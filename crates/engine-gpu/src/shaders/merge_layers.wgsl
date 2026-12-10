@@ -4,7 +4,7 @@
 
 struct MergeUniforms {
     tile_count: u32,
-    _pad0: u32,
+    top_blend_mode: u32,
     _pad1: u32,
     _pad2: u32,
     top_opacity: f32,
@@ -129,7 +129,7 @@ fn merge_layer_tiles(@builtin(global_invocation_id) gid: vec3<u32>) {
             bot_pair = read_bot_dry(bot_slab, bot_base);
         }
 
-        let merged = kubelka_compose_8(bot_pair, top_pair);
+        let merged = compose_spectral_blend(bot_pair, top_pair, merge_u.top_blend_mode);
         write_bot_dry(bot_slab, bot_base, merged);
     }
 

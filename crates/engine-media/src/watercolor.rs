@@ -1831,11 +1831,46 @@ impl MediumModule for WatercolorMedium {
                 let hty0 = ty0.saturating_sub(1);
                 let htx1 = (tx1 + 1).min(gw - 1);
                 let hty1 = (ty1 + 1).min(gh - 1);
+                // Collect every bank holding settled pigment across the touched footprint + halo so
+                // WaterBrush and any rewetting stroke eagerly allocate `WetConcBank(b)` on both the
+                // touched tile and its halo before dispatching `apply_dab_tiles`.
+                let mut settled_banks_in_halo = 0u8;
+                for ty in hty0..=hty1 {
+                    for tx in htx0..=htx1 {
+                        let idx = (ty * gw + tx) as usize;
+                        let entry = self.tiles.entries()[idx];
+                        for (b, &slot) in entry.settled_slots.iter().enumerate() {
+                            if slot != UNALLOCATED_SLOT {
+                                settled_banks_in_halo |= 1u8 << b;
+                            }
+                        }
+                    }
+                }
+                let effective_bank_mask = bank_mask | settled_banks_in_halo;
                 for ty in hty0..=hty1 {
                     for tx in htx0..=htx1 {
                         let idx = ty * gw + tx;
-                        self.tiles
-                            .ensure_wet_tile_with_banks(idx, bank_mask, device, encoder);
+                        self.tiles.ensure_wet_tile_with_banks(
+                            idx,
+                            effective_bank_mask,
+                            device,
+                            encoder,
+                        );
+                        // Explicitly verify WetConcBank(b) is allocated whenever settled_slots[b] is live.
+                        for b in 0..MAX_SLOT_BANKS {
+                            if self.tiles.entries()[idx as usize].settled_slots[b]
+                                != UNALLOCATED_SLOT
+                                && self.tiles.entries()[idx as usize].wet_conc_slots[b]
+                                    == UNALLOCATED_SLOT
+                            {
+                                self.tiles.ensure_channel_family(
+                                    idx,
+                                    TileChannelFamily::WetConcBank(b as u8),
+                                    device,
+                                    encoder,
+                                );
+                            }
+                        }
                         self.tile_dry_streak[idx as usize] = 0;
                         self.tile_last_dab_step[idx as usize] = self.step_index;
                     }

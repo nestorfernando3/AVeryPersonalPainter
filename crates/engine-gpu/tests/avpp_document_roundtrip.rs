@@ -383,9 +383,25 @@ fn avpp_full_roundtrip_and_zip_store_structure_inspection() {
         assert_eq!(&tile_blob[..4], &AVPP_TILE_MAGIC);
     }
 
-    // 2. Load back via `load_avpp` and verify complete bit-for-bit equality!
+    // 2. Load back via `load_avpp` and verify complete bit-for-bit equality (including LayerBlendMode)!
     let loaded = load_avpp(&doc_path).expect("load .avpp");
     assert_eq!(loaded.manifest, original.manifest);
+    assert_eq!(
+        loaded.manifest.layers[0].blend_mode,
+        engine_core::LayerBlendMode::Normal
+    );
+    assert_eq!(
+        loaded.manifest.layers[1].blend_mode,
+        engine_core::LayerBlendMode::MultiplyGlaze
+    );
+    assert_eq!(
+        loaded.manifest.layers[2].blend_mode,
+        engine_core::LayerBlendMode::ScreenLight
+    );
+    assert_eq!(
+        loaded.manifest.layers[3].blend_mode,
+        engine_core::LayerBlendMode::Normal
+    );
     assert_eq!(loaded.preview_width, original.preview_width);
     assert_eq!(loaded.preview_height, original.preview_height);
     assert_eq!(loaded.preview_rgba8_p3, original.preview_rgba8_p3);
@@ -912,4 +928,63 @@ fn undo_history_60_plus_steps_fifo_cap_and_cow_wet_dry_tile_restore() {
         decompress_tile_delta(&comp).unwrap().as_deref(),
         Some(dry_raw.as_slice())
     );
+}
+
+#[test]
+fn avpp_layer_blend_mode_survives_engine_save_load_and_legacy_defaults_to_normal() {
+    let dir = TempTestDir::new("blend_mode_roundtrip");
+    let doc_path = dir.join("blend_modes.avpp");
+
+    // 1. Live WatercolorEngine save_avpp -> load_avpp roundtrip across all 3 blend modes!
+    {
+        let mut engine =
+            engine_gpu::WatercolorEngine::new_headless(engine_gpu::EngineConfig::default())
+                .expect("init engine for blend mode save");
+        assert_eq!(
+            engine.layer_info(0).unwrap().blend_mode,
+            engine_core::LayerBlendMode::Normal
+        );
+        let idx1 = engine.add_layer("Veladura Multiplicar");
+        assert!(engine.set_layer_blend_mode(idx1, engine_core::LayerBlendMode::MultiplyGlaze));
+        let idx2 = engine.add_layer("Luz Pantalla");
+        assert!(engine.set_layer_blend_mode(idx2, engine_core::LayerBlendMode::ScreenLight));
+        engine.save_avpp(&doc_path).expect("save blend modes .avpp");
+    }
+
+    {
+        let mut loaded_engine =
+            engine_gpu::WatercolorEngine::new_headless(engine_gpu::EngineConfig::default())
+                .expect("init engine for blend mode load");
+        loaded_engine
+            .load_avpp(&doc_path)
+            .expect("load blend modes .avpp");
+        assert_eq!(loaded_engine.layer_count(), 3);
+        assert_eq!(
+            loaded_engine.layer_info(0).unwrap().blend_mode,
+            engine_core::LayerBlendMode::Normal
+        );
+        assert_eq!(
+            loaded_engine.layer_info(1).unwrap().blend_mode,
+            engine_core::LayerBlendMode::MultiplyGlaze
+        );
+        assert_eq!(
+            loaded_engine.layer_info(2).unwrap().blend_mode,
+            engine_core::LayerBlendMode::ScreenLight
+        );
+    }
+
+    // 2. Legacy v1 manifest JSON without `blend_mode` field must default cleanly to `Normal`.
+    let legacy_json = r#"{
+        "id": 42,
+        "name": "Capa Antigua",
+        "visible": true,
+        "opacity": 0.9,
+        "locked": false,
+        "wet_state": "Dry",
+        "has_graphite": false,
+        "has_paint": true
+    }"#;
+    let parsed: LayerInfo =
+        serde_json::from_str(legacy_json).expect("legacy LayerInfo without blend_mode must parse");
+    assert_eq!(parsed.blend_mode, engine_core::LayerBlendMode::Normal);
 }

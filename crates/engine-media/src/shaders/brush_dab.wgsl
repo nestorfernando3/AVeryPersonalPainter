@@ -590,7 +590,6 @@ fn apply_dab_tiles(@builtin(global_invocation_id) gid: vec3<u32>) {
         cap_w = clamp(cap_w + add_w * 0.14 * paper_abs, 0.0, 0.65);
         wet_m = max(wet_m, smoothstep(0.02, 0.10, free_w + cap_w));
 
-        let center_dilute = smoothstep(0.95, 0.15, dist);
         for (var b = 0u; b < 4u; b = b + 1u) {
             let w_slot = entry.wet_conc_slots[b];
             let s_slot = entry.settled_slots[b];
@@ -609,15 +608,17 @@ fn apply_dab_tiles(@builtin(global_invocation_id) gid: vec3<u32>) {
                 atomicAdd(&reservoir.pickup_p[p_base + 3u], u32(clamp(conc.w, 0.0, 4.0) * 1024.0));
             }
 
-            let resuspend = settled * clamp(lift_vec * (tip_mask * 0.52), vec4<f32>(0.0), vec4<f32>(0.65));
-            settled = max(settled - resuspend, vec4<f32>(0.0));
-            conc = clamp(conc + resuspend, vec4<f32>(0.0), vec4<f32>(4.5));
-            conc = max(
-                conc * (vec4<f32>(1.0) - clamp(lift_vec * (dab_w * 0.32 * center_dilute), vec4<f32>(0.0), vec4<f32>(0.42))),
-                vec4<f32>(0.0),
-            );
-            write_wet_bank(b, w_slot, lx, ly, conc);
-            write_settled_bank(b, s_slot, lx, ly, settled);
+            // Strictly mass-conserving resuspension: only transfer settled -> wet when `w_slot` is
+            // allocated, bounded by remaining wet capacity so `wet + settled` is never silently lost!
+            if (w_slot != UNALLOCATED_SLOT && s_slot != UNALLOCATED_SLOT) {
+                let resuspend = settled * clamp(lift_vec * (tip_mask * 0.52), vec4<f32>(0.0), vec4<f32>(0.65));
+                let wet_headroom = max(vec4<f32>(4.5) - conc, vec4<f32>(0.0));
+                let transfer = min(resuspend, wet_headroom);
+                settled = max(settled - transfer, vec4<f32>(0.0));
+                conc = conc + transfer;
+                write_wet_bank(b, w_slot, lx, ly, conc);
+                write_settled_bank(b, s_slot, lx, ly, settled);
+            }
         }
     } else if (is_gouache) {
         // GouacheOpaque: authentic creamy, velvety artist gouache (NO forced TitaniumWhite chalk!).
@@ -812,10 +813,10 @@ fn apply_dab_tiles(@builtin(global_invocation_id) gid: vec3<u32>) {
         let brush_wet = clamp(reservoir.water, 0.0, 1.0);
         if (dab_u.tool_kind == TOOL_WATER_BRUSH) {
             let r_len = length(delta);
-            if (r_len > 1.5) {
+            if (r_len > 1.0) {
                 let radial = delta / r_len;
-                let ring_profile = smoothstep(0.05, 0.38, dist) * smoothstep(1.18, 0.50, dist);
-                u_vel += radial * (ring_profile * 0.68 * sim.backrun_strength * (0.55 + 0.45 * dab_u.pressure));
+                let ring_profile = smoothstep(0.02, 0.28, dist) * smoothstep(1.18, 0.45, dist);
+                u_vel += radial * (ring_profile * 0.96 * sim.backrun_strength * (0.55 + 0.45 * dab_u.pressure));
             }
         } else if (is_splatter) {
             // Slight radial splash momentum so droplets bloom organically on wet paper and form crisp rims on dry paper!

@@ -17,7 +17,7 @@ struct CompositorUniforms {
     dirty_count: u32,
     has_below: u32,
     has_above: u32,
-    _pad0: u32,
+    active_blend_mode: u32,
 
     active_opacity: f32,
     _pad1: f32,
@@ -216,8 +216,9 @@ fn compose_three_levels_over_paper(
     below_rt: SpectralPair8,
     active_rt: SpectralPair8,
     above_rt: SpectralPair8,
+    active_blend_mode: u32,
 ) -> array<vec4<f32>, 2> {
-    let stack_ba = kubelka_compose_8(below_rt, active_rt);
+    let stack_ba = compose_spectral_blend(below_rt, active_rt, active_blend_mode);
     let stack = kubelka_compose_8(stack_ba, above_rt);
 
     let d_lo = max(vec4<f32>(1.0) - paper_lo * stack.r_lo, vec4<f32>(1e-5));
@@ -337,7 +338,14 @@ fn composite_dirty_tiles(@builtin(global_invocation_id) gid: vec3<u32>) {
     let paper_lo = clamp(support_u.paper_refl_lo * (sheet_tone * wet_paper_darken), vec4<f32>(0.0), vec4<f32>(1.0));
     let paper_hi = clamp(support_u.paper_refl_hi * (sheet_tone * wet_paper_darken), vec4<f32>(0.0), vec4<f32>(1.0));
 
-    let refl_internal = compose_three_levels_over_paper(paper_lo, paper_hi, below_rt, active_rt, above_rt);
+    let refl_internal = compose_three_levels_over_paper(
+        paper_lo,
+        paper_hi,
+        below_rt,
+        active_rt,
+        above_rt,
+        comp_u.active_blend_mode,
+    );
 
     // Continuous Saunderson boundary shift `k2(w)` (smooth matte-to-satin wet darkening, zero dry pop!).
     let k1 = 0.026;
