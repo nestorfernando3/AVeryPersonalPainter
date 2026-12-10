@@ -1,16 +1,37 @@
 import AVeryPersonalPainterCore
 import AppKit
 import CoreGraphics
+import QuartzCore
 import SwiftUI
 
 /// AppKit-backed interactive Retina (`672×672`) sculpted porcelain mixing tray rendered at a true
 /// 1:1 square aspect ratio (`336×336 pt`). Supports genuine stylus pressure (`NSEvent.pressure`),
-/// all 4 interactive tray modes (`Mezclar`, `Agua`, `Esponja`, `Muestrear`), live hover cursor rings
-/// synchronized to `engine_mixing_tray_brush_radius_norm`, direct drag-and-drop pigment pan deposits
-/// (`"avpp-pigment:<slot>"`), and right-click / Option-click instant sampling in any mode.
+/// 60 Hz display-refresh coalescing for 240 Hz stylus drags with guaranteed final crisp refresh and
+/// undo commit on release, all 4 interactive tray modes (`Mezclar`, `Agua`, `Esponja`, `Muestrear`),
+/// live hover cursor rings synchronized to `engine_mixing_tray_brush_radius_norm`, SDF-snapped
+/// pan-to-well drag-and-drop previews (`"avpp-pigment:<slot>"`), and right-click / Option-click sampling.
 @MainActor
 final class MixingTrayNSView: NSView {
     private static let pigmentDragPrefix = "avpp-pigment:"
+    private static let minRefreshInterval: CFTimeInterval = 1.0 / 60.0
+
+    /// Exact analytic UV well geometry mirroring `well_sdf` in `mixing_tray.wgsl` and `WELL_SPECS_UV`
+    /// in `crates/engine-media/src/mixing_tray.rs` (`0..3` upper porcelain cups + `4` lower wash terrace).
+    private struct WellGeometryUV {
+        let cx: CGFloat
+        let cy: CGFloat
+        let hx: CGFloat
+        let hy: CGFloat
+        let cornerR: CGFloat
+    }
+
+    private static let wellSpecsUV: [WellGeometryUV] = [
+        WellGeometryUV(cx: 0.1425, cy: 0.25, hx: 0.1025, hy: 0.20, cornerR: 0.042),
+        WellGeometryUV(cx: 0.3725, cy: 0.25, hx: 0.1025, hy: 0.20, cornerR: 0.042),
+        WellGeometryUV(cx: 0.6275, cy: 0.25, hx: 0.1025, hy: 0.20, cornerR: 0.042),
+        WellGeometryUV(cx: 0.8575, cy: 0.25, hx: 0.1025, hy: 0.20, cornerR: 0.042),
+        WellGeometryUV(cx: 0.5000, cy: 0.73, hx: 0.4600, hy: 0.22, cornerR: 0.048),
+    ]
 
     private let model: StudioModel
     private var currentImage: CGImage?
@@ -20,13 +41,21 @@ final class MixingTrayNSView: NSView {
 
     private var lastTrayPoint: CGPoint?
     private var isStroking: Bool = false
+    private var activeStrokeMode: MixingTrayModeChoice = .mixBrush
     private var lastPressure: Float = 0.68
+    private var lastRefreshTimestamp: CFTimeInterval = 0
+    private var strokeGeneration: UInt64 = 0
+    private var pendingCoalescedRefresh: Bool = false
+    private var hasUnflushedStrokeSinceRefresh: Bool = false
+
     private var hoverTrackingArea: NSTrackingArea?
     private var isPointerInside: Bool = false
     private var hoverPointView: CGPoint = .zero
 
     private var isDropTargeted: Bool = false
     private var dropHoverPointView: CGPoint = .zero
+    private var snappedDropPointView: CGPoint = .zero
+    private var snappedDropWellID: UInt32 = 255
     private var dropPreviewColor: NSColor?
 
     init(model: StudioModel) {
@@ -88,12 +117,22 @@ final class MixingTrayNSView: NSView {
         return slot
     }
 
+    private func updateSnappedDropTarget(forViewPoint ptView: CGPoint) {
+        dropHoverPointView = ptView
+        let logical = trayPoint(fromViewPoint: ptView)
+        let snapped = model.snapMixingTrayPoint(x: Float(logical.x), y: Float(logical.y))
+        snappedDropWellID = snapped.wellID
+        snappedDropPointView = viewPoint(
+            fromTrayPoint: CGPoint(x: CGFloat(snapped.x), y: CGFloat(snapped.y))
+        )
+    }
+
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
         guard let slot = parseDraggedPigmentSlot(from: sender) else {
             return []
         }
         isDropTargeted = true
-        dropHoverPointView = convert(sender.draggingLocation, from: nil)
+        updateSnappedDropTarget(forViewPoint: convert(sender.draggingLocation, from: nil))
         if let meta = model.pigmentMetadata(forSlot: slot) {
             dropPreviewColor = NSColor(
                 displayP3Red: CGFloat(meta.previewR),
@@ -113,13 +152,14 @@ final class MixingTrayNSView: NSView {
             return []
         }
         isDropTargeted = true
-        dropHoverPointView = convert(sender.draggingLocation, from: nil)
+        updateSnappedDropTarget(forViewPoint: convert(sender.draggingLocation, from: nil))
         needsDisplay = true
         return .copy
     }
 
     override func draggingExited(_ sender: NSDraggingInfo?) {
         isDropTargeted = false
+        snappedDropWellID = 255
         dropPreviewColor = nil
         needsDisplay = true
     }
@@ -127,14 +167,16 @@ final class MixingTrayNSView: NSView {
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         defer {
             isDropTargeted = false
+            snappedDropWellID = 255
             dropPreviewColor = nil
             needsDisplay = true
         }
         guard let slot = parseDraggedPigmentSlot(from: sender) else { return false }
         let ptView = convert(sender.draggingLocation, from: nil)
         let logical = trayPoint(fromViewPoint: ptView)
+        let snapped = model.snapMixingTrayPoint(x: Float(logical.x), y: Float(logical.y))
         NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
-        model.depositPigmentOnTray(slot: slot, x: Float(logical.x), y: Float(logical.y))
+        model.depositPigmentOnTray(slot: slot, x: snapped.x, y: snapped.y)
         currentImage = model.mixingTrayImage
         return true
     }
@@ -186,29 +228,106 @@ final class MixingTrayNSView: NSView {
         ctx.strokePath()
 
         if isDropTargeted {
-            drawDropPreview(in: ctx, at: dropHoverPointView)
+            drawDropPreview(in: ctx, at: snappedDropPointView, rawPoint: dropHoverPointView, wellID: snappedDropWellID)
         } else if isPointerInside {
             drawHoverCursor(in: ctx, at: hoverPointView)
         }
     }
 
-    private func drawDropPreview(in ctx: CGContext, at point: CGPoint) {
+    private func wellContourPath(for wellID: UInt32) -> CGPath? {
+        let idx = Int(wellID)
+        guard idx >= 0, idx < Self.wellSpecsUV.count else { return nil }
+        let spec = Self.wellSpecsUV[idx]
+        let w = bounds.width
+        let h = bounds.height
+        guard w > 1, h > 1 else { return nil }
+
+        // Inset by `0.006` UV to match the exact concave porcelain interior wall in `mixing_tray.wgsl`
+        let insetUV: CGFloat = 0.006
+        let innerHX = max(spec.hx - insetUV, 0.01)
+        let innerHY = max(spec.hy - insetUV, 0.01)
+        let rect = CGRect(
+            x: (spec.cx - innerHX) * w,
+            y: (spec.cy - innerHY) * h,
+            width: 2.0 * innerHX * w,
+            height: 2.0 * innerHY * h
+        )
+        let cornerRadius = max((spec.cornerR - insetUV) * min(w, h), 4.0)
+        return CGPath(roundedRect: rect, cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil)
+    }
+
+    private func drawDropPreview(in ctx: CGContext, at snappedPoint: CGPoint, rawPoint: CGPoint, wellID: UInt32) {
         ctx.saveGState()
         ctx.setShouldAntialias(true)
-        let radius = syncedCursorRadius(for: .mixBrush)
-        let rect = CGRect(x: point.x - radius, y: point.y - radius, width: radius * 2, height: radius * 2)
-        let tint = (dropPreviewColor ?? activeTint)
+        let tint = dropPreviewColor ?? activeTint
 
-        ctx.setFillColor(tint.withAlphaComponent(0.28).cgColor)
+        // 1. Delicate luminous porcelain highlight contour tracing the snapped target well (`0..3` cups or `4` lower terrace)
+        if let wellPath = wellContourPath(for: wellID) {
+            ctx.saveGState()
+            ctx.addPath(wellPath)
+            ctx.setFillColor(tint.withAlphaComponent(0.075).cgColor)
+            ctx.fillPath()
+
+            ctx.addPath(wellPath)
+            ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.86).cgColor)
+            ctx.setLineWidth(3.0)
+            ctx.strokePath()
+
+            ctx.addPath(wellPath)
+            ctx.setStrokeColor(tint.withAlphaComponent(0.72).cgColor)
+            ctx.setLineWidth(1.45)
+            ctx.strokePath()
+            ctx.restoreGState()
+        }
+
+        // Whisper-subtle snap tether when hovering over a porcelain divider crest
+        let snapDist = hypot(rawPoint.x - snappedPoint.x, rawPoint.y - snappedPoint.y)
+        if snapDist > 4.5 {
+            ctx.saveGState()
+            ctx.setLineDash(phase: 0, lengths: [3.0, 2.5])
+            ctx.setStrokeColor(tint.withAlphaComponent(0.40).cgColor)
+            ctx.setLineWidth(1.1)
+            ctx.beginPath()
+            ctx.move(to: rawPoint)
+            ctx.addLine(to: snappedPoint)
+            ctx.strokePath()
+            ctx.restoreGState()
+        }
+
+        // 2. Glowing pigment dollop preview ring positioned cleanly at the snapped interior coordinate
+        let radius = syncedCursorRadius(for: .mixBrush)
+        let haloRadius = radius * 1.24
+        let haloRect = CGRect(
+            x: snappedPoint.x - haloRadius,
+            y: snappedPoint.y - haloRadius,
+            width: haloRadius * 2,
+            height: haloRadius * 2
+        )
+        ctx.setFillColor(tint.withAlphaComponent(0.13).cgColor)
+        ctx.fillEllipse(in: haloRect)
+
+        let rect = CGRect(
+            x: snappedPoint.x - radius,
+            y: snappedPoint.y - radius,
+            width: radius * 2,
+            height: radius * 2
+        )
+        ctx.setFillColor(tint.withAlphaComponent(0.32).cgColor)
         ctx.fillEllipse(in: rect)
 
-        ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.90).cgColor)
+        ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.92).cgColor)
         ctx.setLineWidth(2.6)
         ctx.strokeEllipse(in: rect)
 
         ctx.setStrokeColor(tint.withAlphaComponent(0.96).cgColor)
-        ctx.setLineWidth(1.5)
+        ctx.setLineWidth(1.55)
         ctx.strokeEllipse(in: rect)
+
+        // Crisp specular center droplet pip
+        let pipRect = CGRect(x: snappedPoint.x - 2.3, y: snappedPoint.y - 2.3, width: 4.6, height: 4.6)
+        ctx.setFillColor(NSColor.white.withAlphaComponent(0.82).cgColor)
+        ctx.fillEllipse(in: pipRect)
+
         ctx.restoreGState()
     }
 
@@ -336,6 +455,15 @@ final class MixingTrayNSView: NSView {
         return CGPoint(x: tx, y: ty)
     }
 
+    private func viewPoint(fromTrayPoint pt: CGPoint) -> CGPoint {
+        let w = max(bounds.width, 1.0)
+        let h = max(bounds.height, 1.0)
+        return CGPoint(
+            x: min(max(pt.x / 512.0, 0.0), 1.0) * w,
+            y: min(max(pt.y / 512.0, 0.0), 1.0) * h
+        )
+    }
+
     private func trayPoint(from event: NSEvent) -> CGPoint {
         trayPoint(fromViewPoint: convert(event.locationInWindow, from: nil))
     }
@@ -345,6 +473,24 @@ final class MixingTrayNSView: NSView {
             return min(max(event.pressure, 0.08), 1.0)
         }
         return 0.68
+    }
+
+    private func flushCoalescedTrayRefresh(syncRecipe: Bool) {
+        hasUnflushedStrokeSinceRefresh = false
+        lastRefreshTimestamp = CACurrentMediaTime()
+
+        if activeStrokeMode != .sampleOnly {
+            model.refreshMixingTrayImage()
+            currentImage = model.mixingTrayImage
+        }
+
+        if syncRecipe && (activeStrokeMode == .mixBrush || activeStrokeMode == .sampleOnly) && model.engineBridge.isAttached {
+            let updated = model.engineBridge.activePigmentRecipe()
+            if activeStrokeMode == .sampleOnly || !updated.isCleanWater {
+                model.applyRecipe(updated)
+            }
+        }
+        needsDisplay = true
     }
 
     override func mouseEntered(with event: NSEvent) {
@@ -377,7 +523,11 @@ final class MixingTrayNSView: NSView {
             return
         }
 
+        strokeGeneration &+= 1
+        pendingCoalescedRefresh = false
+        hasUnflushedStrokeSinceRefresh = false
         isStroking = true
+        activeStrokeMode = model.mixingTrayMode
         lastTrayPoint = pt
         lastPressure = resolvedPressure(from: event)
         model.strokeMixingTray(
@@ -387,8 +537,9 @@ final class MixingTrayNSView: NSView {
             prevY: Float(pt.y),
             pressure: lastPressure,
             isStart: true,
-            mode: model.mixingTrayMode
+            mode: activeStrokeMode
         )
+        lastRefreshTimestamp = CACurrentMediaTime()
         currentImage = model.mixingTrayImage
         needsDisplay = true
     }
@@ -405,24 +556,83 @@ final class MixingTrayNSView: NSView {
         let prev = lastTrayPoint ?? pt
         lastTrayPoint = pt
         lastPressure = resolvedPressure(from: event)
-        model.strokeMixingTray(
+
+        let now = CACurrentMediaTime()
+        let elapsed = now - lastRefreshTimestamp
+        if elapsed >= Self.minRefreshInterval {
+            // At most once per 60 Hz display refresh: stroke + sync recipe + 672² GPU readback
+            model.strokeMixingTray(
+                x: Float(pt.x),
+                y: Float(pt.y),
+                prevX: Float(prev.x),
+                prevY: Float(prev.y),
+                pressure: lastPressure,
+                isStart: false,
+                mode: activeStrokeMode
+            )
+            lastRefreshTimestamp = now
+            hasUnflushedStrokeSinceRefresh = false
+            pendingCoalescedRefresh = false
+            currentImage = model.mixingTrayImage
+            needsDisplay = true
+            return
+        }
+
+        // High-frequency 120–240 Hz intermediate segment: submit GPU mixing stroke directly without
+        // triggering a redundant 672² CPU readback, and coalesce a trailing frame refresh.
+        model.engineBridge.strokeMixingTray(
             x: Float(pt.x),
             y: Float(pt.y),
             prevX: Float(prev.x),
             prevY: Float(prev.y),
             pressure: lastPressure,
             isStart: false,
-            mode: model.mixingTrayMode
+            mode: activeStrokeMode
         )
-        currentImage = model.mixingTrayImage
+        hasUnflushedStrokeSinceRefresh = true
+
+        if !pendingCoalescedRefresh {
+            pendingCoalescedRefresh = true
+            let gen = strokeGeneration
+            let remaining = max(Self.minRefreshInterval - elapsed, 0.002)
+            DispatchQueue.main.asyncAfter(deadline: .now() + remaining) { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, self.strokeGeneration == gen else { return }
+                    self.pendingCoalescedRefresh = false
+                    guard self.hasUnflushedStrokeSinceRefresh else { return }
+                    self.flushCoalescedTrayRefresh(syncRecipe: true)
+                }
+            }
+        }
         needsDisplay = true
     }
 
     override func mouseUp(with event: NSEvent) {
+        let wasStroking = isStroking
+        let finishedMode = activeStrokeMode
+        let hadPending = hasUnflushedStrokeSinceRefresh
+
+        strokeGeneration &+= 1
+        pendingCoalescedRefresh = false
+        hasUnflushedStrokeSinceRefresh = false
         isStroking = false
         lastTrayPoint = nil
         lastPressure = 0.68
         hoverPointView = convert(event.locationInWindow, from: nil)
+
+        if wasStroking {
+            if finishedMode != .sampleOnly {
+                model.refreshMixingTrayImage()
+                currentImage = model.mixingTrayImage
+                model.commitMixingTrayStroke()
+            }
+            if hadPending && (finishedMode == .mixBrush || finishedMode == .sampleOnly) && model.engineBridge.isAttached {
+                let updated = model.engineBridge.activePigmentRecipe()
+                if finishedMode == .sampleOnly || !updated.isCleanWater {
+                    model.applyRecipe(updated)
+                }
+            }
+        }
         needsDisplay = true
     }
 

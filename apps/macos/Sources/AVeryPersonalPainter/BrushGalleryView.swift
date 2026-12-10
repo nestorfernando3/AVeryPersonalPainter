@@ -198,7 +198,19 @@ struct BrushGalleryView: View {
     }
 
     private var headerBar: some View {
-        HStack(spacing: 10) {
+        let starTint: Color = colorScheme == .dark
+            ? Color(.displayP3, red: 1.0, green: 0.80, blue: 0.30, opacity: 1.0)
+            : Color(.displayP3, red: 0.72, green: 0.42, blue: 0.06, opacity: 1.0)
+
+        return HStack(spacing: 10) {
+            ToolGlyph(tool: model.selectedTool, size: 18, tint: Color.accentColor)
+                .frame(width: 30, height: 30)
+                .background(Color.accentColor.opacity(colorScheme == .dark ? 0.20 : 0.13), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(Color.accentColor.opacity(0.32), lineWidth: 0.75)
+                )
+
             VStack(alignment: .leading, spacing: 2) {
                 Text("GALERÍA DE ÚTILES")
                     .font(.system(size: 10, weight: .semibold))
@@ -212,14 +224,26 @@ struct BrushGalleryView: View {
 
             Spacer()
 
-            Text("★ \(model.favoriteTools.count)/\(StudioModel.maxFavoriteTools)")
-                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2.5)
-                .background(Color.primary.opacity(0.055), in: Capsule())
-                .help("Haz clic en la estrella de cualquier útil para fijarlo en los 6 favoritos")
+            HStack(spacing: 3) {
+                Image(systemName: "star.fill")
+                    .font(.system(size: 8.5, weight: .bold))
+                    .foregroundStyle(starTint)
+                Text("\(model.favoriteTools.count)/\(StudioModel.maxFavoriteTools)")
+                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(colorScheme == .dark ? Color.primary.opacity(0.92) : .secondary)
+            }
+            .padding(.horizontal, 7.5)
+            .padding(.vertical, 3)
+            .background(
+                Capsule()
+                    .fill(colorScheme == .dark ? Color.white.opacity(0.11) : Color.primary.opacity(0.055))
+            )
+            .overlay(
+                Capsule()
+                    .strokeBorder(colorScheme == .dark ? Color.white.opacity(0.18) : Color.primary.opacity(0.09), lineWidth: 0.7)
+            )
+            .help("Haz clic en la estrella de cualquier útil para fijarlo en los 6 favoritos")
 
             Text("B")
                 .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
@@ -353,10 +377,13 @@ struct BrushGalleryView: View {
                     )
 
                     VStack(alignment: .leading, spacing: 2.5) {
-                        HStack(spacing: 5) {
-                            Image(systemName: tool.symbolName)
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundStyle(isSelected ? Color.accentColor : .secondary)
+                        HStack(spacing: 5.5) {
+                            ToolGlyph(
+                                tool: tool,
+                                size: 15,
+                                tint: isSelected ? Color.accentColor : nil
+                            )
+                            .foregroundStyle(isSelected ? Color.accentColor : Color.primary.opacity(0.82))
                             Text(tool.name)
                                 .font(.system(size: 11.5, weight: .semibold))
                                 .foregroundStyle(.primary)
@@ -398,34 +425,54 @@ struct BrushGalleryView: View {
             .buttonStyle(.plain)
             .help("\(tool.name) — \(tool.subtitle)")
 
-            // Tactile Favorite Pin / Unpin Star Pill in top-right corner of the preview strip
+            // Tactile Favorite Pin / Unpin Star Pill with crisp high-contrast Light & Dark Mode badges
+            let pinnedForeground: Color = colorScheme == .dark
+                ? Color(.displayP3, red: 1.0, green: 0.80, blue: 0.28, opacity: 1.0)
+                : Color(.displayP3, red: 0.72, green: 0.42, blue: 0.05, opacity: 1.0)
+            let pinnedBackground: Color = colorScheme == .dark
+                ? Color(.displayP3, red: 0.11, green: 0.105, blue: 0.10, opacity: 0.92)
+                : Color.white.opacity(0.92)
+            let pinnedBorder: Color = colorScheme == .dark
+                ? Color(.displayP3, red: 1.0, green: 0.78, blue: 0.28, opacity: 0.76)
+                : AtelierPalette.amberUnsaved.opacity(0.52)
+            let unpinnedForeground: Color = colorScheme == .dark
+                ? Color.white.opacity(0.82)
+                : Color.black.opacity(0.52)
+            let unpinnedBackground: Color = colorScheme == .dark
+                ? Color.black.opacity(0.64)
+                : Color.white.opacity(0.84)
+            let unpinnedBorder: Color = colorScheme == .dark
+                ? Color.white.opacity(0.26)
+                : Color.black.opacity(0.14)
+
             Button {
                 NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
                 model.toggleFavoriteTool(tool)
             } label: {
                 HStack(spacing: 2.5) {
                     Image(systemName: isPinned ? "star.fill" : "star")
-                        .font(.system(size: 9, weight: .semibold))
+                        .font(.system(size: 9, weight: .bold))
                     if let slot = favoriteSlot {
                         Text("\(slot)")
-                            .font(.system(size: 8, weight: .bold, design: .monospaced))
+                            .font(.system(size: 8.5, weight: .bold, design: .monospaced))
                             .monospacedDigit()
                     }
                 }
-                .foregroundStyle(isPinned ? AtelierPalette.amberUnsaved : Color.primary.opacity(0.55))
-                .padding(.horizontal, isPinned ? 5.5 : 4.5)
+                .foregroundStyle(isPinned ? pinnedForeground : unpinnedForeground)
+                .padding(.horizontal, isPinned ? 6 : 5)
                 .padding(.vertical, 3)
                 .background(
                     Capsule()
-                        .fill(.ultraThinMaterial)
+                        .fill(isPinned ? pinnedBackground : unpinnedBackground)
                 )
                 .overlay(
                     Capsule()
                         .strokeBorder(
-                            isPinned ? AtelierPalette.amberUnsaved.opacity(0.45) : Color.primary.opacity(0.12),
-                            lineWidth: 0.7
+                            isPinned ? pinnedBorder : unpinnedBorder,
+                            lineWidth: isPinned ? 0.95 : 0.75
                         )
                 )
+                .shadow(color: .black.opacity(colorScheme == .dark ? 0.34 : 0.12), radius: 2.5, y: 1)
             }
             .buttonStyle(.plain)
             .padding(13)

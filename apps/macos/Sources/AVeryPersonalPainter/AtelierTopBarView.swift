@@ -1,14 +1,16 @@
 import AVeryPersonalPainterCore
-import AppKit
 import SwiftUI
 
 /// Museum-grade floating frosted-glass Top Studio Bar positioned cleanly clear of macOS traffic
-/// lights. Owns document, history, layers, cotton support, zoom, reference window, theme, settings,
-/// and shortcuts — with zero duplication against the Studio Rail and exact popover anchoring.
+/// lights. Owns document, history, layers, cotton support, zoom/rotation, reference panel, theme,
+/// settings, and shortcuts — with zero duplication against the Studio Rail and exact popover anchoring.
 struct AtelierTopBarView: View {
     @Bindable var model: StudioModel
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.openWindow) private var openWindow
+
+    private var isRotated: Bool {
+        abs(model.camera.rotationDegrees) >= 0.5
+    }
 
     var body: some View {
         HStack(spacing: 8) {
@@ -18,12 +20,17 @@ struct AtelierTopBarView: View {
 
             verticalHairline
 
-            // Center Cluster: Capas & Soporte with popovers anchored DIRECTLY on their buttons
+            // Center Cluster: Capas, Soporte, Interactive Zoom Menu & Rotation Reset Badge
             HStack(spacing: 5) {
                 layersPill
                 supportPill
-                zoomPill
+                zoomMenuPill
+                if isRotated {
+                    rotationBadgePill
+                        .transition(.scale(scale: 0.90).combined(with: .opacity))
+                }
             }
+            .animation(.snappy(duration: 0.18), value: isRotated)
 
             verticalHairline
 
@@ -53,6 +60,11 @@ struct AtelierTopBarView: View {
         .opacity(model.isActivelyPainting ? 0.22 : 1.0)
         .allowsHitTesting(!model.isActivelyPainting)
         .animation(.easeOut(duration: 0.16), value: model.isActivelyPainting)
+        .onChange(of: model.isActivelyPainting) { _, isPainting in
+            if isPainting {
+                model.dismissTransientPopoversForStroke()
+            }
+        }
     }
 
     private var verticalHairline: some View {
@@ -87,7 +99,7 @@ struct AtelierTopBarView: View {
                 model.isExportImageSheetOpen = true
             }
         } label: {
-            HStack(spacing: 6) {
+            HStack(spacing: 5.5) {
                 if model.hasUnsavedChanges {
                     Circle()
                         .fill(AtelierPalette.amberUnsaved)
@@ -98,16 +110,23 @@ struct AtelierTopBarView: View {
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
+                    .truncationMode(.middle)
                     .frame(maxWidth: 180, alignment: .leading)
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 8.5, weight: .semibold))
+                    .font(.system(size: 8.0, weight: .semibold))
                     .foregroundStyle(.secondary)
             }
-            .padding(.horizontal, 9)
+            .padding(.horizontal, 9.5)
             .padding(.vertical, 5)
             .background(Color.primary.opacity(0.045), in: Capsule())
+            .overlay(
+                Capsule()
+                    .strokeBorder(Color.primary.opacity(0.075), lineWidth: 0.7)
+            )
+            .contentShape(Capsule())
         }
-        .menuStyle(.borderlessButton)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
         .help("Archivo: Nuevo, Abrir, Guardar o Exportar")
@@ -223,20 +242,84 @@ struct AtelierTopBarView: View {
         }
     }
 
-    private var zoomPill: some View {
-        Button {
-            model.resetCamera()
+    private var zoomMenuPill: some View {
+        let zoomPercent = Int((Double(model.camera.zoom) * 100.0).rounded())
+        return Menu {
+            Button("Ajustar a ventana (⌘0)") {
+                model.resetCamera()
+            }
+            Button("Tamaño real 100 % (⌘1)") {
+                model.zoomToActualSize()
+            }
+            Divider()
+            ForEach([0.25, 0.50, 1.00, 2.00] as [Float], id: \.self) { preset in
+                let pct = Int((Double(preset) * 100.0).rounded())
+                Button {
+                    model.setZoomPreset(preset)
+                } label: {
+                    if abs(model.camera.zoom - preset) < 0.015 {
+                        Label("\(pct) %", systemImage: "checkmark")
+                    } else {
+                        Text("\(pct) %")
+                    }
+                }
+            }
+            Divider()
+            Button("Restablecer rotación 0°") {
+                model.resetRotation()
+            }
+            .disabled(!isRotated)
         } label: {
-            Text("\(Int((Double(model.camera.zoom) * 100.0).rounded()))%")
-                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                .monospacedDigit()
-                .foregroundStyle(model.camera.isDefault ? .secondary : .primary)
-                .padding(.horizontal, 8.5)
-                .padding(.vertical, 5)
-                .background(Color.primary.opacity(0.045), in: Capsule())
+            HStack(spacing: 3.5) {
+                Text("\(zoomPercent) %")
+                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(model.camera.isDefault ? .secondary : .primary)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 7.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 8.5)
+            .padding(.vertical, 5)
+            .background(Color.primary.opacity(0.045), in: Capsule())
+            .overlay(
+                Capsule()
+                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.7)
+            )
+            .contentShape(Capsule())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Zoom y encuadre del pliego (⌘0 ajustar · ⌘1 tamaño real)")
+    }
+
+    private var rotationBadgePill: some View {
+        Button {
+            withAnimation(.snappy(duration: 0.18)) {
+                model.resetRotation()
+            }
+        } label: {
+            HStack(spacing: 3.5) {
+                Image(systemName: "rotate.left")
+                    .font(.system(size: 9, weight: .semibold))
+                Text(String(format: "%.0f°", model.camera.rotationDegrees))
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .monospacedDigit()
+            }
+            .foregroundStyle(Color.accentColor)
+            .padding(.horizontal, 7.5)
+            .padding(.vertical, 4.5)
+            .background(Color.accentColor.opacity(0.14), in: Capsule())
+            .overlay(
+                Capsule()
+                    .strokeBorder(Color.accentColor.opacity(0.40), lineWidth: 0.75)
+            )
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .help("Ajustar pliego a la ventana y restablecer rotación 0° (⌘0)")
+        .help("Restablecer rotación del pliego a 0°")
     }
 
     // MARK: - Right Cluster (Reference, Theme, Preferences, Shortcuts)
@@ -248,12 +331,7 @@ struct AtelierTopBarView: View {
             isActive: model.isReferenceWindowOpen,
             help: "Imagen de referencia (⇧⌘R)"
         ) {
-            if model.isReferenceWindowOpen,
-               let refWin = NSApplication.shared.windows.first(where: { $0.identifier?.rawValue.hasPrefix("reference") == true }) {
-                refWin.close()
-            } else {
-                openWindow(id: "reference")
-            }
+            model.openReferencePanel()
         }
     }
 

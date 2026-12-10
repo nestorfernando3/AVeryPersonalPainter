@@ -6,6 +6,8 @@ import SwiftUI
 /// `Húmeda en pausa` badges and Kubelka optical glaze intensity (`0–100%`).
 struct LayersPopoverView: View {
     @Bindable var model: StudioModel
+    @Environment(\.colorScheme) private var colorScheme
+    @FocusState private var focusedRenamingLayerID: UInt64?
 
     private var activeLayer: LayerItem? {
         guard model.activeLayerIndex >= 0, model.activeLayerIndex < model.layers.count else {
@@ -71,9 +73,11 @@ struct LayersPopoverView: View {
 
             Divider()
 
-            // Selected layer optical intensity & structural controls
+            // Selected layer optical blend mode, intensity & structural controls
             if let current = activeLayer {
                 VStack(alignment: .leading, spacing: 9) {
+                    activeLayerBlendModeRow(current)
+
                     AtelierSlider(
                         title: "Intensidad óptica (veladura)",
                         valueText: "\(Int((current.opacity * 100.0).rounded()))%",
@@ -125,6 +129,72 @@ struct LayersPopoverView: View {
         .onAppear {
             model.refreshLayersFromEngine()
         }
+        .onChange(of: model.renamingLayerID) { _, nextID in
+            focusedRenamingLayerID = nextID
+        }
+    }
+
+    private func activeLayerBlendModeRow(_ layer: LayerItem) -> some View {
+        let tint = blendModeTint(layer.blendMode)
+        return HStack(spacing: 8) {
+            Text("Modo óptico")
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(.secondary)
+
+            Spacer()
+
+            Menu {
+                ForEach(LayerBlendModeChoice.allCases) { mode in
+                    Button {
+                        model.setLayerBlendMode(at: layer.index, mode: mode)
+                    } label: {
+                        if layer.blendMode == mode {
+                            Label(mode.label, systemImage: "checkmark")
+                        } else {
+                            Text(mode.label)
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: blendModeSymbol(layer.blendMode))
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(layer.blendMode == .normal ? .secondary : tint)
+                    Text(layer.blendMode.label)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(layer.blendMode == .normal ? .primary : tint)
+                        .lineLimit(1)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 8, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 8.5)
+                .padding(.vertical, 4)
+                .background(
+                    Capsule()
+                        .fill(
+                            layer.blendMode == .normal
+                                ? Color.primary.opacity(0.055)
+                                : tint.opacity(colorScheme == .dark ? 0.20 : 0.12)
+                        )
+                )
+                .overlay(
+                    Capsule()
+                        .strokeBorder(
+                            layer.blendMode == .normal
+                                ? Color.primary.opacity(0.10)
+                                : tint.opacity(colorScheme == .dark ? 0.50 : 0.36),
+                            lineWidth: 0.75
+                        )
+                )
+                .contentShape(Capsule())
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Modo de fusión óptica Kubelka-Munk para la capa activa")
+        }
     }
 
     private func layerRow(_ layer: LayerItem) -> some View {
@@ -145,15 +215,17 @@ struct LayersPopoverView: View {
             // Layer name + badges
             VStack(alignment: .leading, spacing: 2.5) {
                 if model.renamingLayerID == layer.id {
-                    TextField("Nombre de capa", text: $model.layerRenameDraft, onCommit: {
-                        model.renameLayer(at: layer.index, name: model.layerRenameDraft)
-                        model.renamingLayerID = nil
-                    })
-                    .textFieldStyle(.roundedBorder)
-                    .controlSize(.mini)
-                    .onExitCommand {
-                        model.renamingLayerID = nil
-                    }
+                    TextField("Nombre de capa", text: $model.layerRenameDraft)
+                        .textFieldStyle(.roundedBorder)
+                        .controlSize(.mini)
+                        .focused($focusedRenamingLayerID, equals: layer.id)
+                        .onSubmit {
+                            model.renameLayer(at: layer.index, name: model.layerRenameDraft)
+                            model.renamingLayerID = nil
+                        }
+                        .onExitCommand {
+                            model.renamingLayerID = nil
+                        }
                 } else {
                     HStack(spacing: 5) {
                         Text(layer.name)
@@ -176,6 +248,9 @@ struct LayersPopoverView: View {
 
                 HStack(spacing: 5) {
                     wetStateBadge(layer.wetStatus)
+                    if layer.blendMode != .normal {
+                        blendModeRowBadge(layer)
+                    }
                     Text("\(Int((layer.opacity * 100).rounded()))%")
                         .font(.system(size: 9, design: .monospaced))
                         .foregroundStyle(.tertiary)
@@ -232,6 +307,83 @@ struct LayersPopoverView: View {
             if model.renamingLayerID != layer.id {
                 model.selectLayer(at: layer.index)
             }
+        }
+        .contextMenu {
+            Menu("Modo óptico") {
+                ForEach(LayerBlendModeChoice.allCases) { mode in
+                    Button {
+                        model.setLayerBlendMode(at: layer.index, mode: mode)
+                    } label: {
+                        if layer.blendMode == mode {
+                            Label(mode.label, systemImage: "checkmark")
+                        } else {
+                            Text(mode.label)
+                        }
+                    }
+                }
+            }
+            Divider()
+            Button("Renombrar capa") {
+                model.layerRenameDraft = layer.name
+                model.renamingLayerID = layer.id
+            }
+        }
+    }
+
+    private func blendModeRowBadge(_ layer: LayerItem) -> some View {
+        let tint = blendModeTint(layer.blendMode)
+        return Menu {
+            ForEach(LayerBlendModeChoice.allCases) { mode in
+                Button {
+                    model.setLayerBlendMode(at: layer.index, mode: mode)
+                } label: {
+                    if layer.blendMode == mode {
+                        Label(mode.label, systemImage: "checkmark")
+                    } else {
+                        Text(mode.label)
+                    }
+                }
+            }
+        } label: {
+            Text(layer.blendMode.shortLabel)
+                .font(.system(size: 8.5, weight: .semibold))
+                .foregroundStyle(tint)
+                .padding(.horizontal, 5.5)
+                .padding(.vertical, 1.5)
+                .background(tint.opacity(colorScheme == .dark ? 0.22 : 0.13), in: Capsule())
+                .overlay(
+                    Capsule()
+                        .strokeBorder(tint.opacity(colorScheme == .dark ? 0.45 : 0.30), lineWidth: 0.65)
+                )
+                .contentShape(Capsule())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Modo óptico: \(layer.blendMode.label) · clic para cambiar")
+    }
+
+    private func blendModeTint(_ mode: LayerBlendModeChoice) -> Color {
+        switch mode {
+        case .normal:
+            Color.secondary
+        case .multiplyGlaze:
+            colorScheme == .dark
+                ? Color(.displayP3, red: 0.72, green: 0.58, blue: 0.98, opacity: 1.0)
+                : Color(.displayP3, red: 0.42, green: 0.24, blue: 0.74, opacity: 1.0)
+        case .screenLight:
+            colorScheme == .dark
+                ? Color(.displayP3, red: 0.98, green: 0.76, blue: 0.30, opacity: 1.0)
+                : Color(.displayP3, red: 0.72, green: 0.46, blue: 0.06, opacity: 1.0)
+        }
+    }
+
+    private func blendModeSymbol(_ mode: LayerBlendModeChoice) -> String {
+        switch mode {
+        case .normal: "square.2.layers.3d"
+        case .multiplyGlaze: "drop.halffull"
+        case .screenLight: "sun.max"
         }
     }
 
