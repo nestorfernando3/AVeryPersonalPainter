@@ -230,14 +230,32 @@ final class StudioAppDelegate: NSObject, NSApplicationDelegate {
         if !window.styleMask.contains(.fullSizeContentView) {
             window.styleMask.insert(.fullSizeContentView)
         }
-        window.titleVisibility = .hidden
-        window.titlebarAppearsTransparent = true
-        window.titlebarSeparatorStyle = .none
-        window.isMovableByWindowBackground = false
-        window.tabbingMode = .disallowed
-        window.hasShadow = true
-        window.backgroundColor = theme.windowBackgroundColor
-        window.appearance = NSAppearance(named: theme == .lightStone ? .aqua : .darkAqua)
+        if window.titleVisibility != .hidden {
+            window.titleVisibility = .hidden
+        }
+        if !window.titlebarAppearsTransparent {
+            window.titlebarAppearsTransparent = true
+        }
+        if window.titlebarSeparatorStyle != .none {
+            window.titlebarSeparatorStyle = .none
+        }
+        if window.isMovableByWindowBackground {
+            window.isMovableByWindowBackground = false
+        }
+        if window.tabbingMode != .disallowed {
+            window.tabbingMode = .disallowed
+        }
+        if !window.hasShadow {
+            window.hasShadow = true
+        }
+        let targetBg = theme.windowBackgroundColor
+        if window.backgroundColor != targetBg {
+            window.backgroundColor = targetBg
+        }
+        let targetAppearanceName: NSAppearance.Name = theme == .lightStone ? .aqua : .darkAqua
+        if window.appearance?.name != targetAppearanceName {
+            window.appearance = NSAppearance(named: targetAppearanceName)
+        }
         installMainWindowDelegateIfNeeded(on: window)
         if let model = studioModel {
             updateMainWindowMetadata(
@@ -263,9 +281,15 @@ final class StudioAppDelegate: NSObject, NSApplicationDelegate {
 
     func updateMainWindowMetadata(title: String, isEdited: Bool, representedURL: URL?) {
         guard let window = resolvedMainStudioWindow() else { return }
-        window.title = title
-        window.isDocumentEdited = isEdited
-        window.representedURL = representedURL
+        if window.title != title {
+            window.title = title
+        }
+        if window.isDocumentEdited != isEdited {
+            window.isDocumentEdited = isEdited
+        }
+        if window.representedURL != representedURL {
+            window.representedURL = representedURL
+        }
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -302,12 +326,17 @@ private struct MainStudioWindowRegistrar: NSViewRepresentable {
 
     final class RegistrarNSView: NSView {
         var onWindowAttached: (@MainActor (NSWindow) -> Void)?
+        private weak var registeredWindow: NSWindow?
+
+        func registerWindowIfNeeded(_ window: NSWindow?) {
+            guard let window, window !== registeredWindow else { return }
+            registeredWindow = window
+            onWindowAttached?(window)
+        }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            if let window {
-                onWindowAttached?(window)
-            }
+            registerWindowIfNeeded(window)
         }
     }
 
@@ -319,9 +348,7 @@ private struct MainStudioWindowRegistrar: NSViewRepresentable {
 
     func updateNSView(_ nsView: RegistrarNSView, context: Context) {
         nsView.onWindowAttached = onWindowAttached
-        if let window = nsView.window {
-            onWindowAttached(window)
-        }
+        nsView.registerWindowIfNeeded(nsView.window)
     }
 }
 
@@ -456,7 +483,7 @@ struct AVeryPersonalPainterApp: App {
                     }
                 }
                 .keyboardShortcut("z", modifiers: [.command])
-                .disabled(!model.telemetry.canUndo && !model.isEditingTextField)
+                .disabled(!model.canUndo && !model.isEditingTextField)
 
                 Button("Rehacer") {
                     if let textView = NSApplication.shared.keyWindow?.firstResponder as? NSText {
@@ -470,7 +497,7 @@ struct AVeryPersonalPainterApp: App {
                     }
                 }
                 .keyboardShortcut("z", modifiers: [.command, .shift])
-                .disabled(!model.telemetry.canRedo && !model.isEditingTextField)
+                .disabled(!model.canRedo && !model.isEditingTextField)
             }
 
             CommandGroup(after: .undoRedo) {

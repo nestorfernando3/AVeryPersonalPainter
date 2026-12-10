@@ -78,7 +78,7 @@ struct AtelierTopBarView: View {
                 microIconButton(
                     id: "undo",
                     symbol: "arrow.uturn.backward",
-                    disabled: !model.telemetry.canUndo,
+                    disabled: !model.canUndo,
                     isActive: false,
                     help: "Deshacer (⌘Z)"
                 ) {
@@ -88,7 +88,7 @@ struct AtelierTopBarView: View {
                 microIconButton(
                     id: "redo",
                     symbol: "arrow.uturn.forward",
-                    disabled: !model.telemetry.canRedo,
+                    disabled: !model.canRedo,
                     isActive: false,
                     help: "Rehacer (⇧⌘Z)"
                 ) {
@@ -377,8 +377,8 @@ struct AtelierTopBarView: View {
     }
 
     private var capasButton: some View {
-        let isWetActive = model.telemetry.wetStatus == .wetActive
-        let isWetPaused = model.telemetry.wetStatus == .wetPaused
+        let isWetActive = model.wetStatus == .wetActive
+        let isWetPaused = model.wetStatus == .wetPaused
         let active = model.isLayersPopoverOpen
         let isHovered = hoverState.hoveredID == "itemCapas"
         let accentFg = LiquidGlassTokens.accentForeground(for: colorScheme)
@@ -398,7 +398,7 @@ struct AtelierTopBarView: View {
                 }
                 Text("Capas")
                     .font(.system(size: 11, weight: active ? .semibold : .medium))
-                Text("\(model.telemetry.layerCount)")
+                Text("\(model.telemetryLayerCount)")
                     .font(.system(size: 9, weight: .semibold, design: .monospaced))
                     .monospacedDigit()
                     .padding(.horizontal, 4.5)

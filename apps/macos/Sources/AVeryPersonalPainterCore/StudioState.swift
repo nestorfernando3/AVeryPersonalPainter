@@ -1907,24 +1907,39 @@ public struct OptionDragHUDState: Equatable, Sendable {
     }
 }
 
+public enum RadialMenuReleaseOutcome: Equatable, Sendable {
+    case keepOpenInCenter
+    case selectSector(Int)
+    case cancelOutside
+}
+
 public struct RadialMenuState: Equatable, Sendable {
     public static let sectorCount: Int = 8
     public static let defaultRingRadius: CGFloat = 96
     public static let defaultEdgeMargin: CGFloat = 46
+    public static let defaultInnerDeadzoneRadius: CGFloat = 34
+    public static let defaultOuterCancelRadius: CGFloat = 175
 
     public var isOpen: Bool
     public var centerYDown: CGPoint
     public var hoveredIndex: Int?
+    public var isDragActive: Bool
 
     public var center: CGPoint {
         get { centerYDown }
         set { centerYDown = newValue }
     }
 
-    public init(isOpen: Bool = false, centerYDown: CGPoint = .zero, hoveredIndex: Int? = nil) {
+    public init(
+        isOpen: Bool = false,
+        centerYDown: CGPoint = .zero,
+        hoveredIndex: Int? = nil,
+        isDragActive: Bool = false
+    ) {
         self.isOpen = isOpen
         self.centerYDown = centerYDown
         self.hoveredIndex = hoveredIndex
+        self.isDragActive = isDragActive
     }
 
     /// Computes the exact single clamped radial origin used by BOTH `RadialMenuView` rendering
@@ -1956,8 +1971,8 @@ public struct RadialMenuState: Equatable, Sendable {
     public static func resolveSectorIndex(
         from origin: CGPoint,
         pointer: CGPoint,
-        minRadius: CGFloat = 34,
-        maxRadius: CGFloat = 175
+        minRadius: CGFloat = defaultInnerDeadzoneRadius,
+        maxRadius: CGFloat = defaultOuterCancelRadius
     ) -> Int? {
         let dx = Double(pointer.x - origin.x)
         let dy = Double(pointer.y - origin.y)
@@ -1969,6 +1984,31 @@ public struct RadialMenuState: Equatable, Sendable {
         let shifted = (angle + sector * 0.5).truncatingRemainder(dividingBy: Double.pi * 2.0)
         let idx = Int(shifted / sector) % sectorCount
         return max(0, min(sectorCount - 1, idx))
+    }
+
+    /// Classifies where a right-click / barrel-button drag gesture ended:
+    /// - inside inner dead-zone (`< minRadius`): stay open in tap mode
+    /// - within radial band (`minRadius...maxRadius`): commit that sector and close
+    /// - far outside (`> maxRadius`): cancel gesture and close cleanly
+    public static func resolveReleaseOutcome(
+        from origin: CGPoint,
+        pointer: CGPoint,
+        minRadius: CGFloat = defaultInnerDeadzoneRadius,
+        maxRadius: CGFloat = defaultOuterCancelRadius
+    ) -> RadialMenuReleaseOutcome {
+        let dist = hypot(Double(pointer.x - origin.x), Double(pointer.y - origin.y))
+        if dist < Double(minRadius) {
+            return .keepOpenInCenter
+        }
+        if let sector = resolveSectorIndex(
+            from: origin,
+            pointer: pointer,
+            minRadius: minRadius,
+            maxRadius: maxRadius
+        ) {
+            return .selectSector(sector)
+        }
+        return .cancelOutside
     }
 }
 
@@ -2386,6 +2426,15 @@ public final class StudioModel {
 
     public var camera: ViewportCamera = ViewportCamera()
     public var telemetry: TelemetrySnapshot = TelemetrySnapshot()
+    /// Fine-grained discrete engine status properties decoupled from 12–30 Hz `fps`/`gpuFrameMs`
+    /// telemetry polling so chrome bars, commands, and `RadialMenuView` never re-evaluate on frame-time jitter.
+    public var canUndo: Bool = false
+    public var canRedo: Bool = false
+    public var wetStatus: WetStatus = .dry
+    public var telemetryLayerCount: UInt32 = 1
+    public var telemetryActiveRecipeR: Float = 0.14
+    public var telemetryActiveRecipeG: Float = 0.24
+    public var telemetryActiveRecipeB: Float = 0.65
     public var radialMenu: RadialMenuState = RadialMenuState()
     public var optionDragHUD: OptionDragHUDState?
     public var toast: StudioToast?
@@ -2637,7 +2686,13 @@ public final class StudioModel {
         if hasCustomSampledSwatch {
             return activeRecipeSwatchColor
         }
-        return telemetry.activeRecipeColor
+        return Color(
+            .displayP3,
+            red: Double(min(max(telemetryActiveRecipeR, 0), 1)),
+            green: Double(min(max(telemetryActiveRecipeG, 0), 1)),
+            blue: Double(min(max(telemetryActiveRecipeB, 0), 1)),
+            opacity: 1.0
+        )
     }
 
     public var activeSwatchColor: Color {
@@ -2996,13 +3051,26 @@ public final class StudioModel {
 
     /// Opens the fixed 8-sector radial quick menu, computing the clamped center ONCE so
     /// both `RadialMenuView` rendering and `CanvasNSView` angle hit-testing share the exact origin.
-    public func openRadialMenu(at point: CGPoint, in containerSize: CGSize) {
+    public func openRadialMenu(
+        at point: CGPoint,
+        in containerSize: CGSize,
+        isDragActive: Bool = false
+    ) {
         let clamped = RadialMenuState.clampedCenter(for: point, in: containerSize)
         radialMenu = RadialMenuState(
             isOpen: true,
             centerYDown: clamped,
-            hoveredIndex: nil
+            hoveredIndex: nil,
+            isDragActive: isDragActive
         )
+    }
+
+    /// Atomically closes the radial menu and clears any hovered sector or drag state.
+    public func closeRadialMenu() {
+        guard radialMenu.isOpen || radialMenu.hoveredIndex != nil || radialMenu.isDragActive else { return }
+        radialMenu.isOpen = false
+        radialMenu.hoveredIndex = nil
+        radialMenu.isDragActive = false
     }
 
     public func selectTool(_ tool: ToolChoice) {
@@ -4334,7 +4402,7 @@ public final class StudioModel {
             if isFocusMode {
                 isPaletteOpen = false
                 isBrushGalleryOpen = false
-                radialMenu.isOpen = false
+                closeRadialMenu()
             }
         }
     }
@@ -4352,9 +4420,7 @@ public final class StudioModel {
 
     public func handleCanvasTouchDown() {
         dismissTransientPopoversForStroke()
-        if radialMenu.isOpen {
-            radialMenu.isOpen = false
-        }
+        closeRadialMenu()
         if isBrushGalleryOpen {
             withAnimation(.easeOut(duration: 0.16)) {
                 isBrushGalleryOpen = false
@@ -4610,10 +4676,46 @@ public final class StudioModel {
     // MARK: - Telemetry & Engine Sync
 
     public func handlePolledTelemetry(_ snapshot: TelemetrySnapshot) {
-        let layerMetaChanged = snapshot.layerCount != telemetry.layerCount
+        let layerMetaChanged = snapshot.layerCount != telemetryLayerCount
             || snapshot.activeLayerIndex != telemetry.activeLayerIndex
-            || snapshot.wetStatus != telemetry.wetStatus
-        if snapshot != telemetry {
+            || snapshot.wetStatus != wetStatus
+
+        if canUndo != snapshot.canUndo {
+            canUndo = snapshot.canUndo
+        }
+        if canRedo != snapshot.canRedo {
+            canRedo = snapshot.canRedo
+        }
+        if wetStatus != snapshot.wetStatus {
+            wetStatus = snapshot.wetStatus
+        }
+        if telemetryLayerCount != snapshot.layerCount {
+            telemetryLayerCount = snapshot.layerCount
+        }
+        if abs(telemetryActiveRecipeR - snapshot.activeRecipeR) > 1e-4 {
+            telemetryActiveRecipeR = snapshot.activeRecipeR
+        }
+        if abs(telemetryActiveRecipeG - snapshot.activeRecipeG) > 1e-4 {
+            telemetryActiveRecipeG = snapshot.activeRecipeG
+        }
+        if abs(telemetryActiveRecipeB - snapshot.activeRecipeB) > 1e-4 {
+            telemetryActiveRecipeB = snapshot.activeRecipeB
+        }
+
+        let functionalTelemetryChanged = layerMetaChanged
+            || snapshot.canUndo != telemetry.canUndo
+            || snapshot.canRedo != telemetry.canRedo
+            || snapshot.undoSteps != telemetry.undoSteps
+            || snapshot.redoSteps != telemetry.redoSteps
+            || snapshot.canvasWidth != telemetry.canvasWidth
+            || snapshot.canvasHeight != telemetry.canvasHeight
+            || abs(snapshot.brushWaterRemaining - telemetry.brushWaterRemaining) > 0.002
+            || abs(snapshot.brushPigmentRemaining - telemetry.brushPigmentRemaining) > 0.002
+            || abs(snapshot.activeRecipeR - telemetry.activeRecipeR) > 1e-4
+            || abs(snapshot.activeRecipeG - telemetry.activeRecipeG) > 1e-4
+            || abs(snapshot.activeRecipeB - telemetry.activeRecipeB) > 1e-4
+
+        if (showTelemetryHUD && snapshot != telemetry) || functionalTelemetryChanged {
             telemetry = snapshot
         }
         if layerMetaChanged || layers.isEmpty {

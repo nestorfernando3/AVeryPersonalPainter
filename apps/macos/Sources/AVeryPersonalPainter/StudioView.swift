@@ -177,7 +177,7 @@ struct StudioView: View {
                         .opacity(model.isActivelyPainting ? 0.26 : 0.96)
                         .allowsHitTesting(false)
                         .animation(LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
-                    } else if model.telemetry.wetStatus != .dry || model.isActivelyPainting {
+                    } else if model.wetStatus != .dry || model.isActivelyPainting {
                         bottomDockSideCorner(bottomPadding: 18) {
                             ArtistWetnessWhisperPill(model: model)
                         }
@@ -185,17 +185,19 @@ struct StudioView: View {
                         .allowsHitTesting(false)
                         .transition(.opacity.combined(with: .scale(scale: 0.96)))
                         .animation(.easeOut(duration: 0.18), value: model.isActivelyPainting)
-                        .animation(.easeOut(duration: 0.20), value: model.telemetry.wetStatus)
+                        .animation(.easeOut(duration: 0.20), value: model.wetStatus)
                     }
                 }
 
-                // Coalescing Liquid Glass Radial Quick Menu (stylus barrel / secondary button)
+                // Sculpted AQUA • Atelier Crystal Compass Radial Quick Menu (stylus barrel / secondary button)
+                // Shares exact full-window `.ignoresSafeArea()` coordinates with `CanvasNSView`.
                 if model.radialMenu.isOpen {
                     RadialMenuView(
                         model: model,
                         center: model.radialMenu.centerYDown,
-                        containerSize: proxy.size
+                        containerSize: CGSize(width: proxy.size.width, height: fullWindowHeight)
                     )
+                    .ignoresSafeArea()
                 }
 
                 // Outermost sunlit Fresnel crystal perimeter bezel around the studio window

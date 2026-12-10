@@ -38,8 +38,14 @@ final class ReferencePanelController: NSObject, NSWindowDelegate {
     }
 
     func updateTheme(_ theme: StudioThemeChoice) {
-        panel?.appearance = NSAppearance(named: theme == .lightStone ? .aqua : .darkAqua)
-        panel?.backgroundColor = theme.windowBackgroundColor
+        let targetAppearanceName: NSAppearance.Name = theme == .lightStone ? .aqua : .darkAqua
+        if panel?.appearance?.name != targetAppearanceName {
+            panel?.appearance = NSAppearance(named: targetAppearanceName)
+        }
+        let targetBg = theme.windowBackgroundColor
+        if panel?.backgroundColor != targetBg {
+            panel?.backgroundColor = targetBg
+        }
     }
 
     func updateLevel(alwaysOnTop: Bool) {

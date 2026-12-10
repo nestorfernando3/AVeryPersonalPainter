@@ -134,8 +134,8 @@ struct AquaBottomRibbonView: View {
 
     private var waterAndDryCluster: some View {
         let isWaterBrush = model.selectedTool == .waterBrush && !model.stylusEraserActive
-        let isWetActive = model.telemetry.wetStatus == .wetActive
-        let isWetPaused = model.telemetry.wetStatus == .wetPaused
+        let isWetActive = model.wetStatus == .wetActive
+        let isWetPaused = model.wetStatus == .wetPaused
         let isWet = isWetActive || isWetPaused
 
         return HStack(spacing: 6) {

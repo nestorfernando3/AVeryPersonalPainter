@@ -821,6 +821,31 @@ struct StudioModelTests {
         #expect(RadialMenuState.resolveSectorIndex(from: origin, pointer: CGPoint(x: origin.x + 10, y: origin.y)) == nil)
         #expect(RadialMenuState.resolveSectorIndex(from: origin, pointer: CGPoint(x: origin.x + 240, y: origin.y)) == nil)
 
+        // Release outcome classifies center tap-stay, sector commit, and outside cancel cleanly
+        #expect(
+            RadialMenuState.resolveReleaseOutcome(from: origin, pointer: CGPoint(x: origin.x + 12, y: origin.y - 8))
+                == .keepOpenInCenter
+        )
+        #expect(
+            RadialMenuState.resolveReleaseOutcome(from: origin, pointer: CGPoint(x: origin.x, y: origin.y - 90))
+                == .selectSector(0)
+        )
+        #expect(
+            RadialMenuState.resolveReleaseOutcome(from: origin, pointer: CGPoint(x: origin.x + 240, y: origin.y))
+                == .cancelOutside
+        )
+
+        // openRadialMenu(isDragActive:) and closeRadialMenu() reset all transient fields atomically
+        model.openRadialMenu(at: CGPoint(x: 600, y: 450), in: container, isDragActive: true)
+        model.radialMenu.hoveredIndex = 3
+        #expect(model.radialMenu.isOpen)
+        #expect(model.radialMenu.isDragActive)
+        #expect(model.radialMenu.hoveredIndex == 3)
+        model.closeRadialMenu()
+        #expect(!model.radialMenu.isOpen)
+        #expect(!model.radialMenu.isDragActive)
+        #expect(model.radialMenu.hoveredIndex == nil)
+
         // 3 recent tools strictly exclude selectedTool and are always distinct across every instrument
         for tool in ToolChoice.allCases {
             model.selectTool(tool)
@@ -829,6 +854,46 @@ struct StudioModelTests {
             #expect(Set(recents).count == 3)
             #expect(!recents.contains(tool))
         }
+    }
+
+    @Test("Discrete telemetry properties decouple chrome updates from high-frequency FPS/frame-time jitter")
+    func discreteTelemetryDecouplesFpsJitter() {
+        let (model, defaults, suiteName, tempDir) = makeIsolatedModel()
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        model.showTelemetryHUD = false
+        var first = TelemetrySnapshot()
+        first.fps = 119.4
+        first.gpuFrameMs = 2.1
+        first.canUndo = true
+        first.canRedo = false
+        first.wetStatus = .wetActive
+        first.layerCount = 3
+        first.activeRecipeR = 0.25
+        first.activeRecipeG = 0.50
+        first.activeRecipeB = 0.85
+        model.handlePolledTelemetry(first)
+
+        #expect(model.canUndo)
+        #expect(!model.canRedo)
+        #expect(model.wetStatus == .wetActive)
+        #expect(model.telemetryLayerCount == 3)
+        #expect(abs(model.telemetryActiveRecipeR - 0.25) < 1e-5)
+
+        // Pure FPS/ms jitter when telemetry HUD is hidden should not churn `model.telemetry`
+        var jitterOnly = first
+        jitterOnly.fps = 120.2
+        jitterOnly.gpuFrameMs = 2.4
+        model.handlePolledTelemetry(jitterOnly)
+        #expect(abs(model.telemetry.fps - 119.4) < 1e-4)
+
+        // When telemetry HUD is enabled, FPS/ms updates flow straight through
+        model.showTelemetryHUD = true
+        model.handlePolledTelemetry(jitterOnly)
+        #expect(abs(model.telemetry.fps - 120.2) < 1e-4)
     }
 
     @Test("Paper humidity clamps during drag without dirtying and commits wet/dry physics with two-way sync")

@@ -258,7 +258,7 @@ final class CanvasNSView: NSView {
         isRHeld = false
         isIHeld = false
         model.optionDragHUD = nil
-        model.radialMenu.isOpen = false
+        model.closeRadialMenu()
         cancelActiveInteractionIfNeeded()
         setMouseCoalescingDisabled(false)
         setHoverCursorVisible(false)
@@ -1013,8 +1013,8 @@ final class CanvasNSView: NSView {
 
     private func openRadialMenu(at screenYDown: CGPoint) {
         window?.makeFirstResponder(self)
-        withAnimation(.snappy(duration: 0.14)) {
-            model.openRadialMenu(at: screenYDown, in: bounds.size)
+        withAnimation(.spring(response: 0.18, dampingFraction: 0.84)) {
+            model.openRadialMenu(at: screenYDown, in: bounds.size, isDragActive: true)
         }
         // Store the exact same clamped center for drag/flick hit-testing.
         interactionMode = .radialGesture(originYDown: model.radialMenu.centerYDown)
@@ -1023,10 +1023,13 @@ final class CanvasNSView: NSView {
 
     private func trackRadialMenuDrag(to screenYDown: CGPoint) {
         guard case .radialGesture(let origin) = interactionMode else { return }
-        let hovered = RadialMenuView.resolvePetalIndex(
+        var hovered = RadialMenuView.resolvePetalIndex(
             from: origin,
             pointer: screenYDown
         )
+        if hovered == 0 && !model.canUndo {
+            hovered = nil
+        }
         if model.radialMenu.hoveredIndex != hovered {
             model.radialMenu.hoveredIndex = hovered
             if hovered != nil {
@@ -1038,18 +1041,26 @@ final class CanvasNSView: NSView {
     private func finishRadialMenuGesture(at screenYDown: CGPoint) {
         guard case .radialGesture(let origin) = interactionMode else { return }
         interactionMode = .idle
-        if let picked = RadialMenuView.resolvePetalIndex(
-            from: origin,
-            pointer: screenYDown
-        ) {
+
+        switch RadialMenuState.resolveReleaseOutcome(from: origin, pointer: screenYDown) {
+        case .selectSector(let picked):
             RadialMenuView.executeItem(at: picked, model: model)
-            withAnimation(.easeOut(duration: 0.12)) {
-                model.radialMenu.isOpen = false
-                model.radialMenu.hoveredIndex = nil
+            withAnimation(.easeOut(duration: 0.11)) {
+                model.closeRadialMenu()
             }
             updateHoverCursorGeometry()
+
+        case .cancelOutside:
+            withAnimation(.easeOut(duration: 0.11)) {
+                model.closeRadialMenu()
+            }
+            updateHoverCursorGeometry()
+
+        case .keepOpenInCenter:
+            // Released inside the center dead-zone without flicking: stay open in tap mode.
+            model.radialMenu.isDragActive = false
+            model.radialMenu.hoveredIndex = nil
         }
-        // If released right at the center without dragging, keep the radial menu open for a tap!
     }
 
     override func rightMouseDown(with event: NSEvent) {
@@ -1220,9 +1231,13 @@ final class CanvasNSView: NSView {
         // Escape dismisses radial menu, brush gallery, or open palette
         if event.keyCode == 53 && modifiers.isEmpty {
             if model.radialMenu.isOpen {
-                withAnimation(.easeOut(duration: 0.12)) {
-                    model.radialMenu.isOpen = false
+                if case .radialGesture = interactionMode {
+                    interactionMode = .idle
                 }
+                withAnimation(.easeOut(duration: 0.11)) {
+                    model.closeRadialMenu()
+                }
+                updateHoverCursorGeometry()
                 return true
             }
             if model.isBrushGalleryOpen {
