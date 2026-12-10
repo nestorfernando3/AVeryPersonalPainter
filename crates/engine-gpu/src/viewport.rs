@@ -17,6 +17,7 @@ struct ViewportUniformsGpu {
     zoom: f32,
     rotation_rad: f32,
     flip_x: u32,
+    /// Bit 0: `direct_canvas_mode`; Bit 1: `transparent_desk`; Bit 2: `is_premultiplied_alpha`.
     direct_canvas_mode: u32,
     scale_factor: f32,
     studio_theme: u32,
@@ -209,12 +210,19 @@ impl ViewportRenderer {
         studio_theme: StudioTheme,
         direct_canvas_mode: bool,
         use_rgba_export_pipeline: bool,
+        transparent_desk: bool,
+        is_premultiplied_alpha: bool,
     ) {
         let Some(bg) = self.bind_group.as_ref() else {
             return;
         };
         let sf = scale_factor.max(1.0);
         let insets = viewport.safe_insets.sanitized();
+        let effective_transparent_desk =
+            transparent_desk && !use_rgba_export_pipeline && !direct_canvas_mode;
+        let mode_flags = u32::from(direct_canvas_mode)
+            | (u32::from(effective_transparent_desk) << 1)
+            | (u32::from(is_premultiplied_alpha) << 2);
         let u = ViewportUniformsGpu {
             view_size: [view_width.max(1) as f32, view_height.max(1) as f32],
             canvas_size: [canvas_width.max(1) as f32, canvas_height.max(1) as f32],
@@ -222,7 +230,7 @@ impl ViewportRenderer {
             zoom: viewport.zoom.clamp(0.05, 16.0),
             rotation_rad: viewport.rotation_rad,
             flip_x: u32::from(viewport.flip_x),
-            direct_canvas_mode: u32::from(direct_canvas_mode),
+            direct_canvas_mode: mode_flags,
             scale_factor: sf,
             studio_theme: studio_theme as u32,
             safe_insets: [
@@ -234,19 +242,23 @@ impl ViewportRenderer {
         };
         queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&u));
 
-        let clear_color = match studio_theme {
-            StudioTheme::LightStone => wgpu::Color {
-                r: 0.700,
-                g: 0.678,
-                b: 0.642,
-                a: 1.0,
-            },
-            StudioTheme::DarkNeutral => wgpu::Color {
-                r: 0.068,
-                g: 0.064,
-                b: 0.060,
-                a: 1.0,
-            },
+        let clear_color = if effective_transparent_desk {
+            wgpu::Color::TRANSPARENT
+        } else {
+            match studio_theme {
+                StudioTheme::LightStone => wgpu::Color {
+                    r: 0.700,
+                    g: 0.678,
+                    b: 0.642,
+                    a: 1.0,
+                },
+                StudioTheme::DarkNeutral => wgpu::Color {
+                    r: 0.068,
+                    g: 0.064,
+                    b: 0.060,
+                    a: 1.0,
+                },
+            }
         };
 
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

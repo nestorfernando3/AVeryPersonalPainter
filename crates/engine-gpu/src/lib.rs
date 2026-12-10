@@ -170,6 +170,7 @@ struct SurfaceContext {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     needs_reconfigure: bool,
+    surface_supports_transparent_desk: bool,
 }
 
 struct LayerState {
@@ -377,11 +378,26 @@ impl WatercolorEngine {
             } else {
                 wgpu::SurfaceColorSpace::Auto
             };
-            let alpha_mode = caps
+            let alpha_mode = if caps
                 .alpha_modes
-                .first()
-                .copied()
-                .unwrap_or(wgpu::CompositeAlphaMode::Auto);
+                .contains(&wgpu::CompositeAlphaMode::PreMultiplied)
+            {
+                wgpu::CompositeAlphaMode::PreMultiplied
+            } else if caps
+                .alpha_modes
+                .contains(&wgpu::CompositeAlphaMode::PostMultiplied)
+            {
+                wgpu::CompositeAlphaMode::PostMultiplied
+            } else {
+                caps.alpha_modes
+                    .first()
+                    .copied()
+                    .unwrap_or(wgpu::CompositeAlphaMode::Auto)
+            };
+            let surface_supports_transparent_desk = matches!(
+                alpha_mode,
+                wgpu::CompositeAlphaMode::PreMultiplied | wgpu::CompositeAlphaMode::PostMultiplied
+            );
             let present_mode = if caps.present_modes.contains(&wgpu::PresentMode::Fifo) {
                 wgpu::PresentMode::Fifo
             } else {
@@ -403,6 +419,7 @@ impl WatercolorEngine {
                 surface,
                 config: surf_cfg,
                 needs_reconfigure: false,
+                surface_supports_transparent_desk,
             })
         } else {
             None
@@ -1491,6 +1508,8 @@ impl WatercolorEngine {
                     .medium
                     .tiles()
                     .canvas_dims();
+                let is_premultiplied =
+                    ctx.config.alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied;
                 self.viewport_renderer.render_to_view(
                     &self.queue,
                     &mut encoder,
@@ -1504,6 +1523,8 @@ impl WatercolorEngine {
                     self.studio_theme,
                     false,
                     false,
+                    ctx.surface_supports_transparent_desk,
+                    is_premultiplied,
                 );
             }
         }
@@ -1660,6 +1681,8 @@ impl WatercolorEngine {
             self.studio_theme,
             direct_canvas_mode,
             true,
+            false,
+            false,
         );
 
         let unpadded_bpr = w * 4;
@@ -4402,6 +4425,180 @@ mod tests {
                 (post_luma - pre_luma).abs() < 8.0,
                 "merge_layer_down(ScreenLight) must preserve blended look (pre={pre_luma:.1}, post={post_luma:.1})"
             );
+        }
+    }
+
+    #[test]
+    fn transparent_desk_live_surface_keeps_cotton_sheet_opaque_and_surround_clear() {
+        let mut engine = WatercolorEngine::new_headless(EngineConfig {
+            canvas_preset: CanvasSizePreset::Canvas2K,
+            surface_width: 640,
+            surface_height: 480,
+            scale_factor: 1.0,
+            paper_seed: 0x51A7_E90D,
+        })
+        .expect("headless GPU init");
+        engine.set_studio_theme(StudioTheme::LightStone);
+        engine.set_viewport(ViewportTransform {
+            pan_x: 0.0,
+            pan_y: 0.0,
+            zoom: 0.72,
+            rotation_rad: 0.0,
+            flip_x: false,
+            safe_insets: ViewportSafeInsets::default(),
+        });
+
+        // Offscreen export path MUST remain 100% opaque LightStone desk surround.
+        let opaque_rgba = engine
+            .render_viewport_rgba8_display_p3(640, 480)
+            .expect("opaque viewport render");
+        assert_eq!(
+            opaque_rgba[3], 255,
+            "offscreen export corner must stay opaque"
+        );
+        assert!(
+            opaque_rgba[0] > 180 && opaque_rgba[1] > 180 && opaque_rgba[2] > 170,
+            "offscreen LightStone desk corner must remain warm stone"
+        );
+
+        let render_live_surface_bgra = |eng: &WatercolorEngine, is_premul: bool| -> Vec<u8> {
+            let (w, h) = (640u32, 480u32);
+            let target_tex = eng.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("test_transparent_surface_bgra8_srgb"),
+                size: wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Bgra8UnormSrgb,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            });
+            let target_view = target_tex.create_view(&wgpu::TextureViewDescriptor::default());
+            let mut encoder = eng
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("test_transparent_viewport"),
+                });
+            let (cw, ch) = eng.active_layer().medium.tiles().canvas_dims();
+            eng.viewport_renderer.render_to_view(
+                &eng.queue,
+                &mut encoder,
+                &target_view,
+                w,
+                h,
+                cw,
+                ch,
+                eng.viewport,
+                eng.config.scale_factor,
+                eng.studio_theme,
+                false,
+                false,
+                true,
+                is_premul,
+            );
+            let unpadded_bpr = w * 4;
+            let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+            let padded_bpr = unpadded_bpr.div_ceil(align) * align;
+            let staging = eng.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("test_transparent_readback"),
+                size: (padded_bpr as u64) * (h as u64),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            encoder.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &target_tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &staging,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(padded_bpr),
+                        rows_per_image: Some(h),
+                    },
+                },
+                wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+            );
+            eng.queue.submit(Some(encoder.finish()));
+            let slice = staging.slice(..);
+            let (tx, rx) = std::sync::mpsc::channel();
+            slice.map_async(wgpu::MapMode::Read, move |res| {
+                let _ = tx.send(res);
+            });
+            let _ = eng.device.poll(wgpu::PollType::wait_indefinitely());
+            rx.recv()
+                .expect("map channel")
+                .expect("map readback buffer");
+            let mapped = slice.get_mapped_range().expect("mapped readback range");
+            let mut out = vec![0u8; (w * h * 4) as usize];
+            for row in 0..h as usize {
+                let src = row * padded_bpr as usize;
+                let dst = row * unpadded_bpr as usize;
+                out[dst..dst + unpadded_bpr as usize]
+                    .copy_from_slice(&mapped[src..src + unpadded_bpr as usize]);
+            }
+            drop(mapped);
+            staging.unmap();
+            out
+        };
+
+        for is_premul in [true, false] {
+            let bgra = render_live_surface_bgra(&engine, is_premul);
+
+            // Far desk corners outside shadow must be 100% transparent (0, 0, 0, 0).
+            for &(x, y) in &[(8usize, 8usize), (630, 8), (8, 470), (630, 470)] {
+                let i = (y * 640 + x) * 4;
+                assert_eq!(
+                    &bgra[i..i + 4],
+                    &[0, 0, 0, 0],
+                    "is_premul={is_premul}: desk pixel ({x},{y}) must be fully transparent"
+                );
+            }
+
+            // Drop shadow below & right of centered 311x311 sheet (edges ~x=164..476, y=84..396)
+            // must be non-zero translucent shadow alpha, stronger on SE than NW.
+            let sample_alpha = |x: usize, y: usize| -> u8 { bgra[(y * 640 + x) * 4 + 3] };
+            let se_bottom_a = sample_alpha(320, 404);
+            let nw_top_a = sample_alpha(320, 72);
+            assert!(
+                (20..=185).contains(&se_bottom_a),
+                "is_premul={is_premul}: SE drop shadow alpha={se_bottom_a} must be translucent"
+            );
+            assert!(
+                se_bottom_a > nw_top_a + 15,
+                "is_premul={is_premul}: drop shadow must fall toward bottom/right (se={se_bottom_a}, nw={nw_top_a})"
+            );
+
+            // Every interior pixel of the cotton paper sheet (x=180..460, y=100..380) MUST be
+            // 100% opaque (alpha == 255) and match the opaque render's Display P3 RGB identically.
+            for y in (100usize..380).step_by(7) {
+                for x in (180usize..460).step_by(7) {
+                    let i = (y * 640 + x) * 4;
+                    assert_eq!(
+                        bgra[i + 3],
+                        255,
+                        "is_premul={is_premul}: cotton sheet interior ({x},{y}) must be 100% opaque"
+                    );
+                    // BGRA vs RGBA channel comparison
+                    assert_eq!(
+                        [bgra[i + 2], bgra[i + 1], bgra[i]],
+                        [opaque_rgba[i], opaque_rgba[i + 1], opaque_rgba[i + 2]],
+                        "is_premul={is_premul}: cotton sheet RGB at ({x},{y}) must match Display P3 opaque render"
+                    );
+                }
+            }
         }
     }
 }

@@ -245,12 +245,14 @@ final class StudioAppDelegate: NSObject, NSApplicationDelegate {
         if window.tabbingMode != .disallowed {
             window.tabbingMode = .disallowed
         }
+        if window.isOpaque {
+            window.isOpaque = false
+        }
         if !window.hasShadow {
             window.hasShadow = true
         }
-        let targetBg = theme.windowBackgroundColor
-        if window.backgroundColor != targetBg {
-            window.backgroundColor = targetBg
+        if window.backgroundColor != .clear {
+            window.backgroundColor = .clear
         }
         let targetAppearanceName: NSAppearance.Name = theme == .lightStone ? .aqua : .darkAqua
         if window.appearance?.name != targetAppearanceName {
