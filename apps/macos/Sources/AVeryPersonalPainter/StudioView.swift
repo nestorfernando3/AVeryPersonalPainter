@@ -43,8 +43,9 @@ struct StudioView: View {
         GeometryReader { proxy in
             let safeLeft = CGFloat(computedSafeInsets.left)
             let safeRight = CGFloat(computedSafeInsets.right)
-            let secondaryMaxHeight = max(proxy.size.height - 156, 320)
-            let dockHeight = min(max(proxy.size.height - 76, 468), 790)
+            let fullWindowHeight = proxy.size.height + proxy.safeAreaInsets.top
+            let secondaryMaxHeight = max(fullWindowHeight - 156, 320)
+            let dockHeight = min(max(fullWindowHeight - 84, 468), 804)
 
             ZStack {
                 // Full-bleed Metal watercolor & dry-media surface (100 % Display P3 color-faithful)
@@ -54,6 +55,7 @@ struct StudioView: View {
                 // 4-Zone AQUA • Atelier Chrome
                 if !model.isFocusMode {
                     // Zone 1 (Top): Sculpted Two-Line Crystal Capsule centered over canvas safe area
+                    // Ignores top titlebar safe area so it sits cleanly level with macOS traffic lights (y = 10..64pt)
                     VStack(spacing: 0) {
                         HStack(spacing: 0) {
                             Spacer(minLength: 0)
@@ -65,6 +67,7 @@ struct StudioView: View {
                         .padding(.top, 10)
                         Spacer(minLength: 0)
                     }
+                    .ignoresSafeArea(.container, edges: .top)
                     .transition(.move(edge: .top).combined(with: .opacity))
 
                     // Zone 2 (Bottom): Organic Horizontal Liquid Glass Ribbon centered beneath canvas safe area
@@ -90,7 +93,7 @@ struct StudioView: View {
 
                     // Zone 4 (Full-Height Studio Sidebar + Sliding Brush Gallery / Physical Palette)
                     sidebarChromeLayer(
-                        totalHeight: proxy.size.height,
+                        totalHeight: fullWindowHeight,
                         secondaryMaxHeight: secondaryMaxHeight
                     )
                     .transition(
@@ -107,12 +110,13 @@ struct StudioView: View {
                         HStack {
                             if !sidebarOnRight { Spacer() }
                             ViewportStatusPill(model: model)
-                                .padding(.top, model.isFocusMode ? 14 : 76)
+                                .padding(.top, model.isFocusMode ? 42 : 78)
                                 .padding(sidebarOnRight ? .leading : .trailing, model.isFocusMode ? 16 : 80)
                             if sidebarOnRight { Spacer() }
                         }
                         Spacer()
                     }
+                    .ignoresSafeArea(.container, edges: .top)
                     .opacity(model.isActivelyPainting ? 0.28 : 1.0)
                     .allowsHitTesting(!model.isActivelyPainting)
                     .animation(LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
@@ -147,6 +151,7 @@ struct StudioView: View {
                     .padding(.trailing, safeRight)
                     .padding(.top, secondaryPanelOpen ? 0 : (model.isFocusMode ? 14 : 76))
                     .padding(.bottom, secondaryPanelOpen ? 78 : 0)
+                    .ignoresSafeArea(.container, edges: .top)
                     .animation(.easeOut(duration: 0.18), value: model.isRecoveryBannerVisible)
                     .animation(LiquidGlassMotion.morphSpring, value: secondaryPanelOpen)
                     .animation(LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
@@ -233,7 +238,7 @@ struct StudioView: View {
                     .frame(height: dockHeight)
                 Spacer(minLength: 0)
             }
-            .padding(.top, 54)
+            .padding(.top, 38)
             .padding(.bottom, 14)
             .padding(sidebarOnRight ? .leading : .trailing, 14)
 
@@ -285,6 +290,7 @@ struct StudioView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: sidebarOnRight ? .topTrailing : .topLeading)
+        .ignoresSafeArea(.container, edges: .top)
         .animation(LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
         .animation(reduceMotion ? .easeOut(duration: 0.14) : LiquidGlassMotion.morphSpring, value: model.isPaletteOpen)
         .animation(reduceMotion ? .easeOut(duration: 0.14) : LiquidGlassMotion.morphSpring, value: model.isBrushGalleryOpen)
@@ -295,7 +301,7 @@ struct StudioView: View {
         if model.isBrushGalleryOpen {
             BrushGalleryView(model: model, maxAvailableHeight: maxHeight)
                 .liquidGlassID("studioSecondaryPanel", in: chromeNamespace, transition: .materialize)
-                .padding(.top, 76)
+                .padding(.top, 78)
                 .padding(.bottom, 78)
                 .opacity(model.isActivelyPainting ? 0.26 : 1.0)
                 .allowsHitTesting(!model.isActivelyPainting)
@@ -303,7 +309,7 @@ struct StudioView: View {
         } else if model.isPaletteOpen {
             PhysicalPaletteView(model: model, maxAvailableHeight: maxHeight)
                 .liquidGlassID("studioSecondaryPanel", in: chromeNamespace, transition: .materialize)
-                .padding(.top, 76)
+                .padding(.top, 78)
                 .padding(.bottom, 78)
                 .opacity(model.isActivelyPainting ? 0.26 : 1.0)
                 .allowsHitTesting(!model.isActivelyPainting)
