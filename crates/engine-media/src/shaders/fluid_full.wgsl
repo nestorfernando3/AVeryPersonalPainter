@@ -66,7 +66,7 @@ fn sample_vel_at_pixel(px: i32, py: i32) -> vec2<f32> {
     return mix(mix(v00, v10, f.x), mix(v01, v11, f.x), f.y);
 }
 
-// Symmetric conservative upwind + height-leveling + downhill valley-channeled gravity water flux.
+// Symmetric conservative upwind + height-leveling + cohesive surface-tension gravity water flux.
 fn water_face_flux(
     w_c: f32,
     m_c: f32,
@@ -76,6 +76,8 @@ fn water_face_flux(
     grav_align: f32,
     h_c: f32,
     h_nb: f32,
+    transverse_wet_c: f32,
+    transverse_wet_nb: f32,
     sizing: f32,
     is_outside_canvas: bool,
 ) -> f32 {
@@ -91,22 +93,41 @@ fn water_face_flux(
     let grav_neg = max(-grav_align, 0.0);
     let wet_both = min(smoothstep(0.02, 0.14, m_c), smoothstep(0.02, 0.14, m_nb));
 
-    // Downhill paper-valley threshold: only the thick wet belly breaks out along deep paper valleys,
-    // creating natural narrow meandering watercolor drip necks instead of straight vertical bars!
-    let valley_out = pow(clamp(1.0 - h_nb, 0.0, 1.0), 1.45);
-    let valley_in = pow(clamp(1.0 - h_c, 0.0, 1.0), 1.45);
-    let down_pin = 0.30 + 0.52 * h_nb * sizing;
-    let up_pin = 0.30 + 0.52 * h_c * sizing;
-    // Allow subtle lateral meandering strictly into deep cotton valleys when a heavy bead runs downhill.
-    let lat_break_out = select(0.0, smoothstep(0.55 + 0.45 * h_nb, 0.78 + 0.45 * h_nb, w_c) * smoothstep(0.46, 0.18, h_nb), grav_mag > 0.2 && abs(grav_align) < 0.15);
-    let lat_break_in = select(0.0, smoothstep(0.55 + 0.45 * h_c, 0.78 + 0.45 * h_c, w_nb) * smoothstep(0.46, 0.18, h_c), grav_mag > 0.2 && abs(grav_align) < 0.15);
-    let dry_break_out = select(lat_break_out, smoothstep(down_pin, down_pin + 0.18, w_c), grav_pos > 0.15);
-    let dry_break_in = select(lat_break_in, smoothstep(up_pin, up_pin + 0.18, w_nb), grav_neg > 0.15);
+    // Cohesive surface-tension breakout: prevents 1px vertical comb/icicle filaments by requiring
+    // transverse meniscus support (`transverse_wet`) and gentle macro valley guidance rather than
+    // extreme per-pixel micro-noise amplification.
+    let valley_out = clamp(1.0 - h_mid, 0.0, 1.0);
+    let valley_in = valley_out;
+    let meniscus_out = smoothstep(0.28, 0.85, transverse_wet_c);
+    let meniscus_in = smoothstep(0.28, 0.85, transverse_wet_nb);
+    let down_pin = 0.30 + 0.24 * h_mid * sizing;
+    let up_pin = 0.30 + 0.24 * h_mid * sizing;
+    // Gentle lateral rounding when a heavy bead runs downhill so the tip forms a smooth organic teardrop.
+    let lat_break_out = select(
+        0.0,
+        smoothstep(0.42 + 0.24 * h_nb, 0.66 + 0.24 * h_nb, w_c) * smoothstep(0.35, 0.90, transverse_wet_c),
+        grav_mag > 0.2 && abs(grav_align) < 0.15,
+    );
+    let lat_break_in = select(
+        0.0,
+        smoothstep(0.42 + 0.24 * h_c, 0.66 + 0.24 * h_c, w_nb) * smoothstep(0.35, 0.90, transverse_wet_nb),
+        grav_mag > 0.2 && abs(grav_align) < 0.15,
+    );
+    let dry_break_out = select(
+        lat_break_out,
+        smoothstep(down_pin, down_pin + 0.16, w_c) * meniscus_out,
+        grav_pos > 0.15,
+    );
+    let dry_break_in = select(
+        lat_break_in,
+        smoothstep(up_pin, up_pin + 0.16, w_nb) * meniscus_in,
+        grav_neg > 0.15,
+    );
 
-    // Valley-channeled downhill gravity velocity + lateral paper-slope steering around cotton hills!
-    let v_grav_out = grav_pos * (0.45 + 2.65 * valley_out) * smoothstep(0.08, 0.32, w_c);
-    let v_grav_in = grav_neg * (0.45 + 2.65 * valley_in) * smoothstep(0.08, 0.32, w_nb);
-    let v_slope = (h_c - h_nb) * (0.55 * grav_mag * smoothstep(0.10, 0.35, max(w_c, w_nb)));
+    // Smooth cohesive downhill gravity velocity + subtle paper-relief steering.
+    let v_grav_out = grav_pos * (0.95 + 0.60 * valley_out) * smoothstep(0.08, 0.30, w_c);
+    let v_grav_in = grav_neg * (0.95 + 0.60 * valley_in) * smoothstep(0.08, 0.30, w_nb);
+    let v_slope = (h_c - h_nb) * (0.28 * grav_mag * smoothstep(0.10, 0.35, max(w_c, w_nb)));
     let v_non_grav = select(v_face + v_slope, v_slope, wet_both < 0.20 && grav_pos < 0.15 && grav_neg < 0.15);
     let v_eff = v_non_grav + v_grav_out - v_grav_in;
 
@@ -135,7 +156,6 @@ fn water_face_flux(
         let semi_wet_boost = select(1.0, 1.0 + 1.40 * sim.backrun_strength, m_c > 0.15 && w_nb > w_c * 1.40);
         diff_rate = 0.125 * semi_wet_boost * wet_both;
     }
-    let _unused_hmid = h_mid;
     let diff = diff_rate * diff_w;
 
     return clamp(adv + diff, -cap_in * w_nb, cap_out * w_c);
@@ -177,6 +197,18 @@ fn fluid_full_step(
                 let r = read_full(px + 1, py);
                 let u = read_full(px, py - 1);
                 let d = read_full(px, py + 1);
+                let ul = read_full(px - 1, py - 1);
+                let ur = read_full(px + 1, py - 1);
+                let dl = read_full(px - 1, py + 1);
+                let dr = read_full(px + 1, py + 1);
+
+                // Transverse neighbor wetness for surface-tension meniscus cohesion (strictly symmetric per face!).
+                let tw_vert_c = 0.5 * (l.z + r.z);
+                let tw_vert_d = 0.5 * (dl.z + dr.z);
+                let tw_vert_u = 0.5 * (ul.z + ur.z);
+                let tw_horiz_c = 0.5 * (u.z + d.z);
+                let tw_horiz_r = 0.5 * (ur.z + dr.z);
+                let tw_horiz_l = 0.5 * (ul.z + dl.z);
 
                 let pxf = vec2<f32>(f32(px) + 0.5, f32(py) + 0.5);
                 let paper = sample_paper_support(pxf, support_u, sim.paper_seed, paper_height_tex, paper_aux_tex, paper_sampler);
@@ -199,10 +231,10 @@ fn fluid_full_step(
                 let v_d = 0.5 * (vel_c.y + vel_d.y);
                 let v_u = -0.5 * (vel_c.y + vel_u.y);
 
-                let flux_r = water_face_flux(c.x, c.z, r.x, r.z, v_r, sim.gravity.x, paper_h, h_r, sizing, px + 1 >= i32(sim.canvas_w));
-                let flux_l = water_face_flux(c.x, c.z, l.x, l.z, v_l, -sim.gravity.x, paper_h, h_l, sizing, px - 1 < 0);
-                let flux_d = water_face_flux(c.x, c.z, d.x, d.z, v_d, sim.gravity.y, paper_h, h_d, sizing, py + 1 >= i32(sim.canvas_h));
-                let flux_u = water_face_flux(c.x, c.z, u.x, u.z, v_u, -sim.gravity.y, paper_h, h_u, sizing, py - 1 < 0);
+                let flux_r = water_face_flux(c.x, c.z, r.x, r.z, v_r, sim.gravity.x, paper_h, h_r, tw_horiz_c, tw_horiz_r, sizing, px + 1 >= i32(sim.canvas_w));
+                let flux_l = water_face_flux(c.x, c.z, l.x, l.z, v_l, -sim.gravity.x, paper_h, h_l, tw_horiz_c, tw_horiz_l, sizing, px - 1 < 0);
+                let flux_d = water_face_flux(c.x, c.z, d.x, d.z, v_d, sim.gravity.y, paper_h, h_d, tw_vert_c, tw_vert_d, sizing, py + 1 >= i32(sim.canvas_h));
+                let flux_u = water_face_flux(c.x, c.z, u.x, u.z, v_u, -sim.gravity.y, paper_h, h_u, tw_vert_c, tw_vert_u, sizing, py - 1 < 0);
 
                 var free_w = max(c.x - (flux_r + flux_l + flux_d + flux_u), 0.0);
 

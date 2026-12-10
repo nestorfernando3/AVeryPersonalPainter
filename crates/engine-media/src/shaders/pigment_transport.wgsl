@@ -124,11 +124,10 @@ fn pigment_face_flux(
     let v_edge = 0.74 * sim.edge_darkening_strength * (ff_q.w - ff_p.w);
     let backrun_tooth = 1.38 - 0.78 * h_mid;
     let v_backrun = 1.15 * sim.backrun_strength * (ff_p.x - ff_q.x) * film_link * backrun_tooth;
-    let valley_out = pow(clamp(1.0 - h_q, 0.0, 1.0), 1.40);
-    let valley_in = pow(clamp(1.0 - h_p, 0.0, 1.0), 1.40);
-    let v_grav_out = max(grav_align, 0.0) * (0.45 + 2.55 * valley_out) * smoothstep(0.05, 0.24, ff_p.x);
-    let v_grav_in = max(-grav_align, 0.0) * (0.45 + 2.55 * valley_in) * smoothstep(0.05, 0.24, ff_q.x);
-    let v_slope = (h_p - h_q) * (0.50 * length(sim.gravity) * film_link);
+    let valley_mid = clamp(1.0 - h_mid, 0.0, 1.0);
+    let v_grav_out = max(grav_align, 0.0) * (0.95 + 0.60 * valley_mid) * smoothstep(0.05, 0.24, ff_p.x);
+    let v_grav_in = max(-grav_align, 0.0) * (0.95 + 0.60 * valley_mid) * smoothstep(0.05, 0.24, ff_q.x);
+    let v_slope = (h_p - h_q) * (0.28 * length(sim.gravity) * film_link);
     let v_base = (v_face + v_edge + v_backrun + v_slope + v_grav_out - v_grav_in) * wet_link;
 
     // 5. Differential granulation valley drift (heavy granulating pigments migrate off crests into valleys!)
