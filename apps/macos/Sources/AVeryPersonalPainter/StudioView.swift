@@ -3,10 +3,11 @@ import AppKit
 import SwiftUI
 
 /// 4-Zone AQUA • Atelier Liquid Glass Studio composition:
-/// - Full-bleed Display P3 Metal watercolor, gouache/ink & dry-media surface framed via exact safe insets
+/// - Translucent behind-window frosted-glass architectural surround (`StudioGlassBackdropView`) framing
+///   the 100 % opaque Display P3 Metal cotton paper sheet via exact safe insets
 /// - Top: Sculpted two-line crystal `AtelierTopBarView` centered horizontally across the canvas safe area
-/// - Left (or Right when left-handed): Slender vertical crystal `AquaToolDockView` (`54 pt`)
-/// - Bottom: Organic water-glass `AquaBottomRibbonView` (`54 pt`) centered across the canvas safe area
+/// - Left (or Right when left-handed): Plush vertical crystal `AquaToolDockView` (`60 pt`)
+/// - Bottom: Sculptural molten organic water-glass `AquaBottomRibbonView` (`60 pt`) with outer micro-droplets
 /// - Right (or Left when left-handed): Full-height frosted `AquaRightSidebarView` (`274 pt`) with sliding
 ///   `BrushGalleryView` (`B`) and `PhysicalPaletteView` (`P`) inside a coalescing `LiquidGlassContainer`
 /// - Focus Mode (`Tab`) hides all 4 chrome zones and drops safe insets to `.zero`
@@ -33,9 +34,9 @@ struct StudioView: View {
             return .zero
         }
         if sidebarOnRight {
-            return ViewportSafeInsetsModel(top: 74, left: 78, bottom: 78, right: 286)
+            return ViewportSafeInsetsModel(top: 76, left: 84, bottom: 86, right: 286)
         } else {
-            return ViewportSafeInsetsModel(top: 74, left: 286, bottom: 78, right: 78)
+            return ViewportSafeInsetsModel(top: 76, left: 286, bottom: 86, right: 84)
         }
     }
 
@@ -44,11 +45,15 @@ struct StudioView: View {
             let safeLeft = CGFloat(computedSafeInsets.left)
             let safeRight = CGFloat(computedSafeInsets.right)
             let fullWindowHeight = proxy.size.height + proxy.safeAreaInsets.top
-            let secondaryMaxHeight = max(fullWindowHeight - 156, 320)
-            let dockHeight = min(max(fullWindowHeight - 84, 468), 804)
+            let secondaryMaxHeight = max(fullWindowHeight - 164, 320)
+            let dockHeight = min(max(fullWindowHeight - 78, 512), 822)
 
             ZStack {
-                // Full-bleed Metal watercolor & dry-media surface (100 % Display P3 color-faithful)
+                // Live behind-window translucent macOS frosted-glass architectural surround
+                StudioGlassBackdropView(theme: model.studioTheme)
+                    .ignoresSafeArea()
+
+                // Full-bleed Metal watercolor & dry-media surface (100 % opaque Display P3 cotton paper over transparent surround)
                 CanvasRepresentable(model: model)
                     .ignoresSafeArea()
 
@@ -111,7 +116,7 @@ struct StudioView: View {
                             if !sidebarOnRight { Spacer() }
                             ViewportStatusPill(model: model)
                                 .padding(.top, model.isFocusMode ? 42 : 78)
-                                .padding(sidebarOnRight ? .leading : .trailing, model.isFocusMode ? 16 : 80)
+                                .padding(sidebarOnRight ? .leading : .trailing, model.isFocusMode ? 16 : 86)
                             if sidebarOnRight { Spacer() }
                         }
                         Spacer()
@@ -149,8 +154,8 @@ struct StudioView: View {
                     }
                     .padding(.leading, safeLeft)
                     .padding(.trailing, safeRight)
-                    .padding(.top, secondaryPanelOpen ? 0 : (model.isFocusMode ? 14 : 76))
-                    .padding(.bottom, secondaryPanelOpen ? 78 : 0)
+                    .padding(.top, secondaryPanelOpen ? 0 : (model.isFocusMode ? 14 : 78))
+                    .padding(.bottom, secondaryPanelOpen ? 86 : 0)
                     .ignoresSafeArea(.container, edges: .top)
                     .animation(.easeOut(duration: 0.18), value: model.isRecoveryBannerVisible)
                     .animation(LiquidGlassMotion.morphSpring, value: secondaryPanelOpen)
@@ -167,26 +172,14 @@ struct StudioView: View {
                         .allowsHitTesting(false)
                 }
 
-                // Bottom-leading HUD beside the slim dock (clear of centered bottom ribbon):
-                // Technical Telemetry (opt-in) OR serene Artist Wetness Whisper
-                if !model.isFocusMode {
-                    if model.showTelemetryHUD {
-                        bottomDockSideCorner(bottomPadding: proxy.size.width < 1360 ? 78 : 18) {
-                            TelemetryHUDView(model: model)
-                        }
-                        .opacity(model.isActivelyPainting ? 0.26 : 0.96)
-                        .allowsHitTesting(false)
-                        .animation(LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
-                    } else if model.wetStatus != .dry || model.isActivelyPainting {
-                        bottomDockSideCorner(bottomPadding: 18) {
-                            ArtistWetnessWhisperPill(model: model)
-                        }
-                        .opacity(model.isActivelyPainting ? 0.58 : 0.94)
-                        .allowsHitTesting(false)
-                        .transition(.opacity.combined(with: .scale(scale: 0.96)))
-                        .animation(.easeOut(duration: 0.18), value: model.isActivelyPainting)
-                        .animation(.easeOut(duration: 0.20), value: model.wetStatus)
+                // Opt-in Technical Telemetry HUD (strictly hidden by default so frosted studio glass remains serene)
+                if !model.isFocusMode && model.showTelemetryHUD {
+                    bottomDockSideCorner(bottomPadding: proxy.size.width < 1360 ? 86 : 18) {
+                        TelemetryHUDView(model: model)
                     }
+                    .opacity(model.isActivelyPainting ? 0.26 : 0.96)
+                    .allowsHitTesting(false)
+                    .animation(LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
                 }
 
                 // Sculpted AQUA • Atelier Crystal Compass Radial Quick Menu (stylus barrel / secondary button)
@@ -240,7 +233,7 @@ struct StudioView: View {
                     .frame(height: dockHeight)
                 Spacer(minLength: 0)
             }
-            .padding(.top, 38)
+            .padding(.top, 30)
             .padding(.bottom, 14)
             .padding(sidebarOnRight ? .leading : .trailing, 14)
 
@@ -304,7 +297,7 @@ struct StudioView: View {
             BrushGalleryView(model: model, maxAvailableHeight: maxHeight)
                 .liquidGlassID("studioSecondaryPanel", in: chromeNamespace, transition: .materialize)
                 .padding(.top, 78)
-                .padding(.bottom, 78)
+                .padding(.bottom, 86)
                 .opacity(model.isActivelyPainting ? 0.26 : 1.0)
                 .allowsHitTesting(!model.isActivelyPainting)
                 .transition(.move(edge: transitionEdge).combined(with: .opacity))
@@ -312,7 +305,7 @@ struct StudioView: View {
             PhysicalPaletteView(model: model, maxAvailableHeight: maxHeight)
                 .liquidGlassID("studioSecondaryPanel", in: chromeNamespace, transition: .materialize)
                 .padding(.top, 78)
-                .padding(.bottom, 78)
+                .padding(.bottom, 86)
                 .opacity(model.isActivelyPainting ? 0.26 : 1.0)
                 .allowsHitTesting(!model.isActivelyPainting)
                 .transition(.move(edge: transitionEdge).combined(with: .opacity))
@@ -330,7 +323,7 @@ struct StudioView: View {
             HStack {
                 if !sidebarOnRight { Spacer() }
                 content()
-                    .padding(sidebarOnRight ? .leading : .trailing, 80)
+                    .padding(sidebarOnRight ? .leading : .trailing, 86)
                     .padding(.bottom, bottomPadding)
                 if sidebarOnRight { Spacer() }
             }

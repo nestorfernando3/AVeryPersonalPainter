@@ -7,9 +7,9 @@ private final class AquaDockHoverState: ObservableObject {
     @Published var hoveredID: String?
 }
 
-/// Slender floating vertical crystal Liquid Glass tool capsule (`width: 54 pt`) positioned along the
+/// Plush floating vertical 3D crystal Liquid Glass tool tube (`width: 60 pt`) positioned along the
 /// canvas margin (LEFT by default for right-handed artists, cleanly mirrored to RIGHT for left-handed).
-/// Houses 11 sculptural fine-line aquatic glass instrument controls matching the AQUA • Atelier studio.
+/// Houses 11 large (`27 pt`) glossy 3D aqua-crystal instrument icons matching the AQUA • Atelier studio.
 struct AquaToolDockView: View {
     @Bindable var model: StudioModel
     var popoverEdge: Edge = .trailing
@@ -33,7 +33,7 @@ struct AquaToolDockView: View {
             ) {
                 model.selectTool(.waterBrush)
             } icon: { active in
-                AquaDockIcon(.waterDrop, size: 20, isActive: active)
+                AquaDockIcon(.waterDrop, size: 27, isActive: active)
             }
 
             Spacer(minLength: 2)
@@ -47,7 +47,7 @@ struct AquaToolDockView: View {
             ) {
                 model.selectTool(.watercolorSplatter)
             } icon: { active in
-                AquaDockIcon(.splatterDrops, size: 20, isActive: active)
+                AquaDockIcon(.splatterDrops, size: 27, isActive: active)
             }
 
             Spacer(minLength: 2)
@@ -61,7 +61,7 @@ struct AquaToolDockView: View {
             ) {
                 model.selectTool(.watercolorFlat)
             } icon: { active in
-                ToolGlyph(tool: .watercolorFlat, size: 19, tint: glyphTint(isActive: active))
+                AquaDockIcon(.flatBrush, size: 27, isActive: active)
             }
 
             Spacer(minLength: 2)
@@ -75,7 +75,7 @@ struct AquaToolDockView: View {
             ) {
                 model.selectTool(.watercolorRound)
             } icon: { active in
-                ToolGlyph(tool: .watercolorRound, size: 19, tint: glyphTint(isActive: active))
+                AquaDockIcon(.roundBrush, size: 27, isActive: active)
             }
 
             Spacer(minLength: 2)
@@ -89,7 +89,7 @@ struct AquaToolDockView: View {
             ) {
                 model.selectTool(.watercolorLiner)
             } icon: { active in
-                ToolGlyph(tool: .watercolorLiner, size: 19, tint: glyphTint(isActive: active))
+                AquaDockIcon(.linerBrush, size: 27, isActive: active)
             }
 
             Spacer(minLength: 2)
@@ -103,7 +103,7 @@ struct AquaToolDockView: View {
             ) {
                 model.selectTool(.absorbentSponge)
             } icon: { active in
-                ToolGlyph(tool: .absorbentSponge, size: 19, tint: glyphTint(isActive: active))
+                AquaDockIcon(.porousSponge, size: 27, isActive: active)
             }
 
             Spacer(minLength: 2)
@@ -117,7 +117,7 @@ struct AquaToolDockView: View {
             ) {
                 model.requestPhysicalCanvasSample()
             } icon: { _ in
-                AquaDockIcon(.eyedropper, size: 20, isActive: false)
+                AquaDockIcon(.eyedropper, size: 27, isActive: false)
             }
 
             Spacer(minLength: 2)
@@ -131,7 +131,7 @@ struct AquaToolDockView: View {
             ) {
                 model.wetEntireSupport()
             } icon: { _ in
-                AquaDockIcon(.mistSpray, size: 20, isActive: false)
+                AquaDockIcon(.mistSpray, size: 27, isActive: false)
             }
 
             Spacer(minLength: 2)
@@ -145,12 +145,12 @@ struct AquaToolDockView: View {
             ) {
                 model.selectTool(.gouacheOpaque)
             } icon: { active in
-                AquaDockIcon(.paletteKnife, size: 20, isActive: active)
+                AquaDockIcon(.paletteKnife, size: 27, isActive: active)
             }
 
             Spacer(minLength: 2)
 
-            // 10. Dinámica del útil (with popover & modified indicator dot)
+            // 10. Dinámica del útil (popover + crisp modified accent dot)
             dynamicsDockButton
 
             Spacer(minLength: 2)
@@ -164,12 +164,12 @@ struct AquaToolDockView: View {
             ) {
                 model.clearCanvas()
             } icon: { _ in
-                AquaDockIcon(.clearBin, size: 20, isActive: false)
+                AquaDockIcon(.clearBin, size: 27, isActive: false)
             }
         }
         .padding(.vertical, 12)
-        .frame(width: 54)
-        .liquidGlassCapsule(tone: .regular, interactive: false, shadowRadius: 20, shadowY: 8)
+        .frame(width: 60)
+        .liquidGlassCapsule(tone: .regular, interactive: false, shadowRadius: 22, shadowY: 9)
         .overlay(leadingSkylightCatchlight)
         .opacity(model.isActivelyPainting ? 0.22 : 1.0)
         .allowsHitTesting(!model.isActivelyPainting)
@@ -193,20 +193,20 @@ struct AquaToolDockView: View {
             model.isBrushDynamicsPopoverOpen.toggle()
         } icon: { isHighlighted in
             ZStack(alignment: .topTrailing) {
-                AquaDockIcon(.dynamicsSliders, size: 20, isActive: isHighlighted)
+                AquaDockIcon(.dynamicsSliders, size: 27, isActive: isHighlighted)
                 if isToolModified {
                     Circle()
                         .fill(accentFg)
-                        .frame(width: 5.5, height: 5.5)
+                        .frame(width: 6, height: 6)
                         .overlay(
                             Circle()
                                 .strokeBorder(
                                     colorScheme == .dark ? Color.black.opacity(0.65) : Color.white.opacity(0.95),
-                                    lineWidth: 0.8
+                                    lineWidth: 0.85
                                 )
                         )
                         .shadow(color: accentFg.opacity(0.55), radius: 2.5)
-                        .offset(x: 4, y: -3.5)
+                        .offset(x: 4.5, y: -3.5)
                 }
             }
         }
@@ -233,34 +233,34 @@ struct AquaToolDockView: View {
                 if isActive {
                     Circle()
                         .fill(Color.clear)
-                        .frame(width: 38, height: 38)
+                        .frame(width: 42, height: 42)
                         .liquidGlassLens(
                             in: Circle(),
-                            tint: AtelierPalette.ceruleanWet.opacity(colorScheme == .dark ? 0.34 : 0.26)
+                            tint: AtelierPalette.ceruleanWet.opacity(colorScheme == .dark ? 0.34 : 0.24)
                         )
                         .transition(.scale(scale: 0.84).combined(with: .opacity))
                 } else if isHovered {
                     Circle()
                         .fill(
                             colorScheme == .dark
-                                ? Color.white.opacity(0.10)
-                                : Color.white.opacity(0.46)
+                                ? Color.white.opacity(0.11)
+                                : Color.white.opacity(0.48)
                         )
                         .overlay(
                             Circle()
                                 .strokeBorder(
                                     colorScheme == .dark
-                                        ? Color.white.opacity(0.20)
-                                        : Color.white.opacity(0.85),
-                                    lineWidth: 0.75
+                                        ? Color.white.opacity(0.22)
+                                        : Color.white.opacity(0.88),
+                                    lineWidth: 0.8
                                 )
                         )
-                        .frame(width: 38, height: 38)
+                        .frame(width: 42, height: 42)
                 }
 
                 icon(isActive)
             }
-            .frame(width: 38, height: 38)
+            .frame(width: 42, height: 42)
             .contentShape(Circle())
             .animation(
                 reduceMotion ? .easeOut(duration: 0.12) : LiquidGlassMotion.lensSpring,
@@ -281,44 +281,50 @@ struct AquaToolDockView: View {
         .accessibilityAddTraits(isActive ? .isSelected : [])
     }
 
-    /// Delicate curved leading skylight highlight evoking thick blown crystal glass along the dock edge.
+    /// Lush curved leading skylight highlight + thick blown-crystal vertical Fresnel bevel along the 60pt glass tube.
     private var leadingSkylightCatchlight: some View {
-        Capsule(style: .continuous)
-            .strokeBorder(
-                LinearGradient(
-                    colors: colorScheme == .dark
-                        ? [
-                            Color.white.opacity(0.28),
-                            Color.white.opacity(0.14),
-                            Color.white.opacity(0.05),
-                            Color.clear,
-                        ]
-                        : [
-                            Color.white.opacity(0.95),
-                            Color.white.opacity(0.62),
-                            Color.white.opacity(0.22),
-                            Color.clear,
-                        ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                lineWidth: 1.15
-            )
-            .padding(1)
-            .overlay(alignment: .leading) {
+        ZStack {
+            // Outer-inner sculpted Fresnel crystal rim catching top-left studio light & lower icy bounce
+            Capsule(style: .continuous)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: colorScheme == .dark
+                            ? [
+                                Color.white.opacity(0.38),
+                                Color.white.opacity(0.16),
+                                Color.white.opacity(0.06),
+                                Color(.displayP3, red: 0.58, green: 0.86, blue: 1.0, opacity: 0.26),
+                            ]
+                            : [
+                                Color.white.opacity(0.99),
+                                Color.white.opacity(0.70),
+                                Color.white.opacity(0.24),
+                                Color(.displayP3, red: 0.68, green: 0.90, blue: 1.0, opacity: 0.44),
+                            ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 1.35
+                )
+                .padding(1.2)
+
+            // Glossy curved left-side specular skylight column running along the blown glass cylinder
+            HStack(spacing: 0) {
                 Capsule(style: .continuous)
                     .fill(
                         LinearGradient(
                             colors: colorScheme == .dark
                                 ? [
                                     Color.white.opacity(0.0),
-                                    Color.white.opacity(0.12),
+                                    Color.white.opacity(0.18),
+                                    Color.white.opacity(0.10),
                                     Color.white.opacity(0.04),
                                     Color.white.opacity(0.0),
                                 ]
                                 : [
                                     Color.white.opacity(0.0),
-                                    Color.white.opacity(0.42),
+                                    Color.white.opacity(0.62),
+                                    Color.white.opacity(0.36),
                                     Color.white.opacity(0.16),
                                     Color.white.opacity(0.0),
                                 ],
@@ -326,28 +332,39 @@ struct AquaToolDockView: View {
                             endPoint: .bottom
                         )
                     )
-                    .frame(width: 3.5)
-                    .padding(.vertical, 22)
-                    .padding(.leading, 3)
+                    .frame(width: 4.5)
+                    .padding(.vertical, 20)
+                    .padding(.leading, 3.5)
+
+                Spacer(minLength: 0)
             }
-            .clipShape(Capsule(style: .continuous))
-            .allowsHitTesting(false)
+
+            // Delicate top-cap overhead skylight crescent
+            VStack(spacing: 0) {
+                Capsule(style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: colorScheme == .dark
+                                ? [Color.white.opacity(0.22), Color.clear]
+                                : [Color.white.opacity(0.82), Color.clear],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .frame(height: 22)
+                    .padding(.horizontal, 6)
+                    .padding(.top, 2)
+
+                Spacer(minLength: 0)
+            }
+        }
+        .clipShape(Capsule(style: .continuous))
+        .allowsHitTesting(false)
     }
 
     // MARK: - Helpers
 
     private func isToolActive(_ tool: ToolChoice) -> Bool {
         model.selectedTool == tool && !model.stylusEraserActive
-    }
-
-    private func glyphTint(isActive: Bool) -> Color {
-        if isActive {
-            return colorScheme == .dark
-                ? Color(.displayP3, red: 0.48, green: 0.82, blue: 1.0, opacity: 1.0)
-                : AtelierPalette.ceruleanWet
-        }
-        return colorScheme == .dark
-            ? Color(.displayP3, red: 0.80, green: 0.88, blue: 0.96, opacity: 0.90)
-            : Color(.displayP3, red: 0.25, green: 0.37, blue: 0.50, opacity: 0.90)
     }
 }

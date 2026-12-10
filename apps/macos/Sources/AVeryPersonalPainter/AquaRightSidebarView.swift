@@ -6,23 +6,24 @@ import SwiftUI
 
 /// Full-height luminous frosted Liquid Glass studio sidebar (`274 pt`) matching the AQUA • Atelier
 /// composition in both *Claro piedra* (Light) and *Oscuro neutro* (Dark):
-/// - Top: Sculpted crystal 3D `AquaKidneyPaletteView` + pure Display P3 active pigment caption
-/// - Middle: 4 tactile water-droplet `AtelierSlider`s (`Flujo de agua`, `Dilución de pigmento`,
-///   `Humedad del papel (%HR)`, `Velocidad de secado`)
-/// - Bottom: Nested frosted rounded glass card «FÍSICA DEL ESTUDIO» housing `Granulación`,
-///   graduated rising triangular ramp `Inclinación del lienzo` (+ 360° spirit-level popover),
-///   `Floración de pigmento`, `Flujo húmedo sobre húmedo`, and `Fricción pincel seco`.
+/// - Top: Crystal-clear transparent `AquaKidneyPaletteView` (hover-only floating pigment/palette pill)
+/// - Middle: 4 unified icy-aqua water-droplet `AtelierSlider`s (`Flujo de agua`, `Dilución de pigmento`,
+///   `Humedad del papel (%HR)`, `Velocidad de secado`) with hover/drag-only numeric readouts
+/// - Bottom: Nested elevated frosted-glass card «FÍSICA DEL ESTUDIO» with clean header (hover-only
+///   ghost dynamics trigger) and 5 compact single-line horizontal controls (`Granulación`, rising
+///   triangular ramp `Inclinación del lienzo` with title-tap 360° gravity popover, `Floración de pigmento`,
+///   `Flujo húmedo sobre húmedo`, and `Fricción pincel seco`).
 struct AquaRightSidebarView: View {
     @Bindable var model: StudioModel
     var onRight: Bool = true
     var maxAvailableHeight: CGFloat = 860
 
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var _isGravityPopoverOpen = SwiftUI.State<Bool>(initialValue: false)
     private var _isDynamicsPopoverOpen = SwiftUI.State<Bool>(initialValue: false)
+    private var _isHoveringCard = SwiftUI.State<Bool>(initialValue: false)
 
     private var isGravityPopoverOpen: Bool {
         get { _isGravityPopoverOpen.wrappedValue }
@@ -32,6 +33,11 @@ struct AquaRightSidebarView: View {
     private var isDynamicsPopoverOpen: Bool {
         get { _isDynamicsPopoverOpen.wrappedValue }
         nonmutating set { _isDynamicsPopoverOpen.wrappedValue = newValue }
+    }
+
+    private var isHoveringCard: Bool {
+        get { _isHoveringCard.wrappedValue }
+        nonmutating set { _isHoveringCard.wrappedValue = newValue }
     }
 
     init(
@@ -44,20 +50,16 @@ struct AquaRightSidebarView: View {
         self.maxAvailableHeight = maxAvailableHeight
     }
 
-    private var increaseContrast: Bool {
-        colorSchemeContrast == .increased
-    }
-
     private var isToolModified: Bool {
         model.isToolModifiedFromDefault(model.selectedTool)
     }
 
-    private var isGravityActive: Bool {
-        model.gravityAngleDegrees >= 1.0
+    private var topBasePadding: CGFloat {
+        maxAvailableHeight < 800 ? 14 : 20
     }
 
-    private var verticalInset: CGFloat {
-        maxAvailableHeight < 820 ? 12 : 16
+    private var bottomBasePadding: CGFloat {
+        maxAvailableHeight < 800 ? 14 : 20
     }
 
     var body: some View {
@@ -88,41 +90,46 @@ struct AquaRightSidebarView: View {
 
     private func sidebarContent(expandFlexibleAir: Bool) -> some View {
         VStack(alignment: .center, spacing: 0) {
-            // Top Section: Sculpted Crystal Kidney Palette + Active Pigment Caption
+            if expandFlexibleAir {
+                Spacer(minLength: 6)
+                    .frame(maxHeight: 42)
+            }
+
+            // Top Section: Crystal-Clear Sculpted Liquid Glass Kidney Palette
             AquaKidneyPaletteView(model: model)
                 .frame(maxWidth: .infinity)
 
             if expandFlexibleAir {
-                Spacer(minLength: 12)
-                    .frame(maxHeight: 22)
+                Spacer(minLength: 16)
+                    .frame(maxHeight: 38)
             } else {
                 Spacer()
-                    .frame(height: 12)
+                    .frame(height: 16)
             }
 
-            // Middle Section: 4 Water-Droplet Crystal Sliders
+            // Middle Section: 4 Unified Icy-Aqua Water-Droplet Sliders
             primaryWaterSlidersSection
 
             if expandFlexibleAir {
-                Spacer(minLength: 12)
-                    .frame(maxHeight: 28)
+                Spacer(minLength: 18)
+                    .frame(maxHeight: 54)
             } else {
                 Spacer()
-                    .frame(height: 13)
+                    .frame(height: 16)
             }
 
-            // Bottom Section: Nested Rounded Glass Card «FÍSICA DEL ESTUDIO»
+            // Bottom Section: Nested Elevated Frosted-Glass Card «FÍSICA DEL ESTUDIO»
             studioPhysicsCard
         }
         .padding(.horizontal, 14)
-        .padding(.top, verticalInset)
-        .padding(.bottom, verticalInset)
+        .padding(.top, topBasePadding)
+        .padding(.bottom, bottomBasePadding)
     }
 
-    // MARK: - Middle Section: 4 Water-Droplet Sliders
+    // MARK: - Middle Section: 4 Unified Water-Droplet Sliders
 
     private var primaryWaterSlidersSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 17) {
             AtelierSlider(
                 title: "Flujo de agua",
                 valueText: "\(Int((model.brushWater * 100.0).rounded()))%",
@@ -133,7 +140,8 @@ struct AquaRightSidebarView: View {
                 range: 0.0...1.0,
                 style: .water,
                 isDisabled: !model.selectedTool.usesWater,
-                thumbStyle: .waterDroplet
+                thumbStyle: .waterDroplet,
+                showValueReadoutOnHoverOnly: true
             )
 
             AtelierSlider(
@@ -144,9 +152,10 @@ struct AquaRightSidebarView: View {
                     set: { model.brushLoad = Float($0) }
                 ),
                 range: 0.0...1.0,
-                style: .pigment(model.activeDisplayRecipeColor),
+                style: .water,
                 isDisabled: !model.selectedTool.usesPigmentLoad,
-                thumbStyle: .waterDroplet
+                thumbStyle: .waterDroplet,
+                showValueReadoutOnHoverOnly: true
             )
 
             AtelierSlider(
@@ -160,6 +169,7 @@ struct AquaRightSidebarView: View {
                 style: .water,
                 isDisabled: false,
                 thumbStyle: .waterDroplet,
+                showValueReadoutOnHoverOnly: true,
                 onEditingChanged: { editing in
                     if !editing {
                         model.commitPaperHumidity(model.paperHumidity)
@@ -177,20 +187,22 @@ struct AquaRightSidebarView: View {
                 range: 0.4...2.5,
                 style: .water,
                 isDisabled: false,
-                thumbStyle: .waterDroplet
+                thumbStyle: .waterDroplet,
+                showValueReadoutOnHoverOnly: true
             )
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    // MARK: - Bottom Section: Nested Rounded Glass Card «FÍSICA DEL ESTUDIO»
+    // MARK: - Bottom Section: Nested Elevated Frosted-Glass Card «FÍSICA DEL ESTUDIO»
 
     private var studioPhysicsCard: some View {
-        VStack(alignment: .leading, spacing: 8.5) {
+        VStack(alignment: .leading, spacing: 10.5) {
             studioPhysicsHeader
 
             LiquidGlassDivider(.horizontal)
 
+            // 1. Granulación (compact single-line horizontal row)
             AtelierSlider(
                 title: "Granulación",
                 valueText: "\(Int((model.brushDynamics.granulationBoost * 100.0).rounded()))%",
@@ -201,9 +213,12 @@ struct AquaRightSidebarView: View {
                 range: 0.0...1.0,
                 style: .water,
                 isDisabled: false,
-                thumbStyle: .waterDroplet
+                thumbStyle: .waterDroplet,
+                compactInline: true,
+                showValueReadoutOnHoverOnly: true
             )
 
+            // 2. Inclinación del lienzo (compact single-line rising triangle ramp + title-tap 360° popover)
             AtelierRampSlider(
                 title: "Inclinación del lienzo",
                 valueText: "\(Int(model.gravityAngleDegrees.rounded()))°",
@@ -212,9 +227,32 @@ struct AquaRightSidebarView: View {
                     set: { model.setGravityTiltFraction(Float($0)) }
                 ),
                 range: 0.0...1.0,
-                isDisabled: false
+                isDisabled: false,
+                compactInline: true,
+                showValueReadoutOnHoverOnly: true,
+                onTitleTap: {
+                    if !isGravityPopoverOpen {
+                        isDynamicsPopoverOpen = false
+                    }
+                    isGravityPopoverOpen.toggle()
+                }
             )
+            .popover(isPresented: _isGravityPopoverOpen.projectedValue, arrowEdge: onRight ? .leading : .trailing) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("INCLINACIÓN Y GRAVEDAD 360°")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .tracking(0.7)
+                        .foregroundStyle(.secondary)
 
+                    GravityLevelView(model: model)
+                }
+                .padding(13)
+                .frame(width: 248)
+                .liquidGlassPopoverSurface()
+            }
+            .help("Arrastra la rampa o pulsa el título para abrir el nivel esférico 360°")
+
+            // 3. Floración de pigmento (compact single-line horizontal row)
             AtelierSlider(
                 title: "Floración de pigmento",
                 valueText: "\(Int((model.brushDynamics.flow * 100.0).rounded()))%",
@@ -225,33 +263,42 @@ struct AquaRightSidebarView: View {
                 range: 0.10...1.0,
                 style: .water,
                 isDisabled: false,
-                thumbStyle: .waterDroplet
+                thumbStyle: .waterDroplet,
+                compactInline: true,
+                showValueReadoutOnHoverOnly: true
             )
 
-            VStack(alignment: .leading, spacing: 7.5) {
-                AquaGlassToggle(
-                    "Flujo húmedo sobre húmedo",
-                    isOn: $model.wetOnWetFlowEnabled,
-                    help: "Mantiene el agua activa sin evaporarse para mezclas húmedo sobre húmedo"
-                )
+            // 4. Flujo húmedo sobre húmedo (compact single-line glass pill toggle)
+            AquaGlassToggle(
+                "Flujo húmedo sobre húmedo",
+                isOn: $model.wetOnWetFlowEnabled,
+                help: "Mantiene el agua activa sin evaporarse para mezclas húmedo sobre húmedo"
+            )
 
-                AquaGlassToggle(
-                    "Fricción pincel seco",
-                    isOn: $model.dryBrushFrictionEnabled,
-                    help: "Aumenta la fricción sobre el grano del algodón para trazos de pincel seco"
-                )
-            }
-            .padding(.top, 1.5)
+            // 5. Fricción pincel seco (compact single-line glass pill toggle)
+            AquaGlassToggle(
+                "Fricción pincel seco",
+                isOn: $model.dryBrushFrictionEnabled,
+                help: "Aumenta la fricción sobre el grano del algodón para trazos de pincel seco"
+            )
         }
-        .padding(13)
+        .padding(.horizontal, 12.5)
+        .padding(.vertical, 14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .liquidGlassCard(cornerRadius: 17)
+        .onHover { hovering in
+            if reduceMotion {
+                isHoveringCard = hovering
+            } else {
+                withAnimation(.easeOut(duration: 0.16)) {
+                    isHoveringCard = hovering
+                }
+            }
+        }
     }
 
     private var studioPhysicsHeader: some View {
-        let accent = LiquidGlassTokens.accentForeground(for: colorScheme)
-        let gravityHighlighted = isGravityPopoverOpen || isGravityActive
-        let dynamicsHighlighted = isDynamicsPopoverOpen || isToolModified
+        let showGhostTrigger = isHoveringCard || isDynamicsPopoverOpen
 
         return HStack(alignment: .center, spacing: 6) {
             VStack(alignment: .leading, spacing: 1.5) {
@@ -269,39 +316,8 @@ struct AquaRightSidebarView: View {
 
             Spacer(minLength: 4)
 
-            // Discreet 360° spirit-level directional tilt popover button
-            Button {
-                NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
-                if !isGravityPopoverOpen {
-                    isDynamicsPopoverOpen = false
-                }
-                isGravityPopoverOpen.toggle()
-            } label: {
-                headerIconBadge(
-                    systemName: "level",
-                    isHighlighted: gravityHighlighted,
-                    accent: accent,
-                    showModifiedDot: false
-                )
-            }
-            .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.92))
-            .popover(isPresented: _isGravityPopoverOpen.projectedValue, arrowEdge: onRight ? .leading : .trailing) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("INCLINACIÓN Y GRAVEDAD 360°")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .tracking(0.7)
-                        .foregroundStyle(.secondary)
-
-                    GravityLevelView(model: model)
-                }
-                .padding(13)
-                .frame(width: 248)
-                .liquidGlassPopoverSurface()
-            }
-            .help("Nivel esférico 360° de inclinación y gravedad del soporte")
-            .accessibilityLabel("Nivel de inclinación 360 grados")
-
-            // Discreet brush dynamics / pressure curve local popover anchored beside the right sidebar
+            // Ultra-discreet neutral ghost trigger for local Brush Dynamics popover
+            // Invisible at rest (or subtle 4pt dot if tool modified); reveals cleanly on card hover or while open.
             Button {
                 NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
                 if !isDynamicsPopoverOpen {
@@ -310,71 +326,42 @@ struct AquaRightSidebarView: View {
                 }
                 isDynamicsPopoverOpen.toggle()
             } label: {
-                headerIconBadge(
-                    systemName: "slider.vertical.3",
-                    isHighlighted: dynamicsHighlighted,
-                    accent: accent,
-                    showModifiedDot: isToolModified
-                )
+                ZStack {
+                    if isDynamicsPopoverOpen {
+                        Circle()
+                            .fill(colorScheme == .dark ? Color.white.opacity(0.12) : Color.black.opacity(0.06))
+                            .frame(width: 22, height: 22)
+                    }
+
+                    Image(systemName: "slider.vertical.3")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(isDynamicsPopoverOpen ? .primary : .secondary)
+                        .opacity(showGhostTrigger ? 0.72 : 0.0)
+
+                    if isToolModified {
+                        Circle()
+                            .fill(
+                                colorScheme == .dark
+                                    ? Color.white.opacity(showGhostTrigger ? 0.68 : 0.45)
+                                    : Color.primary.opacity(showGhostTrigger ? 0.50 : 0.32)
+                            )
+                            .frame(width: 4, height: 4)
+                            .offset(
+                                x: showGhostTrigger ? 7.5 : 0,
+                                y: showGhostTrigger ? -7.5 : 0
+                            )
+                    }
+                }
+                .frame(width: 22, height: 22)
+                .contentShape(Circle())
             }
             .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.92))
+            .animation(reduceMotion ? .none : .easeOut(duration: 0.16), value: showGhostTrigger)
             .popover(isPresented: _isDynamicsPopoverOpen.projectedValue, arrowEdge: onRight ? .leading : .trailing) {
                 BrushDynamicsPopoverView(model: model)
             }
             .help("Dinámica avanzada y curva de presión del útil")
             .accessibilityLabel("Dinámica del útil")
         }
-    }
-
-    private func headerIconBadge(
-        systemName: String,
-        isHighlighted: Bool,
-        accent: Color,
-        showModifiedDot: Bool
-    ) -> some View {
-        ZStack(alignment: .topTrailing) {
-            Image(systemName: systemName)
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(isHighlighted ? accent : .secondary)
-                .frame(width: 24, height: 24)
-                .background(
-                    Circle()
-                        .fill(
-                            LiquidGlassTokens.innerCardFill(
-                                for: colorScheme,
-                                isSelected: isHighlighted,
-                                accent: accent,
-                                reduceTransparency: reduceTransparency
-                            )
-                        )
-                )
-                .overlay(
-                    Circle()
-                        .strokeBorder(
-                            LiquidGlassTokens.bezelRim(
-                                for: colorScheme,
-                                accent: accent,
-                                isSelected: isHighlighted,
-                                highContrast: increaseContrast
-                            ),
-                            lineWidth: isHighlighted ? 0.95 : 0.7
-                        )
-                )
-
-            if showModifiedDot {
-                Circle()
-                    .fill(accent)
-                    .frame(width: 5, height: 5)
-                    .overlay(
-                        Circle()
-                            .strokeBorder(
-                                colorScheme == .dark ? Color.black.opacity(0.65) : Color.white.opacity(0.95),
-                                lineWidth: 0.8
-                            )
-                    )
-                    .offset(x: 0.5, y: -0.5)
-            }
-        }
-        .contentShape(Circle())
     }
 }

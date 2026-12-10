@@ -10,10 +10,9 @@ private final class AtelierTopBarHoverState: ObservableObject {
 /// Sculpted AQUA • Atelier Two-Line Crystal Liquid Glass Top Capsule centered cleanly above the
 /// cotton paper safe area, paired with a coalescing Rotation droplet pill (`15° ↺`) inside
 /// `LiquidGlassContainer` whenever the canvas is rotated.
-/// - Line 1: Editorial title (`AVeryPersonalPainter` | document menu) + discreet right-side micro-actions
-///   (Undo, Redo, Zoom menu, Reference toggle, Studio Theme toggle).
-/// - Line 2: Calm airy editorial quick-access row (`Archivo`, `Lienzo`, `Pigmento`, `Agua`, `Capas`,
-///   `Soporte`, `Preferencias`, `Ayuda`) with direct popover anchoring.
+/// - Line 1: Serene centered editorial header (`AVeryPersonalPainter  |  Obra sin título`).
+/// - Line 2: Clean, evenly spaced 8-item typographic bar (`Archivo`, `Lienzo`, `Pigmento`, `Agua`,
+///   `Capas`, `Soporte`, `Preferencias`, `Ayuda`) with zero visual badge clutter at rest.
 struct AtelierTopBarView: View {
     @Bindable var model: StudioModel
     @Environment(\.colorScheme) private var colorScheme
@@ -28,18 +27,18 @@ struct AtelierTopBarView: View {
     var body: some View {
         LiquidGlassContainer(spacing: 10) {
             HStack(spacing: 10) {
-                // Main Sculpted Two-Line Crystal Glass Capsule
-                VStack(alignment: .center, spacing: 3) {
+                // Main Sculpted Thick 3D Crystal Glass Lozenge
+                VStack(alignment: .center, spacing: 3.5) {
                     editorialHeaderRow
                     editorialMenuRow
                 }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 6)
-                .liquidGlassCapsule(tone: .regular, interactive: false, shadowRadius: 18, shadowY: 6)
+                .padding(.horizontal, 24)
+                .padding(.vertical, 7)
+                .liquidGlassCapsule(tone: .regular, interactive: false, shadowRadius: 20, shadowY: 7)
                 .overlay(upperSpecularRibbon)
                 .liquidGlassID("topBarCapsule", in: topBarNamespace)
 
-                // Dynamic Coalescing Rotation Droplet (buds smoothly out beside the top capsule when rotated != 0°)
+                // Dynamic Coalescing Rotation Droplet (buds smoothly beside the top capsule ONLY when rotated != 0°)
                 if isRotated {
                     rotationBadgePill
                         .liquidGlassID("topBarRotation", in: topBarNamespace, transition: .materialize)
@@ -58,57 +57,21 @@ struct AtelierTopBarView: View {
         }
     }
 
-    // MARK: - Line 1: Editorial Title + Discreet Utility Micro-Actions
+    // MARK: - Line 1: Centered Calm Editorial Title
 
     private var editorialHeaderRow: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 0) {
             Text("AVeryPersonalPainter")
-                .font(.system(size: 11.5, weight: .semibold))
-                .tracking(-0.1)
+                .font(.system(size: 12, weight: .semibold))
+                .tracking(-0.12)
                 .foregroundStyle(.primary)
                 .lineLimit(1)
 
             LiquidGlassDivider(.vertical(height: 11))
+                .padding(.leading, 10)
+                .padding(.trailing, 4)
 
             documentTitleMenu
-
-            LiquidGlassDivider(.vertical(height: 11))
-
-            HStack(spacing: 2) {
-                microIconButton(
-                    id: "undo",
-                    symbol: "arrow.uturn.backward",
-                    disabled: !model.canUndo,
-                    isActive: false,
-                    help: "Deshacer (⌘Z)"
-                ) {
-                    model.undo()
-                }
-
-                microIconButton(
-                    id: "redo",
-                    symbol: "arrow.uturn.forward",
-                    disabled: !model.canRedo,
-                    isActive: false,
-                    help: "Rehacer (⇧⌘Z)"
-                ) {
-                    model.redo()
-                }
-
-                compactZoomMenu
-
-                microIconButton(
-                    id: "reference",
-                    symbol: "photo.on.rectangle.angled",
-                    disabled: false,
-                    isActive: model.isReferenceWindowOpen,
-                    help: "Imagen de referencia (⇧⌘R)"
-                ) {
-                    model.openReferencePanel()
-                }
-
-                themeToggleMicroButton
-            }
         }
     }
 
@@ -121,22 +84,19 @@ struct AtelierTopBarView: View {
                 if model.hasUnsavedChanges {
                     Circle()
                         .fill(AtelierPalette.amberUnsaved)
-                        .frame(width: 6, height: 6)
-                        .shadow(color: AtelierPalette.amberUnsaved.opacity(0.45), radius: 2.5)
+                        .frame(width: 5.5, height: 5.5)
+                        .shadow(color: AtelierPalette.amberUnsaved.opacity(0.45), radius: 2.2)
                         .help("Cambios sin guardar")
                 }
                 Text(model.documentDisplayTitle)
-                    .font(.system(size: 11.5, weight: .regular))
-                    .foregroundStyle(.primary.opacity(0.86))
+                    .font(.system(size: 12, weight: .regular))
+                    .foregroundStyle(.primary.opacity(0.84))
                     .lineLimit(1)
                     .truncationMode(.middle)
-                    .frame(maxWidth: 164, alignment: .leading)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 7.5, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: 210, alignment: .leading)
             }
-            .padding(.horizontal, 6.5)
-            .padding(.vertical, 2)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1.5)
             .background(hoverPillBackground(isActive: false, isHovered: isHovered))
             .contentShape(Capsule(style: .continuous))
         }
@@ -175,126 +135,10 @@ struct AtelierTopBarView: View {
         }
     }
 
-    private var compactZoomMenu: some View {
-        let zoomPercent = Int((Double(model.camera.zoom) * 100.0).rounded())
-        let isHovered = hoverState.hoveredID == "zoom"
-
-        return Menu {
-            Button("Ajustar a ventana (⌘0)") {
-                model.resetCamera()
-            }
-            Button("Tamaño real 100 % (⌘1)") {
-                model.zoomToActualSize()
-            }
-            Divider()
-            ForEach([0.25, 0.50, 1.00, 2.00] as [Float], id: \.self) { preset in
-                let pct = Int((Double(preset) * 100.0).rounded())
-                Button {
-                    model.setZoomPreset(preset)
-                } label: {
-                    if abs(model.camera.zoom - preset) < 0.015 {
-                        Label("\(pct) %", systemImage: "checkmark")
-                    } else {
-                        Text("\(pct) %")
-                    }
-                }
-            }
-            Divider()
-            Button("Restablecer rotación 0°") {
-                model.resetRotation()
-            }
-            .disabled(!isRotated)
-        } label: {
-            HStack(spacing: 2.5) {
-                Text("\(zoomPercent) %")
-                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                    .monospacedDigit()
-                    .foregroundStyle(model.camera.isDefault ? .secondary : .primary)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 7, weight: .semibold))
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2.5)
-            .background(hoverPillBackground(isActive: false, isHovered: isHovered))
-            .contentShape(Capsule(style: .continuous))
-        }
-        .menuStyle(.button)
-        .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.95))
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .onHover { hovering in
-            updateHover(id: "zoom", hovering: hovering)
-        }
-        .help("Zoom y encuadre del pliego (⌘0 ajustar · ⌘1 tamaño real)")
-    }
-
-    private var themeToggleMicroButton: some View {
-        let isLight = model.studioTheme == .lightStone
-        return microIconButton(
-            id: "theme",
-            symbol: isLight ? "moon.stars.fill" : "sun.max.fill",
-            disabled: false,
-            isActive: false,
-            help: isLight ? "Cambiar a tema Oscuro neutro" : "Cambiar a tema Claro piedra"
-        ) {
-            withAnimation(.easeInOut(duration: 0.22)) {
-                model.studioTheme = isLight ? .darkNeutral : .lightStone
-            }
-        }
-    }
-
-    private func microIconButton(
-        id: String,
-        symbol: String,
-        disabled: Bool,
-        isActive: Bool,
-        help: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        let isHovered = hoverState.hoveredID == id
-        let accentFg = LiquidGlassTokens.accentForeground(for: colorScheme)
-
-        return Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 10.5, weight: .medium))
-                .frame(width: 22, height: 20)
-                .background(
-                    Circle()
-                        .fill(
-                            isActive
-                                ? Color.accentColor.opacity(colorScheme == .dark ? 0.26 : 0.16)
-                                : (isHovered && !disabled
-                                    ? (colorScheme == .dark ? Color.white.opacity(0.11) : Color.white.opacity(0.55))
-                                    : Color.clear)
-                        )
-                )
-                .overlay(
-                    Circle()
-                        .strokeBorder(
-                            isActive ? accentFg.opacity(0.48) : Color.clear,
-                            lineWidth: 0.7
-                        )
-                )
-                .foregroundStyle(
-                    disabled
-                        ? Color.secondary.opacity(0.32)
-                        : (isActive ? accentFg : Color.primary.opacity(0.84))
-                )
-                .contentShape(Circle())
-        }
-        .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.91))
-        .disabled(disabled)
-        .onHover { hovering in
-            updateHover(id: id, hovering: hovering)
-        }
-        .help(help)
-    }
-
-    // MARK: - Line 2: Airy Editorial Quick-Access Bar
+    // MARK: - Line 2: Clean, Evenly Spaced 8-Item Typographic Row
 
     private var editorialMenuRow: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 8) {
             archivoMenu
             lienzoMenu
             pigmentoButton
@@ -307,29 +151,82 @@ struct AtelierTopBarView: View {
     }
 
     private var archivoMenu: some View {
-        editorialMenu(id: "menuArchivo", title: "Archivo", help: "Archivo: Nuevo, Abrir, Guardar o Exportar") {
+        editorialMenu(id: "menuArchivo", title: "Archivo", help: "Archivo: Nuevo, Abrir, Guardar, Volver o Exportar") {
             documentMenuItems
         }
     }
 
     private var lienzoMenu: some View {
-        editorialMenu(id: "menuLienzo", title: "Lienzo", help: "Encuadre, espejo, humedad, referencia y modo enfoque") {
+        let zoomPercent = Int((Double(model.camera.zoom) * 100.0).rounded())
+        let isLight = model.studioTheme == .lightStone
+
+        return editorialMenu(
+            id: "menuLienzo",
+            title: "Lienzo",
+            help: "Deshacer, rehacer, zoom, rotación, espejo, referencia, tema y modo foco"
+        ) {
+            Button("Deshacer (⌘Z)") {
+                model.undo()
+            }
+            .disabled(!model.canUndo)
+
+            Button("Rehacer (⇧⌘Z)") {
+                model.redo()
+            }
+            .disabled(!model.canRedo)
+
+            Divider()
+
             Button("Ajustar a ventana (⌘0)") {
                 model.resetCamera()
             }
             Button("Tamaño real 100 % (⌘1)") {
                 model.zoomToActualSize()
             }
-            Toggle("Volteo espejo (F)", isOn: Binding(
+            Menu("Zoom (\(zoomPercent) %)") {
+                ForEach([0.25, 0.50, 1.00, 2.00] as [Float], id: \.self) { preset in
+                    let pct = Int((Double(preset) * 100.0).rounded())
+                    Button {
+                        model.setZoomPreset(preset)
+                    } label: {
+                        if abs(model.camera.zoom - preset) < 0.015 {
+                            Label("\(pct) %", systemImage: "checkmark")
+                        } else {
+                            Text("\(pct) %")
+                        }
+                    }
+                }
+            }
+
+            Divider()
+
+            Button("Rotar −15°") {
+                model.rotateBy(degrees: -15.0)
+            }
+            Button("Rotar +15°") {
+                model.rotateBy(degrees: 15.0)
+            }
+            Button("Restablecer rotación 0°") {
+                model.resetRotation()
+            }
+            .disabled(!isRotated)
+
+            Toggle("Reflejar horizontalmente (F)", isOn: Binding(
                 get: { model.camera.flipX },
                 set: { _ in model.toggleFlipX() }
             ))
+
             Divider()
-            Toggle("Mapa de humedad", isOn: $model.renderMoistureMap)
+
             Button("Imagen de referencia (⇧⌘R)") {
                 model.openReferencePanel()
             }
-            Toggle("Modo enfoque (Tab)", isOn: Binding(
+            Button(isLight ? "Cambiar a tema Oscuro neutro" : "Cambiar a tema Claro piedra") {
+                withAnimation(.easeInOut(duration: 0.22)) {
+                    model.studioTheme = isLight ? .darkNeutral : .lightStone
+                }
+            }
+            Toggle("Modo Foco (Tab)", isOn: Binding(
                 get: { model.isFocusMode },
                 set: { _ in model.toggleFocusMode() }
             ))
@@ -338,181 +235,122 @@ struct AtelierTopBarView: View {
     }
 
     private var pigmentoButton: some View {
-        let active = model.isPaletteOpen
-        let isHovered = hoverState.hoveredID == "itemPigmento"
-        let accentFg = LiquidGlassTokens.accentForeground(for: colorScheme)
-
-        return Button {
+        editorialActionButton(
+            id: "itemPigmento",
+            title: "Pigmento",
+            isActive: model.isPaletteOpen,
+            help: "Mostrar u ocultar la Paleta de Porcelana y mesa de mezcla (P)"
+        ) {
             model.togglePalette()
-        } label: {
-            Text("Pigmento")
-                .font(.system(size: 11, weight: active ? .semibold : .medium))
-                .foregroundStyle(active ? accentFg : .primary)
-                .lineLimit(1)
-                .padding(.horizontal, 6.5)
-                .padding(.vertical, 2.5)
-                .background(hoverPillBackground(isActive: active, isHovered: isHovered))
-                .contentShape(Capsule(style: .continuous))
         }
-        .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.96))
-        .fixedSize()
-        .onHover { hovering in
-            updateHover(id: "itemPigmento", hovering: hovering)
-        }
-        .help("Mostrar u ocultar la Paleta de Porcelana y mesa de mezcla (P)")
     }
 
     private var aguaMenu: some View {
-        editorialMenu(id: "menuAgua", title: "Agua", help: "Enjuagar pincel, humedecer soporte o secar capa") {
+        editorialMenu(
+            id: "menuAgua",
+            title: "Agua",
+            help: "Enjuagar pincel, secar capa, pausar secado, humedecer soporte o mapa de humedad"
+        ) {
             Button("Enjuagar útil en vaso (W)") {
                 model.rinseBrush()
-            }
-            Button("Humedecer todo el soporte") {
-                model.wetEntireSupport()
             }
             Button("Secar capa al instante (D)") {
                 model.dryInstantly()
             }
+            Button(model.dryingPaused ? "Reanudar secado" : "Pausar secado") {
+                model.dryingPaused.toggle()
+            }
+            Divider()
+            Button("Humedecer todo el soporte") {
+                model.wetEntireSupport()
+            }
+            Toggle("Mapa de humedad", isOn: $model.renderMoistureMap)
         }
     }
 
     private var capasButton: some View {
-        let isWetActive = model.wetStatus == .wetActive
-        let isWetPaused = model.wetStatus == .wetPaused
-        let active = model.isLayersPopoverOpen
-        let isHovered = hoverState.hoveredID == "itemCapas"
-        let accentFg = LiquidGlassTokens.accentForeground(for: colorScheme)
+        let layerCount = model.telemetryLayerCount
+        let wetLabel = model.wetStatus.label
 
-        return Button {
+        return editorialActionButton(
+            id: "itemCapas",
+            title: "Capas",
+            isActive: model.isLayersPopoverOpen,
+            help: "Capas del soporte (\(layerCount) · \(wetLabel))"
+        ) {
             model.isLayersPopoverOpen.toggle()
-        } label: {
-            HStack(spacing: 4) {
-                if isWetActive || isWetPaused {
-                    Circle()
-                        .fill(isWetActive ? AtelierPalette.ceruleanWet : AtelierPalette.amberUnsaved)
-                        .frame(width: 5, height: 5)
-                        .shadow(
-                            color: (isWetActive ? AtelierPalette.ceruleanWet : AtelierPalette.amberUnsaved).opacity(0.50),
-                            radius: 2
-                        )
-                }
-                Text("Capas")
-                    .font(.system(size: 11, weight: active ? .semibold : .medium))
-                Text("\(model.telemetryLayerCount)")
-                    .font(.system(size: 9, weight: .semibold, design: .monospaced))
-                    .monospacedDigit()
-                    .padding(.horizontal, 4.5)
-                    .padding(.vertical, 0.5)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(
-                                active
-                                    ? Color.accentColor.opacity(colorScheme == .dark ? 0.28 : 0.18)
-                                    : Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.07)
-                            )
-                    )
-            }
-            .foregroundStyle(active ? accentFg : .primary)
-            .padding(.horizontal, 6.5)
-            .padding(.vertical, 2.5)
-            .background(hoverPillBackground(isActive: active, isHovered: isHovered))
-            .contentShape(Capsule(style: .continuous))
         }
-        .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.96))
-        .fixedSize()
-        .onHover { hovering in
-            updateHover(id: "itemCapas", hovering: hovering)
-        }
-        .help("Capas del soporte")
+        .accessibilityValue("\(layerCount), \(wetLabel)")
         .popover(isPresented: $model.isLayersPopoverOpen, arrowEdge: .bottom) {
             LayersPopoverView(model: model)
         }
     }
 
     private var soporteButton: some View {
-        let active = model.isSupportPopoverOpen
-        let isHovered = hoverState.hoveredID == "itemSoporte"
-        let accentFg = LiquidGlassTokens.accentForeground(for: colorScheme)
-
-        return Button {
+        editorialActionButton(
+            id: "itemSoporte",
+            title: "Soporte",
+            isActive: model.isSupportPopoverOpen,
+            help: "Soporte de algodón: \(model.supportKind.label)"
+        ) {
             model.isSupportPopoverOpen.toggle()
-        } label: {
-            HStack(spacing: 4.5) {
-                // Untouched Display P3 cotton paper macro swatch
-                CottonPaperSwatchView(kind: model.supportKind, warmth: model.supportWarmth, cornerRadius: 3)
-                    .frame(width: 12, height: 12)
-                Text("Soporte")
-                    .font(.system(size: 11, weight: active ? .semibold : .medium))
-                    .foregroundStyle(active ? accentFg : .primary)
-                    .lineLimit(1)
-            }
-            .padding(.horizontal, 6.5)
-            .padding(.vertical, 2.5)
-            .background(hoverPillBackground(isActive: active, isHovered: isHovered))
-            .contentShape(Capsule(style: .continuous))
         }
-        .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.96))
-        .fixedSize()
-        .onHover { hovering in
-            updateHover(id: "itemSoporte", hovering: hovering)
-        }
-        .help("Soporte de algodón: \(model.supportKind.label)")
         .popover(isPresented: $model.isSupportPopoverOpen, arrowEdge: .bottom) {
             SupportPopoverView(model: model)
         }
     }
 
     private var preferenciasButton: some View {
-        let active = model.isPreferencesPopoverOpen
-        let isHovered = hoverState.hoveredID == "itemPreferencias"
-        let accentFg = LiquidGlassTokens.accentForeground(for: colorScheme)
-
-        return Button {
+        editorialActionButton(
+            id: "itemPreferencias",
+            title: "Preferencias",
+            isActive: model.isPreferencesPopoverOpen,
+            help: "Preferencias del estudio (⌘,)"
+        ) {
             model.isPreferencesPopoverOpen.toggle()
-        } label: {
-            Text("Preferencias")
-                .font(.system(size: 11, weight: active ? .semibold : .medium))
-                .foregroundStyle(active ? accentFg : .primary)
-                .lineLimit(1)
-                .padding(.horizontal, 6.5)
-                .padding(.vertical, 2.5)
-                .background(hoverPillBackground(isActive: active, isHovered: isHovered))
-                .contentShape(Capsule(style: .continuous))
         }
-        .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.96))
-        .fixedSize()
-        .onHover { hovering in
-            updateHover(id: "itemPreferencias", hovering: hovering)
-        }
-        .help("Preferencias del estudio (⌘,)")
         .popover(isPresented: $model.isPreferencesPopoverOpen, arrowEdge: .bottom) {
             PreferencesPopoverView(model: model)
         }
     }
 
     private var ayudaButton: some View {
-        let active = model.isShortcutsGuideOpen
-        let isHovered = hoverState.hoveredID == "itemAyuda"
+        editorialActionButton(
+            id: "itemAyuda",
+            title: "Ayuda",
+            isActive: model.isShortcutsGuideOpen,
+            help: "Guía del estudio y atajos (⌘/)"
+        ) {
+            model.isShortcutsGuideOpen = true
+        }
+    }
+
+    private func editorialActionButton(
+        id: String,
+        title: String,
+        isActive: Bool,
+        help: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        let isHovered = hoverState.hoveredID == id
         let accentFg = LiquidGlassTokens.accentForeground(for: colorScheme)
 
-        return Button {
-            model.isShortcutsGuideOpen = true
-        } label: {
-            Text("Ayuda")
-                .font(.system(size: 11, weight: active ? .semibold : .medium))
-                .foregroundStyle(active ? accentFg : .primary)
+        return Button(action: action) {
+            Text(title)
+                .font(.system(size: 11, weight: isActive ? .semibold : .medium))
+                .foregroundStyle(isActive ? accentFg : .primary)
                 .lineLimit(1)
-                .padding(.horizontal, 6.5)
+                .padding(.horizontal, 6)
                 .padding(.vertical, 2.5)
-                .background(hoverPillBackground(isActive: active, isHovered: isHovered))
+                .background(hoverPillBackground(isActive: isActive, isHovered: isHovered))
                 .contentShape(Capsule(style: .continuous))
         }
         .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.96))
         .fixedSize()
         .onHover { hovering in
-            updateHover(id: "itemAyuda", hovering: hovering)
+            updateHover(id: id, hovering: hovering)
         }
-        .help("Guía del estudio y atajos (⌘/)")
+        .help(help)
     }
 
     private func editorialMenu<MenuContent: View>(
@@ -529,7 +367,8 @@ struct AtelierTopBarView: View {
             Text(title)
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(.primary)
-                .padding(.horizontal, 6.5)
+                .lineLimit(1)
+                .padding(.horizontal, 6)
                 .padding(.vertical, 2.5)
                 .background(hoverPillBackground(isActive: false, isHovered: isHovered))
                 .contentShape(Capsule(style: .continuous))
@@ -578,30 +417,56 @@ struct AtelierTopBarView: View {
 
     // MARK: - Optical Styling Helpers
 
-    /// Subtle upper curved specular highlight ribbon evoking blown crystal glass catching overhead skylight.
+    /// Sculpted glossy upper-edge curved glass specular highlight + cool lower crystal bounce
+    /// evoking a lush blown-glass crystal lozenge catching overhead studio skylight.
     private var upperSpecularRibbon: some View {
         GeometryReader { proxy in
-            Capsule(style: .continuous)
-                .fill(
-                    LinearGradient(
-                        colors: colorScheme == .dark
-                            ? [
-                                Color.white.opacity(0.18),
-                                Color.white.opacity(0.05),
-                                Color.clear,
-                            ]
-                            : [
-                                Color.white.opacity(0.70),
-                                Color.white.opacity(0.24),
-                                Color.clear,
-                            ],
-                        startPoint: .top,
-                        endPoint: .bottom
+            ZStack(alignment: .top) {
+                // Glossy upper-edge skylight arc hugging the curved top crown
+                Capsule(style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: colorScheme == .dark
+                                ? [
+                                    Color.white.opacity(0.24),
+                                    Color.white.opacity(0.08),
+                                    Color.clear,
+                                ]
+                                : [
+                                    Color.white.opacity(0.86),
+                                    Color.white.opacity(0.32),
+                                    Color.clear,
+                                ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
                     )
-                )
-                .frame(height: max(proxy.size.height * 0.36, 12))
-                .padding(.horizontal, 16)
-                .padding(.top, 1.5)
+                    .frame(height: max(proxy.size.height * 0.42, 16))
+                    .padding(.horizontal, 14)
+                    .padding(.top, 1.5)
+
+                // Fine bright razor highlight line right beneath the top Fresnel bevel
+                Capsule(style: .continuous)
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: colorScheme == .dark
+                                ? [
+                                    Color.white.opacity(0.36),
+                                    Color.clear,
+                                    Color(.displayP3, red: 0.62, green: 0.88, blue: 1.0, opacity: 0.20),
+                                ]
+                                : [
+                                    Color.white.opacity(0.98),
+                                    Color.white.opacity(0.18),
+                                    Color(.displayP3, red: 0.68, green: 0.90, blue: 1.0, opacity: 0.36),
+                                ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 1.1
+                    )
+                    .padding(1.2)
+            }
         }
         .clipShape(Capsule(style: .continuous))
         .allowsHitTesting(false)
@@ -635,14 +500,14 @@ struct AtelierTopBarView: View {
                 .fill(
                     colorScheme == .dark
                         ? Color.white.opacity(0.10)
-                        : Color.white.opacity(0.54)
+                        : Color.white.opacity(0.56)
                 )
                 .overlay(
                     Capsule(style: .continuous)
                         .strokeBorder(
                             colorScheme == .dark
                                 ? Color.white.opacity(0.18)
-                                : Color.white.opacity(0.82),
+                                : Color.white.opacity(0.84),
                             lineWidth: 0.65
                         )
                         .allowsHitTesting(false)
