@@ -51,6 +51,10 @@ const DRYING_PAUSED: u32 = 1u;
 const DRYING_INSTANT_BURST: u32 = 2u;
 const DRYING_CONSOLIDATE_ALL: u32 = 3u;
 
+const LAYER_BLEND_NORMAL: u32 = 0u;
+const LAYER_BLEND_MULTIPLY_GLAZE: u32 = 1u;
+const LAYER_BLEND_SCREEN_LIGHT: u32 = 2u;
+
 const TILE_STAT_EDGE_TOP: u32 = 1u << 0u;
 const TILE_STAT_EDGE_RIGHT: u32 = 1u << 1u;
 const TILE_STAT_EDGE_BOTTOM: u32 = 1u << 2u;
@@ -395,4 +399,67 @@ fn kubelka_compose_8(bottom: SpectralPair8, top: SpectralPair8) -> SpectralPair8
         clamp((t1_lo * t2_lo) / d_lo, vec4<f32>(0.0), vec4<f32>(1.0)),
         clamp((t1_hi * t2_hi) / d_hi, vec4<f32>(0.0), vec4<f32>(1.0)),
     );
+}
+
+// Spectral layer blend mode compositor shared across level caches, dirty-tile compositor, and GPU merge:
+//   0 = Normal:        exact Kubelka (1948) stratified glazing.
+//   1 = MultiplyGlaze: pure subtractive transparent glaze (`R_eff = R_top * 0.12`, `T_eff = T_top^2`)
+//                      deepening shadows richly without milky scatter haze.
+//   2 = ScreenLight:   luminous optical screen lift (`1 - (1 - R_bot) * (1 - lift * src_top)`)
+//                      lifting reflectance smoothly toward sunlit paper white while preserving grain.
+fn compose_spectral_blend(bottom: SpectralPair8, top: SpectralPair8, blend_mode: u32) -> SpectralPair8 {
+    if (blend_mode == LAYER_BLEND_MULTIPLY_GLAZE) {
+        let glaze_top = SpectralPair8(
+            clamp(top.r_lo * 0.12, vec4<f32>(0.0), vec4<f32>(0.9999)),
+            clamp(top.r_hi * 0.12, vec4<f32>(0.0), vec4<f32>(0.9999)),
+            clamp(top.t_lo * top.t_lo, vec4<f32>(0.0), vec4<f32>(1.0)),
+            clamp(top.t_hi * top.t_hi, vec4<f32>(0.0), vec4<f32>(1.0)),
+        );
+        return kubelka_compose_8(bottom, glaze_top);
+    }
+
+    if (blend_mode == LAYER_BLEND_SCREEN_LIGHT) {
+        let r_bot_lo = clamp(bottom.r_lo, vec4<f32>(0.0), vec4<f32>(0.96));
+        let r_bot_hi = clamp(bottom.r_hi, vec4<f32>(0.0), vec4<f32>(0.96));
+        let t_bot_lo = clamp(bottom.t_lo, vec4<f32>(0.0), vec4<f32>(1.0));
+        let t_bot_hi = clamp(bottom.t_hi, vec4<f32>(0.0), vec4<f32>(1.0));
+
+        let r_top_lo = clamp(top.r_lo, vec4<f32>(0.0), vec4<f32>(0.96));
+        let r_top_hi = clamp(top.r_hi, vec4<f32>(0.0), vec4<f32>(0.96));
+        let t_top_lo = clamp(top.t_lo, vec4<f32>(0.0), vec4<f32>(1.0));
+        let t_top_hi = clamp(top.t_hi, vec4<f32>(0.0), vec4<f32>(1.0));
+
+        let cov_lo = clamp(vec4<f32>(1.0) - t_top_lo + r_top_lo, vec4<f32>(0.0), vec4<f32>(1.0));
+        let cov_hi = clamp(vec4<f32>(1.0) - t_top_hi + r_top_hi, vec4<f32>(0.0), vec4<f32>(1.0));
+        let top_cov = max(
+            max(max(cov_lo.x, cov_lo.y), max(cov_lo.z, cov_lo.w)),
+            max(max(cov_hi.x, cov_hi.y), max(cov_hi.z, cov_hi.w)),
+        );
+        if (top_cov < 1e-5) {
+            return bottom;
+        }
+
+        // Evaluate luminous top-layer contribution (covers both opaque scattering and transparent washes).
+        let illum_lo = clamp(r_top_lo + t_top_lo * t_top_lo * 0.95, vec4<f32>(0.0), vec4<f32>(1.0));
+        let illum_hi = clamp(r_top_hi + t_top_hi * t_top_hi * 0.95, vec4<f32>(0.0), vec4<f32>(1.0));
+        let src_lo = clamp(max(r_top_lo, illum_lo * top_cov), vec4<f32>(0.0), vec4<f32>(0.96));
+        let src_hi = clamp(max(r_top_hi, illum_hi * top_cov), vec4<f32>(0.0), vec4<f32>(0.96));
+
+        let lift = 0.85;
+        let r_out_lo = clamp(
+            vec4<f32>(1.0) - (vec4<f32>(1.0) - r_bot_lo) * (vec4<f32>(1.0) - lift * src_lo),
+            vec4<f32>(0.0),
+            vec4<f32>(0.96),
+        );
+        let r_out_hi = clamp(
+            vec4<f32>(1.0) - (vec4<f32>(1.0) - r_bot_hi) * (vec4<f32>(1.0) - lift * src_hi),
+            vec4<f32>(0.0),
+            vec4<f32>(0.96),
+        );
+        let t_out_lo = clamp(min(t_bot_lo, vec4<f32>(1.0) - r_out_lo), vec4<f32>(0.0), vec4<f32>(1.0));
+        let t_out_hi = clamp(min(t_bot_hi, vec4<f32>(1.0) - r_out_hi), vec4<f32>(0.0), vec4<f32>(1.0));
+        return SpectralPair8(r_out_lo, r_out_hi, t_out_lo, t_out_hi);
+    }
+
+    return kubelka_compose_8(bottom, top);
 }

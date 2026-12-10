@@ -139,6 +139,17 @@ fn well_id_at(uv: vec2<f32>) -> u32 {
     return WELL_NONE;
 }
 
+// Inner-wall reach partition for CleanWipe (`well_sdf <= 0.0`): reaches right up to the curved
+// porcelain rim wall without ever crossing the raised divider crest into a neighboring well.
+fn well_id_at_inner_wall(uv: vec2<f32>) -> u32 {
+    if (well_sdf(uv, 0u) <= 0.0) { return 0u; }
+    if (well_sdf(uv, 1u) <= 0.0) { return 1u; }
+    if (well_sdf(uv, 2u) <= 0.0) { return 2u; }
+    if (well_sdf(uv, 3u) <= 0.0) { return 3u; }
+    if (well_sdf(uv, 4u) <= 0.0) { return 4u; }
+    return WELL_NONE;
+}
+
 fn well_id_at_px(ix: i32, iy: i32) -> u32 {
     let x = f32(clamp(ix, 0, i32(TRAY_SIZE) - 1)) + 0.5;
     let y = f32(clamp(iy, 0, i32(TRAY_SIZE) - 1)) + 0.5;
@@ -202,7 +213,8 @@ fn tray_stroke_pass(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     let px = vec2<f32>(f32(x) + 0.5, f32(y) + 0.5);
     let uv_here = px / f32(TRAY_SIZE);
-    let well_here = well_id_at(uv_here);
+    let is_clean_wipe = tray_u.mode == TRAY_MODE_CLEAN_WIPE;
+    let well_here = select(well_id_at(uv_here), well_id_at_inner_wall(uv_here), is_clean_wipe);
 
     // Glossy porcelain divider walls & outer rim stay spotless gleaming ceramic white.
     if (well_here == WELL_NONE) {
@@ -225,7 +237,8 @@ fn tray_stroke_pass(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     // Strict per-well brush containment: NEVER spill paint or wipe over porcelain dividers into another well!
-    let brush_well = well_id_at(closest / f32(TRAY_SIZE));
+    let brush_uv = closest / f32(TRAY_SIZE);
+    let brush_well = select(well_id_at(brush_uv), well_id_at_inner_wall(brush_uv), is_clean_wipe);
     if (brush_well == WELL_NONE || brush_well != well_here) {
         write_tray_px(x, y, cur);
         return;
@@ -236,18 +249,32 @@ fn tray_stroke_pass(@builtin(global_invocation_id) gid: vec3<u32>) {
     // Subtle 4.5px glazed wall meniscus so puddles hug curved ceramic bowls smoothly without aliasing.
     let wall_margin = smoothstep(-0.006, -0.013, well_d);
 
-    if (tray_u.mode == TRAY_MODE_CLEAN_WIPE) {
-        // Silky organic damp-sponge wipe strictly within `well_here == brush_well` (ZERO jagged threshold!).
-        let soft_n = (value_noise_2d(px * 0.042, 0x3C71u) - 0.5) * (r * 0.18);
-        let wipe_mask = smoothstep(r * 1.08, r * 0.18, d_seg + soft_n);
-        let clear_f = clamp(wipe_mask * (0.85 + 0.14 * press), 0.0, 0.99);
-        let keep = 1.0 - clear_f;
-        cur.c0 = max(cur.c0 * keep, vec4<f32>(0.0));
-        cur.c1 = max(cur.c1 * keep, vec4<f32>(0.0));
-        cur.c2 = max(cur.c2 * keep, vec4<f32>(0.0));
-        cur.c3 = max(cur.c3 * keep, vec4<f32>(0.0));
-        cur.w.x = max(cur.w.x * keep, 0.0);
-        cur.w.y = max(cur.w.y * keep, 0.0);
+    if (is_clean_wipe) {
+        // Silky organic damp-sponge wipe reaching cleanly to the inner basin wall (`well_sdf <= 0.0`)
+        // strictly within `well_here == brush_well` with zero jagged teeth and zero residual ghost ring!
+        let soft_n = (value_noise_2d(px * 0.042, 0x3C71u) - 0.5) * (r * 0.14);
+        let wipe_mask = smoothstep(r * 1.08, r * 0.22, d_seg + soft_n);
+        let raw_clear = clamp(wipe_mask * (0.90 + 0.16 * press), 0.0, 1.0);
+        // Smooth C1 ramp into pure zero above 0.88 so wiped porcelain is spotless without hard teeth.
+        let clean_snap = smoothstep(0.76, 0.88, raw_clear);
+        let clear_f = mix(raw_clear, 1.0, clean_snap);
+        if (raw_clear >= 0.88) {
+            cur.c0 = vec4<f32>(0.0);
+            cur.c1 = vec4<f32>(0.0);
+            cur.c2 = vec4<f32>(0.0);
+            cur.c3 = vec4<f32>(0.0);
+            cur.w = vec4<f32>(0.0);
+        } else {
+            let keep = max(1.0 - clear_f, 0.0);
+            let water_keep = keep * (1.0 - smoothstep(0.50, 0.86, raw_clear));
+            cur.c0 = max(cur.c0 * keep, vec4<f32>(0.0));
+            cur.c1 = max(cur.c1 * keep, vec4<f32>(0.0));
+            cur.c2 = max(cur.c2 * keep, vec4<f32>(0.0));
+            cur.c3 = max(cur.c3 * keep, vec4<f32>(0.0));
+            let next_w = max(cur.w.x * water_keep, 0.0);
+            cur.w.x = select(next_w, 0.0, next_w < 0.022);
+            cur.w.y = max(cur.w.y * water_keep * water_keep, 0.0);
+        }
         write_tray_px(x, y, cur);
         return;
     }

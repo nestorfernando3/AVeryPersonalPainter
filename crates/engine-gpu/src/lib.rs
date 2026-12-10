@@ -109,6 +109,22 @@ impl ViewportTransform {
         let r = Vec2::new(d.x * c + d.y * s, -d.x * s + d.y * c);
         canvas_size * 0.5 + r - Vec2::new(self.pan_x, self.pan_y)
     }
+
+    /// Exact physical canvas-to-screen scale factor matching `viewport.wgsl` (`eff_scale`).
+    pub fn effective_scale_physical(
+        self,
+        view_size_px: Vec2,
+        canvas_size: Vec2,
+        scale_factor: f32,
+    ) -> f32 {
+        let sf = scale_factor.max(1.0);
+        let insets = self.safe_insets.sanitized();
+        let safe_w = (view_size_px.x - (insets.left + insets.right) * sf).max(64.0);
+        let safe_h = (view_size_px.y - (insets.top + insets.bottom) * sf).max(64.0);
+        let fit_scale =
+            0.90 * (safe_w / canvas_size.x.max(1.0)).min(safe_h / canvas_size.y.max(1.0));
+        (fit_scale * self.zoom.max(0.05)).max(1e-4)
+    }
 }
 
 /// Initialization configuration for [`WatercolorEngine`].
@@ -447,8 +463,10 @@ impl WatercolorEngine {
                 &mut layer0_medium,
                 1,
                 1.0,
+                LayerBlendMode::Normal,
                 RenderMode::StudioPaper,
             );
+            compositor.ensure_mipmaps_fresh(&mut enc);
             queue.submit(Some(enc.finish()));
         }
 
@@ -634,30 +652,46 @@ impl WatercolorEngine {
         active.medium.set_active_dynamics(dynamics);
     }
 
+    fn current_effective_scale(&self) -> f32 {
+        let (cw, ch) = self.active_layer().medium.tiles().canvas_dims();
+        let (vw, vh) = self
+            .surface_ctx
+            .as_ref()
+            .map(|ctx| (ctx.config.width, ctx.config.height))
+            .unwrap_or((self.config.surface_width, self.config.surface_height));
+        self.viewport.effective_scale_physical(
+            Vec2::new(vw as f32, vh as f32),
+            Vec2::new(cw as f32, ch as f32),
+            self.config.scale_factor,
+        )
+    }
+
     fn rebuild_level_caches(&mut self) {
         let idx = self.active_layer_index;
-        let below: Vec<(&WatercolorMedium, f32)> = self.layers[..idx]
+        let below: Vec<(&WatercolorMedium, f32, LayerBlendMode)> = self.layers[..idx]
             .iter()
             .filter(|l| l.visible && l.opacity > 0.001)
-            .map(|l| (&l.medium, l.opacity))
+            .map(|l| (&l.medium, l.opacity, l.blend_mode))
             .collect();
-        let above: Vec<(&WatercolorMedium, f32)> = self.layers[idx + 1..]
+        let above: Vec<(&WatercolorMedium, f32, LayerBlendMode)> = self.layers[idx + 1..]
             .iter()
             .filter(|l| l.visible && l.opacity > 0.001)
-            .map(|l| (&l.medium, l.opacity))
+            .map(|l| (&l.medium, l.opacity, l.blend_mode))
             .collect();
         self.compositor
             .rebuild_level_caches(&self.device, &self.queue, &below, &above);
     }
 
-    fn composite_active_dirty_now(&mut self) {
+    fn composite_active_dirty_internal(&mut self, force_mipmaps: bool) {
         let active_id = self.active_layer().id;
         let active_opacity = if self.active_layer().visible {
             self.active_layer().opacity
         } else {
             0.0
         };
+        let active_blend = self.active_layer().blend_mode;
         let render_mode = self.render_mode;
+        let eff_scale = self.current_effective_scale();
         let mut enc = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -670,9 +704,17 @@ impl WatercolorEngine {
             &mut self.layers[self.active_layer_index].medium,
             active_id,
             active_opacity,
+            active_blend,
             render_mode,
         );
+        if force_mipmaps || eff_scale < 0.88 {
+            self.compositor.ensure_mipmaps_fresh(&mut enc);
+        }
         self.queue.submit(Some(enc.finish()));
+    }
+
+    fn composite_active_dirty_now(&mut self) {
+        self.composite_active_dirty_internal(false);
     }
 
     fn rebuild_caches_and_recomposite(&mut self) {
@@ -989,6 +1031,10 @@ impl WatercolorEngine {
         water: f32,
         load: f32,
     ) {
+        if self.pending_tray_undo.is_some() {
+            self.commit_mixing_tray_stroke();
+        }
+        let before_meta = self.capture_structural_snapshot(true);
         let picked = self.mixing_tray.deposit_pigment_dollop(
             &self.device,
             &self.queue,
@@ -999,6 +1045,15 @@ impl WatercolorEngine {
             load,
         );
         self.set_pigment_recipe(picked);
+        let after_meta = self.capture_structural_snapshot(true);
+        self.undo_history.push(UndoDelta {
+            label: "Depositar pigmento en porcelana".to_string(),
+            before_tiles: BTreeMap::new(),
+            after_tiles: BTreeMap::new(),
+            before_meta: Some(before_meta),
+            after_meta: Some(after_meta),
+        });
+        self.refresh_telemetry(self.target_sim_hz());
     }
 
     pub fn mixing_tray_dimension() -> u32 {
@@ -1159,6 +1214,8 @@ impl WatercolorEngine {
                     );
                     self.flush_pending_dabs_on_active();
                     self.finalize_active_stroke_undo();
+                    // Refresh deferred mipmaps cleanly on stroke end so zoomed-out views stay crisp.
+                    self.composite_active_dirty_internal(true);
                     self.refresh_telemetry(self.target_sim_hz());
                 }
             }
@@ -1383,6 +1440,8 @@ impl WatercolorEngine {
         } else {
             0.0
         };
+        let active_blend = self.active_layer().blend_mode;
+        let eff_scale = self.current_effective_scale();
         self.compositor.composite_dirty(
             &self.device,
             &self.queue,
@@ -1390,8 +1449,14 @@ impl WatercolorEngine {
             &mut self.layers[self.active_layer_index].medium,
             active_id,
             active_opacity,
+            active_blend,
             self.render_mode,
         );
+        // Lazy mipmap pyramid update: ONLY regenerate when viewport actually minifies (`eff_scale < 0.88`),
+        // avoiding wasted full-4K mip dispatches while painting zoomed-in at 120 Hz!
+        if eff_scale < 0.88 {
+            self.compositor.ensure_mipmaps_fresh(&mut encoder);
+        }
 
         // 5. Present O(1) viewport quad if attached to a live `CAMetalLayer` surface.
         let mut acquired_frame: Option<wgpu::SurfaceTexture> = None;
@@ -1551,6 +1616,7 @@ impl WatercolorEngine {
         } else {
             0.0
         };
+        let active_blend = self.active_layer().blend_mode;
         self.compositor.composite_dirty(
             &self.device,
             &self.queue,
@@ -1558,8 +1624,10 @@ impl WatercolorEngine {
             &mut self.layers[self.active_layer_index].medium,
             active_id,
             active_opacity,
+            active_blend,
             self.render_mode,
         );
+        self.compositor.ensure_mipmaps_fresh(&mut encoder);
 
         let target_tex = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("offscreen_export_rgba8_srgb"),
@@ -2156,6 +2224,7 @@ impl WatercolorEngine {
         } else {
             0.0
         };
+        let top_blend_mode = self.layers[idx].blend_mode;
         if top_opacity > 0.001 {
             let (left, right) = self.layers.split_at_mut(idx);
             let bottom = &mut left[idx - 1].medium;
@@ -2166,6 +2235,7 @@ impl WatercolorEngine {
                 bottom,
                 top,
                 top_opacity,
+                top_blend_mode,
             );
         }
 
@@ -2218,6 +2288,12 @@ impl WatercolorEngine {
         is_start: bool,
         mode: MixingTrayToolMode,
     ) {
+        if is_start && mode != MixingTrayToolMode::SampleOnly {
+            if self.pending_tray_undo.is_some() {
+                self.commit_mixing_tray_stroke();
+            }
+            self.pending_tray_undo = Some(self.capture_structural_snapshot(true));
+        }
         let picked = self.mixing_tray.stroke_with_mode(
             &self.device,
             &self.queue,
@@ -2797,6 +2873,9 @@ impl WatercolorEngine {
     }
 
     pub fn clear_mixing_tray(&mut self) {
+        if self.pending_tray_undo.is_some() {
+            self.commit_mixing_tray_stroke();
+        }
         let before_meta = self.capture_structural_snapshot(true);
         self.mixing_tray.clear(&self.device, &self.queue);
         let after_meta = self.capture_structural_snapshot(true);
@@ -2921,7 +3000,45 @@ impl WatercolorEngine {
                     layer_pair.t.bands[b] = 1.0 - a + a * layer_pair.t.bands[b];
                 }
             }
-            stack = kubelka_compose_layers(&stack, &layer_pair);
+            stack = match layer.blend_mode {
+                LayerBlendMode::Normal => kubelka_compose_layers(&stack, &layer_pair),
+                LayerBlendMode::MultiplyGlaze => {
+                    let mut glaze = layer_pair;
+                    for b in 0..8 {
+                        glaze.r.bands[b] = (glaze.r.bands[b] * 0.12).clamp(0.0, 0.9999);
+                        glaze.t.bands[b] = (glaze.t.bands[b] * glaze.t.bands[b]).clamp(0.0, 1.0);
+                    }
+                    kubelka_compose_layers(&stack, &glaze)
+                }
+                LayerBlendMode::ScreenLight => {
+                    let top_cov = (0..8)
+                        .map(|b| {
+                            (1.0 - layer_pair.t.bands[b] + layer_pair.r.bands[b]).clamp(0.0, 1.0)
+                        })
+                        .fold(0.0f32, f32::max);
+                    if top_cov < 1e-5 {
+                        stack
+                    } else {
+                        let mut r_out = [0.0f32; 8];
+                        let mut t_out = [0.0f32; 8];
+                        for b in 0..8 {
+                            let rb = stack.r.bands[b].clamp(0.0, 0.96);
+                            let tb = stack.t.bands[b].clamp(0.0, 1.0);
+                            let rt = layer_pair.r.bands[b].clamp(0.0, 0.96);
+                            let tt = layer_pair.t.bands[b].clamp(0.0, 1.0);
+                            let illum = (rt + tt * tt * 0.95).clamp(0.0, 1.0);
+                            let src = rt.max(illum * top_cov).clamp(0.0, 0.96);
+                            let ro = (1.0 - (1.0 - rb) * (1.0 - 0.85 * src)).clamp(0.0, 0.96);
+                            r_out[b] = ro;
+                            t_out[b] = tb.min(1.0 - ro).clamp(0.0, 1.0);
+                        }
+                        SpectralPair {
+                            r: Spectral8::new(r_out),
+                            t: Spectral8::new(t_out),
+                        }
+                    }
+                }
+            };
         }
 
         if !any_paint {
@@ -3057,6 +3174,7 @@ impl WatercolorEngine {
     pub fn undo(&mut self) -> bool {
         self.flush_pending_dabs_on_active();
         self.finalize_active_stroke_undo();
+        self.commit_mixing_tray_stroke();
         let Some(delta) = self.undo_history.pop_undo() else {
             return false;
         };
@@ -3069,6 +3187,7 @@ impl WatercolorEngine {
     pub fn redo(&mut self) -> bool {
         self.flush_pending_dabs_on_active();
         self.finalize_active_stroke_undo();
+        self.commit_mixing_tray_stroke();
         let Some(delta) = self.undo_history.pop_redo() else {
             return false;
         };
@@ -3089,7 +3208,8 @@ impl WatercolorEngine {
     pub fn save_avpp(&mut self, path: &Path) -> Result<(), EngineError> {
         self.flush_pending_dabs_on_active();
         self.finalize_active_stroke_undo();
-        self.composite_active_dirty_now();
+        self.commit_mixing_tray_stroke();
+        self.composite_active_dirty_internal(true);
 
         let (cw, ch) = self.config.canvas_preset.dimensions();
         let max_dim = cw.max(ch).max(1) as f32;
@@ -3229,7 +3349,7 @@ impl WatercolorEngine {
 
     pub fn export_image(&mut self, path: &Path, format: ExportFormat) -> Result<(), EngineError> {
         self.flush_pending_dabs_on_active();
-        self.composite_active_dirty_now();
+        self.composite_active_dirty_internal(true);
         let (cw, ch) = self.config.canvas_preset.dimensions();
         let linear_p3 = self
             .compositor
@@ -3426,5 +3546,862 @@ mod tests {
         engine.dry_instantly();
         assert_eq!(engine.telemetry().wet_state, LayerWetState::Dry);
         assert_eq!(engine.telemetry().active_tiles, 0);
+    }
+
+    fn helper_stroke_line(
+        engine: &mut WatercolorEngine,
+        p0: [f32; 2],
+        p1: [f32; 2],
+        steps: usize,
+        pressure: f32,
+        altitude: f32,
+        t: &mut f64,
+    ) {
+        let mut samples = Vec::with_capacity(steps + 1);
+        let dx = p1[0] - p0[0];
+        let dy = p1[1] - p0[1];
+        let az = dy.atan2(dx);
+        for i in 0..=steps {
+            let u = i as f32 / steps.max(1) as f32;
+            *t += 0.01;
+            let phase = if i == 0 {
+                StrokePhase::Down
+            } else if i == steps {
+                StrokePhase::Up
+            } else {
+                StrokePhase::Move
+            };
+            samples.push(StrokeSample {
+                x: p0[0] + dx * u,
+                y: p0[1] + dy * u,
+                pressure,
+                altitude,
+                azimuth: az,
+                barrel_rotation: 0.0,
+                time_sec: *t,
+                phase,
+                pointer_kind: engine_stroke::PointerKind::Pen,
+                buttons_mask: 1,
+            });
+        }
+        engine.push_stroke_samples(&samples);
+    }
+
+    fn helper_mean_luma_rect(
+        rgba: &[u8],
+        w: u32,
+        h: u32,
+        x0: u32,
+        y0: u32,
+        x1: u32,
+        y1: u32,
+    ) -> f32 {
+        let xa = x0.min(w - 1);
+        let ya = y0.min(h - 1);
+        let xb = x1.min(w - 1);
+        let yb = y1.min(h - 1);
+        let mut sum = 0.0f64;
+        let mut count = 0usize;
+        for y in ya..=yb {
+            for x in xa..=xb {
+                let idx = ((y * w + x) * 4) as usize;
+                sum += 0.2290 * rgba[idx] as f64
+                    + 0.6917 * rgba[idx + 1] as f64
+                    + 0.0793 * rgba[idx + 2] as f64;
+                count += 1;
+            }
+        }
+        (sum / count.max(1) as f64) as f32
+    }
+
+    fn sum_layer_wet_and_settled_mass(engine: &WatercolorEngine, layer_idx: usize) -> (f64, f64) {
+        let captured = engine.layers[layer_idx]
+            .medium
+            .tiles()
+            .capture_layer_tile_bytes(&engine.device, &engine.queue);
+        let mut wet_mass = 0.0f64;
+        let mut settled_mass = 0.0f64;
+        for ((_, ch), raw) in captured {
+            let is_wet = matches!(ch, TileChannelKind::WetBank(_));
+            let is_settled = matches!(ch, TileChannelKind::SettledBank(_));
+            if !is_wet && !is_settled {
+                continue;
+            }
+            let halves: &[u16] = bytemuck::cast_slice(&raw);
+            let mut sum = 0.0f64;
+            for &bits in halves {
+                let v = f16::from_bits(bits).to_f32();
+                if v.is_finite() && v > 0.0 {
+                    sum += v as f64;
+                }
+            }
+            if is_wet {
+                wet_mass += sum;
+            } else {
+                settled_mass += sum;
+            }
+        }
+        (wet_mass, settled_mass)
+    }
+
+    #[test]
+    fn mixing_tray_divider_drop_snaps_into_nearest_well_with_positive_gpu_concentration() {
+        let mut engine =
+            WatercolorEngine::new_headless(EngineConfig::default()).expect("headless GPU init");
+
+        let divider_coords = [
+            (132.0f32, 128.0f32),
+            (256.0, 128.0),
+            (380.0, 128.0),
+            (256.0, 250.0),
+        ];
+
+        for (i, &(x, y)) in divider_coords.iter().enumerate() {
+            engine.clear_mixing_tray();
+            let ([sx, sy], well_id) = snap_logical_point_into_nearest_well(x, y);
+            engine.deposit_pigment_on_mixing_tray(PigmentId::PyrrolRed as u32, x, y, 0.76, 0.90);
+            let conc_snapped = engine.mixing_tray.sample_total_concentration_at(
+                &engine.device,
+                &engine.queue,
+                sx,
+                sy,
+            );
+            let conc_divider = engine.mixing_tray.sample_total_concentration_at(
+                &engine.device,
+                &engine.queue,
+                x,
+                y,
+            );
+            assert!(
+                conc_snapped > 0.05,
+                "case {i}: divider drop ({x}, {y}) -> snapped ({sx:.1}, {sy:.1}) well {well_id} must deposit pigment conc > 0.05, got {conc_snapped:.4}"
+            );
+            assert!(
+                conc_divider < 1e-4,
+                "case {i}: raised porcelain divider crest at ({x}, {y}) must stay spotless (conc={conc_divider:.4})"
+            );
+        }
+    }
+
+    #[test]
+    fn water_brush_strictly_conserves_total_pigment_mass_when_rewetting_settled_only_tile() {
+        let mut engine =
+            WatercolorEngine::new_headless(EngineConfig::default()).expect("headless GPU init");
+        let mut t = 0.0f64;
+
+        // Paint both a Bank 0 pigment (UltramarineBlue, slot 0) and a Bank 1 pigment (PhthaloBlue, slot 4)
+        // in the center tile region, then dry_instantly() so ONLY settled_slots remain (wet_conc_slots == UNALLOCATED).
+        engine.set_tool(ToolKind::WatercolorRound);
+        engine.set_brush_size(140.0);
+        engine.set_brush_water(0.76);
+        engine.set_brush_load(0.88);
+        engine.set_pigment(PigmentId::UltramarineBlue);
+        helper_stroke_line(
+            &mut engine,
+            [920.0, 1024.0],
+            [1128.0, 1024.0],
+            16,
+            0.88,
+            1.25,
+            &mut t,
+        );
+        engine.set_pigment(PigmentId::PhthaloBlue);
+        helper_stroke_line(
+            &mut engine,
+            [1024.0, 920.0],
+            [1024.0, 1128.0],
+            16,
+            0.88,
+            1.25,
+            &mut t,
+        );
+        engine.step_simulation_headless(12, 1.0 / 60.0);
+        engine.dry_instantly();
+
+        assert_eq!(engine.telemetry().active_tiles, 0);
+        let (wet_before, settled_before) = sum_layer_wet_and_settled_mass(&engine, 0);
+        assert!(
+            wet_before < 1e-3,
+            "dried tile must have zero wet mass before rewetting, got {wet_before}"
+        );
+        assert!(
+            settled_before > 50.0,
+            "dried tile must retain substantial liftable settled pigment mass, got {settled_before}"
+        );
+
+        // Apply WaterBrush directly onto the dried/settled-only pigment patch!
+        engine.set_tool(ToolKind::WaterBrush);
+        engine.set_brush_size(150.0);
+        engine.set_brush_water(0.95);
+        helper_stroke_line(
+            &mut engine,
+            [960.0, 1024.0],
+            [1088.0, 1024.0],
+            14,
+            0.90,
+            1.28,
+            &mut t,
+        );
+
+        let (wet_after_dab, settled_after_dab) = sum_layer_wet_and_settled_mass(&engine, 0);
+        let mass_after_dab = wet_after_dab + settled_after_dab;
+        let rel_err_dab = (mass_after_dab - settled_before).abs() / settled_before;
+        assert!(
+            wet_after_dab > 10.0 && settled_after_dab < settled_before - 10.0,
+            "WaterBrush must visibly resuspend settled pigment into wet_conc (wet={wet_after_dab:.2}, settled={settled_after_dab:.2} vs before={settled_before:.2})"
+        );
+        assert!(
+            rel_err_dab < 0.005,
+            "WaterBrush must strictly conserve total pigment mass (before={settled_before:.3}, after={mass_after_dab:.3}, rel_err={rel_err_dab:.5})"
+        );
+
+        // Advance simulation 15 steps: conservative face-flux transport + rewetting must still conserve total mass!
+        engine.step_simulation_headless(15, 1.0 / 60.0);
+        let (wet_after_sim, settled_after_sim) = sum_layer_wet_and_settled_mass(&engine, 0);
+        let mass_after_sim = wet_after_sim + settled_after_sim;
+        let rel_err_sim = (mass_after_sim - settled_before).abs() / settled_before;
+        assert!(
+            rel_err_sim < 0.01,
+            "post-WaterBrush transport must preserve total pigment mass (before={settled_before:.3}, after_sim={mass_after_sim:.3}, rel_err={rel_err_sim:.5})"
+        );
+    }
+
+    #[test]
+    fn mixing_tray_deposit_and_stroke_undo_redo_restore_clean_porcelain() {
+        let mut engine =
+            WatercolorEngine::new_headless(EngineConfig::default()).expect("headless GPU init");
+
+        let clean_rgba = engine
+            .render_mixing_tray_rgba8()
+            .expect("render clean porcelain tray");
+        let [cx, cy] = MIXING_TRAY_WELL_CENTERS[0];
+
+        // 1. Deposit a pigment dollop -> pushes an undo delta automatically.
+        engine.deposit_pigment_on_mixing_tray(PigmentId::PyrrolRed as u32, cx, cy, 0.78, 0.90);
+        assert!(engine.can_undo());
+        assert_eq!(engine.telemetry().undo_steps, 1);
+        let conc_after_deposit =
+            engine
+                .mixing_tray
+                .sample_total_concentration_at(&engine.device, &engine.queue, cx, cy);
+        assert!(
+            conc_after_deposit > 0.15,
+            "expected positive pigment concentration after deposit, got {conc_after_deposit}"
+        );
+        let after_deposit_rgba = engine
+            .render_mixing_tray_rgba8()
+            .expect("render post-deposit tray");
+        assert_ne!(after_deposit_rgba, clean_rgba);
+
+        // 2. Interactive stroke + commit_mixing_tray_stroke -> pushes second undo delta.
+        let [tx, ty] = MIXING_TRAY_WELL_CENTERS[4];
+        engine.set_pigment(PigmentId::UltramarineBlue);
+        engine.stroke_mixing_tray_with_mode(
+            tx - 30.0,
+            ty,
+            tx - 30.0,
+            ty,
+            0.85,
+            true,
+            MixingTrayToolMode::MixBrush,
+        );
+        engine.stroke_mixing_tray_with_mode(
+            tx + 30.0,
+            ty,
+            tx - 30.0,
+            ty,
+            0.85,
+            false,
+            MixingTrayToolMode::MixBrush,
+        );
+        engine.commit_mixing_tray_stroke();
+        assert_eq!(engine.telemetry().undo_steps, 2);
+        let after_stroke_rgba = engine
+            .render_mixing_tray_rgba8()
+            .expect("render post-stroke tray");
+        assert_ne!(after_stroke_rgba, after_deposit_rgba);
+
+        // 3. Undo stroke -> exact post-deposit state.
+        assert!(engine.undo());
+        let after_undo1_rgba = engine
+            .render_mixing_tray_rgba8()
+            .expect("render after first undo");
+        assert_eq!(
+            after_undo1_rgba, after_deposit_rgba,
+            "first undo must restore exact pre-stroke dollop state"
+        );
+
+        // 4. Undo dollop -> pristine clean white porcelain!
+        assert!(engine.undo());
+        let after_undo2_rgba = engine
+            .render_mixing_tray_rgba8()
+            .expect("render after second undo");
+        assert_eq!(
+            after_undo2_rgba, clean_rgba,
+            "second undo must restore pristine clean white porcelain"
+        );
+        let conc_clean =
+            engine
+                .mixing_tray
+                .sample_total_concentration_at(&engine.device, &engine.queue, cx, cy);
+        assert!(
+            conc_clean < 1e-4,
+            "undone porcelain must have 0 concentration"
+        );
+
+        // 5. Redo both steps -> exact restoration!
+        assert!(engine.redo());
+        assert_eq!(
+            engine.render_mixing_tray_rgba8().unwrap(),
+            after_deposit_rgba
+        );
+        assert!(engine.redo());
+        assert_eq!(
+            engine.render_mixing_tray_rgba8().unwrap(),
+            after_stroke_rgba
+        );
+    }
+
+    #[test]
+    fn clean_wipe_reaches_porcelain_inner_wall_without_ghost_ring_or_cross_well_bleed() {
+        let mut engine =
+            WatercolorEngine::new_headless(EngineConfig::default()).expect("headless GPU init");
+
+        // Paint Ultramarine Blue right up to Well 0's right inner wall (wall is at u=0.245 -> x=125.44).
+        engine.set_pigment(PigmentId::UltramarineBlue);
+        engine.set_brush_water(0.78);
+        engine.set_brush_load(0.90);
+        for i in 0..=8 {
+            let y = 96.0 + i as f32 * 8.0;
+            engine.stroke_mixing_tray_with_mode(
+                114.0,
+                y,
+                114.0,
+                if i == 0 { y } else { y - 8.0 },
+                0.90,
+                i == 0,
+                MixingTrayToolMode::MixBrush,
+            );
+        }
+        engine.commit_mixing_tray_stroke();
+
+        // Paint Pyrrol Red in neighboring Well 1 across the porcelain divider (Well 1 starts at x=138.24).
+        engine.deposit_pigment_on_mixing_tray(
+            PigmentId::PyrrolRed as u32,
+            168.0,
+            128.0,
+            0.78,
+            0.90,
+        );
+
+        let before_rim_conc = engine.mixing_tray.sample_total_concentration_at(
+            &engine.device,
+            &engine.queue,
+            118.0,
+            128.0,
+        );
+        assert!(
+            before_rim_conc > 0.10,
+            "Well 0 near-wall rim must start pigmented before CleanWipe, got {before_rim_conc}"
+        );
+
+        // Sweep CleanWipe with cursor sitting right on the curved inner wall (`x = 123.5` => `u = 0.2412`,
+        // `well_sdf = -0.0038`, which is in `(-0.006, 0.0]`!).
+        for pass in 0..2 {
+            for i in 0..=10 {
+                let y = 88.0 + i as f32 * 8.0;
+                let x = if pass == 0 { 123.5 } else { 116.0 };
+                engine.stroke_mixing_tray_with_mode(
+                    x,
+                    y,
+                    x,
+                    if i == 0 { y } else { y - 8.0 },
+                    0.95,
+                    i == 0,
+                    MixingTrayToolMode::CleanWipe,
+                );
+            }
+            engine.commit_mixing_tray_stroke();
+        }
+
+        let after_rim_conc = engine.mixing_tray.sample_total_concentration_at(
+            &engine.device,
+            &engine.queue,
+            118.0,
+            128.0,
+        );
+        let after_wall_conc = engine.mixing_tray.sample_total_concentration_at(
+            &engine.device,
+            &engine.queue,
+            121.0,
+            128.0,
+        );
+        let neighbor_well1_conc = engine.mixing_tray.sample_total_concentration_at(
+            &engine.device,
+            &engine.queue,
+            168.0,
+            128.0,
+        );
+        assert!(
+            after_rim_conc < 0.005 && after_wall_conc < 0.005,
+            "CleanWipe must wipe cleanly up to Well 0 inner wall with zero ghost ring (rim={after_rim_conc:.4}, wall={after_wall_conc:.4})"
+        );
+        assert!(
+            neighbor_well1_conc > 0.15,
+            "CleanWipe on Well 0 inner wall must NEVER bleed across divider into Well 1 (conc={neighbor_well1_conc:.4})"
+        );
+    }
+
+    #[test]
+    fn viewport_studio_north_light_stays_screen_fixed_under_rotation_and_flip() {
+        let mut engine = WatercolorEngine::new_headless(EngineConfig {
+            canvas_preset: CanvasSizePreset::Canvas2K,
+            surface_width: 640,
+            surface_height: 480,
+            scale_factor: 1.0,
+            paper_seed: 0x51A7_E90D,
+        })
+        .expect("headless GPU init");
+        engine.set_studio_theme(StudioTheme::DarkNeutral);
+
+        // At 640x480 with zoom=0.72, fit_scale = 0.90 * 480 / 2048 = 0.2109375,
+        // eff_scale = 0.151875 -> 2048x2048 square sheet spans ~311x311 px centered at (320, 240):
+        // sheet edges sit at x = 164..476 and y = 84..396 regardless of 90° rotation or flip_x!
+        let cases = [
+            ("identity", 0.0f32, false),
+            ("rot_90", core::f32::consts::FRAC_PI_2, false),
+            ("flip_x", 0.0f32, true),
+            ("rot_90_flip_x", core::f32::consts::FRAC_PI_2, true),
+        ];
+
+        for (label, rot, flip_x) in cases {
+            engine.set_viewport(ViewportTransform {
+                pan_x: 0.0,
+                pan_y: 0.0,
+                zoom: 0.72,
+                rotation_rad: rot,
+                flip_x,
+                safe_insets: ViewportSafeInsets::default(),
+            });
+            let rgba = engine
+                .render_viewport_rgba8_display_p3(640, 480)
+                .expect("render viewport");
+
+            // Sample desk strips ~12px outside each of the 4 screen edges of the centered square sheet:
+            let left_desk = helper_mean_luma_rect(&rgba, 640, 480, 146, 180, 156, 300);
+            let right_desk = helper_mean_luma_rect(&rgba, 640, 480, 484, 180, 494, 300);
+            let top_desk = helper_mean_luma_rect(&rgba, 640, 480, 260, 64, 380, 74);
+            let bottom_desk = helper_mean_luma_rect(&rgba, 640, 480, 260, 404, 380, 414);
+
+            assert!(
+                right_desk < left_desk - 4.0,
+                "[{label}] drop shadow must fall to screen RIGHT (right={right_desk:.2} < left={left_desk:.2})"
+            );
+            assert!(
+                bottom_desk < top_desk - 8.0,
+                "[{label}] drop shadow must fall to screen BOTTOM (bottom={bottom_desk:.2} < top={top_desk:.2})"
+            );
+        }
+    }
+
+    #[test]
+    fn lazy_mipmaps_skip_zoomed_in_strokes_and_regenerate_on_minify_or_stroke_end() {
+        let mut engine = WatercolorEngine::new_headless(EngineConfig {
+            canvas_preset: CanvasSizePreset::Canvas2K,
+            surface_width: 1440,
+            surface_height: 900,
+            scale_factor: 1.0,
+            paper_seed: 0x51A7_E90D,
+        })
+        .expect("headless GPU init");
+
+        // Zoom in so eff_scale >= 0.88 (fit_scale = 0.9*900/2048 = 0.3955 -> zoom 3.0 => eff_scale = 1.19).
+        engine.set_viewport(ViewportTransform {
+            zoom: 3.0,
+            ..ViewportTransform::default()
+        });
+        assert!(engine.current_effective_scale() >= 0.88);
+        let regen_start = engine.compositor.mipmap_regen_count();
+
+        // Mid-stroke Down + Move while zoomed in: composite updates mip 0, defers mip chain!
+        engine.set_tool(ToolKind::WatercolorRound);
+        engine.set_pigment(PigmentId::UltramarineBlue);
+        engine.push_stroke_samples(&[
+            StrokeSample {
+                x: 900.0,
+                y: 1024.0,
+                pressure: 0.8,
+                altitude: 1.2,
+                azimuth: 0.0,
+                barrel_rotation: 0.0,
+                time_sec: 0.01,
+                phase: StrokePhase::Down,
+                pointer_kind: engine_stroke::PointerKind::Pen,
+                buttons_mask: 1,
+            },
+            StrokeSample {
+                x: 960.0,
+                y: 1024.0,
+                pressure: 0.8,
+                altitude: 1.2,
+                azimuth: 0.0,
+                barrel_rotation: 0.0,
+                time_sec: 0.02,
+                phase: StrokePhase::Move,
+                pointer_kind: engine_stroke::PointerKind::Pen,
+                buttons_mask: 1,
+            },
+        ]);
+        for _ in 0..3 {
+            engine.tick_and_render(1.0 / 60.0).expect("zoomed-in tick");
+        }
+        assert!(
+            engine.compositor.mipmaps_dirty(),
+            "zoomed-in painting must defer mipmap regeneration (mipmaps_dirty == true)"
+        );
+        assert_eq!(
+            engine.compositor.mipmap_regen_count(),
+            regen_start,
+            "zoomed-in painting must perform ZERO mipmap regeneration dispatches"
+        );
+
+        // Zoom out so eff_scale < 0.88 -> next tick immediately regenerates stale mip chain!
+        engine.set_viewport(ViewportTransform {
+            zoom: 0.8,
+            ..ViewportTransform::default()
+        });
+        assert!(engine.current_effective_scale() < 0.88);
+        engine.tick_and_render(1.0 / 60.0).expect("zoomed-out tick");
+        assert!(
+            !engine.compositor.mipmaps_dirty(),
+            "zoomed-out presentation must regenerate mipmaps cleanly"
+        );
+        assert_eq!(engine.compositor.mipmap_regen_count(), regen_start + 1);
+
+        // Zoom back in, push another Move (marks dirty, skips regen), then finish stroke with Up -> regenerates!
+        engine.set_viewport(ViewportTransform {
+            zoom: 3.0,
+            ..ViewportTransform::default()
+        });
+        engine.push_stroke_samples(&[StrokeSample {
+            x: 1020.0,
+            y: 1024.0,
+            pressure: 0.8,
+            altitude: 1.2,
+            azimuth: 0.0,
+            barrel_rotation: 0.0,
+            time_sec: 0.03,
+            phase: StrokePhase::Move,
+            pointer_kind: engine_stroke::PointerKind::Pen,
+            buttons_mask: 1,
+        }]);
+        engine
+            .tick_and_render(1.0 / 60.0)
+            .expect("zoomed-in move tick");
+        assert!(engine.compositor.mipmaps_dirty());
+        assert_eq!(engine.compositor.mipmap_regen_count(), regen_start + 1);
+
+        engine.push_stroke_samples(&[StrokeSample {
+            x: 1050.0,
+            y: 1024.0,
+            pressure: 0.8,
+            altitude: 1.2,
+            azimuth: 0.0,
+            barrel_rotation: 0.0,
+            time_sec: 0.04,
+            phase: StrokePhase::Up,
+            pointer_kind: engine_stroke::PointerKind::Pen,
+            buttons_mask: 0,
+        }]);
+        assert!(
+            !engine.compositor.mipmaps_dirty(),
+            "stroke end (StrokePhase::Up) must refresh deferred mipmaps cleanly"
+        );
+        assert_eq!(engine.compositor.mipmap_regen_count(), regen_start + 2);
+    }
+
+    #[test]
+    fn kneaded_eraser_soft_lift_vs_high_pressure_pinch_lift() {
+        let mut engine =
+            WatercolorEngine::new_headless(EngineConfig::default()).expect("headless GPU init");
+        let mut t = 0.0f64;
+
+        // Lay down two identical dense WillowCharcoal patches at x=640 and x=1408 (y=1024).
+        engine.set_tool(ToolKind::WillowCharcoal);
+        engine.set_brush_size(140.0);
+        for _ in 0..3 {
+            helper_stroke_line(
+                &mut engine,
+                [560.0, 1024.0],
+                [720.0, 1024.0],
+                18,
+                0.90,
+                0.70,
+                &mut t,
+            );
+            helper_stroke_line(
+                &mut engine,
+                [1328.0, 1024.0],
+                [1488.0, 1024.0],
+                18,
+                0.90,
+                0.70,
+                &mut t,
+            );
+        }
+
+        let d_left_before = engine.layers[0]
+            .medium
+            .tiles()
+            .read_pixel_physical(&engine.device, &engine.queue, 640, 1024)
+            .graphite_density;
+        let d_right_before = engine.layers[0]
+            .medium
+            .tiles()
+            .read_pixel_physical(&engine.device, &engine.queue, 1408, 1024)
+            .graphite_density;
+        assert!(
+            d_left_before > 1.2 && d_right_before > 1.2,
+            "initial charcoal patches must be dense (left={d_left_before:.2}, right={d_right_before:.2})"
+        );
+
+        // Single stationary tap with KneadedEraser: soft lift at p=0.50 on left vs pinch lift at p=0.96 on right.
+        engine.set_tool(ToolKind::KneadedEraser);
+        engine.set_brush_size(140.0);
+        for (x, p) in [(640.0f32, 0.50f32), (1408.0f32, 0.96f32)] {
+            t += 0.10;
+            engine.push_stroke_samples(&[
+                StrokeSample {
+                    x,
+                    y: 1024.0,
+                    pressure: p,
+                    altitude: 1.30,
+                    azimuth: 0.0,
+                    barrel_rotation: 0.0,
+                    time_sec: t,
+                    phase: StrokePhase::Down,
+                    pointer_kind: engine_stroke::PointerKind::Pen,
+                    buttons_mask: 1,
+                },
+                StrokeSample {
+                    x,
+                    y: 1024.0,
+                    pressure: p,
+                    altitude: 1.30,
+                    azimuth: 0.0,
+                    barrel_rotation: 0.0,
+                    time_sec: t + 0.016,
+                    phase: StrokePhase::Up,
+                    pointer_kind: engine_stroke::PointerKind::Pen,
+                    buttons_mask: 0,
+                },
+            ]);
+        }
+
+        let d_left_after = engine.layers[0]
+            .medium
+            .tiles()
+            .read_pixel_physical(&engine.device, &engine.queue, 640, 1024)
+            .graphite_density;
+        let d_right_after = engine.layers[0]
+            .medium
+            .tiles()
+            .read_pixel_physical(&engine.device, &engine.queue, 1408, 1024)
+            .graphite_density;
+
+        let soft_removed_frac = (d_left_before - d_left_after) / d_left_before;
+        let pinch_removed_frac = (d_right_before - d_right_after) / d_right_before;
+
+        assert!(
+            (0.10..=0.35).contains(&soft_removed_frac),
+            "normal-pressure p=0.50 tap must perform gentle ~18-26% soft lift, removed={:.1}% (before={d_left_before:.2} -> after={d_left_after:.2})",
+            soft_removed_frac * 100.0
+        );
+        assert!(
+            pinch_removed_frac >= 0.78,
+            "high-pressure p=0.96 pinch lift must carve crisp specular highlight (>=78% lift), removed={:.1}% (before={d_right_before:.2} -> after={d_right_after:.2})",
+            pinch_removed_frac * 100.0
+        );
+
+        let rgba = engine
+            .render_to_rgba8_display_p3(512, 512)
+            .expect("render kneaded eraser comparison");
+        let soft_luma = helper_mean_luma_rect(&rgba, 512, 512, 156, 252, 164, 260);
+        let pinch_luma = helper_mean_luma_rect(&rgba, 512, 512, 348, 252, 356, 260);
+        assert!(
+            pinch_luma > soft_luma + 40.0,
+            "high-pressure pinch highlight ({pinch_luma:.1}) must be dramatically brighter than soft lift ({soft_luma:.1})"
+        );
+    }
+
+    #[test]
+    fn layer_blend_modes_normal_multiply_glaze_screen_light_and_merge_down() {
+        let setup_two_layer_engine = || -> WatercolorEngine {
+            let mut engine =
+                WatercolorEngine::new_headless(EngineConfig::default()).expect("headless GPU init");
+            let mut t = 0.0f64;
+
+            // Layer 0: rich dried Ultramarine Blue base across center.
+            engine.set_tool(ToolKind::WatercolorMop);
+            engine.set_pigment(PigmentId::UltramarineBlue);
+            engine.set_brush_size(220.0);
+            engine.set_brush_water(0.74);
+            engine.set_brush_load(0.90);
+            helper_stroke_line(
+                &mut engine,
+                [760.0, 1024.0],
+                [1288.0, 1024.0],
+                20,
+                0.90,
+                1.25,
+                &mut t,
+            );
+            engine.step_simulation_headless(12, 1.0 / 60.0);
+            engine.dry_instantly();
+
+            // Layer 1: semi-opaque Yellow Ochre Gouache overlapping Layer 0.
+            engine.add_layer("Veladura / Luz");
+            engine.set_tool(ToolKind::GouacheOpaque);
+            engine.set_pigment(PigmentId::YellowOchre);
+            engine.set_brush_size(200.0);
+            engine.set_brush_water(0.32);
+            engine.set_brush_load(0.94);
+            helper_stroke_line(
+                &mut engine,
+                [760.0, 1024.0],
+                [1288.0, 1024.0],
+                20,
+                0.90,
+                1.25,
+                &mut t,
+            );
+            engine.step_simulation_headless(6, 1.0 / 60.0);
+            engine.dry_instantly();
+            engine
+        };
+
+        let mut engine = setup_two_layer_engine();
+
+        // 1. Active Layer 1: compare Normal vs MultiplyGlaze vs ScreenLight.
+        assert!(engine.set_layer_blend_mode(1, LayerBlendMode::Normal));
+        let rgba_normal = engine.render_to_rgba8_display_p3(512, 512).unwrap();
+        let luma_normal = helper_mean_luma_rect(&rgba_normal, 512, 512, 232, 244, 280, 268);
+
+        assert!(engine.set_layer_blend_mode(1, LayerBlendMode::MultiplyGlaze));
+        let rgba_multiply = engine.render_to_rgba8_display_p3(512, 512).unwrap();
+        let luma_multiply = helper_mean_luma_rect(&rgba_multiply, 512, 512, 232, 244, 280, 268);
+
+        assert!(engine.set_layer_blend_mode(1, LayerBlendMode::ScreenLight));
+        let rgba_screen = engine.render_to_rgba8_display_p3(512, 512).unwrap();
+        let luma_screen = helper_mean_luma_rect(&rgba_screen, 512, 512, 232, 244, 280, 268);
+
+        assert!(
+            luma_multiply < luma_normal - 18.0,
+            "MultiplyGlaze ({luma_multiply:.1}) must richly deepen shadows below Normal ({luma_normal:.1})"
+        );
+        assert!(
+            luma_screen > luma_normal + 18.0,
+            "ScreenLight ({luma_screen:.1}) must luminously lift highlights above Normal ({luma_normal:.1})"
+        );
+        for (tag, buf) in [
+            ("Normal", &rgba_normal),
+            ("MultiplyGlaze", &rgba_multiply),
+            ("ScreenLight", &rgba_screen),
+        ] {
+            for px in buf.as_chunks::<4>().0 {
+                assert_eq!(px[3], 255, "{tag}: alpha must remain opaque 255");
+            }
+        }
+
+        // 2. Inactive Layer 1 baked into `above_cache_RT` (select Layer 0) preserves blend semantics!
+        assert!(engine.select_layer(0));
+        assert!(engine.set_layer_blend_mode(1, LayerBlendMode::MultiplyGlaze));
+        let above_multiply_luma = helper_mean_luma_rect(
+            &engine.render_to_rgba8_display_p3(512, 512).unwrap(),
+            512,
+            512,
+            232,
+            244,
+            280,
+            268,
+        );
+        assert!(engine.set_layer_blend_mode(1, LayerBlendMode::ScreenLight));
+        let above_screen_luma = helper_mean_luma_rect(
+            &engine.render_to_rgba8_display_p3(512, 512).unwrap(),
+            512,
+            512,
+            232,
+            244,
+            280,
+            268,
+        );
+        assert!(
+            above_multiply_luma < luma_normal - 15.0,
+            "above_cache_RT MultiplyGlaze ({above_multiply_luma:.1}) must deepen below Normal ({luma_normal:.1})"
+        );
+        assert!(
+            above_screen_luma > luma_normal + 15.0,
+            "above_cache_RT ScreenLight ({above_screen_luma:.1}) must lift above Normal ({luma_normal:.1})"
+        );
+
+        // 3. `merge_layer_down(1)` with MultiplyGlaze preserves the deepened glaze cleanly!
+        {
+            let mut eng_mul = setup_two_layer_engine();
+            assert!(eng_mul.set_layer_blend_mode(1, LayerBlendMode::MultiplyGlaze));
+            let pre_luma = helper_mean_luma_rect(
+                &eng_mul.render_to_rgba8_display_p3(512, 512).unwrap(),
+                512,
+                512,
+                232,
+                244,
+                280,
+                268,
+            );
+            assert!(eng_mul.merge_layer_down(1));
+            assert_eq!(eng_mul.layer_count(), 1);
+            let post_luma = helper_mean_luma_rect(
+                &eng_mul.render_to_rgba8_display_p3(512, 512).unwrap(),
+                512,
+                512,
+                232,
+                244,
+                280,
+                268,
+            );
+            assert!(
+                (post_luma - pre_luma).abs() < 8.0,
+                "merge_layer_down(MultiplyGlaze) must preserve blended look (pre={pre_luma:.1}, post={post_luma:.1})"
+            );
+        }
+
+        // 4. `merge_layer_down(1)` with ScreenLight preserves the luminous screen lift cleanly!
+        {
+            let mut eng_scr = setup_two_layer_engine();
+            assert!(eng_scr.set_layer_blend_mode(1, LayerBlendMode::ScreenLight));
+            let pre_luma = helper_mean_luma_rect(
+                &eng_scr.render_to_rgba8_display_p3(512, 512).unwrap(),
+                512,
+                512,
+                232,
+                244,
+                280,
+                268,
+            );
+            assert!(eng_scr.merge_layer_down(1));
+            assert_eq!(eng_scr.layer_count(), 1);
+            let post_luma = helper_mean_luma_rect(
+                &eng_scr.render_to_rgba8_display_p3(512, 512).unwrap(),
+                512,
+                512,
+                232,
+                244,
+                280,
+                268,
+            );
+            assert!(
+                (post_luma - pre_luma).abs() < 8.0,
+                "merge_layer_down(ScreenLight) must preserve blended look (pre={pre_luma:.1}, post={post_luma:.1})"
+            );
+        }
     }
 }

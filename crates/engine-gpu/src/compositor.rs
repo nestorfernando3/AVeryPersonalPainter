@@ -5,7 +5,7 @@
 //! - `composite_texture` (`Rgba16Float` Linear Display P3) updated incrementally ONLY for dirty `64x64` tiles!
 
 use bytemuck::{Pod, Zeroable};
-use engine_core::{spectral_to_linear_p3_matrix, TILE_SIZE};
+use engine_core::{spectral_to_linear_p3_matrix, LayerBlendMode, TILE_SIZE};
 use engine_media::{
     TileChannelFamily, WatercolorMedium, COMMON_WGSL, TILE_FLAG_DRY_RT_NEEDS_INIT, UNALLOCATED_SLOT,
 };
@@ -55,7 +55,7 @@ struct CompositorUniformsGpu {
     dirty_count: u32,
     has_below: u32,
     has_above: u32,
-    _pad0: u32,
+    active_blend_mode: u32,
 
     active_opacity: f32,
     _pad1: f32,
@@ -79,7 +79,7 @@ struct LevelCacheUniformsGpu {
     grid_h: u32,
 
     has_prev: u32,
-    _pad0: u32,
+    blend_mode: u32,
     _pad1: u32,
     _pad2: u32,
 
@@ -93,7 +93,7 @@ struct LevelCacheUniformsGpu {
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
 struct MergeUniformsGpu {
     tile_count: u32,
-    _pad0: u32,
+    top_blend_mode: u32,
     _pad1: u32,
     _pad2: u32,
     top_opacity: f32,
@@ -155,6 +155,8 @@ pub struct SpectralCompositor {
     downsample_bgl: wgpu::BindGroupLayout,
     downsample_pipeline: wgpu::ComputePipeline,
     downsample_bgs: Vec<wgpu::BindGroup>,
+    mipmaps_dirty: bool,
+    mipmap_regen_count: u64,
 
     below_cache: Option<LevelCacheTexture>,
     above_cache: Option<LevelCacheTexture>,
@@ -427,6 +429,8 @@ impl SpectralCompositor {
             downsample_bgl,
             downsample_pipeline,
             downsample_bgs,
+            mipmaps_dirty: true,
+            mipmap_regen_count: 0,
             below_cache: None,
             above_cache: None,
             dummy_cache,
@@ -562,6 +566,7 @@ impl SpectralCompositor {
         self.composite_full_view = full_view;
         self.composite_mip_views = mip_views;
         self.downsample_bgs = downsample_bgs;
+        self.mipmaps_dirty = true;
         self.below_cache = None;
         self.above_cache = None;
         self.has_below = false;
@@ -576,6 +581,40 @@ impl SpectralCompositor {
 
     pub fn composite_mip_count(&self) -> u32 {
         self.composite_mip_count
+    }
+
+    /// Whether mip levels `1..composite_mip_count` are stale relative to mip 0.
+    #[cfg(test)]
+    pub fn mipmaps_dirty(&self) -> bool {
+        self.mipmaps_dirty
+    }
+
+    /// Total number of lazy GPU mipmap regeneration batches encoded (diagnostics/testing).
+    #[cfg(test)]
+    pub fn mipmap_regen_count(&self) -> u64 {
+        self.mipmap_regen_count
+    }
+
+    /// Regenerate mip levels `1..composite_mip_count` strictly when `mipmaps_dirty` is true.
+    /// Returns `true` if GPU downsample passes were encoded into `encoder`.
+    pub fn ensure_mipmaps_fresh(&mut self, encoder: &mut wgpu::CommandEncoder) -> bool {
+        if !self.mipmaps_dirty || self.composite_mip_count <= 1 {
+            return false;
+        }
+        for lvl in 1..self.composite_mip_count {
+            let dst_w = (self.canvas_width >> lvl).max(1);
+            let dst_h = (self.canvas_height >> lvl).max(1);
+            let mut mip_pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("downsample_composite_mip_pass"),
+                timestamp_writes: None,
+            });
+            mip_pass.set_pipeline(&self.downsample_pipeline);
+            mip_pass.set_bind_group(0, &self.downsample_bgs[(lvl - 1) as usize], &[]);
+            mip_pass.dispatch_workgroups(dst_w.div_ceil(8), dst_h.div_ceil(8), 1);
+        }
+        self.mipmaps_dirty = false;
+        self.mipmap_regen_count = self.mipmap_regen_count.wrapping_add(1);
+        true
     }
 
     pub fn vram_bytes(&self) -> u64 {
@@ -595,23 +634,23 @@ impl SpectralCompositor {
     }
 
     /// Rebuild `below_cache_RT` and `above_cache_RT` whenever layer stack, selection,
-    /// visibility, opacity, merge, or undo changes (NEVER during active brush strokes!).
+    /// visibility, opacity, blend mode, merge, or undo changes (NEVER during active brush strokes!).
     pub fn rebuild_level_caches(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        below_layers: &[(&WatercolorMedium, f32)],
-        above_layers: &[(&WatercolorMedium, f32)],
+        below_layers: &[(&WatercolorMedium, f32, LayerBlendMode)],
+        above_layers: &[(&WatercolorMedium, f32, LayerBlendMode)],
     ) {
-        let visible_below: Vec<(&WatercolorMedium, f32)> = below_layers
+        let visible_below: Vec<(&WatercolorMedium, f32, LayerBlendMode)> = below_layers
             .iter()
             .copied()
-            .filter(|&(_, op)| op > 0.001)
+            .filter(|&(_, op, _)| op > 0.001)
             .collect();
-        let visible_above: Vec<(&WatercolorMedium, f32)> = above_layers
+        let visible_above: Vec<(&WatercolorMedium, f32, LayerBlendMode)> = above_layers
             .iter()
             .copied()
-            .filter(|&(_, op)| op > 0.001)
+            .filter(|&(_, op, _)| op > 0.001)
             .collect();
 
         if visible_below.is_empty() {
@@ -656,7 +695,7 @@ impl SpectralCompositor {
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        layers: &[(&WatercolorMedium, f32)],
+        layers: &[(&WatercolorMedium, f32, LayerBlendMode)],
         final_target: &LevelCacheTexture,
     ) {
         if layers.is_empty() {
@@ -678,7 +717,7 @@ impl SpectralCompositor {
         let wg_y = self.canvas_height.div_ceil(8);
 
         // Choose starting target parity so the final pass (`i == n - 1`) ALWAYS writes to `final_target`!
-        for (i, &(medium, opacity)) in layers.iter().enumerate() {
+        for (i, &(medium, opacity, blend_mode)) in layers.iter().enumerate() {
             let (gw, gh) = medium.tiles().grid_dims();
             let u = LevelCacheUniformsGpu {
                 canvas_w: self.canvas_width,
@@ -686,7 +725,7 @@ impl SpectralCompositor {
                 grid_w: gw,
                 grid_h: gh,
                 has_prev: u32::from(i > 0),
-                _pad0: 0,
+                blend_mode: blend_mode as u32,
                 _pad1: 0,
                 _pad2: 0,
                 layer_opacity: opacity.clamp(0.0, 1.0),
@@ -822,7 +861,8 @@ impl SpectralCompositor {
     }
 
     /// Incrementally composite ONLY dirty tiles of `active_medium` between `below_cache_RT`
-    /// and `above_cache_RT` into the Linear Display P3 `Rgba16Float` texture!
+    /// and `above_cache_RT` into mip 0 of the Linear Display P3 `Rgba16Float` texture, marking
+    /// the mipmap pyramid dirty for lazy regeneration when the viewport actually minifies!
     #[allow(clippy::too_many_arguments)]
     pub fn composite_dirty(
         &mut self,
@@ -832,6 +872,7 @@ impl SpectralCompositor {
         active_medium: &mut WatercolorMedium,
         active_layer_id: u64,
         active_opacity: f32,
+        active_blend_mode: LayerBlendMode,
         render_mode: RenderMode,
     ) -> u32 {
         let dirty_count = active_medium.flush_dirty_tiles_to_gpu(queue);
@@ -855,7 +896,7 @@ impl SpectralCompositor {
             dirty_count,
             has_below: u32::from(self.has_below),
             has_above: u32::from(self.has_above),
-            _pad0: 0,
+            active_blend_mode: active_blend_mode as u32,
             active_opacity: active_opacity.clamp(0.0, 1.0),
             _pad1: 0.0,
             _pad2: 0.0,
@@ -1034,24 +1075,14 @@ impl SpectralCompositor {
             pass.dispatch_workgroups(TILE_SIZE / 8, TILE_SIZE / 8, dirty_count);
         }
 
-        // Fast GPU 2x2 box mipmap pyramid update (`1..mip_count`) immediately after dirty-tile compositing
-        // so zoomed-out studio viewport sampling is 100% moiré- and shimmer-free!
-        for lvl in 1..self.composite_mip_count {
-            let dst_w = (self.canvas_width >> lvl).max(1);
-            let dst_h = (self.canvas_height >> lvl).max(1);
-            let mut mip_pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("downsample_composite_mip_pass"),
-                timestamp_writes: None,
-            });
-            mip_pass.set_pipeline(&self.downsample_pipeline);
-            mip_pass.set_bind_group(0, &self.downsample_bgs[(lvl - 1) as usize], &[]);
-            mip_pass.dispatch_workgroups(dst_w.div_ceil(8), dst_h.div_ceil(8), 1);
-        }
+        // Mark mip chain dirty; regeneration is deferred via `ensure_mipmaps_fresh()` until the
+        // viewport minifies (`eff_scale < 0.88`), a stroke finishes, or an export/readback runs.
+        self.mipmaps_dirty = true;
 
         dirty_count
     }
 
-    /// Merge consolidated dry `top` layer onto `bottom` layer via Kubelka (1948) scaled by
+    /// Merge consolidated dry `top` layer onto `bottom` layer via spectral blend mode scaled by
     /// `top_opacity`, plus merge their insoluble graphite `RG16F` channels!
     pub fn merge_layer_down_gpu(
         &mut self,
@@ -1060,6 +1091,7 @@ impl SpectralCompositor {
         bottom: &mut WatercolorMedium,
         top: &WatercolorMedium,
         top_opacity: f32,
+        top_blend_mode: LayerBlendMode,
     ) {
         let mut tiles_to_merge: Vec<u32> = Vec::new();
         let mut dry_init_tiles: Vec<u32> = Vec::new();
@@ -1111,7 +1143,7 @@ impl SpectralCompositor {
 
         let u = MergeUniformsGpu {
             tile_count: tiles_to_merge.len() as u32,
-            _pad0: 0,
+            top_blend_mode: top_blend_mode as u32,
             _pad1: 0,
             _pad2: 0,
             top_opacity: top_opacity.clamp(0.0, 1.0),
@@ -1327,7 +1359,7 @@ impl SpectralCompositor {
             dirty_count,
             has_below: 0,
             has_above: 0,
-            _pad0: 0,
+            active_blend_mode: LayerBlendMode::Normal as u32,
             active_opacity: 1.0,
             _pad1: 0.0,
             _pad2: 0.0,

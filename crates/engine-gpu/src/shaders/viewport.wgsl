@@ -118,14 +118,19 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         desk_col = base_light * north_grad + vec3<f32>(travertine * 1.0, travertine * 0.98, travertine * 0.94);
     }
 
-    // Scale-invariant physical drop & contact shadows cast by the cotton sheet onto the studio desk.
+    // Scale-invariant physical drop & contact shadows cast by the cotton sheet onto the studio desk,
+    // anchored strictly to fixed screen-space north-west studio light regardless of canvas rotation or flip_x.
     // `px_scale = scale_factor / eff_scale` converts logical screen points -> canvas pixels so 2K and 4K
     // sheets cast the exact same refined physical shadow at every zoom level!
     let half_ext = u.canvas_size * 0.5;
     let sheet_rel = vec2<f32>(cx, cy) - half_ext;
     let sheet_sdf = sd_box(sheet_rel, half_ext);
     let px_scale = max(u.scale_factor, 1.0) / eff_scale;
-    let shadow_sdf = sd_box(sheet_rel - vec2<f32>(8.0, 16.0) * px_scale, half_ext);
+    let flip_sign = select(1.0, -1.0, u.flip_x != 0u);
+    let sh_dx = flip_sign * (8.0 * px_scale);
+    let sh_dy = 16.0 * px_scale;
+    let shadow_off_canvas = vec2<f32>(sh_dx * c + sh_dy * s, -sh_dx * s + sh_dy * c);
+    let shadow_sdf = sd_box(sheet_rel - shadow_off_canvas, half_ext);
     let shadow_blur = 34.0 * px_scale;
     let shadow_mult = select(0.17, 0.50, is_dark);
     let contact_mult = select(0.13, 0.26, is_dark);
@@ -146,18 +151,31 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     }
 
     let clamped_uv = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0));
-    let lod = max(log2(max(1.0 / eff_scale, 1.0)) - 0.15, 0.0);
+    // Bias -0.185 guarantees `lod == 0.0` strictly whenever `eff_scale >= 0.88`, pairing with lazy mipmaps.
+    let lod = max(log2(max(1.0 / eff_scale, 1.0)) - 0.185, 0.0);
     var paper_col = clamp(
         textureSampleLevel(composite_tex, composite_sampler, clamped_uv, lod).rgb,
         vec3<f32>(0.0),
         vec3<f32>(1.0),
     );
 
-    // Crisp 1-pixel warm cotton deckle rim highlight catching north-west gallery light on top/left sheet edge.
+    // Crisp 1-pixel warm cotton deckle rim highlight catching fixed screen-space NW studio light
+    // regardless of canvas rotation or horizontal flip.
     let edge_span = 1.25 * px_in_canvas;
     let left_rim = (1.0 - smoothstep(0.0, edge_span, max(cx, 0.0))) * step(0.0, cx);
+    let right_rim = (1.0 - smoothstep(0.0, edge_span, max(u.canvas_size.x - cx, 0.0))) * step(0.0, u.canvas_size.x - cx);
     let top_rim = (1.0 - smoothstep(0.0, edge_span, max(cy, 0.0))) * step(0.0, cy);
-    let nw_rim = max(left_rim, top_rim);
+    let bottom_rim = (1.0 - smoothstep(0.0, edge_span, max(u.canvas_size.y - cy, 0.0))) * step(0.0, u.canvas_size.y - cy);
+
+    let nw_light = normalize(vec2<f32>(-0.70710678, -0.70710678));
+    let w_left = clamp(dot(vec2<f32>(-flip_sign * c, -s), nw_light) * 1.41421356, 0.0, 1.15);
+    let w_right = clamp(dot(vec2<f32>(flip_sign * c, s), nw_light) * 1.41421356, 0.0, 1.15);
+    let w_top = clamp(dot(vec2<f32>(flip_sign * s, -c), nw_light) * 1.41421356, 0.0, 1.15);
+    let w_bottom = clamp(dot(vec2<f32>(-flip_sign * s, c), nw_light) * 1.41421356, 0.0, 1.15);
+    let nw_rim = max(
+        max(left_rim * w_left, right_rim * w_right),
+        max(top_rim * w_top, bottom_rim * w_bottom),
+    );
     let rim_strength = select(0.042, 0.068, is_dark);
     paper_col = clamp(
         paper_col + vec3<f32>(1.0, 0.988, 0.962) * (nw_rim * rim_strength),

@@ -452,7 +452,8 @@ impl CeramicMixingTray {
     }
 
     /// Directly deposit a fresh luminous dollop of a single pigment pan (`slot 0..15`) onto the porcelain tray
-    /// at logical coordinate `(x, y)` in `[0.0, 512.0]`.
+    /// at logical coordinate `(x, y)` in `[0.0, 512.0]`. Any point landing on a porcelain divider wall or outer
+    /// rim is snapped cleanly inside the nearest basin before depositing so pigment never vanishes silently.
     #[allow(clippy::too_many_arguments)]
     pub fn deposit_pigment_dollop(
         &mut self,
@@ -465,20 +466,62 @@ impl CeramicMixingTray {
         load: f32,
     ) -> PigmentRecipe {
         let idx = (slot as usize).min(MAX_PIGMENT_SLOTS - 1);
+        let ([sx, sy], _well) = snap_logical_point_into_nearest_well(x, y);
         let recipe =
             PigmentRecipe::single_slot(idx, water.clamp(0.25, 0.95), load.clamp(0.35, 1.0));
         self.stroke_with_mode(
             device,
             queue,
-            x,
-            y,
-            x,
-            y,
+            sx,
+            sy,
+            sx,
+            sy,
             0.85,
             true,
             MixingTrayToolMode::MixBrush,
             &recipe,
         )
+    }
+
+    /// Read back the exact mean total pigment concentration across a 5-tap cross at logical `(x, y)`
+    /// in `[0.0, 512.0]` (used for diagnostics and GPU regression verification).
+    pub fn sample_total_concentration_at(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        x: f32,
+        y: f32,
+    ) -> f32 {
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("mixing_tray_sample_conc"),
+        });
+        self.encode_sample_taps(&mut enc, x, y);
+        queue.submit(Some(enc.finish()));
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.sample_staging
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |r| {
+                let _ = tx.send(r);
+            });
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        if !matches!(rx.recv(), Ok(Ok(()))) {
+            return 0.0;
+        }
+        let mut total = 0.0f32;
+        if let Ok(mapped) = self.sample_staging.slice(..).get_mapped_range() {
+            let u32s: &[u32] = bytemuck::cast_slice(&mapped);
+            for i in 0..SAMPLE_TAP_COUNT {
+                let base = i * TRAY_STRIDE_U32;
+                for b in 0..4 {
+                    let [a, c] = unpack_f16x2(u32s[base + b * 2]);
+                    let [d, e] = unpack_f16x2(u32s[base + b * 2 + 1]);
+                    total += a.max(0.0) + c.max(0.0) + d.max(0.0) + e.max(0.0);
+                }
+            }
+        }
+        self.sample_staging.unmap();
+        total / (SAMPLE_TAP_COUNT as f32)
     }
 
     fn sample_tap_coords(x: f32, y: f32) -> [(i32, i32); SAMPLE_TAP_COUNT] {
@@ -969,5 +1012,66 @@ mod tests {
         let r_lo = CeramicMixingTray::brush_radius_normalized(0.2, MixingTrayToolMode::MixBrush);
         let r_hi = CeramicMixingTray::brush_radius_normalized(0.9, MixingTrayToolMode::MixBrush);
         assert!(r_hi > r_lo && r_lo > 0.02 && r_hi < 0.12);
+    }
+
+    #[test]
+    fn all_well_centers_are_strictly_inside_their_porcelain_basins() {
+        for (expected_id, &[cx, cy]) in MIXING_TRAY_WELL_CENTERS.iter().enumerate() {
+            let u = cx / MIXING_TRAY_LOGICAL_SIZE;
+            let v = cy / MIXING_TRAY_LOGICAL_SIZE;
+            let resolved = mixing_tray_well_id_at_uv(u, v);
+            assert_ne!(
+                resolved, MIXING_TRAY_WELL_NONE,
+                "well {expected_id} center ({cx}, {cy}) must not land on divider"
+            );
+            assert_eq!(
+                resolved, expected_id as u32,
+                "well {expected_id} center ({cx}, {cy}) resolved to wrong well {resolved}"
+            );
+            let sdf = mixing_tray_well_sdf(u, v, expected_id as u32);
+            assert!(
+                sdf <= -0.02,
+                "well {expected_id} center ({cx}, {cy}) must have strictly negative SDF <= -0.02, got {sdf}"
+            );
+        }
+    }
+
+    #[test]
+    fn divider_and_rim_points_snap_strictly_inside_nearest_well() {
+        let divider_points = [
+            (132.0f32, 128.0f32),
+            (256.0, 128.0),
+            (380.0, 128.0),
+            (256.0, 250.0),
+            (0.0, 0.0),
+            (512.0, 512.0),
+            (f32::NAN, f32::INFINITY),
+        ];
+        for (x, y) in divider_points {
+            if x.is_finite() && y.is_finite() {
+                assert_eq!(
+                    mixing_tray_well_id_at_uv(
+                        x / MIXING_TRAY_LOGICAL_SIZE,
+                        y / MIXING_TRAY_LOGICAL_SIZE
+                    ),
+                    MIXING_TRAY_WELL_NONE,
+                    "input ({x}, {y}) should lie on a porcelain divider or outer rim"
+                );
+            }
+            let ([sx, sy], well_id) = snap_logical_point_into_nearest_well(x, y);
+            let su = sx / MIXING_TRAY_LOGICAL_SIZE;
+            let sv = sy / MIXING_TRAY_LOGICAL_SIZE;
+            assert!(well_id < MIXING_TRAY_WELL_COUNT as u32);
+            assert_eq!(
+                mixing_tray_well_id_at_uv(su, sv),
+                well_id,
+                "snapped point ({sx}, {sy}) from ({x}, {y}) must lie inside well {well_id}"
+            );
+            let sdf = mixing_tray_well_sdf(su, sv, well_id);
+            assert!(
+                sdf <= -0.02,
+                "snapped point ({sx}, {sy}) from ({x}, {y}) has insufficient interior clearance sdf={sdf}"
+            );
+        }
     }
 }

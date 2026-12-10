@@ -14,7 +14,7 @@ struct LevelCacheUniforms {
     grid_h: u32,
 
     has_prev: u32,
-    _pad0: u32,
+    blend_mode: u32,
     _pad1: u32,
     _pad2: u32,
 
@@ -168,7 +168,7 @@ fn bake_level_cache(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
 
-    let out_rt = kubelka_compose_8(bottom_rt, layer_rt);
+    let out_rt = compose_spectral_blend(bottom_rt, layer_rt, cache_u.blend_mode);
     let out_aux = vec4<f32>(
         max(bottom_aux.x, layer_wet_opt),
         max(bottom_aux.y, layer_burnish),
