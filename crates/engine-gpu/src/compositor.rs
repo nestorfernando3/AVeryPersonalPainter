@@ -1112,6 +1112,252 @@ impl SpectralCompositor {
         Ok(out)
     }
 
+    /// Composite a standalone lightweight `WatercolorMedium` (such as a `256x64` live brush
+    /// preview strip) into Linear Display P3 floats without mutating the main canvas composite,
+    /// level caches, or recompiling any WGSL pipelines!
+    pub fn render_standalone_medium_linear_p3(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        medium: &mut WatercolorMedium,
+        render_mode: RenderMode,
+    ) -> Result<Vec<f32>, EngineError> {
+        medium.mark_all_tiles_dirty();
+        let dirty_count = medium.flush_dirty_tiles_to_gpu(queue);
+        let (cw, ch) = medium.tiles().canvas_dims();
+        let (gw, gh) = medium.tiles().grid_dims();
+        let params = medium.params();
+        let m = self.p3_matrix;
+
+        let u = CompositorUniformsGpu {
+            canvas_w: cw,
+            canvas_h: ch,
+            grid_w: gw,
+            grid_h: gh,
+            gravity: params.gravity,
+            render_mode: render_mode as u32,
+            paper_seed: params.paper_seed,
+            dirty_count,
+            has_below: 0,
+            has_above: 0,
+            _pad0: 0,
+            active_opacity: 1.0,
+            _pad1: 0.0,
+            _pad2: 0.0,
+            _pad3: 0.0,
+            p3_r_lo: [m[0][0], m[0][1], m[0][2], m[0][3]],
+            p3_r_hi: [m[0][4], m[0][5], m[0][6], m[0][7]],
+            p3_g_lo: [m[1][0], m[1][1], m[1][2], m[1][3]],
+            p3_g_hi: [m[1][4], m[1][5], m[1][6], m[1][7]],
+            p3_b_lo: [m[2][0], m[2][1], m[2][2], m[2][3]],
+            p3_b_hi: [m[2][4], m[2][5], m[2][6], m[2][7]],
+        };
+
+        let uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("preview_compositor_uniform"),
+            size: std::mem::size_of::<CompositorUniformsGpu>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(&uniform_buf, 0, bytemuck::bytes_of(&u));
+
+        let (out_tex, out_view) = Self::create_composite_texture(device, cw, ch);
+        let slabs = medium.dry_rt_slab_buffers();
+        let support = medium.support_gpu();
+
+        let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("preview_compositor_bg"),
+            layout: &self.bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniform_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: support.uniform_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: medium.pigment_uniform_buffer().as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: medium.tiles().tile_table_buffer().as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: medium.tiles().dirty_tiles_buffer().as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: medium.tiles().fluid_full_read_buffer().as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: medium.tiles().wet_conc_read_buffer(0).as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: medium.tiles().wet_conc_read_buffer(1).as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 8,
+                    resource: medium.tiles().wet_conc_read_buffer(2).as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 9,
+                    resource: medium.tiles().wet_conc_read_buffer(3).as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 10,
+                    resource: medium.tiles().settled_buffer(0).as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 11,
+                    resource: medium.tiles().settled_buffer(1).as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 12,
+                    resource: medium.tiles().settled_buffer(2).as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 13,
+                    resource: medium.tiles().settled_buffer(3).as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 14,
+                    resource: slabs[0].as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 15,
+                    resource: slabs[1].as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 16,
+                    resource: slabs[2].as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 17,
+                    resource: slabs[3].as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 18,
+                    resource: medium.tiles().graphite_buffer().as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 19,
+                    resource: wgpu::BindingResource::TextureView(&support.height_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 20,
+                    resource: wgpu::BindingResource::TextureView(&support.aux_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 21,
+                    resource: wgpu::BindingResource::Sampler(&support.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 22,
+                    resource: wgpu::BindingResource::TextureView(&self.dummy_cache.view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 23,
+                    resource: wgpu::BindingResource::TextureView(&self.dummy_cache.view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 24,
+                    resource: wgpu::BindingResource::TextureView(&out_view),
+                },
+            ],
+        });
+
+        let unpadded_bpr = cw * 8; // Rgba16Float = 8 bytes/pixel
+        let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let padded_bpr = unpadded_bpr.div_ceil(align) * align;
+        let buf_size = (padded_bpr as u64) * (ch as u64);
+
+        let staging = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("preview_composite_readback"),
+            size: buf_size,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("render_standalone_preview"),
+        });
+        if dirty_count > 0 {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("preview_composite_pass"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &bg, &[]);
+            pass.dispatch_workgroups(TILE_SIZE / 8, TILE_SIZE / 8, dirty_count);
+        }
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &out_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &staging,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded_bpr),
+                    rows_per_image: Some(ch),
+                },
+            },
+            wgpu::Extent3d {
+                width: cw,
+                height: ch,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit(Some(encoder.finish()));
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        staging.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        match rx.recv() {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                return Err(EngineError::Readback(format!(
+                    "preview map_async failed: {e}"
+                )))
+            }
+            Err(e) => {
+                return Err(EngineError::Readback(format!(
+                    "preview readback channel error: {e}"
+                )))
+            }
+        }
+
+        let mapped = staging
+            .slice(..)
+            .get_mapped_range()
+            .map_err(|e| EngineError::Readback(format!("preview get_mapped_range: {e}")))?;
+
+        let mut out = vec![0.0f32; (cw as usize) * (ch as usize) * 4];
+        for row in 0..ch as usize {
+            let row_bytes = &mapped
+                [row * padded_bpr as usize..row * padded_bpr as usize + unpadded_bpr as usize];
+            let halves: &[u16] = bytemuck::cast_slice(row_bytes);
+            let dst_base = row * (cw as usize) * 4;
+            for (i, &bits) in halves.iter().enumerate() {
+                out[dst_base + i] = f16::from_bits(bits).to_f32();
+            }
+        }
+        drop(mapped);
+        staging.unmap();
+        Ok(out)
+    }
+
     pub fn invalidate_bind_group(&mut self) {
         self.cached_bg = None;
     }

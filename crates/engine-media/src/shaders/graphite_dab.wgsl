@@ -74,7 +74,9 @@ fn apply_graphite_dab(@builtin(global_invocation_id) gid: vec3<u32>) {
     let local_x = (delta.x * ca + delta.y * sa) / r_maj;
     let local_y = (-delta.x * sa + delta.y * ca) / r_min;
     let dist = length(vec2<f32>(local_x, local_y));
-    if (dist > 1.15) {
+    let is_charcoal = (dab_u.flags & DAB_FLAG_CHARCOAL) != 0u || dab_u.tool_kind == TOOL_WILLOW_CHARCOAL;
+    let max_dist = select(1.15, 1.26, is_charcoal);
+    if (dist > max_dist) {
         return;
     }
 
@@ -107,8 +109,9 @@ fn apply_graphite_dab(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
 
-    // Lead-grade observational physics (Sousa & Buchanan 1999/2000):
-    // 2H = high clay / hard fine crest bite; 2B = balanced expressive; 6B = rich velvety + high burnish.
+    // Lead-grade & charcoal observational physics (Sousa & Buchanan 1999/2000):
+    // 2H = high clay / hard fine crest bite; 2B = balanced expressive;
+    // 6B = rich velvety + high satin burnish; WillowCharcoal = ultra-matte deep carbon + powdery dust!
     var max_density = 1.95;
     var crest_lo = 0.44;
     var crest_hi = 0.14;
@@ -116,7 +119,14 @@ fn apply_graphite_dab(@builtin(global_invocation_id) gid: vec3<u32>) {
     var burnish_gain = max(dab_u.tool_param, 0.08);
     var tip_sharpness = 0.42;
 
-    if (dab_u.tool_kind == TOOL_GRAPHITE_2H) {
+    if (is_charcoal) {
+        max_density = 4.2;
+        crest_lo = 0.36;
+        crest_hi = 0.03;
+        deposit_rate = 0.68;
+        burnish_gain = 0.0;
+        tip_sharpness = 0.20;
+    } else if (dab_u.tool_kind == TOOL_GRAPHITE_2H) {
         max_density = 0.95;
         crest_lo = 0.58;
         crest_hi = 0.28;
@@ -151,8 +161,21 @@ fn apply_graphite_dab(@builtin(global_invocation_id) gid: vec3<u32>) {
         sim.paper_seed ^ 0x5A17u,
     );
     let edge_soft = mix(0.24, tip_sharpness, 1.0 - side_shade * 0.65);
-    let core_mask = smoothstep(1.02 + (grain_n - 0.5) * 0.14, edge_soft, dist);
-    if (core_mask <= 0.001) {
+    var core_mask = smoothstep(1.02 + (grain_n - 0.5) * 0.14, edge_soft, dist);
+
+    // Willow Charcoal: rich dusty powdery outer charcoal scatter & stronger fibrous cotton bite!
+    var dust_add = 0.0;
+    if (is_charcoal) {
+        let dust_lo = value_noise_2d(px * 0.17 + vec2<f32>(dab_u.bristle_seed * 2.7, 5.1), sim.paper_seed ^ 0xB31Du);
+        let dust_hi = value_noise_2d(px * 0.54 + vec2<f32>(19.3, dab_u.bristle_seed * 4.9), sim.paper_seed ^ 0x62E9u);
+        let dust_grain = dust_lo * 0.48 + dust_hi * 0.52;
+        let dust_ring = smoothstep(1.25, 0.62, dist) * smoothstep(0.45, 0.88, dist + 0.15 * dust_lo);
+        let powdery_speckle = pow(clamp(dust_grain, 0.0, 1.0), 2.1) * dust_ring * (0.35 + 0.65 * paper_h);
+        core_mask = smoothstep(1.04 + (dust_lo - 0.5) * 0.24, edge_soft, dist) * (0.72 + 0.28 * dust_hi);
+        dust_add = powdery_speckle * 0.48 * (0.45 + 0.55 * eff_pressure);
+    }
+
+    if (core_mask <= 0.001 && dust_add <= 0.001) {
         return;
     }
 
@@ -160,20 +183,26 @@ fn apply_graphite_dab(@builtin(global_invocation_id) gid: vec3<u32>) {
     // subsequent heavy 6B passes fill micro-valleys smoothly and build satin graphite sheen!
     let compacted_h = mix(paper_h, 0.74, burnish * 0.58);
     let tooth_thresh = mix(crest_lo, crest_hi, eff_pressure) + side_shade * 0.14;
+    let rough_amp = select(0.12, 0.22, is_charcoal);
     let grain_bite = smoothstep(
         tooth_thresh - 0.10,
         tooth_thresh + 0.16,
-        compacted_h + (micro_rough - 0.5) * 0.12 + (grain_n - 0.5) * 0.10,
+        compacted_h + (micro_rough - 0.5) * rough_amp + (grain_n - 0.5) * 0.12,
     );
 
-    // Paper-cavity saturation prevents unnatural digital over-blackening while allowing rich 6B darks.
+    // Paper-cavity saturation prevents unnatural digital over-blackening while allowing rich 6B/Charcoal darks.
     let capacity_rem = clamp(1.0 - density / max_density, 0.04, 1.0);
-    let dep = deposit_rate * core_mask * grain_bite * (0.28 + 0.72 * eff_pressure) * capacity_rem;
+    let dep = (deposit_rate * core_mask * grain_bite * (0.28 + 0.72 * eff_pressure) + dust_add) * capacity_rem;
     density = clamp(density + dep, 0.0, max_density);
 
-    // Burnishing builds fastest on high pressure & high graphite load (6B), flattening crests.
-    let burnish_drive = dep * burnish_gain * smoothstep(0.28, 0.88, pressure) * (0.45 + 0.55 * compacted_h);
-    burnish = clamp(burnish + burnish_drive * 0.72, 0.0, 1.0);
+    if (is_charcoal) {
+        // Pure matte willow carbon: zero metallic graphite burnish (gently dulls any underlying sheen).
+        burnish = max(burnish * (1.0 - core_mask * 0.35), 0.0);
+    } else {
+        // Burnishing builds fastest on high pressure & high graphite load (6B), flattening crests.
+        let burnish_drive = dep * burnish_gain * smoothstep(0.28, 0.88, pressure) * (0.45 + 0.55 * compacted_h);
+        burnish = clamp(burnish + burnish_drive * 0.72, 0.0, 1.0);
+    }
 
     graphite[g_idx] = pack_rg16f(vec2<f32>(density, burnish));
 }

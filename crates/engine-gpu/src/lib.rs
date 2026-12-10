@@ -16,12 +16,12 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use engine_core::{
-    kubelka_compose_layers, nnls_match_pigments, recipe_preview_p3, saunderson_apply,
-    saunderson_k2_for_water, BrushConfig, CanvasSizePreset, ColorP3, CustomOpacityLevel,
-    CustomPigmentEntry, EngineTelemetry, ExportFormat, LayerInfo, LayerWetState,
-    MixingTrayToolMode, PigmentCatalog, PigmentGpuData, PigmentId, PigmentRecipe, PigmentSetKind,
-    ProceduralColdPressSupport, SampledRecipeResult, Spectral8, SpectralPair, StudioTheme,
-    SupportDescriptor, SupportKind, ToolKind, MAX_PIGMENT_SLOTS, SUPPORT_TEXTURE_SIZE,
+    kubelka_compose_layers, linear_p3_encode_transfer, nnls_match_pigments, recipe_preview_p3,
+    saunderson_apply, saunderson_k2_for_water, BrushConfig, CanvasSizePreset, ColorP3,
+    CustomOpacityLevel, CustomPigmentEntry, EngineTelemetry, ExportFormat, LayerInfo,
+    LayerWetState, MixingTrayToolMode, PigmentCatalog, PigmentGpuData, PigmentId, PigmentRecipe,
+    PigmentSetKind, ProceduralColdPressSupport, SampledRecipeResult, Spectral8, SpectralPair,
+    StudioTheme, SupportDescriptor, SupportKind, ToolKind, MAX_PIGMENT_SLOTS, SUPPORT_TEXTURE_SIZE,
 };
 use engine_media::{
     create_pigment_table_buffer, tile_grid_dims, write_pigment_table_buffer, CeramicMixingTray,
@@ -2125,25 +2125,477 @@ impl WatercolorEngine {
     }
 
     /// Render a real-media GPU stroke preview strip (`width * height * 4` Display P3 RGBA8 bytes)
-    /// for any of the 18 studio instruments on natural cotton paper.
+    /// for any of the 18 studio instruments on natural cotton paper without mutating document state.
     pub fn render_brush_preview_rgba8(
         &self,
         tool: ToolKind,
         width: u32,
         height: u32,
     ) -> Result<Vec<u8>, EngineError> {
-        let w = width.clamp(64, 512);
-        let h = height.clamp(24, 256);
-        let _ = tool;
-        // Placeholder paper fill replaced by live GPU preview renderer in atelier-physics-tray.
-        let mut out = vec![0u8; (w as usize) * (h as usize) * 4];
-        for px in out.chunks_exact_mut(4) {
-            px[0] = 247;
-            px[1] = 244;
-            px[2] = 238;
-            px[3] = 255;
+        const PREVIEW_W: u32 = 256;
+        const PREVIEW_H: u32 = 64;
+
+        let out_w = width.clamp(64, 512);
+        let out_h = height.clamp(24, 256);
+
+        let sim_params = WatercolorSimParams {
+            drying_rate: 1.0,
+            gravity: [0.0, 0.0],
+            paper_px_per_mm: 7.8,
+            paper_seed: self.config.paper_seed as u32,
+            ..WatercolorSimParams::default()
+        };
+
+        let mut medium = WatercolorMedium::new_shared(
+            &self.device,
+            &self.queue,
+            PREVIEW_W,
+            PREVIEW_H,
+            Arc::clone(&self.support_gpu),
+            Arc::clone(&self.pigment_uniform_buffer),
+            Arc::clone(&self.pipelines),
+            sim_params,
+        );
+
+        let mut stroke_pipe = StrokePipeline::new(StrokePipelineConfig {
+            stabilization: StabilizationMode::DirectOneEuro,
+            pressure_preset: PressureCurvePreset::Balanced,
+            dab_spacing_ratio: 0.16,
+        });
+
+        let apply_and_step = |med: &mut WatercolorMedium,
+                              pipe: &mut StrokePipeline,
+                              brush: &BrushConfig,
+                              samples: &[StrokeSample],
+                              sim_steps: u32| {
+            pipe.reset();
+            let mut dabs = Vec::with_capacity(samples.len() * 3);
+            pipe.process_samples(samples, brush, &mut dabs);
+            med.set_active_recipe(Some(brush.recipe));
+            let mut enc = self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("brush_preview_stroke_and_sim"),
+                });
+            if !dabs.is_empty() {
+                med.apply_dabs(&self.device, &self.queue, &mut enc, &dabs);
+            }
+            for _ in 0..sim_steps {
+                med.step_simulation(&self.device, &self.queue, &mut enc, 1.0 / 60.0);
+            }
+            self.queue.submit(Some(enc.finish()));
+        };
+
+        #[allow(clippy::too_many_arguments)]
+        let build_s_curve = |x0: f32,
+                             x1: f32,
+                             y_mid: f32,
+                             amp: f32,
+                             steps: usize,
+                             p_start: f32,
+                             p_peak: f32,
+                             p_end: f32,
+                             alt_start: f32,
+                             alt_end: f32,
+                             az_override: Option<f32>,
+                             dt_start: f64,
+                             dt_end: f64,
+                             t_cursor: &mut f64|
+         -> Vec<StrokeSample> {
+            let mut samples = Vec::with_capacity(steps + 1);
+            let n = steps.max(2) as f32;
+            for i in 0..=steps {
+                let u = i as f32 / n;
+                let x = x0 + (x1 - x0) * u;
+                let y = y_mid - amp * (u * core::f32::consts::TAU).sin();
+                let dx = x1 - x0;
+                let dy = -amp * core::f32::consts::TAU * (u * core::f32::consts::TAU).cos();
+                let azimuth = az_override.unwrap_or_else(|| dy.atan2(dx));
+                let bell = (u * core::f32::consts::PI).sin().max(0.0).powf(0.85);
+                let edge_p = p_start + (p_end - p_start) * u;
+                let pressure = (edge_p + (p_peak - edge_p) * bell).clamp(0.10, 1.0);
+                let altitude = alt_start + (alt_end - alt_start) * u;
+                let dt = dt_start + (dt_end - dt_start) * (u as f64) * (u as f64);
+                *t_cursor += dt;
+                let phase = if i == 0 {
+                    StrokePhase::Down
+                } else if i == steps {
+                    StrokePhase::Up
+                } else {
+                    StrokePhase::Move
+                };
+                samples.push(StrokeSample {
+                    x,
+                    y,
+                    pressure,
+                    altitude,
+                    azimuth,
+                    barrel_rotation: 0.0,
+                    time_sec: *t_cursor,
+                    phase,
+                    pointer_kind: engine_stroke::PointerKind::Pen,
+                    buttons_mask: 1,
+                });
+            }
+            samples
+        };
+
+        let build_band = |x0: f32,
+                          x1: f32,
+                          y0: f32,
+                          y1: f32,
+                          steps: usize,
+                          pressure: f32,
+                          altitude: f32,
+                          az_override: Option<f32>,
+                          t_cursor: &mut f64|
+         -> Vec<StrokeSample> {
+            let mut samples = Vec::with_capacity(steps + 1);
+            let n = steps.max(2) as f32;
+            let az = az_override.unwrap_or_else(|| (y1 - y0).atan2(x1 - x0));
+            for i in 0..=steps {
+                let u = i as f32 / n;
+                *t_cursor += 0.012;
+                let phase = if i == 0 {
+                    StrokePhase::Down
+                } else if i == steps {
+                    StrokePhase::Up
+                } else {
+                    StrokePhase::Move
+                };
+                samples.push(StrokeSample {
+                    x: x0 + (x1 - x0) * u,
+                    y: y0 + (y1 - y0) * u,
+                    pressure,
+                    altitude,
+                    azimuth: az,
+                    barrel_rotation: 0.0,
+                    time_sec: *t_cursor,
+                    phase,
+                    pointer_kind: engine_stroke::PointerKind::Pen,
+                    buttons_mask: 1,
+                });
+            }
+            samples
+        };
+
+        let make_brush =
+            |tk: ToolKind, pigment: PigmentId, size_px: f32, water: f32, load: f32| BrushConfig {
+                tool: tk,
+                pigment,
+                size_px,
+                water,
+                load,
+                recipe: PigmentRecipe::single(pigment, water, load),
+            };
+
+        let mut t = 0.0f64;
+        match tool {
+            ToolKind::WatercolorRound => {
+                let b = make_brush(tool, PigmentId::UltramarineBlue, 22.0, 0.74, 0.82);
+                let s = build_s_curve(
+                    24.0, 232.0, 32.0, 13.0, 36, 0.22, 0.95, 0.18, 1.32, 1.15, None, 0.012, 0.012,
+                    &mut t,
+                );
+                apply_and_step(&mut medium, &mut stroke_pipe, &b, &s, 10);
+            }
+            ToolKind::WatercolorMop => {
+                let b = make_brush(tool, PigmentId::CobaltBlue, 36.0, 0.86, 0.70);
+                let s = build_s_curve(
+                    24.0, 232.0, 32.0, 10.0, 34, 0.30, 0.94, 0.24, 1.28, 1.18, None, 0.014, 0.014,
+                    &mut t,
+                );
+                apply_and_step(&mut medium, &mut stroke_pipe, &b, &s, 12);
+            }
+            ToolKind::WatercolorFlat => {
+                let b = make_brush(tool, PigmentId::ViridianGreen, 28.0, 0.62, 0.86);
+                let s = build_s_curve(
+                    24.0,
+                    232.0,
+                    32.0,
+                    12.5,
+                    36,
+                    0.42,
+                    0.94,
+                    0.32,
+                    0.75,
+                    0.75,
+                    Some(0.68),
+                    0.012,
+                    0.012,
+                    &mut t,
+                );
+                apply_and_step(&mut medium, &mut stroke_pipe, &b, &s, 8);
+            }
+            ToolKind::WatercolorLiner => {
+                let b = make_brush(tool, PigmentId::BurntSienna, 12.0, 0.56, 0.92);
+                let s = build_s_curve(
+                    22.0, 234.0, 32.0, 15.0, 44, 0.18, 0.95, 0.14, 1.44, 1.38, None, 0.010, 0.010,
+                    &mut t,
+                );
+                apply_and_step(&mut medium, &mut stroke_pipe, &b, &s, 8);
+            }
+            ToolKind::WatercolorFilbert => {
+                let b = make_brush(tool, PigmentId::AlizarinCrimson, 28.0, 0.70, 0.82);
+                let s = build_s_curve(
+                    24.0, 232.0, 32.0, 12.5, 36, 0.26, 0.95, 0.20, 1.24, 1.05, None, 0.012, 0.012,
+                    &mut t,
+                );
+                apply_and_step(&mut medium, &mut stroke_pipe, &b, &s, 10);
+            }
+            ToolKind::WatercolorFan => {
+                let b = make_brush(tool, PigmentId::ViridianGreen, 44.0, 0.44, 0.88);
+                let s = build_s_curve(
+                    22.0, 234.0, 32.0, 10.5, 38, 0.46, 0.96, 0.42, 1.30, 1.25, None, 0.012, 0.012,
+                    &mut t,
+                );
+                apply_and_step(&mut medium, &mut stroke_pipe, &b, &s, 6);
+            }
+            ToolKind::WatercolorDryBristle => {
+                let b = make_brush(tool, PigmentId::BurntUmber, 34.0, 0.12, 0.92);
+                let s = build_s_curve(
+                    22.0, 234.0, 32.0, 10.5, 38, 0.42, 0.92, 0.34, 0.92, 0.78, None, 0.010, 0.010,
+                    &mut t,
+                );
+                apply_and_step(&mut medium, &mut stroke_pipe, &b, &s, 4);
+            }
+            ToolKind::WatercolorSplatter => {
+                let b = make_brush(tool, PigmentId::PyrrolRed, 42.0, 0.84, 0.88);
+                let s = build_s_curve(
+                    34.0, 222.0, 32.0, 9.0, 24, 0.42, 0.95, 0.38, 1.35, 1.25, None, 0.014, 0.014,
+                    &mut t,
+                );
+                apply_and_step(&mut medium, &mut stroke_pipe, &b, &s, 10);
+            }
+            ToolKind::WaterBrush => {
+                // Semi-wet Ultramarine wash band -> generous WaterBrush drop + sweep creating a dramatic luminous bloom!
+                let wash_b = make_brush(
+                    ToolKind::WatercolorMop,
+                    PigmentId::UltramarineBlue,
+                    38.0,
+                    0.70,
+                    0.88,
+                );
+                let wash_s = build_band(20.0, 236.0, 32.0, 32.0, 26, 0.88, 1.30, None, &mut t);
+                apply_and_step(&mut medium, &mut stroke_pipe, &wash_b, &wash_s, 28);
+
+                let wb = make_brush(
+                    ToolKind::WaterBrush,
+                    PigmentId::UltramarineBlue,
+                    30.0,
+                    1.0,
+                    0.0,
+                );
+                let ws = build_s_curve(
+                    54.0, 202.0, 32.0, 7.0, 32, 0.85, 1.0, 0.78, 1.28, 1.20, None, 0.012, 0.012,
+                    &mut t,
+                );
+                apply_and_step(&mut medium, &mut stroke_pipe, &wb, &ws, 24);
+            }
+            ToolKind::AbsorbentSponge => {
+                // Rich Ultramarine wash -> porous natural sea sponge lifts crisp cloudy pores!
+                let wash_b = make_brush(
+                    ToolKind::WatercolorMop,
+                    PigmentId::UltramarineBlue,
+                    40.0,
+                    0.76,
+                    0.86,
+                );
+                let wash_s = build_band(20.0, 236.0, 32.0, 32.0, 28, 0.88, 1.30, None, &mut t);
+                apply_and_step(&mut medium, &mut stroke_pipe, &wash_b, &wash_s, 8);
+
+                let sb = make_brush(
+                    ToolKind::AbsorbentSponge,
+                    PigmentId::UltramarineBlue,
+                    34.0,
+                    0.0,
+                    0.0,
+                );
+                let ss = build_s_curve(
+                    52.0, 204.0, 32.0, 8.0, 22, 0.68, 0.94, 0.62, 1.25, 1.25, None, 0.016, 0.016,
+                    &mut t,
+                );
+                apply_and_step(&mut medium, &mut stroke_pipe, &sb, &ss, 4);
+            }
+            ToolKind::GouacheOpaque => {
+                // Deep dried Ultramarine underwash on left half -> creamy Yellow Ochre gouache covers right over it!
+                let under_b = make_brush(
+                    ToolKind::WatercolorMop,
+                    PigmentId::UltramarineBlue,
+                    38.0,
+                    0.72,
+                    0.88,
+                );
+                let under_s = build_band(22.0, 142.0, 32.0, 32.0, 20, 0.88, 1.30, None, &mut t);
+                apply_and_step(&mut medium, &mut stroke_pipe, &under_b, &under_s, 8);
+                medium.dry_instantly(&self.device, &self.queue);
+
+                let gb = make_brush(
+                    ToolKind::GouacheOpaque,
+                    PigmentId::YellowOchre,
+                    24.0,
+                    0.30,
+                    0.96,
+                );
+                let gs = build_s_curve(
+                    24.0, 232.0, 32.0, 11.0, 38, 0.48, 0.96, 0.40, 1.25, 1.15, None, 0.012, 0.012,
+                    &mut t,
+                );
+                apply_and_step(&mut medium, &mut stroke_pipe, &gb, &gs, 6);
+            }
+            ToolKind::SumiCalligraphy => {
+                // Expressive Eastern ink: plush dark slow start -> fast flying-white ("feibai") split across right half!
+                let b = make_brush(tool, PigmentId::PaynesGrey, 28.0, 0.58, 0.98);
+                let s = build_s_curve(
+                    24.0, 234.0, 32.0, 13.0, 34, 0.28, 0.98, 0.48, 1.36, 1.02, None, 0.036, 0.0018,
+                    &mut t,
+                );
+                apply_and_step(&mut medium, &mut stroke_pipe, &b, &s, 6);
+            }
+            ToolKind::DipPenInk => {
+                let b = make_brush(tool, PigmentId::PaynesGrey, 7.5, 0.34, 0.98);
+                let s = build_s_curve(
+                    22.0, 234.0, 32.0, 15.0, 48, 0.24, 0.92, 0.20, 1.46, 1.42, None, 0.010, 0.010,
+                    &mut t,
+                );
+                apply_and_step(&mut medium, &mut stroke_pipe, &b, &s, 4);
+            }
+            ToolKind::Graphite2H => {
+                let b = make_brush(tool, PigmentId::PaynesGrey, 9.0, 0.0, 0.52);
+                let s = build_s_curve(
+                    22.0, 234.0, 32.0, 14.0, 44, 0.28, 0.88, 0.22, 1.42, 1.32, None, 0.010, 0.010,
+                    &mut t,
+                );
+                apply_and_step(&mut medium, &mut stroke_pipe, &b, &s, 0);
+            }
+            ToolKind::Graphite2B => {
+                let b = make_brush(tool, PigmentId::PaynesGrey, 14.0, 0.0, 0.74);
+                let s = build_s_curve(
+                    22.0, 234.0, 32.0, 13.5, 42, 0.26, 0.92, 0.22, 1.32, 0.72, None, 0.010, 0.010,
+                    &mut t,
+                );
+                apply_and_step(&mut medium, &mut stroke_pipe, &b, &s, 0);
+            }
+            ToolKind::Graphite6B => {
+                let b = make_brush(tool, PigmentId::PaynesGrey, 22.0, 0.0, 0.92);
+                let s1 = build_s_curve(
+                    22.0, 234.0, 32.0, 12.0, 42, 0.30, 0.98, 0.24, 1.18, 0.38, None, 0.010, 0.010,
+                    &mut t,
+                );
+                apply_and_step(&mut medium, &mut stroke_pipe, &b, &s1, 0);
+                // Second burnished core pass for authentic satin 6B lead sheen
+                let s2 = build_s_curve(
+                    44.0, 198.0, 32.0, 10.5, 30, 0.50, 0.98, 0.40, 1.15, 0.55, None, 0.010, 0.010,
+                    &mut t,
+                );
+                apply_and_step(&mut medium, &mut stroke_pipe, &b, &s2, 0);
+            }
+            ToolKind::WillowCharcoal => {
+                let b = make_brush(tool, PigmentId::PaynesGrey, 26.0, 0.0, 0.98);
+                let s = build_s_curve(
+                    22.0, 234.0, 32.0, 11.5, 42, 0.36, 0.96, 0.28, 0.68, 0.44, None, 0.010, 0.010,
+                    &mut t,
+                );
+                apply_and_step(&mut medium, &mut stroke_pipe, &b, &s, 0);
+            }
+            ToolKind::KneadedEraser => {
+                // Broad tilted 6B graphite shading band -> kneaded eraser lifts crisp clean cotton diagonal!
+                let g6 = make_brush(ToolKind::Graphite6B, PigmentId::PaynesGrey, 36.0, 0.0, 0.92);
+                for pass_y in [24.0f32, 32.0, 40.0] {
+                    let gs = build_band(
+                        22.0,
+                        234.0,
+                        pass_y,
+                        pass_y,
+                        28,
+                        0.82,
+                        0.32,
+                        Some(0.28),
+                        &mut t,
+                    );
+                    apply_and_step(&mut medium, &mut stroke_pipe, &g6, &gs, 0);
+                }
+                let eb = make_brush(
+                    ToolKind::KneadedEraser,
+                    PigmentId::PaynesGrey,
+                    28.0,
+                    0.0,
+                    0.0,
+                );
+                for _ in 0..2 {
+                    let es = build_band(54.0, 202.0, 46.0, 18.0, 24, 0.95, 1.30, None, &mut t);
+                    apply_and_step(&mut medium, &mut stroke_pipe, &eb, &es, 0);
+                }
+            }
         }
-        Ok(out)
+
+        let linear_p3 = self.compositor.render_standalone_medium_linear_p3(
+            &self.device,
+            &self.queue,
+            &mut medium,
+            RenderMode::StudioPaper,
+        )?;
+
+        let mut rgba = vec![0u8; (out_w as usize) * (out_h as usize) * 4];
+        if out_w == PREVIEW_W && out_h == PREVIEW_H {
+            for (dst, src) in rgba
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(linear_p3.as_chunks::<4>().0.iter())
+            {
+                let enc = linear_p3_encode_transfer(ColorP3 {
+                    r: src[0],
+                    g: src[1],
+                    b: src[2],
+                });
+                dst[0] = (enc[0].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                dst[1] = (enc[1].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                dst[2] = (enc[2].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                dst[3] = 255;
+            }
+        } else {
+            // Colorimetrically exact bilinear resampling in linear Display P3 space!
+            let src_w = PREVIEW_W as usize;
+            let src_h = PREVIEW_H as usize;
+            let sx_scale = src_w as f32 / out_w as f32;
+            let sy_scale = src_h as f32 / out_h as f32;
+            for oy in 0..out_h as usize {
+                let fy = ((oy as f32 + 0.5) * sy_scale - 0.5).clamp(0.0, (src_h - 1) as f32);
+                let y0 = fy.floor() as usize;
+                let y1 = (y0 + 1).min(src_h - 1);
+                let wy = fy - y0 as f32;
+                for ox in 0..out_w as usize {
+                    let fx = ((ox as f32 + 0.5) * sx_scale - 0.5).clamp(0.0, (src_w - 1) as f32);
+                    let x0 = fx.floor() as usize;
+                    let x1 = (x0 + 1).min(src_w - 1);
+                    let wx = fx - x0 as f32;
+
+                    let i00 = (y0 * src_w + x0) * 4;
+                    let i10 = (y0 * src_w + x1) * 4;
+                    let i01 = (y1 * src_w + x0) * 4;
+                    let i11 = (y1 * src_w + x1) * 4;
+
+                    let mut c = [0.0f32; 3];
+                    for ch in 0..3 {
+                        let top = linear_p3[i00 + ch] * (1.0 - wx) + linear_p3[i10 + ch] * wx;
+                        let bot = linear_p3[i01 + ch] * (1.0 - wx) + linear_p3[i11 + ch] * wx;
+                        c[ch] = top * (1.0 - wy) + bot * wy;
+                    }
+                    let enc = linear_p3_encode_transfer(ColorP3 {
+                        r: c[0],
+                        g: c[1],
+                        b: c[2],
+                    });
+                    let dst_idx = (oy * (out_w as usize) + ox) * 4;
+                    rgba[dst_idx] = (enc[0].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                    rgba[dst_idx + 1] = (enc[1].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                    rgba[dst_idx + 2] = (enc[2].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                    rgba[dst_idx + 3] = 255;
+                }
+            }
+        }
+        Ok(rgba)
     }
 
     pub fn sample_mixing_tray(&mut self, x: f32, y: f32) -> PigmentRecipe {
