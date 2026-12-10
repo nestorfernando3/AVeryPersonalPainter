@@ -1,0 +1,271 @@
+// Shared WGSL structs, packed f16 storage tile helpers, physical cold-press paper
+// sampling with deterministic 4K anti-tiling variation, and 8-band Kubelka-Munk math.
+
+const UNALLOCATED_SLOT: u32 = 0xFFFFFFFFu;
+const TILE_SIZE: u32 = 64u;
+const HALF_TILE_SIZE: u32 = 32u;
+
+const TILE_FLAG_ACTIVE_WET: u32 = 1u << 0u;
+const TILE_FLAG_DIRTY_COMPOSITE: u32 = 1u << 1u;
+const TILE_FLAG_HAS_DRY_PAINT: u32 = 1u << 2u;
+const TILE_FLAG_DRY_RT_NEEDS_INIT: u32 = 1u << 3u;
+
+const DAB_FLAG_STROKE_START: u32 = 1u << 0u;
+const DAB_FLAG_STROKE_END: u32 = 1u << 1u;
+const DAB_FLAG_LIFTING: u32 = 1u << 2u;
+
+const TOOL_WATERCOLOR_ROUND: u32 = 0u;
+const TOOL_WATER_BRUSH: u32 = 1u;
+const TOOL_ABSORBENT_SPONGE: u32 = 2u;
+
+const DRYING_NORMAL: u32 = 0u;
+const DRYING_PAUSED: u32 = 1u;
+const DRYING_INSTANT_BURST: u32 = 2u;
+
+const TILE_STAT_EDGE_TOP: u32 = 1u << 0u;
+const TILE_STAT_EDGE_RIGHT: u32 = 1u << 1u;
+const TILE_STAT_EDGE_BOTTOM: u32 = 1u << 2u;
+const TILE_STAT_EDGE_LEFT: u32 = 1u << 3u;
+const TILE_STAT_HAS_WET_PIGMENT: u32 = 1u << 4u;
+
+struct TileEntry {
+    fluid_half_slot: u32,
+    fluid_full_slot: u32,
+    wet_conc_slot: u32,
+    settled_slot: u32,
+    dry_rt_slot: u32,
+    flags: u32,
+    _pad0: u32,
+    _pad1: u32,
+};
+
+struct SupportUniform {
+    paper_refl_lo: vec4<f32>,
+    paper_refl_hi: vec4<f32>,
+    // [px_per_mm, tile_physical_mm, absorbency, sizing]
+    phys_params: vec4<f32>,
+    // [height_center, height_gain, warmth, seed_f32]
+    grain_params: vec4<f32>,
+};
+
+struct PigmentGpu {
+    k_lo: vec4<f32>,
+    k_hi: vec4<f32>,
+    s_lo: vec4<f32>,
+    s_hi: vec4<f32>,
+    // [granulation, staining, transparency, density_weight]
+    phys_a: vec4<f32>,
+    // [diffusion_rate, 0, 0, 0]
+    phys_b: vec4<f32>,
+};
+
+struct PigmentTable {
+    slots: array<PigmentGpu, 16>,
+};
+
+struct SimUniforms {
+    canvas_w: u32,
+    canvas_h: u32,
+    grid_w: u32,
+    grid_h: u32,
+
+    gravity: vec2<f32>,
+    dt_sec: f32,
+    drying_rate: f32,
+
+    granulation_strength: f32,
+    edge_darkening_strength: f32,
+    backrun_strength: f32,
+    rewet_rate: f32,
+
+    drying_mode: u32,
+    paper_seed: u32,
+    active_count: u32,
+    step_index: u32,
+};
+
+struct SpectralPair8 {
+    r_lo: vec4<f32>,
+    r_hi: vec4<f32>,
+    t_lo: vec4<f32>,
+    t_hi: vec4<f32>,
+};
+
+fn pack_rgba16f(v: vec4<f32>) -> vec2<u32> {
+    let clamped = clamp(v, vec4<f32>(-65000.0), vec4<f32>(65000.0));
+    return vec2<u32>(pack2x16float(clamped.xy), pack2x16float(clamped.zw));
+}
+
+fn unpack_rgba16f(p: vec2<u32>) -> vec4<f32> {
+    return vec4<f32>(unpack2x16float(p.x), unpack2x16float(p.y));
+}
+
+fn hash21(p: vec2<f32>, seed: u32) -> f32 {
+    let ip = vec2<u32>(bitcast<u32>(i32(floor(p.x))), bitcast<u32>(i32(floor(p.y))));
+    var n = ip.x * 374761393u + ip.y * 668265263u + seed * 2246822519u;
+    n = (n ^ (n >> 13u)) * 1274126177u;
+    n = n ^ (n >> 16u);
+    return f32(n & 0x00FFFFFFu) / 16777215.0;
+}
+
+fn value_noise_2d(p: vec2<f32>, seed: u32) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = hash21(i + vec2<f32>(0.0, 0.0), seed);
+    let b = hash21(i + vec2<f32>(1.0, 0.0), seed);
+    let c = hash21(i + vec2<f32>(0.0, 1.0), seed);
+    let d = hash21(i + vec2<f32>(1.0, 1.0), seed);
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+fn low_freq_sheet_variation(mm: vec2<f32>, seed: u32) -> f32 {
+    let n1 = value_noise_2d(mm * 0.028, seed ^ 0x19B4A31Du);
+    let n2 = value_noise_2d(mm * 0.073 + vec2<f32>(17.3, 9.1), seed ^ 0x5E2174A9u);
+    let n3 = value_noise_2d(mm * 0.165 + vec2<f32>(3.7, 29.4), seed ^ 0x8F4C103Bu);
+    return 0.50 * n1 + 0.32 * n2 + 0.18 * n3;
+}
+
+// Sample physical cold-press cotton support at canvas pixel `px` using physical `px/mm`
+// scaling plus deterministic low-frequency sheet variation to prevent 4K tiling artifacts.
+// Returns `vec3(height, absorbency, micro_roughness)`.
+fn sample_paper_support(
+    px: vec2<f32>,
+    support_u: SupportUniform,
+    paper_seed: u32,
+    height_tex: texture_2d<f32>,
+    aux_tex: texture_2d<f32>,
+    samp: sampler,
+) -> vec3<f32> {
+    let px_per_mm = support_u.phys_params.x;
+    let tile_mm = support_u.phys_params.y;
+    let mm = px / max(px_per_mm, 0.5);
+
+    let uv_main = mm / max(tile_mm, 4.0);
+    // Irrational-angle secondary octave completely eliminates periodic grid harmonics across 4K.
+    let rot_mm = vec2<f32>(0.7986355 * mm.x - 0.6018150 * mm.y, 0.6018150 * mm.x + 0.7986355 * mm.y);
+    let seed_off = vec2<f32>(support_u.grain_params.w * 0.37, support_u.grain_params.w * 0.71);
+    let uv_break = rot_mm / (max(tile_mm, 4.0) * 1.43) + seed_off;
+
+    let raw_h_main = textureSampleLevel(height_tex, samp, uv_main, 0.0).r;
+    let raw_h_break = textureSampleLevel(height_tex, samp, uv_break, 0.0).r;
+    let aux_main = textureSampleLevel(aux_tex, samp, uv_main, 0.0).rg;
+
+    let h_center = support_u.grain_params.x;
+    let h_gain = support_u.grain_params.y;
+    let cal_main = clamp(0.5 + (raw_h_main - h_center) * h_gain, 0.02, 0.98);
+    let cal_break = clamp(0.5 + (raw_h_break - h_center) * h_gain, 0.02, 0.98);
+    let macro_var = low_freq_sheet_variation(mm, paper_seed);
+
+    let height = clamp(cal_main * 0.80 + cal_break * 0.20 + (macro_var - 0.5) * 0.18, 0.02, 0.98);
+    let absorbency = clamp(aux_main.r + (0.5 - height) * 0.14 + (macro_var - 0.5) * 0.08, 0.10, 0.98);
+    let micro_rough = clamp(aux_main.g * 0.85 + 0.15 * (1.0 - abs(height - 0.5) * 2.0), 0.0, 1.0);
+    return vec3<f32>(height, absorbency, micro_rough);
+}
+
+// Compute packed `u32` base offset for a full-res 64x64 tile pixel (2 u32s per pixel = 8192 u32s/tile).
+fn full_tile_u32_idx(slot: u32, lx: u32, ly: u32) -> u32 {
+    return (slot * 4096u + ly * TILE_SIZE + lx) * 2u;
+}
+
+// Compute packed `u32` base offset for a half-res 32x32 tile cell (2 u32s per cell = 2048 u32s/tile).
+fn half_tile_u32_idx(slot: u32, hx: u32, hy: u32) -> u32 {
+    return (slot * 1024u + hy * HALF_TILE_SIZE + hx) * 2u;
+}
+
+// Compute packed `u32` base offset for a DryRt 64x64 tile pixel (8 u32s per pixel = 32768 u32s/tile).
+fn dry_rt_u32_idx(local_slot: u32, lx: u32, ly: u32) -> u32 {
+    return (local_slot * 4096u + ly * TILE_SIZE + lx) * 8u;
+}
+
+// Exponentially stable 2-constant Kubelka-Munk for thickness-multiplied `(K, S)` per band.
+fn km_band_rt(k_val: f32, s_val: f32) -> vec2<f32> {
+    let ki = max(k_val, 0.0);
+    let si = max(s_val, 0.0);
+    if (ki + si < 1e-6) {
+        return vec2<f32>(0.0, 1.0);
+    }
+    if (si < 1e-5) {
+        return vec2<f32>(0.0, clamp(exp(-ki), 0.0, 1.0));
+    }
+    let a = 1.0 + ki / si;
+    let b = sqrt(max(a * a - 1.0, 0.0));
+    let bs = b * si;
+    if (b < 1e-4) {
+        let denom = 1.0 + si;
+        return vec2<f32>(clamp(si / denom, 0.0, 1.0), clamp(1.0 / denom, 0.0, 1.0));
+    }
+    let e = exp(-2.0 * bs);
+    let denom = max((a + b) - (a - b) * e, 1e-6);
+    let r = clamp((1.0 - e) / denom, 0.0, 1.0);
+    let t = clamp((2.0 * b * exp(-bs)) / denom, 0.0, 1.0);
+    return vec2<f32>(r, t);
+}
+
+// Evaluate 8-band Kubelka-Munk `(R, T)` for a 4-slot concentration vector `conc`.
+fn km_layer_from_conc4(conc: vec4<f32>, pigments: PigmentTable) -> SpectralPair8 {
+    let c = max(conc, vec4<f32>(0.0));
+    if (c.x + c.y + c.z + c.w < 1e-6) {
+        return SpectralPair8(
+            vec4<f32>(0.0),
+            vec4<f32>(0.0),
+            vec4<f32>(1.0),
+            vec4<f32>(1.0),
+        );
+    }
+
+    let k_lo = c.x * pigments.slots[0].k_lo
+             + c.y * pigments.slots[1].k_lo
+             + c.z * pigments.slots[2].k_lo
+             + c.w * pigments.slots[3].k_lo;
+    let k_hi = c.x * pigments.slots[0].k_hi
+             + c.y * pigments.slots[1].k_hi
+             + c.z * pigments.slots[2].k_hi
+             + c.w * pigments.slots[3].k_hi;
+    let s_lo = c.x * pigments.slots[0].s_lo
+             + c.y * pigments.slots[1].s_lo
+             + c.z * pigments.slots[2].s_lo
+             + c.w * pigments.slots[3].s_lo;
+    let s_hi = c.x * pigments.slots[0].s_hi
+             + c.y * pigments.slots[1].s_hi
+             + c.z * pigments.slots[2].s_hi
+             + c.w * pigments.slots[3].s_hi;
+
+    let b0 = km_band_rt(k_lo.x, s_lo.x);
+    let b1 = km_band_rt(k_lo.y, s_lo.y);
+    let b2 = km_band_rt(k_lo.z, s_lo.z);
+    let b3 = km_band_rt(k_lo.w, s_lo.w);
+    let b4 = km_band_rt(k_hi.x, s_hi.x);
+    let b5 = km_band_rt(k_hi.y, s_hi.y);
+    let b6 = km_band_rt(k_hi.z, s_hi.z);
+    let b7 = km_band_rt(k_hi.w, s_hi.w);
+
+    return SpectralPair8(
+        vec4<f32>(b0.x, b1.x, b2.x, b3.x),
+        vec4<f32>(b4.x, b5.x, b6.x, b7.x),
+        vec4<f32>(b0.y, b1.y, b2.y, b3.y),
+        vec4<f32>(b4.y, b5.y, b6.y, b7.y),
+    );
+}
+
+// Kubelka (1948) stratified composition of `top` layered over `bottom`.
+fn kubelka_compose_8(bottom: SpectralPair8, top: SpectralPair8) -> SpectralPair8 {
+    let r1_lo = clamp(bottom.r_lo, vec4<f32>(0.0), vec4<f32>(0.9999));
+    let t1_lo = clamp(bottom.t_lo, vec4<f32>(0.0), vec4<f32>(1.0));
+    let r2_lo = clamp(top.r_lo, vec4<f32>(0.0), vec4<f32>(0.9999));
+    let t2_lo = clamp(top.t_lo, vec4<f32>(0.0), vec4<f32>(1.0));
+    let d_lo = max(vec4<f32>(1.0) - r1_lo * r2_lo, vec4<f32>(1e-5));
+
+    let r1_hi = clamp(bottom.r_hi, vec4<f32>(0.0), vec4<f32>(0.9999));
+    let t1_hi = clamp(bottom.t_hi, vec4<f32>(0.0), vec4<f32>(1.0));
+    let r2_hi = clamp(top.r_hi, vec4<f32>(0.0), vec4<f32>(0.9999));
+    let t2_hi = clamp(top.t_hi, vec4<f32>(0.0), vec4<f32>(1.0));
+    let d_hi = max(vec4<f32>(1.0) - r1_hi * r2_hi, vec4<f32>(1e-5));
+
+    return SpectralPair8(
+        clamp(r2_lo + (t2_lo * t2_lo * r1_lo) / d_lo, vec4<f32>(0.0), vec4<f32>(1.0)),
+        clamp(r2_hi + (t2_hi * t2_hi * r1_hi) / d_hi, vec4<f32>(0.0), vec4<f32>(1.0)),
+        clamp((t1_lo * t2_lo) / d_lo, vec4<f32>(0.0), vec4<f32>(1.0)),
+        clamp((t1_hi * t2_hi) / d_hi, vec4<f32>(0.0), vec4<f32>(1.0)),
+    );
+}
