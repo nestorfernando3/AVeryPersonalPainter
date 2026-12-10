@@ -1031,3 +1031,192 @@ fn v1_studio_full_mixed_media_layers_tray_sampling_and_undo() {
     assert!(tel.undo_steps >= 10);
     assert!(tel.undo_ram_bytes > 0);
 }
+
+#[test]
+fn v1_engine_save_load_avpp_and_export_all_formats_end_to_end() {
+    use engine_core::ExportFormat;
+
+    let tmp_dir = std::env::temp_dir().join(format!("avpp_e2e_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).expect("create temp test dir");
+
+    let mut engine = WatercolorEngine::new_headless(EngineConfig {
+        canvas_preset: CanvasSizePreset::Canvas2K,
+        surface_width: 1024,
+        surface_height: 1024,
+        scale_factor: 1.0,
+        paper_seed: 0x00C0_FFEE,
+    })
+    .expect("headless GPU init");
+
+    // Configure RoughCotton support + custom pigment slot 14 + Layer 0 dry graphite & watercolor
+    engine.set_support(SupportKind::RoughCotton, 0.52);
+    let _ = engine
+        .set_custom_pigment(
+            14,
+            engine_core::ColorP3 {
+                r: 0.12,
+                g: 0.72,
+                b: 0.62,
+            },
+            CustomOpacityLevel::SemiOpaque,
+            "Turquesa Caribe",
+        )
+        .expect("custom pigment");
+
+    let mut t = 0.0;
+    engine.set_tool(ToolKind::Graphite6B);
+    engine.set_brush_size(24.0);
+    stroke_line(
+        &mut engine,
+        [300.0, 400.0],
+        [1100.0, 400.0],
+        32,
+        0.85,
+        0.8,
+        None,
+        &mut t,
+    );
+
+    engine.set_tool(ToolKind::WatercolorRound);
+    engine.set_pigment(PigmentId::UltramarineBlue);
+    engine.set_brush_size(80.0);
+    engine.set_brush_water(0.75);
+    engine.set_brush_load(0.85);
+    stroke_line(
+        &mut engine,
+        [400.0, 650.0],
+        [1200.0, 650.0],
+        36,
+        0.8,
+        1.3,
+        None,
+        &mut t,
+    );
+    engine.step_simulation_headless(12, 1.0 / 60.0);
+    engine.dry_instantly();
+
+    // Add Layer 1 and keep it actively wet + mix on ceramic tray
+    let l1 = engine.add_layer("Veladura Húmeda");
+    assert_eq!(l1, 1);
+    engine.set_layer_opacity(1, 0.82);
+    engine.set_pigment(PigmentId::IndianYellow);
+    engine.set_brush_size(90.0);
+    engine.set_brush_water(0.82);
+    engine.set_brush_load(0.80);
+    stroke_line(
+        &mut engine,
+        [700.0, 320.0],
+        [700.0, 960.0],
+        32,
+        0.85,
+        1.3,
+        None,
+        &mut t,
+    );
+    engine.step_simulation_headless(8, 1.0 / 60.0);
+    assert_eq!(engine.telemetry().wet_state, LayerWetState::WetActive);
+
+    engine.stroke_mixing_tray(140.0, 140.0, 140.0, 140.0, 0.85, true);
+    engine.stroke_mixing_tray(260.0, 220.0, 140.0, 140.0, 0.85, false);
+
+    let before_rgba = engine
+        .render_to_rgba8_display_p3(512, 512)
+        .expect("render before save");
+    let before_tray = engine
+        .render_mixing_tray_rgba8()
+        .expect("render tray before save");
+
+    // 1. Atomic .avpp save -> fresh WatercolorEngine load round-trip
+    let avpp_path = tmp_dir.join("obra_completa.avpp");
+    engine
+        .save_avpp(&avpp_path)
+        .expect("save_avpp must succeed");
+    assert!(avpp_path.exists());
+
+    let mut reloaded =
+        WatercolorEngine::new_headless(EngineConfig::default()).expect("fresh GPU init");
+    reloaded
+        .load_avpp(&avpp_path)
+        .expect("load_avpp must succeed");
+
+    assert_eq!(reloaded.support_kind(), SupportKind::RoughCotton);
+    assert!((reloaded.support_warmth() - 0.52).abs() < 0.01);
+    assert_eq!(reloaded.layer_count(), 2);
+    assert_eq!(reloaded.active_layer_index(), 1);
+    let info1 = reloaded.layer_info(1).expect("layer 1 info");
+    assert_eq!(info1.name, "Veladura Húmeda");
+    assert!((info1.opacity - 0.82).abs() < 0.01);
+    assert_eq!(info1.wet_state, LayerWetState::WetActive);
+
+    let after_rgba = reloaded
+        .render_to_rgba8_display_p3(512, 512)
+        .expect("render after load");
+    let after_tray = reloaded
+        .render_mixing_tray_rgba8()
+        .expect("render tray after load");
+
+    let canvas_mae: f64 = before_rgba
+        .iter()
+        .zip(after_rgba.iter())
+        .map(|(&a, &b)| (a as f64 - b as f64).abs())
+        .sum::<f64>()
+        / before_rgba.len() as f64;
+    let tray_mae: f64 = before_tray
+        .iter()
+        .zip(after_tray.iter())
+        .map(|(&a, &b)| (a as f64 - b as f64).abs())
+        .sum::<f64>()
+        / before_tray.len() as f64;
+    println!("E2E .avpp round-trip MAE: canvas={canvas_mae:.4}, tray={tray_mae:.4}");
+    assert!(
+        canvas_mae < 1.5,
+        "reloaded .avpp canvas diverged too much: MAE={canvas_mae}"
+    );
+    assert!(
+        tray_mae < 1.5,
+        "reloaded .avpp mixing tray diverged too much: MAE={tray_mae}"
+    );
+
+    // 2. End-to-end export across all 5 Display P3 / sRGB PNG & JPEG formats
+    for (filename, fmt, magic) in [
+        (
+            "out_p3_8.png",
+            ExportFormat::Png8DisplayP3,
+            b"\x89PNG".as_slice(),
+        ),
+        (
+            "out_p3_16.png",
+            ExportFormat::Png16DisplayP3,
+            b"\x89PNG".as_slice(),
+        ),
+        (
+            "out_srgb_8.png",
+            ExportFormat::Png8Srgb,
+            b"\x89PNG".as_slice(),
+        ),
+        (
+            "out_p3.jpg",
+            ExportFormat::JpegDisplayP3,
+            b"\xFF\xD8".as_slice(),
+        ),
+        (
+            "out_srgb.jpg",
+            ExportFormat::JpegSrgb,
+            b"\xFF\xD8".as_slice(),
+        ),
+    ] {
+        let out_path = tmp_dir.join(filename);
+        reloaded
+            .export_image(&out_path, fmt)
+            .unwrap_or_else(|e| panic!("export {filename} failed: {e}"));
+        let bytes = std::fs::read(&out_path).expect("read exported file");
+        assert!(
+            bytes.len() > 1024 && bytes.starts_with(magic),
+            "invalid exported file {filename}: len={}",
+            bytes.len()
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
