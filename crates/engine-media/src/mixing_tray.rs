@@ -22,6 +22,126 @@ const MIXING_TRAY_WGSL: &str = include_str!("shaders/mixing_tray.wgsl");
 pub const MIXING_TRAY_SIZE: u32 = 672;
 /// Logical coordinate span `[0.0, 512.0]` accepted by FFI & API methods (scaled cleanly to `MIXING_TRAY_SIZE`).
 pub const MIXING_TRAY_LOGICAL_SIZE: f32 = 512.0;
+/// Number of distinct sculpted porcelain wells (4 upper cups + 1 wide lower wash terrace).
+pub const MIXING_TRAY_WELL_COUNT: usize = 5;
+/// Exact logical `[0.0, 512.0]` centers of all 5 porcelain bays matching `mixing_tray.wgsl` (`well_sdf`).
+pub const MIXING_TRAY_WELL_CENTERS: [[f32; 2]; MIXING_TRAY_WELL_COUNT] = [
+    [
+        0.1425 * MIXING_TRAY_LOGICAL_SIZE,
+        0.25 * MIXING_TRAY_LOGICAL_SIZE,
+    ],
+    [
+        0.3725 * MIXING_TRAY_LOGICAL_SIZE,
+        0.25 * MIXING_TRAY_LOGICAL_SIZE,
+    ],
+    [
+        0.6275 * MIXING_TRAY_LOGICAL_SIZE,
+        0.25 * MIXING_TRAY_LOGICAL_SIZE,
+    ],
+    [
+        0.8575 * MIXING_TRAY_LOGICAL_SIZE,
+        0.25 * MIXING_TRAY_LOGICAL_SIZE,
+    ],
+    [
+        0.50 * MIXING_TRAY_LOGICAL_SIZE,
+        0.73 * MIXING_TRAY_LOGICAL_SIZE,
+    ],
+];
+/// Sentinel well id for raised porcelain dividers / outer rim matching `WELL_NONE` in WGSL.
+pub const MIXING_TRAY_WELL_NONE: u32 = 255;
+
+/// Analytic geometry descriptor `(center_uv, half_ext_uv, corner_r_uv)` mirroring `well_sdf` in `mixing_tray.wgsl`.
+const WELL_SPECS_UV: [([f32; 2], [f32; 2], f32); MIXING_TRAY_WELL_COUNT] = [
+    ([0.1425, 0.25], [0.1025, 0.20], 0.042),
+    ([0.3725, 0.25], [0.1025, 0.20], 0.042),
+    ([0.6275, 0.25], [0.1025, 0.20], 0.042),
+    ([0.8575, 0.25], [0.1025, 0.20], 0.042),
+    ([0.50, 0.73], [0.46, 0.22], 0.048),
+];
+
+#[inline]
+fn sd_rounded_box_cpu(px: f32, py: f32, bx: f32, by: f32, r: f32) -> f32 {
+    let qx = px.abs() - bx + r;
+    let qy = py.abs() - by + r;
+    let ox = qx.max(0.0);
+    let oy = qy.max(0.0);
+    ox.hypot(oy) + qx.max(qy).min(0.0) - r
+}
+
+/// Exact CPU mirror of `well_sdf(uv, id)` in `mixing_tray.wgsl`.
+pub fn mixing_tray_well_sdf(u: f32, v: f32, id: u32) -> f32 {
+    let Some(&(center, half_ext, corner_r)) = WELL_SPECS_UV.get(id as usize) else {
+        return 1.0;
+    };
+    sd_rounded_box_cpu(
+        u - center[0],
+        v - center[1],
+        half_ext[0],
+        half_ext[1],
+        corner_r,
+    )
+}
+
+/// Exact CPU mirror of `well_id_at(uv)` in `mixing_tray.wgsl` (`0..=4`, or `255` on dividers).
+pub fn mixing_tray_well_id_at_uv(u: f32, v: f32) -> u32 {
+    for id in 0..MIXING_TRAY_WELL_COUNT as u32 {
+        if mixing_tray_well_sdf(u, v, id) <= -0.006 {
+            return id;
+        }
+    }
+    MIXING_TRAY_WELL_NONE
+}
+
+/// Snap any logical `[0..512]` tray point (e.g. a pan dropped on a divider wall) cleanly to the
+/// closest point strictly inside the nearest porcelain well (`sdf <= -margin_uv`), returning
+/// `([snapped_x, snapped_y], well_id)`.
+pub fn snap_logical_point_into_nearest_well(x: f32, y: f32) -> ([f32; 2], u32) {
+    let cx = if x.is_finite() {
+        x.clamp(0.0, MIXING_TRAY_LOGICAL_SIZE)
+    } else {
+        MIXING_TRAY_WELL_CENTERS[4][0]
+    };
+    let cy = if y.is_finite() {
+        y.clamp(0.0, MIXING_TRAY_LOGICAL_SIZE)
+    } else {
+        MIXING_TRAY_WELL_CENTERS[4][1]
+    };
+    let u = cx / MIXING_TRAY_LOGICAL_SIZE;
+    let v = cy / MIXING_TRAY_LOGICAL_SIZE;
+
+    // Pick the well with smallest signed distance (strictly negative when already inside).
+    let mut best_id = 0u32;
+    let mut best_d = f32::INFINITY;
+    for id in 0..MIXING_TRAY_WELL_COUNT as u32 {
+        let d = mixing_tray_well_sdf(u, v, id);
+        if d < best_d {
+            best_d = d;
+            best_id = id;
+        }
+    }
+
+    // Require at least ~0.045 UV (~23 logical px) interior clearance from well wall so a deposited dollop
+    // lands comfortably inside the porcelain cup without clipping against dividers.
+    let min_clearance_uv = 0.045f32;
+    let (center, half_ext, corner_r) = WELL_SPECS_UV[best_id as usize];
+    let inner_hx = (half_ext[0] - min_clearance_uv).max(0.01);
+    let inner_hy = (half_ext[1] - min_clearance_uv).max(0.01);
+    let mut su = u.clamp(center[0] - inner_hx, center[0] + inner_hx);
+    let mut sv = v.clamp(center[1] - inner_hy, center[1] + inner_hy);
+    // Also tuck rounded corners slightly inward if needed so `well_sdf <= -min_clearance_uv`.
+    if mixing_tray_well_sdf(su, sv, best_id) > -(min_clearance_uv * 0.65) {
+        let dx = su - center[0];
+        let dy = sv - center[1];
+        let shrink = ((half_ext[0] - corner_r * 0.5) / half_ext[0]).clamp(0.65, 0.92);
+        su = center[0] + dx * shrink;
+        sv = center[1] + dy * shrink;
+    }
+
+    (
+        [su * MIXING_TRAY_LOGICAL_SIZE, sv * MIXING_TRAY_LOGICAL_SIZE],
+        best_id,
+    )
+}
 const LEGACY_TRAY_SIZE: u32 = 512;
 const TRAY_STRIDE_U32: usize = 10;
 const TRAY_PIXEL_BYTES: u64 = (TRAY_STRIDE_U32 * 4) as u64;

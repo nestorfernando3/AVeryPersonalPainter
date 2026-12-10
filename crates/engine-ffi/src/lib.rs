@@ -10,9 +10,9 @@ use std::path::PathBuf;
 
 use engine_core::{
     linear_p3_encode_transfer, BrushDynamics, CanvasSizePreset, ColorP3, CustomOpacityLevel,
-    EngineTelemetry, ExportFormat, LayerInfo, LayerWetState, MixingTrayToolMode, PigmentCatalog,
-    PigmentId, PigmentRecipe, PigmentSetKind, SampledRecipeResult, StudioTheme, SupportKind,
-    ToolKind, ViewportSafeInsets, MAX_PIGMENT_SLOTS,
+    EngineTelemetry, ExportFormat, LayerBlendMode, LayerInfo, LayerWetState, MixingTrayToolMode,
+    PigmentCatalog, PigmentId, PigmentRecipe, PigmentSetKind, SampledRecipeResult, StudioTheme,
+    SupportKind, ToolKind, ViewportSafeInsets, MAX_PIGMENT_SLOTS,
 };
 use engine_gpu::{EngineConfig, RenderMode, ViewportTransform, WatercolorEngine};
 use engine_media::MIXING_TRAY_SIZE;
@@ -635,6 +635,31 @@ impl From<EngineTelemetry> for EngineTelemetryC {
     }
 }
 
+/// Optical layer blend mode for C ABI (`Normal`, `MultiplyGlaze`, `ScreenLight`).
+#[repr(u32)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum AvppLayerBlendMode {
+    Normal = 0,
+    MultiplyGlaze = 1,
+    ScreenLight = 2,
+}
+
+impl From<AvppLayerBlendMode> for LayerBlendMode {
+    fn from(v: AvppLayerBlendMode) -> Self {
+        LayerBlendMode::from_u32(v as u32)
+    }
+}
+
+impl From<LayerBlendMode> for AvppLayerBlendMode {
+    fn from(v: LayerBlendMode) -> Self {
+        match v {
+            LayerBlendMode::Normal => Self::Normal,
+            LayerBlendMode::MultiplyGlaze => Self::MultiplyGlaze,
+            LayerBlendMode::ScreenLight => Self::ScreenLight,
+        }
+    }
+}
+
 /// Fixed-size layer metadata snapshot for the Layers popover.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -647,7 +672,8 @@ pub struct AvppLayerInfoC {
     pub has_graphite: bool,
     pub has_paint: bool,
     pub valid: bool,
-    pub _pad: [u8; 3],
+    pub blend_mode: u8,
+    pub _pad: [u8; 2],
     pub name: [u8; 64],
 }
 
@@ -665,7 +691,8 @@ impl Default for AvppLayerInfoC {
             has_graphite: false,
             has_paint: false,
             valid: false,
-            _pad: [0; 3],
+            blend_mode: LayerBlendMode::Normal as u8,
+            _pad: [0; 2],
             name: [0; 64],
         }
     }
@@ -682,7 +709,8 @@ impl From<LayerInfo> for AvppLayerInfoC {
             has_graphite: info.has_graphite,
             has_paint: info.has_paint,
             valid: true,
-            _pad: [0; 3],
+            blend_mode: info.blend_mode as u8,
+            _pad: [0; 2],
             name: write_utf8_fixed(&info.name),
         }
     }
@@ -1851,6 +1879,86 @@ pub unsafe extern "C" fn engine_deposit_pigment_on_tray(
             eng.inner.deposit_pigment_on_mixing_tray(slot, cx, cy, w, l);
         }
     });
+}
+
+/// Write exact logical `[0..512]` `(x, y)` centers for all 5 sculpted porcelain mixing wells
+/// (`[x0, y0, x1, y1, ..., x4, y4]`) into `out_xy` (at least `max_wells * 2` floats).
+/// Returns the number of wells written (5 when `out_xy` is non-null and `max_wells >= 5`, or 5 total count if `out_xy` is null).
+///
+/// # Safety
+/// If `out_xy` is non-null, it must point to at least `max_wells * 2` writable `f32` values.
+#[no_mangle]
+pub unsafe extern "C" fn engine_mixing_tray_well_centers(out_xy: *mut f32, max_wells: u32) -> u32 {
+    ffi_guard("engine_mixing_tray_well_centers", 0, || {
+        let centers = WatercolorEngine::mixing_tray_well_centers();
+        if out_xy.is_null() {
+            return centers.len() as u32;
+        }
+        let n = (max_wells as usize).min(centers.len());
+        let dst = slice::from_raw_parts_mut(out_xy, n * 2);
+        for (i, c) in centers.iter().take(n).enumerate() {
+            dst[i * 2] = c[0];
+            dst[i * 2 + 1] = c[1];
+        }
+        n as u32
+    })
+}
+
+/// Snap any logical `[0..512]` mixing tray coordinate cleanly inside the nearest porcelain well,
+/// returning `well_id` (`0..=4`) and writing the snapped `(x, y)` to `out_x` / `out_y`.
+///
+/// # Safety
+/// `out_x` and `out_y`, when non-null, must be valid writable `f32` pointers.
+#[no_mangle]
+pub unsafe extern "C" fn engine_mixing_tray_snap_point(
+    x: f32,
+    y: f32,
+    out_x: *mut f32,
+    out_y: *mut f32,
+) -> u32 {
+    ffi_guard("engine_mixing_tray_snap_point", 0, || {
+        let ([sx, sy], well_id) = WatercolorEngine::snap_mixing_tray_point(
+            sanitize_f32(x, 256.0),
+            sanitize_f32(y, 256.0),
+        );
+        if !out_x.is_null() {
+            *out_x = sx;
+        }
+        if !out_y.is_null() {
+            *out_y = sy;
+        }
+        well_id
+    })
+}
+
+/// Commit an in-progress mixing tray stroke into the document Undo history.
+///
+/// # Safety
+/// `engine` must be a valid pointer to `AvppEngine`.
+#[no_mangle]
+pub unsafe extern "C" fn engine_commit_mixing_tray_stroke(engine: *mut AvppEngine) {
+    ffi_guard("engine_commit_mixing_tray_stroke", (), || {
+        if let Some(eng) = engine.as_mut() {
+            eng.inner.commit_mixing_tray_stroke();
+        }
+    });
+}
+
+/// Set the optical blend mode (`Normal`, `MultiplyGlaze`, `ScreenLight`) of layer `index`.
+///
+/// # Safety
+/// `engine` must be a valid pointer to `AvppEngine`.
+#[no_mangle]
+pub unsafe extern "C" fn engine_set_layer_blend_mode(
+    engine: *mut AvppEngine,
+    index: u32,
+    mode: AvppLayerBlendMode,
+) -> bool {
+    ffi_guard("engine_set_layer_blend_mode", false, || {
+        engine
+            .as_mut()
+            .is_some_and(|eng| eng.inner.set_layer_blend_mode(index as usize, mode.into()))
+    })
 }
 
 /// Render an authentic GPU real-media stroke preview strip (`width * height * 4` RGBA8 bytes)

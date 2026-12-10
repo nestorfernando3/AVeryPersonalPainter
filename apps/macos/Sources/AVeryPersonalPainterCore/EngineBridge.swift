@@ -407,6 +407,12 @@ public final class EngineBridge {
         engine_set_layer_locked(handle, index, locked)
     }
 
+    @discardableResult
+    public func setLayerBlendMode(at index: UInt32, mode: LayerBlendModeChoice) -> Bool {
+        guard let handle = handleBox?.raw else { return false }
+        return engine_set_layer_blend_mode(handle, index, mode.ffiValue)
+    }
+
     public func renameLayer(at index: UInt32, name: String) {
         guard let handle = handleBox?.raw else { return }
         name.withCString { cStr in
@@ -442,6 +448,32 @@ public final class EngineBridge {
             isStart,
             mode.ffiValue
         )
+    }
+
+    public func commitMixingTrayStroke() {
+        guard let handle = handleBox?.raw else { return }
+        engine_commit_mixing_tray_stroke(handle)
+    }
+
+    public nonisolated static func mixingTrayWellCenters() -> [(Float, Float)] {
+        var coords = [Float](repeating: 0.0, count: 16)
+        let count = Int(
+            coords.withUnsafeMutableBufferPointer { buf in
+                engine_mixing_tray_well_centers(buf.baseAddress, 8)
+            }
+        )
+        guard count > 0 else { return [] }
+        return (0..<count).map { i in (coords[i * 2], coords[i * 2 + 1]) }
+    }
+
+    public nonisolated static func snapMixingTrayPoint(
+        x: Float,
+        y: Float
+    ) -> (x: Float, y: Float, wellID: UInt32) {
+        var sx = x
+        var sy = y
+        let wellID = engine_mixing_tray_snap_point(x, y, &sx, &sy)
+        return (sx, sy, wellID)
     }
 
     public func renderBrushPreviewRGBA8(

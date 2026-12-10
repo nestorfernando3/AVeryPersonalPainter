@@ -118,6 +118,7 @@ fn build_rich_sample_archive() -> AvppArchiveData {
             wet_state: LayerWetState::Dry,
             has_graphite: true,
             has_paint: false,
+            blend_mode: engine_core::LayerBlendMode::Normal,
         },
         LayerInfo {
             id: 2,
@@ -128,6 +129,7 @@ fn build_rich_sample_archive() -> AvppArchiveData {
             wet_state: LayerWetState::WetPaused,
             has_graphite: false,
             has_paint: true,
+            blend_mode: engine_core::LayerBlendMode::MultiplyGlaze,
         },
         LayerInfo {
             id: 7,
@@ -138,6 +140,7 @@ fn build_rich_sample_archive() -> AvppArchiveData {
             wet_state: LayerWetState::Dry,
             has_graphite: false,
             has_paint: true,
+            blend_mode: engine_core::LayerBlendMode::ScreenLight,
         },
         LayerInfo {
             id: 12,
@@ -148,6 +151,7 @@ fn build_rich_sample_archive() -> AvppArchiveData {
             wet_state: LayerWetState::Dry,
             has_graphite: false,
             has_paint: false,
+            blend_mode: engine_core::LayerBlendMode::Normal,
         },
     ];
 

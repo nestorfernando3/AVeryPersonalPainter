@@ -18,16 +18,17 @@ use std::time::Instant;
 use engine_core::{
     kubelka_compose_layers, linear_p3_encode_transfer, nnls_match_pigments, recipe_preview_p3,
     saunderson_apply, saunderson_k2_for_water, BrushConfig, BrushDynamics, CanvasSizePreset,
-    ColorP3, CustomOpacityLevel, CustomPigmentEntry, EngineTelemetry, ExportFormat, LayerInfo,
-    LayerWetState, MixingTrayToolMode, PigmentCatalog, PigmentGpuData, PigmentId, PigmentRecipe,
-    PigmentSetKind, ProceduralColdPressSupport, SampledRecipeResult, Spectral8, SpectralPair,
-    StudioTheme, SupportDescriptor, SupportKind, ToolKind, ViewportSafeInsets, MAX_PIGMENT_SLOTS,
-    SUPPORT_TEXTURE_SIZE,
+    ColorP3, CustomOpacityLevel, CustomPigmentEntry, EngineTelemetry, ExportFormat, LayerBlendMode,
+    LayerInfo, LayerWetState, MixingTrayToolMode, PigmentCatalog, PigmentGpuData, PigmentId,
+    PigmentRecipe, PigmentSetKind, ProceduralColdPressSupport, SampledRecipeResult, Spectral8,
+    SpectralPair, StudioTheme, SupportDescriptor, SupportKind, ToolKind, ViewportSafeInsets,
+    MAX_PIGMENT_SLOTS, SUPPORT_TEXTURE_SIZE,
 };
 use engine_media::{
-    create_pigment_table_buffer, tile_grid_dims, write_pigment_table_buffer, CeramicMixingTray,
-    DryingMode, MediumModule, SupportGpuResources, TileChannelKind, WatercolorMedium,
-    WatercolorPipelines, WatercolorSimParams, MIXING_TRAY_SIZE,
+    create_pigment_table_buffer, snap_logical_point_into_nearest_well, tile_grid_dims,
+    write_pigment_table_buffer, CeramicMixingTray, DryingMode, MediumModule, SupportGpuResources,
+    TileChannelKind, WatercolorMedium, WatercolorPipelines, WatercolorSimParams, MIXING_TRAY_SIZE,
+    MIXING_TRAY_WELL_CENTERS, MIXING_TRAY_WELL_COUNT,
 };
 use engine_stroke::{
     FootprintDab, PressureCurvePreset, PressureSpline, StabilizationMode, StrokePhase,
@@ -161,6 +162,7 @@ struct LayerState {
     visible: bool,
     opacity: f32,
     locked: bool,
+    blend_mode: LayerBlendMode,
     medium: WatercolorMedium,
 }
 
@@ -172,6 +174,7 @@ impl LayerState {
             visible: self.visible,
             opacity: self.opacity,
             locked: self.locked,
+            blend_mode: self.blend_mode,
             wet_state: self.medium.wet_state(),
             has_graphite: self.medium.tiles().has_any_graphite(),
             has_paint: self.medium.tiles().has_any_paint(),
@@ -261,6 +264,7 @@ pub struct WatercolorEngine {
 
     // Live 512x512 GPU ceramic mixing tray & CoW LZ4 Undo/Redo
     mixing_tray: CeramicMixingTray,
+    pending_tray_undo: Option<StructuralStateSnapshot>,
     undo_history: UndoHistory,
     active_stroke_undo: Option<ActiveStrokeUndo>,
 
@@ -468,6 +472,7 @@ impl WatercolorEngine {
             visible: true,
             opacity: 1.0,
             locked: false,
+            blend_mode: LayerBlendMode::Normal,
             medium: layer0_medium,
         }];
 
@@ -526,6 +531,7 @@ impl WatercolorEngine {
             active_layer_index: 0,
             next_layer_id: 2,
             mixing_tray,
+            pending_tray_undo: None,
             undo_history: UndoHistory::default(),
             active_stroke_undo: None,
             compositor,
@@ -600,6 +606,7 @@ impl WatercolorEngine {
             visible: true,
             opacity: 1.0,
             locked: false,
+            blend_mode: LayerBlendMode::Normal,
             medium,
         }
     }
@@ -931,6 +938,7 @@ impl WatercolorEngine {
         self.pending_dabs.clear();
         self.stroke_pipeline.reset();
         self.active_stroke_undo = None;
+        self.pending_tray_undo = None;
         self.undo_history.clear();
         self.sim_accumulator = 0.0;
 
@@ -995,6 +1003,18 @@ impl WatercolorEngine {
 
     pub fn mixing_tray_dimension() -> u32 {
         MIXING_TRAY_SIZE
+    }
+
+    /// Exact logical `[0..512]` `(x, y)` centers for all 5 sculpted porcelain mixing wells
+    /// (4 upper mixing cups + 1 wide lower wash terrace), guaranteed strictly inside each basin.
+    pub fn mixing_tray_well_centers() -> [[f32; 2]; MIXING_TRAY_WELL_COUNT] {
+        MIXING_TRAY_WELL_CENTERS
+    }
+
+    /// Snap any logical `[0..512]` mixing tray coordinate cleanly inside the nearest porcelain well.
+    /// Returns `([snapped_x, snapped_y], well_id)`.
+    pub fn snap_mixing_tray_point(x: f32, y: f32) -> ([f32; 2], u32) {
+        snap_logical_point_into_nearest_well(x, y)
     }
 
     pub fn mixing_tray_brush_radius_norm(pressure: f32, mode: MixingTrayToolMode) -> f32 {
@@ -1242,6 +1262,7 @@ impl WatercolorEngine {
         self.pending_dabs.clear();
         self.stroke_pipeline.reset();
         self.active_stroke_undo = None;
+        self.pending_tray_undo = None;
         self.sim_accumulator = 0.0;
 
         let before_tiles = self.capture_all_layer_tiles_compressed(self.active_layer_index);
@@ -1926,6 +1947,7 @@ impl WatercolorEngine {
         let mut dup = self.create_fresh_layer(id, format!("{} copia", src_info.name));
         dup.visible = src_info.visible;
         dup.opacity = src_info.opacity;
+        dup.blend_mode = src_info.blend_mode;
         dup.locked = false;
 
         {
@@ -2081,6 +2103,23 @@ impl WatercolorEngine {
         }
     }
 
+    pub fn set_layer_blend_mode(&mut self, idx: usize, blend_mode: LayerBlendMode) -> bool {
+        let Some(layer) = self.layers.get_mut(idx) else {
+            return false;
+        };
+        if layer.blend_mode == blend_mode {
+            return true;
+        }
+        layer.blend_mode = blend_mode;
+        if idx == self.active_layer_index {
+            self.active_layer_mut().medium.mark_all_tiles_dirty();
+            self.composite_active_dirty_now();
+        } else {
+            self.rebuild_caches_and_recomposite();
+        }
+        true
+    }
+
     pub fn rename_layer(&mut self, idx: usize, name: &str) {
         if let Some(layer) = self.layers.get_mut(idx) {
             let trimmed = name.trim();
@@ -2196,6 +2235,21 @@ impl WatercolorEngine {
             MixingTrayToolMode::MixBrush | MixingTrayToolMode::SampleOnly
         ) {
             self.set_pigment_recipe(picked);
+        }
+    }
+
+    /// Commit any pending interactive mixing-tray stroke snapshot into the document Undo history.
+    pub fn commit_mixing_tray_stroke(&mut self) {
+        if let Some(before_meta) = self.pending_tray_undo.take() {
+            let after_meta = self.capture_structural_snapshot(true);
+            self.undo_history.push(UndoDelta {
+                label: "Mezcla en porcelana".to_string(),
+                before_tiles: BTreeMap::new(),
+                after_tiles: BTreeMap::new(),
+                before_meta: Some(before_meta),
+                after_meta: Some(after_meta),
+            });
+            self.refresh_telemetry(self.target_sim_hz());
         }
     }
 
@@ -2921,6 +2975,7 @@ impl WatercolorEngine {
         self.pending_dabs.clear();
         self.stroke_pipeline.reset();
         self.active_stroke_undo = None;
+        self.pending_tray_undo = None;
         self.sim_accumulator = 0.0;
 
         let mut rebuild_caches = false;
@@ -2952,6 +3007,7 @@ impl WatercolorEngine {
                 layer.visible = info.visible;
                 layer.opacity = info.opacity;
                 layer.locked = info.locked;
+                layer.blend_mode = info.blend_mode;
                 rebuilt.push(layer);
             }
             if rebuilt.is_empty() {
@@ -3141,6 +3197,7 @@ impl WatercolorEngine {
             layer.visible = la.info.visible;
             layer.opacity = la.info.opacity.clamp(0.0, 1.0);
             layer.locked = la.info.locked;
+            layer.blend_mode = la.info.blend_mode;
 
             let mut decoded = Vec::with_capacity(la.tiles.len());
             for (&(ti, ch), lz4_bytes) in &la.tiles {

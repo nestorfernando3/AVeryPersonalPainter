@@ -779,6 +779,60 @@ public struct PigmentMetadata: Identifiable, Equatable, Sendable {
     public var isGranulating: Bool { granulation >= 0.50 }
     public var isHighStaining: Bool { staining >= 0.65 }
 
+    /// Stable pigment identifier immune to pigment-set switches and duplicate CI codes (e.g. `PBr7`).
+    public var stableKey: String {
+        switch id {
+        case 0: "PB29:ultramarine"
+        case 1: "PY110:indian_yellow"
+        case 2: "PBr7:burnt_umber"
+        case 3: "PY3:lemon_yellow"
+        case 4: "PY43:yellow_ochre"
+        case 5: "PR254:pyrrol_red"
+        case 6: "PR177:alizarin_crimson"
+        case 7: "PB28:cobalt_blue"
+        case 8: "PB15:3:phthalo_blue"
+        case 9: "PG18:viridian_green"
+        case 10: "PBr7:burnt_sienna"
+        case 11: "PB29+PBk9:paynes_grey"
+        case 12: "PV23:dioxazine_violet"
+        case 13: "PW6:titanium_white"
+        case 14: "custom:14"
+        case 15: "custom:15"
+        default: "slot:\(id)"
+        }
+    }
+
+    /// Clean human-readable short pan name (never ambiguous duplicate CI codes like double `PBr7`).
+    public var shortDisplayName: String {
+        if isCustom {
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty || trimmed == "Tono personal" {
+                return id == 14 ? "Mío 1" : "Mío 2"
+            }
+            if trimmed.count <= 10 {
+                return trimmed
+            }
+            return String(trimmed.prefix(9)) + "…"
+        }
+        switch id {
+        case 0: return "Ultramar"
+        case 1: return "Amarillo I."
+        case 2: return "S. Tostada"
+        case 3: return "Limón"
+        case 4: return "Ocre"
+        case 5: return "Pirrol"
+        case 6: return "Alizarina"
+        case 7: return "Cobalto"
+        case 8: return "Ftalo"
+        case 9: return "Viridian"
+        case 10: return "Siena T."
+        case 11: return "Gris Payne"
+        case 12: return "Violeta"
+        case 13: return "Titanio"
+        default: return code
+        }
+    }
+
     public var swatchColor: Color {
         Color(
             .displayP3,
@@ -1337,6 +1391,64 @@ public enum WetStatus: UInt32, Sendable {
 
 // MARK: - Layers, Viewport, Telemetry & Transient Overlays
 
+public enum LayerBlendModeChoice: UInt32, CaseIterable, Identifiable, Sendable {
+    case normal = 0
+    case multiplyGlaze = 1
+    case screenLight = 2
+
+    public var id: UInt32 { rawValue }
+
+    public var label: String {
+        switch self {
+        case .normal: "Normal"
+        case .multiplyGlaze: "Multiplicar · Veladura"
+        case .screenLight: "Pantalla · Luz"
+        }
+    }
+
+    public var shortLabel: String {
+        switch self {
+        case .normal: "Normal"
+        case .multiplyGlaze: "Veladura"
+        case .screenLight: "Luz"
+        }
+    }
+
+    public var ffiValue: UInt32 {
+        switch self {
+        case .normal: UInt32(AvppLayerBlendMode_Normal.rawValue)
+        case .multiplyGlaze: UInt32(AvppLayerBlendMode_MultiplyGlaze.rawValue)
+        case .screenLight: UInt32(AvppLayerBlendMode_ScreenLight.rawValue)
+        }
+    }
+
+    public init(rawEngineValue: UInt8) {
+        switch rawEngineValue {
+        case 1: self = .multiplyGlaze
+        case 2: self = .screenLight
+        default: self = .normal
+        }
+    }
+}
+
+public enum ReferenceToneMode: String, CaseIterable, Identifiable, Sendable {
+    case original
+    case grayscale
+    case posterize3
+    case posterize5
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .original: "Color"
+        case .grayscale: "Grises"
+        case .posterize3: "3 tonos"
+        case .posterize5: "5 tonos"
+        }
+    }
+}
+
 public struct LayerItem: Identifiable, Equatable, Sendable {
     public let index: Int
     public let id: UInt64
@@ -1344,6 +1456,7 @@ public struct LayerItem: Identifiable, Equatable, Sendable {
     public var visible: Bool
     public var opacity: Float
     public var locked: Bool
+    public var blendMode: LayerBlendModeChoice
     public var wetStatus: WetStatus
     public var hasGraphite: Bool
     public var hasPaint: Bool
@@ -1357,6 +1470,7 @@ public struct LayerItem: Identifiable, Equatable, Sendable {
         self.visible = cValue.visible
         self.opacity = cValue.opacity.isFinite ? min(max(cValue.opacity, 0.0), 1.0) : 1.0
         self.locked = cValue.locked
+        self.blendMode = LayerBlendModeChoice(rawEngineValue: cValue.blend_mode)
         self.wetStatus = WetStatus(rawEngineValue: cValue.wet_state)
         self.hasGraphite = cValue.has_graphite
         self.hasPaint = cValue.has_paint
@@ -1937,14 +2051,24 @@ public final class StudioModel {
     public var referenceImageURL: URL? = nil
     public var referenceOpacity: Double = 1.0
     public var referenceGrayscale: Bool = false
+    public var referenceToneMode: ReferenceToneMode = .original
     public var referenceFlipHorizontal: Bool = false
     public var referenceZoom: Double = 1.0
     public var referencePanOffset: CGSize = .zero
     public var referenceAlwaysOnTop: Bool = true
     public var isReferenceEyedropperActive: Bool = false
     public var lastReferenceSampledColor: Color? = nil
+    public var lastReferenceAchievedColor: Color? = nil
+    public var lastReferenceDeltaE: Double? = nil
     public var referenceDragStartOffset: CGSize? = nil
     public var isReferenceDropTargeted: Bool = false
+    public var onOpenReferencePanelRequested: (() -> Void)? = nil
+
+    // Wave 2 Atelier studio delights (limited harmony, live stylus pressure, saved mix rename)
+    public var liveStylusPressure: Float = 0.0
+    public var isLimitedHarmonyEnabled: Bool = false
+    public var renamingSavedMixtureIndex: Int? = nil
+    public var savedMixtureRenameDraft: String = ""
 
     public var customPigmentNameDraft: String = "Tono personal"
     public var customPigmentColorDraft: Color = Color(.displayP3, red: 0.24, green: 0.56, blue: 0.52, opacity: 1.0)
@@ -2714,6 +2838,111 @@ public final class StudioModel {
                 detail: "\(meta.name) (\(meta.code))",
                 swatch: (meta.previewR, meta.previewG, meta.previewB)
             )
+        }
+    }
+
+    // MARK: - Wave 2 Frozen Studio Contracts (Expanded by Core/State Worker)
+
+    public func openReferencePanel() {
+        isReferenceWindowOpen = true
+        onOpenReferencePanelRequested?()
+    }
+
+    public func snapMixingTrayPoint(x: Float, y: Float) -> (x: Float, y: Float, wellID: UInt32) {
+        EngineBridge.snapMixingTrayPoint(x: x, y: y)
+    }
+
+    public func commitMixingTrayStroke() {
+        engineBridge.commitMixingTrayStroke()
+        refreshTelemetrySoon()
+    }
+
+    public func renameSavedMixture(at index: Int, name: String) {
+        guard index >= 0 && index < Self.savedMixtureSlotCount, var existing = savedMixtures[index] else {
+            return
+        }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        existing.name = String(trimmed.prefix(24))
+        savedMixtures[index] = existing
+        persistSavedMixtures()
+    }
+
+    public func setLimitedHarmonyEnabled(_ enabled: Bool) {
+        isLimitedHarmonyEnabled = enabled
+    }
+
+    public func isPigmentInActiveHarmony(slot: Int) -> Bool {
+        guard isLimitedHarmonyEnabled else { return true }
+        let harmonySlots: Set<Int> = switch selectedPigmentSet {
+        case .classic14: [0, 1, 6, 2]       // Ultramar + Amarillo Indio + Alizarina + Sombra Tostada
+        case .limitedTriad: [0, 1, 6, 2]    // Paisaje clásico
+        case .earthBotanical: [0, 4, 10, 9] // Botánico tierra/verde
+        }
+        return harmonySlots.contains(slot)
+    }
+
+    public func isToolModifiedFromDefault(_ tool: ToolChoice) -> Bool {
+        let def = ToolMemory(
+            size: tool.defaultSize,
+            water: tool.defaultWater,
+            load: tool.defaultLoad,
+            dynamics: .default
+        )
+        if tool == selectedTool {
+            return abs(brushSize - def.size) > 0.5
+                || abs(brushWater - def.water) > 0.015
+                || abs(brushLoad - def.load) > 0.015
+                || brushDynamics != def.dynamics
+        }
+        guard let mem = toolMemories[tool] else { return false }
+        return abs(mem.size - def.size) > 0.5
+            || abs(mem.water - def.water) > 0.015
+            || abs(mem.load - def.load) > 0.015
+            || mem.dynamics != def.dynamics
+    }
+
+    public func resetActiveToolToDefaults() {
+        let def = ToolMemory(
+            size: selectedTool.defaultSize,
+            water: selectedTool.defaultWater,
+            load: selectedTool.defaultLoad,
+            dynamics: .default
+        )
+        toolMemories[selectedTool] = def
+        brushSize = def.size
+        brushWater = def.water
+        brushLoad = def.load
+        brushDynamics = def.dynamics
+        showToast(message: "Útil restablecido", detail: selectedTool.name)
+    }
+
+    public func setLayerBlendMode(at index: Int, mode: LayerBlendModeChoice) {
+        guard index >= 0 && index < layers.count else { return }
+        guard engineBridge.setLayerBlendMode(at: UInt32(index), mode: mode) else { return }
+        layers[index].blendMode = mode
+        markDocumentDirty()
+        refreshLayersFromEngine()
+        showToast(message: "Modo de capa", detail: mode.label)
+    }
+
+    public func setZoomPreset(_ zoom: Float) {
+        camera.zoom = min(max(zoom, ViewportCamera.minZoom), ViewportCamera.maxZoom)
+        engineBridge.setViewport(camera)
+    }
+
+    public func dismissTransientPopoversForStroke() {
+        if isLayersPopoverOpen { isLayersPopoverOpen = false }
+        if isSupportPopoverOpen { isSupportPopoverOpen = false }
+        if isPreferencesPopoverOpen { isPreferencesPopoverOpen = false }
+        if isBrushDynamicsPopoverOpen { isBrushDynamicsPopoverOpen = false }
+        if isCustomPigmentPopoverOpen { isCustomPigmentPopoverOpen = false }
+        if isGravityExpanded { isGravityExpanded = false }
+    }
+
+    private func refreshTelemetrySoon() {
+        if engineBridge.isAttached {
+            handlePolledTelemetry(engineBridge.pollTelemetry())
         }
     }
 

@@ -10,7 +10,11 @@ pub mod watercolor;
 use engine_core::{LayerWetState, TILE_SIZE};
 use engine_stroke::FootprintDab;
 
-pub use mixing_tray::{CeramicMixingTray, MIXING_TRAY_SIZE};
+pub use mixing_tray::{
+    mixing_tray_well_id_at_uv, mixing_tray_well_sdf, snap_logical_point_into_nearest_well,
+    CeramicMixingTray, MIXING_TRAY_LOGICAL_SIZE, MIXING_TRAY_SIZE, MIXING_TRAY_WELL_CENTERS,
+    MIXING_TRAY_WELL_COUNT, MIXING_TRAY_WELL_NONE,
+};
 pub use support_gpu::{SupportGpuResources, SupportGpuUniform};
 pub use tile_pool::{
     decode_slab_slot, encode_slab_slot, pack_f16x2, unpack_f16x2, CapturedTileEntry,

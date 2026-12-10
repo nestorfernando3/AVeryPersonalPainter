@@ -243,6 +243,26 @@ typedef uint32_t AvppMixingTrayMode;
 #endif // __cplusplus
 
 /**
+ * Optical layer blend mode for C ABI (`Normal`, `MultiplyGlaze`, `ScreenLight`).
+ */
+enum AvppLayerBlendMode
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+    AvppLayerBlendMode_Normal = 0,
+    AvppLayerBlendMode_MultiplyGlaze = 1,
+    AvppLayerBlendMode_ScreenLight = 2,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum AvppLayerBlendMode AvppLayerBlendMode;
+#else
+typedef uint32_t AvppLayerBlendMode;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
  * Export image format enum for C ABI (ADR-0006 & Issue #12).
  */
 enum AvppExportFormat
@@ -400,7 +420,8 @@ typedef struct AvppLayerInfoC {
     bool has_graphite;
     bool has_paint;
     bool valid;
-    uint8_t _pad[3];
+    uint8_t blend_mode;
+    uint8_t _pad[2];
     uint8_t name[64];
 } AvppLayerInfoC;
 
@@ -918,6 +939,44 @@ void engine_deposit_pigment_on_tray(struct AvppEngine *engine,
                                     float y,
                                     float water,
                                     float load);
+
+/**
+ * Write exact logical `[0..512]` `(x, y)` centers for all 5 sculpted porcelain mixing wells
+ * (`[x0, y0, x1, y1, ..., x4, y4]`) into `out_xy` (at least `max_wells * 2` floats).
+ * Returns the number of wells written (5 when `out_xy` is non-null and `max_wells >= 5`, or 5 total count if `out_xy` is null).
+ *
+ * # Safety
+ * If `out_xy` is non-null, it must point to at least `max_wells * 2` writable `f32` values.
+ */
+uint32_t engine_mixing_tray_well_centers(float *out_xy,
+                                         uint32_t max_wells);
+
+/**
+ * Snap any logical `[0..512]` mixing tray coordinate cleanly inside the nearest porcelain well,
+ * returning `well_id` (`0..=4`) and writing the snapped `(x, y)` to `out_x` / `out_y`.
+ *
+ * # Safety
+ * `out_x` and `out_y`, when non-null, must be valid writable `f32` pointers.
+ */
+uint32_t engine_mixing_tray_snap_point(float x, float y, float *out_x, float *out_y);
+
+/**
+ * Commit an in-progress mixing tray stroke into the document Undo history.
+ *
+ * # Safety
+ * `engine` must be a valid pointer to `AvppEngine`.
+ */
+void engine_commit_mixing_tray_stroke(struct AvppEngine *engine);
+
+/**
+ * Set the optical blend mode (`Normal`, `MultiplyGlaze`, `ScreenLight`) of layer `index`.
+ *
+ * # Safety
+ * `engine` must be a valid pointer to `AvppEngine`.
+ */
+bool engine_set_layer_blend_mode(struct AvppEngine *engine,
+                                 uint32_t index,
+                                 AvppLayerBlendMode mode);
 
 /**
  * Render an authentic GPU real-media stroke preview strip (`width * height * 4` RGBA8 bytes)

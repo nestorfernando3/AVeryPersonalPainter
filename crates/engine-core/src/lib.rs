@@ -781,6 +781,29 @@ pub enum LayerWetState {
     WetPaused = 2,
 }
 
+/// Optical layer blend mode for studio watercolor & mixed-media compositing.
+#[repr(u32)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum LayerBlendMode {
+    /// Standard Kubelka-Munk physical stratified glazing (`Normal`).
+    #[default]
+    Normal = 0,
+    /// Pure subtractive translucent wash darkening (`Multiplicar / Veladura`).
+    MultiplyGlaze = 1,
+    /// Luminous lift / screen highlight (`Pantalla / Luz`).
+    ScreenLight = 2,
+}
+
+impl LayerBlendMode {
+    pub fn from_u32(v: u32) -> Self {
+        match v {
+            1 => Self::MultiplyGlaze,
+            2 => Self::ScreenLight,
+            _ => Self::Normal,
+        }
+    }
+}
+
 /// Public layer metadata exposed to the Layers popover and `.avpp` manifest.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LayerInfo {
@@ -793,6 +816,8 @@ pub struct LayerInfo {
     pub wet_state: LayerWetState,
     pub has_graphite: bool,
     pub has_paint: bool,
+    #[serde(default)]
+    pub blend_mode: LayerBlendMode,
 }
 
 /// Unified optical surface descriptor emitted by `MediumModule` implementations (ADR-0005).
