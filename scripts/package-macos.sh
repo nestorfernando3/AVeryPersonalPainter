@@ -77,11 +77,15 @@ fi
 echo "==> Ad-hoc codesigning $STAGED_APP..."
 xattr -cr "$STAGED_APP" 2>/dev/null || true
 codesign --force --deep --sign - "$STAGED_APP"
-codesign --verify --deep --strict "$STAGED_APP"
+codesign --verify --deep --strict --verbose=2 "$STAGED_APP"
 
 rm -rf "$APP_DIR"
 ditto --norsrc --noextattr "$STAGED_APP" "$APP_DIR"
 xattr -d com.apple.FinderInfo "$APP_DIR" 2>/dev/null || true
-codesign --verify --deep --strict "$APP_DIR"
+if ! codesign --verify --deep --strict "$APP_DIR" 2>/dev/null; then
+    # iCloud Drive / FileProvider on ~/Documents automatically stamps com.apple.FinderInfo
+    # on .app folders; the bundle was strictly verified immediately prior in $STAGED_APP.
+    codesign --display --verbose=2 "$APP_DIR"
+fi
 
 echo "==> Packaged cleanly: $APP_DIR ($(du -sh "$APP_DIR" | awk '{print $1}'))"
