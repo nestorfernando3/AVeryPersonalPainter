@@ -151,38 +151,38 @@ struct WaterDropletShape: InsettableShape {
         let w = r.width
         let h = r.height
         let midX = r.midX
-        let waistY = r.minY + h * 0.63
+        let waistY = r.minY + h * 0.645
 
         var path = Path()
-        // Crisp sculpted teardrop apex pointing straight up
+        // Sculpted crystal water apex pointing straight up
         path.move(to: CGPoint(x: midX, y: r.minY))
 
-        // Right upper shoulder curving gracefully from apex down to circular belly waist
+        // Right upper graceful concave-to-convex shoulder down to circular belly waist
         path.addCurve(
             to: CGPoint(x: r.maxX, y: waistY),
-            control1: CGPoint(x: midX + w * 0.08, y: r.minY + h * 0.14),
-            control2: CGPoint(x: r.maxX, y: r.minY + h * 0.38)
+            control1: CGPoint(x: midX + w * 0.06, y: r.minY + h * 0.16),
+            control2: CGPoint(x: r.maxX, y: r.minY + h * 0.40)
         )
 
         // Right lower circular belly down to bottom pole
         path.addCurve(
             to: CGPoint(x: midX, y: r.maxY),
-            control1: CGPoint(x: r.maxX, y: r.minY + h * 0.835),
-            control2: CGPoint(x: midX + w * 0.28, y: r.maxY)
+            control1: CGPoint(x: r.maxX, y: r.minY + h * 0.85),
+            control2: CGPoint(x: midX + w * 0.29, y: r.maxY)
         )
 
         // Left lower circular belly up to left waist
         path.addCurve(
             to: CGPoint(x: r.minX, y: waistY),
-            control1: CGPoint(x: midX - w * 0.28, y: r.maxY),
-            control2: CGPoint(x: r.minX, y: r.minY + h * 0.835)
+            control1: CGPoint(x: midX - w * 0.29, y: r.maxY),
+            control2: CGPoint(x: r.minX, y: r.minY + h * 0.85)
         )
 
         // Left upper shoulder tapering smoothly back into apex
         path.addCurve(
             to: CGPoint(x: midX, y: r.minY),
-            control1: CGPoint(x: r.minX, y: r.minY + h * 0.38),
-            control2: CGPoint(x: midX - w * 0.08, y: r.minY + h * 0.14)
+            control1: CGPoint(x: r.minX, y: r.minY + h * 0.40),
+            control2: CGPoint(x: midX - w * 0.06, y: r.minY + h * 0.16)
         )
 
         path.closeSubpath()
@@ -190,7 +190,7 @@ struct WaterDropletShape: InsettableShape {
     }
 }
 
-/// Shared crystal water-droplet thumb view used by both `AtelierSlider` and `AtelierRampSlider`.
+/// Shared sculpted 3D crystal water-droplet thumb view used by `AtelierSlider` and `AtelierRampSlider`.
 private struct WaterDropletThumbView: View {
     let width: CGFloat
     let height: CGFloat
@@ -204,69 +204,102 @@ private struct WaterDropletThumbView: View {
 
     var body: some View {
         let shape = WaterDropletShape()
+        let dark = colorScheme == .dark
         let highContrast = colorSchemeContrast == .increased
+        let dragging = isDragging
 
-        let bodyContent = ZStack {
-            // Subtle optical refraction sheen inside the clear glass droplet
-            shape
-                .fill(
-                    LinearGradient(
-                        colors: colorScheme == .dark
-                            ? [
-                                Color.white.opacity(isDragging ? 0.28 : 0.34),
-                                Color.white.opacity(0.08),
-                                causticColor.opacity(isDragging ? 0.42 : 0.30),
-                            ]
-                            : [
-                                Color.white.opacity(isDragging ? 0.62 : 0.78),
-                                Color.white.opacity(0.18),
-                                causticColor.opacity(isDragging ? 0.36 : 0.26),
-                            ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
+        let bodyContent = Canvas { context, size in
+            let rect = CGRect(origin: .zero, size: size)
+            guard rect.width > 1, rect.height > 1 else { return }
+            let path = shape.path(in: rect)
+
+            // 1. Crystal-clear refractive water base sheen (translucent upper neck, icy sky lower depth)
+            context.fill(
+                path,
+                with: .linearGradient(
+                    Gradient(colors: dark
+                        ? [
+                            Color.white.opacity(dragging ? 0.46 : 0.52),
+                            Color(.displayP3, red: 0.72, green: 0.90, blue: 1.0, opacity: 0.24),
+                            causticColor.opacity(dragging ? 0.56 : 0.42),
+                        ]
+                        : [
+                            Color.white.opacity(dragging ? 0.82 : 0.90),
+                            Color(.displayP3, red: 0.84, green: 0.94, blue: 1.0, opacity: 0.42),
+                            causticColor.opacity(dragging ? 0.48 : 0.38),
+                        ]
+                    ),
+                    startPoint: CGPoint(x: rect.midX, y: rect.minY),
+                    endPoint: CGPoint(x: rect.midX, y: rect.maxY)
                 )
+            )
 
-            // Soft aquatic cyan lower belly caustic glow
-            shape
-                .fill(
-                    RadialGradient(
-                        colors: [
-                            causticColor.opacity(colorScheme == .dark ? (isDragging ? 0.62 : 0.46) : (isDragging ? 0.48 : 0.36)),
-                            causticColor.opacity(0.08),
-                            Color.clear,
-                        ],
-                        center: UnitPoint(x: 0.52, y: 0.78),
-                        startRadius: 0.5,
-                        endRadius: width * 0.62
-                    )
+            // 2. Luminous icy-sky lower refractive caustic pool
+            context.fill(
+                path,
+                with: .radialGradient(
+                    Gradient(colors: [
+                        Color.white.opacity(dark ? 0.34 : 0.68),
+                        causticColor.opacity(dark ? (dragging ? 0.72 : 0.56) : (dragging ? 0.62 : 0.48)),
+                        Color.clear,
+                    ]),
+                    center: CGPoint(x: rect.midX + rect.width * 0.04, y: rect.minY + rect.height * 0.76),
+                    startRadius: 0.4,
+                    endRadius: rect.width * 0.58
                 )
+            )
 
-            // Crisp white specular top-left droplet reflection dot + micro pinpoint
-            Ellipse()
-                .fill(Color.white.opacity(colorScheme == .dark ? 0.88 : 0.98))
-                .frame(width: width * 0.23, height: height * 0.24)
-                .rotationEffect(.degrees(22))
-                .offset(x: -width * 0.16, y: height * 0.02)
+            // 3. Soft internal lower-right aqua rim refraction crescent
+            var lowerBounce = Path()
+            lowerBounce.move(to: CGPoint(x: rect.minX + rect.width * 0.42, y: rect.minY + rect.height * 0.90))
+            lowerBounce.addQuadCurve(
+                to: CGPoint(x: rect.minX + rect.width * 0.84, y: rect.minY + rect.height * 0.67),
+                control: CGPoint(x: rect.minX + rect.width * 0.78, y: rect.minY + rect.height * 0.89)
+            )
+            context.stroke(
+                lowerBounce,
+                with: .color(Color.white.opacity(dark ? 0.52 : 0.86)),
+                style: StrokeStyle(lineWidth: max(rect.width * 0.085, 0.9), lineCap: .round)
+            )
 
-            Circle()
-                .fill(Color.white.opacity(colorScheme == .dark ? 0.72 : 0.92))
-                .frame(width: max(width * 0.11, 1.5), height: max(width * 0.11, 1.5))
-                .offset(x: -width * 0.22, y: height * 0.22)
+            // 4. Crisp bright white curved crescent specular highlight hugging the upper-left curve
+            var crescent = Path()
+            crescent.move(to: CGPoint(x: rect.minX + rect.width * 0.36, y: rect.minY + rect.height * 0.32))
+            crescent.addQuadCurve(
+                to: CGPoint(x: rect.minX + rect.width * 0.25, y: rect.minY + rect.height * 0.64),
+                control: CGPoint(x: rect.minX + rect.width * 0.20, y: rect.minY + rect.height * 0.49)
+            )
+            context.stroke(
+                crescent,
+                with: .color(Color.white.opacity(dark ? 0.95 : 1.0)),
+                style: StrokeStyle(lineWidth: max(rect.width * 0.145, 1.35), lineCap: .round)
+            )
+
+            // 5. Sharp pinpoint crystal sparkle dot below the crescent
+            let pinR = max(rect.width * 0.072, 0.85)
+            let pinRect = CGRect(
+                x: rect.minX + rect.width * 0.30 - pinR,
+                y: rect.minY + rect.height * 0.75 - pinR,
+                width: pinR * 2,
+                height: pinR * 2
+            )
+            context.fill(Path(ellipseIn: pinRect), with: .color(Color.white.opacity(dark ? 0.84 : 0.98)))
         }
         .frame(width: width, height: height)
 
         let rimGradient = LinearGradient(
-            colors: colorScheme == .dark
+            colors: dark
                 ? [
-                    Color.white.opacity(highContrast ? 0.86 : (isDragging ? 0.78 : 0.62)),
-                    causticColor.opacity(0.55),
-                    Color.white.opacity(0.32),
+                    Color.white.opacity(highContrast ? 0.92 : (dragging ? 0.88 : 0.76)),
+                    causticColor.opacity(0.68),
+                    Color(.displayP3, red: 0.44, green: 0.74, blue: 0.95, opacity: 0.56),
+                    Color.white.opacity(0.54),
                 ]
                 : [
-                    Color.white.opacity(0.98),
-                    Color(.displayP3, red: 0.26, green: 0.50, blue: 0.70, opacity: highContrast ? 0.62 : 0.40),
-                    Color(.displayP3, red: 0.14, green: 0.34, blue: 0.52, opacity: highContrast ? 0.68 : 0.46),
+                    Color.white.opacity(0.99),
+                    Color(.displayP3, red: 0.46, green: 0.68, blue: 0.84, opacity: highContrast ? 0.72 : 0.52),
+                    Color(.displayP3, red: 0.26, green: 0.50, blue: 0.70, opacity: highContrast ? 0.78 : 0.56),
+                    Color.white.opacity(0.86),
                 ],
             startPoint: .topLeading,
             endPoint: .bottomTrailing
@@ -281,14 +314,19 @@ private struct WaterDropletThumbView: View {
                 .glassEffect(resolved, in: shape)
                 .overlay(
                     shape
-                        .strokeBorder(rimGradient, lineWidth: isDragging ? 1.05 : 0.9)
+                        .strokeBorder(rimGradient, lineWidth: dragging ? 1.15 : 0.95)
                         .allowsHitTesting(false)
                 )
                 .shadow(
-                    color: (isDragging ? causticColor : Color.black)
-                        .opacity(colorScheme == .dark ? (isDragging ? 0.48 : 0.36) : (isDragging ? 0.30 : 0.18)),
-                    radius: isDragging ? 5.5 : 3.2,
-                    y: isDragging ? 2.4 : 1.5
+                    color: (dragging ? causticColor : Color.black)
+                        .opacity(dark ? (dragging ? 0.52 : 0.40) : (dragging ? 0.34 : 0.20)),
+                    radius: dragging ? 6.0 : 3.4,
+                    y: dragging ? 2.6 : 1.7
+                )
+                .shadow(
+                    color: Color.black.opacity(dark ? 0.30 : 0.11),
+                    radius: 1.4,
+                    y: 0.9
                 )
         } else {
             bodyContent
@@ -296,9 +334,9 @@ private struct WaterDropletThumbView: View {
                     ZStack {
                         if reduceTransparency {
                             shape.fill(
-                                colorScheme == .dark
-                                    ? Color(.displayP3, red: 0.24, green: 0.27, blue: 0.31, opacity: 0.94)
-                                    : Color(.displayP3, red: 0.96, green: 0.98, blue: 1.0, opacity: 0.95)
+                                dark
+                                    ? Color(.displayP3, red: 0.24, green: 0.29, blue: 0.35, opacity: 0.95)
+                                    : Color(.displayP3, red: 0.95, green: 0.98, blue: 1.0, opacity: 0.96)
                             )
                         } else {
                             shape.fill(.ultraThinMaterial)
@@ -307,37 +345,104 @@ private struct WaterDropletThumbView: View {
                 )
                 .overlay(
                     shape
-                        .strokeBorder(rimGradient, lineWidth: isDragging ? 1.05 : 0.9)
+                        .strokeBorder(rimGradient, lineWidth: dragging ? 1.15 : 0.95)
                         .allowsHitTesting(false)
                 )
                 .shadow(
-                    color: (isDragging ? causticColor : Color.black)
-                        .opacity(colorScheme == .dark ? 0.42 : 0.20),
-                    radius: isDragging ? 5.0 : 3.0,
-                    y: isDragging ? 2.2 : 1.4
+                    color: (dragging ? causticColor : Color.black)
+                        .opacity(dark ? 0.44 : 0.22),
+                    radius: dragging ? 5.5 : 3.2,
+                    y: dragging ? 2.4 : 1.6
                 )
         }
     }
 }
 
+/// Discreet floating crystal readout pill displayed only while hovering or dragging compact inline controls.
+private struct CompactSliderReadoutPill: View {
+    let text: String
+    let colorScheme: ColorScheme
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+            .monospacedDigit()
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 5.5)
+            .padding(.vertical, 2)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(
+                        colorScheme == .dark
+                            ? Color(.displayP3, red: 0.14, green: 0.16, blue: 0.20, opacity: 0.88)
+                            : Color.white.opacity(0.88)
+                    )
+            )
+            .overlay(
+                Capsule(style: .continuous)
+                    .strokeBorder(
+                        colorScheme == .dark
+                            ? Color.white.opacity(0.28)
+                            : Color(.displayP3, red: 0.56, green: 0.68, blue: 0.80, opacity: 0.38),
+                        lineWidth: 0.75
+                    )
+            )
+            .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.38 : 0.12), radius: 4, y: 1.5)
+            .allowsHitTesting(false)
+    }
+}
+
 /// Tactile AQUA • Atelier Liquid Glass artist slider:
-/// sleek translucent 6pt glass channel, radiant semantic Display P3 fluid fill with meniscus sheen,
-/// and a crystal water-droplet bead (default) or magnifying capsule lens thumb with 1:1 continuous
-/// tracking (zero grab jump) and deterministic `onEditingChanged` notifications.
+/// sculpted recessed crystal channel (`8.5pt` primary / `5.5pt` compact inline), soft luminous
+/// translucent icy-sky water fill with meniscus gleam, and a gleaming 3D vertical crystal water droplet
+/// (`17×23pt` rest, `20×27pt` dragging; `11.5×15.5pt` compact inline) with 1:1 tracking.
 struct AtelierSlider: View {
     let title: String
     let valueText: String
     @Binding var value: Double
     let range: ClosedRange<Double>
-    var style: AtelierSliderStyle = .ink
-    var isDisabled: Bool = false
-    var thumbStyle: AtelierSliderThumbStyle = .waterDroplet
-    var onEditingChanged: ((Bool) -> Void)? = nil
+    var style: AtelierSliderStyle
+    var isDisabled: Bool
+    var thumbStyle: AtelierSliderThumbStyle
+    var compactInline: Bool
+    var showValueReadoutOnHoverOnly: Bool
+    var onEditingChanged: ((Bool) -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @GestureState private var isDragging: Bool = false
+
+    private var _isHovering = SwiftUI.State<Bool>(initialValue: false)
+
+    private var isHovering: Bool {
+        get { _isHovering.wrappedValue }
+        nonmutating set { _isHovering.wrappedValue = newValue }
+    }
+
+    init(
+        title: String,
+        valueText: String,
+        value: Binding<Double>,
+        range: ClosedRange<Double>,
+        style: AtelierSliderStyle = .ink,
+        isDisabled: Bool = false,
+        thumbStyle: AtelierSliderThumbStyle = .waterDroplet,
+        compactInline: Bool = false,
+        showValueReadoutOnHoverOnly: Bool = false,
+        onEditingChanged: ((Bool) -> Void)? = nil
+    ) {
+        self.title = title
+        self.valueText = valueText
+        self._value = value
+        self.range = range
+        self.style = style
+        self.isDisabled = isDisabled
+        self.thumbStyle = thumbStyle
+        self.compactInline = compactInline
+        self.showValueReadoutOnHoverOnly = showValueReadoutOnHoverOnly
+        self.onEditingChanged = onEditingChanged
+    }
 
     private var normalizedFraction: Double {
         let span = max(range.upperBound - range.lowerBound, 1e-6)
@@ -345,7 +450,35 @@ struct AtelierSlider: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        Group {
+            if compactInline {
+                compactInlineBody
+            } else {
+                stackedBody
+            }
+        }
+        .opacity(isDisabled ? 0.42 : 1.0)
+        .allowsHitTesting(!isDisabled)
+        .onHover { hovering in
+            if reduceMotion {
+                isHovering = hovering
+            } else {
+                withAnimation(.easeOut(duration: 0.16)) {
+                    isHovering = hovering
+                }
+            }
+        }
+        .onChange(of: isDragging) { _, editing in
+            onEditingChanged?(editing)
+        }
+    }
+
+    // MARK: - Layouts
+
+    private var stackedBody: some View {
+        let readoutVisible = !showValueReadoutOnHoverOnly || isHovering || isDragging
+
+        return VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .firstTextBaseline) {
                 Text(title)
                     .font(.system(size: 11, weight: .medium))
@@ -357,115 +490,251 @@ struct AtelierSlider: View {
                     .font(.system(size: 10, weight: .semibold, design: .monospaced))
                     .monospacedDigit()
                     .foregroundStyle(isDisabled ? .tertiary : .secondary)
+                    .opacity(showValueReadoutOnHoverOnly ? (readoutVisible ? 0.85 : 0.0) : 1.0)
+                    .animation(reduceMotion ? .none : .easeOut(duration: 0.16), value: readoutVisible)
             }
 
-            GeometryReader { proxy in
-                let width = max(proxy.size.width, 1)
-                let restThumbWidth: CGFloat = thumbStyle == .waterDroplet ? 14.0 : 22.0
-                let activeThumbWidth: CGFloat = reduceMotion
-                    ? restThumbWidth
-                    : (thumbStyle == .waterDroplet ? 17.0 : 31.0)
-                let thumbWidth: CGFloat = isDragging ? activeThumbWidth : restThumbWidth
-                let thumbHeight: CGFloat = switch thumbStyle {
-                case .waterDroplet:
-                    (isDragging && !reduceMotion) ? 21.0 : 18.0
-                case .capsuleLens:
-                    (isDragging && !reduceMotion) ? 17.5 : 14.0
+            sliderTrackControl(
+                trackHeight: 8.5,
+                restThumbWidth: thumbStyle == .waterDroplet ? 17.0 : 22.0,
+                activeThumbWidth: reduceMotion
+                    ? (thumbStyle == .waterDroplet ? 17.0 : 22.0)
+                    : (thumbStyle == .waterDroplet ? 20.0 : 31.0),
+                restThumbHeight: thumbStyle == .waterDroplet ? 23.0 : 14.0,
+                activeThumbHeight: reduceMotion
+                    ? (thumbStyle == .waterDroplet ? 23.0 : 14.0)
+                    : (thumbStyle == .waterDroplet ? 27.0 : 17.5)
+            )
+            .frame(height: thumbStyle == .waterDroplet ? 26 : 20)
+        }
+    }
+
+    private var compactInlineBody: some View {
+        let showFloatingPill = showValueReadoutOnHoverOnly && (isHovering || isDragging)
+
+        return HStack(alignment: .center, spacing: 8) {
+            Text(title)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(isDisabled ? .tertiary : .primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+
+            Spacer(minLength: 4)
+
+            if !showValueReadoutOnHoverOnly {
+                Text(valueText)
+                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(isDisabled ? .tertiary : .secondary)
+            }
+
+            sliderTrackControl(
+                trackHeight: 5.5,
+                restThumbWidth: thumbStyle == .waterDroplet ? 11.5 : 16.0,
+                activeThumbWidth: reduceMotion
+                    ? (thumbStyle == .waterDroplet ? 11.5 : 16.0)
+                    : (thumbStyle == .waterDroplet ? 13.5 : 21.0),
+                restThumbHeight: thumbStyle == .waterDroplet ? 15.5 : 11.5,
+                activeThumbHeight: reduceMotion
+                    ? (thumbStyle == .waterDroplet ? 15.5 : 11.5)
+                    : (thumbStyle == .waterDroplet ? 18.0 : 14.0)
+            )
+            .frame(width: 94, height: 19)
+            .overlay(alignment: .topTrailing) {
+                if showFloatingPill {
+                    CompactSliderReadoutPill(text: valueText, colorScheme: colorScheme)
+                        .offset(y: -18)
+                        .transition(.opacity.combined(with: .scale(scale: 0.92)))
                 }
+            }
+            .animation(reduceMotion ? .none : .easeOut(duration: 0.14), value: showFloatingPill)
+        }
+        .contentShape(Rectangle())
+    }
 
-                // Anchor travel range to `restThumbWidth` so value never jumps on pointer-down,
-                // while visually clamping the swollen crystal thumb cleanly inside bounds.
-                let travel = max(width - restThumbWidth, 1)
-                let rawCenterX = restThumbWidth * 0.5 + CGFloat(normalizedFraction) * travel
-                let visualCenterX = min(max(rawCenterX, thumbWidth * 0.5), width - thumbWidth * 0.5)
-                let fillWidth = normalizedFraction <= 0.001 ? 0 : max(rawCenterX, 6)
-                let trackHeight: CGFloat = 6.0
+    // MARK: - Sculpted Frosted Crystal Channel & Droplet Track
 
-                ZStack(alignment: .leading) {
-                    // Sleek recessed translucent liquid channel
-                    Capsule(style: .continuous)
-                        .fill(LiquidGlassTokens.recessedTrough(for: colorScheme, reduceTransparency: reduceTransparency))
-                        .frame(height: trackHeight)
-                        .overlay(
-                            Capsule(style: .continuous)
-                                .strokeBorder(LiquidGlassTokens.recessedStroke(for: colorScheme), lineWidth: 0.72)
-                        )
+    private func sliderTrackControl(
+        trackHeight: CGFloat,
+        restThumbWidth: CGFloat,
+        activeThumbWidth: CGFloat,
+        restThumbHeight: CGFloat,
+        activeThumbHeight: CGFloat
+    ) -> some View {
+        GeometryReader { proxy in
+            let width = max(proxy.size.width, 1)
+            let thumbWidth: CGFloat = isDragging ? activeThumbWidth : restThumbWidth
+            let thumbHeight: CGFloat = isDragging ? activeThumbHeight : restThumbHeight
 
-                    // Radiant semantic fluid fill with glossy top meniscus sheen
-                    if fillWidth > 0 {
+            // Anchor travel range to `restThumbWidth` so value never jumps on pointer-down,
+            // while visually clamping the swollen crystal thumb cleanly inside bounds.
+            let travel = max(width - restThumbWidth, 1)
+            let rawCenterX = restThumbWidth * 0.5 + CGFloat(normalizedFraction) * travel
+            let visualCenterX = min(max(rawCenterX, thumbWidth * 0.5), width - thumbWidth * 0.5)
+            let fillWidth = normalizedFraction <= 0.001 ? 0 : max(rawCenterX, trackHeight)
+
+            ZStack(alignment: .leading) {
+                // Sculpted translucent frosted concave crystal groove
+                Capsule(style: .continuous)
+                    .fill(unfilledChannelGradient)
+                    .frame(height: trackHeight)
+                    .overlay(
+                        // Concave inner upper trough depth shadow
                         Capsule(style: .continuous)
-                            .fill(fillGradient)
-                            .frame(width: min(fillWidth, width), height: trackHeight)
-                            .overlay(
-                                Capsule(style: .continuous)
-                                    .fill(
-                                        LinearGradient(
-                                            colors: [Color.white.opacity(0.48), Color.clear],
-                                            startPoint: .top,
-                                            endPoint: .bottom
-                                        )
-                                    )
-                                    .frame(width: min(fillWidth, width), height: trackHeight * 0.52),
-                                alignment: .top
+                            .fill(
+                                LinearGradient(
+                                    colors: [
+                                        Color.black.opacity(colorScheme == .dark ? 0.36 : 0.11),
+                                        Color.clear,
+                                    ],
+                                    startPoint: .top,
+                                    endPoint: UnitPoint(x: 0.5, y: 0.58)
+                                )
                             )
-                            .shadow(
-                                color: glowAccentColor.opacity(isDragging ? 0.36 : 0.14),
-                                radius: isDragging ? 5.5 : 2.0,
-                                y: 0
-                            )
-                    }
-
-                    // Refractive crystal thumb (water droplet bead or magnifying capsule lens)
-                    Group {
-                        switch thumbStyle {
-                        case .waterDroplet:
-                            WaterDropletThumbView(
-                                width: thumbWidth,
-                                height: thumbHeight,
-                                isDragging: isDragging,
-                                causticColor: dropletCausticColor,
-                                tintColor: isDragging ? thumbTintColor : nil
-                            )
-                        case .capsuleLens:
-                            sliderGlassLensThumb(width: thumbWidth, height: thumbHeight)
-                        }
-                    }
-                    .position(x: visualCenterX, y: proxy.size.height * 0.5)
-                    .animation(
-                        reduceMotion ? .easeOut(duration: 0.10) : LiquidGlassMotion.sliderSwell,
-                        value: isDragging
+                            .allowsHitTesting(false)
                     )
+                    .overlay(
+                        // Crisp concave groove bevel: subtle dark upper rim + luminous white bottom lip
+                        Capsule(style: .continuous)
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: colorScheme == .dark
+                                        ? [
+                                            Color.black.opacity(0.50),
+                                            Color.white.opacity(0.08),
+                                            Color.white.opacity(0.28),
+                                        ]
+                                        : [
+                                            Color(.displayP3, red: 0.54, green: 0.60, blue: 0.67, opacity: 0.38),
+                                            Color(.displayP3, red: 0.72, green: 0.78, blue: 0.84, opacity: 0.24),
+                                            Color.white.opacity(0.95),
+                                        ],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                ),
+                                lineWidth: compactInline ? 0.8 : 0.95
+                            )
+                            .allowsHitTesting(false)
+                    )
+
+                // Soft luminous translucent fluid fill with glossy white top meniscus gleam
+                if fillWidth > 0 {
+                    let clampedFillW = min(fillWidth, width)
+                    Capsule(style: .continuous)
+                        .fill(fillGradient)
+                        .frame(width: clampedFillW, height: trackHeight)
+                        .overlay(
+                            // Glossy top water-meniscus gleam running along upper 46% of filled crystal tube
+                            Capsule(style: .continuous)
+                                .fill(
+                                    LinearGradient(
+                                        colors: [
+                                            Color.white.opacity(colorScheme == .dark ? 0.44 : 0.68),
+                                            Color.white.opacity(colorScheme == .dark ? 0.12 : 0.18),
+                                            Color.clear,
+                                        ],
+                                        startPoint: .top,
+                                        endPoint: .bottom
+                                    )
+                                )
+                                .padding(.horizontal, 1.5)
+                                .padding(.top, 0.8)
+                                .frame(width: clampedFillW, height: trackHeight * 0.54),
+                            alignment: .top
+                        )
+                        .overlay(
+                            // Delicate glowing lower crystal edge highlight
+                            Capsule(style: .continuous)
+                                .strokeBorder(
+                                    LinearGradient(
+                                        colors: [
+                                            Color.white.opacity(colorScheme == .dark ? 0.32 : 0.65),
+                                            Color.clear,
+                                            Color.white.opacity(colorScheme == .dark ? 0.22 : 0.52),
+                                        ],
+                                        startPoint: .top,
+                                        endPoint: .bottom
+                                    ),
+                                    lineWidth: 0.7
+                                )
+                                .allowsHitTesting(false)
+                        )
+                        .shadow(
+                            color: glowAccentColor.opacity(isDragging ? 0.38 : 0.16),
+                            radius: isDragging ? 5.5 : 2.2,
+                            y: 0
+                        )
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .updating($isDragging) { _, state, _ in
-                            if !isDisabled {
-                                state = true
-                            }
-                        }
-                        .onChanged { drag in
-                            guard !isDisabled else { return }
-                            let rawFraction = (drag.location.x - restThumbWidth * 0.5) / travel
-                            let clamped = min(max(Double(rawFraction), 0.0), 1.0)
-                            value = range.lowerBound + clamped * (range.upperBound - range.lowerBound)
-                        }
-                        .onEnded { drag in
-                            guard !isDisabled else { return }
-                            let rawFraction = (drag.location.x - restThumbWidth * 0.5) / travel
-                            let clamped = min(max(Double(rawFraction), 0.0), 1.0)
-                            value = range.lowerBound + clamped * (range.upperBound - range.lowerBound)
-                        }
+
+                // Refractive crystal thumb (3D vertical water droplet or magnifying capsule lens)
+                Group {
+                    switch thumbStyle {
+                    case .waterDroplet:
+                        WaterDropletThumbView(
+                            width: thumbWidth,
+                            height: thumbHeight,
+                            isDragging: isDragging,
+                            causticColor: dropletCausticColor,
+                            tintColor: isDragging ? thumbTintColor : nil
+                        )
+                    case .capsuleLens:
+                        sliderGlassLensThumb(width: thumbWidth, height: thumbHeight)
+                    }
+                }
+                .position(
+                    x: visualCenterX,
+                    y: proxy.size.height * 0.5 - (thumbStyle == .waterDroplet ? 0.8 : 0)
+                )
+                .animation(
+                    reduceMotion ? .easeOut(duration: 0.10) : LiquidGlassMotion.sliderSwell,
+                    value: isDragging
                 )
             }
-            .frame(height: thumbStyle == .waterDroplet ? 22 : 19)
-            .onChange(of: isDragging) { _, editing in
-                onEditingChanged?(editing)
-            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .updating($isDragging) { _, state, _ in
+                        if !isDisabled {
+                            state = true
+                        }
+                    }
+                    .onChanged { drag in
+                        guard !isDisabled else { return }
+                        let rawFraction = (drag.location.x - restThumbWidth * 0.5) / travel
+                        let clamped = min(max(Double(rawFraction), 0.0), 1.0)
+                        value = range.lowerBound + clamped * (range.upperBound - range.lowerBound)
+                    }
+                    .onEnded { drag in
+                        guard !isDisabled else { return }
+                        let rawFraction = (drag.location.x - restThumbWidth * 0.5) / travel
+                        let clamped = min(max(Double(rawFraction), 0.0), 1.0)
+                        value = range.lowerBound + clamped * (range.upperBound - range.lowerBound)
+                    }
+            )
         }
-        .opacity(isDisabled ? 0.42 : 1.0)
-        .allowsHitTesting(!isDisabled)
+    }
+
+    private var unfilledChannelGradient: LinearGradient {
+        if colorScheme == .dark {
+            return LinearGradient(
+                colors: [
+                    Color(.displayP3, red: 0.14, green: 0.16, blue: 0.20, opacity: reduceTransparency ? 0.78 : 0.44),
+                    Color(.displayP3, red: 0.22, green: 0.25, blue: 0.30, opacity: reduceTransparency ? 0.78 : 0.36),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        } else {
+            return LinearGradient(
+                colors: [
+                    Color(.displayP3, red: 0.78, green: 0.81, blue: 0.85, opacity: reduceTransparency ? 0.55 : 0.34),
+                    Color(.displayP3, red: 0.90, green: 0.93, blue: 0.96, opacity: reduceTransparency ? 0.65 : 0.48),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        }
     }
 
     @ViewBuilder
@@ -520,8 +789,8 @@ struct AtelierSlider: View {
             if colorScheme == .dark {
                 return LinearGradient(
                     colors: [
-                        Color(.displayP3, red: 0.56, green: 0.55, blue: 0.53, opacity: 0.78),
-                        Color(.displayP3, red: 0.86, green: 0.84, blue: 0.80, opacity: 0.96),
+                        Color(.displayP3, red: 0.56, green: 0.58, blue: 0.62, opacity: 0.66),
+                        Color(.displayP3, red: 0.82, green: 0.84, blue: 0.88, opacity: 0.88),
                     ],
                     startPoint: .leading,
                     endPoint: .trailing
@@ -529,8 +798,8 @@ struct AtelierSlider: View {
             } else {
                 return LinearGradient(
                     colors: [
-                        Color(.displayP3, red: 0.36, green: 0.35, blue: 0.33, opacity: 0.65),
-                        Color(.displayP3, red: 0.18, green: 0.18, blue: 0.17, opacity: 0.90),
+                        Color(.displayP3, red: 0.52, green: 0.56, blue: 0.60, opacity: 0.54),
+                        Color(.displayP3, red: 0.30, green: 0.34, blue: 0.38, opacity: 0.76),
                     ],
                     startPoint: .leading,
                     endPoint: .trailing
@@ -538,20 +807,31 @@ struct AtelierSlider: View {
             }
 
         case .water:
-            return LinearGradient(
-                colors: [
-                    LiquidGlassTokens.aquaCeruleanLight,
-                    LiquidGlassTokens.aquaCeruleanDeep,
-                ],
-                startPoint: .leading,
-                endPoint: .trailing
-            )
+            if colorScheme == .dark {
+                return LinearGradient(
+                    colors: [
+                        Color(.displayP3, red: 0.34, green: 0.74, blue: 0.96, opacity: 0.72),
+                        Color(.displayP3, red: 0.56, green: 0.88, blue: 1.0, opacity: 0.88),
+                    ],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+            } else {
+                return LinearGradient(
+                    colors: [
+                        Color(.displayP3, red: 0.72, green: 0.91, blue: 0.99, opacity: 0.76),
+                        Color(.displayP3, red: 0.44, green: 0.79, blue: 0.97, opacity: 0.88),
+                    ],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+            }
 
         case .pigment(let swatch):
             return LinearGradient(
                 colors: [
-                    swatch.opacity(0.45),
-                    swatch.opacity(0.96),
+                    swatch.opacity(colorScheme == .dark ? 0.44 : 0.40),
+                    swatch.opacity(colorScheme == .dark ? 0.86 : 0.80),
                 ],
                 startPoint: .leading,
                 endPoint: .trailing
@@ -560,8 +840,8 @@ struct AtelierSlider: View {
         case .warmth:
             return LinearGradient(
                 colors: [
-                    Color(.displayP3, red: 0.88, green: 0.92, blue: 0.97, opacity: 0.94),
-                    Color(.displayP3, red: 0.93, green: 0.77, blue: 0.52, opacity: 0.96),
+                    Color(.displayP3, red: 0.84, green: 0.91, blue: 0.98, opacity: 0.82),
+                    Color(.displayP3, red: 0.94, green: 0.78, blue: 0.54, opacity: 0.88),
                 ],
                 startPoint: .leading,
                 endPoint: .trailing
@@ -572,22 +852,22 @@ struct AtelierSlider: View {
     private var dropletCausticColor: Color {
         switch style {
         case .water:
-            return LiquidGlassTokens.aquaCeruleanLight
+            return Color(.displayP3, red: 0.58, green: 0.86, blue: 0.99, opacity: 1.0)
         case .pigment(let swatch):
             return swatch
         case .warmth:
             return AtelierPalette.amberUnsaved
         case .ink:
-            return LiquidGlassTokens.aquaCeruleanLight.opacity(0.75)
+            return Color(.displayP3, red: 0.66, green: 0.86, blue: 0.98, opacity: 0.85)
         }
     }
 
     private var thumbTintColor: Color? {
         switch style {
         case .water:
-            return LiquidGlassTokens.aquaCeruleanDeep.opacity(0.28)
+            return Color(.displayP3, red: 0.44, green: 0.79, blue: 0.97, opacity: 0.28)
         case .pigment(let swatch):
-            return swatch.opacity(0.26)
+            return swatch.opacity(0.24)
         case .ink, .warmth:
             return nil
         }
@@ -596,7 +876,7 @@ struct AtelierSlider: View {
     private var glowAccentColor: Color {
         switch style {
         case .water:
-            return LiquidGlassTokens.aquaCeruleanDeep
+            return Color(.displayP3, red: 0.44, green: 0.79, blue: 0.97, opacity: 1.0)
         case .pigment(let swatch):
             return swatch
         case .warmth:
@@ -609,12 +889,12 @@ struct AtelierSlider: View {
 
 // MARK: - Rising Triangular Wedge Ramp Slider (Canvas Gravity / Tilt)
 
-/// Translucent rising right-triangle wedge sloping upward left-to-right with crisp rounded base vertices.
+/// Translucent rising right-triangle wedge sloping upward left-to-right with crisp rounded vertices.
 private struct RampWedgeShape: Shape {
     func path(in rect: CGRect) -> Path {
         guard rect.width > 2, rect.height > 2 else { return Path() }
 
-        let corner: CGFloat = min(2.0, rect.height * 0.14)
+        let corner: CGFloat = min(1.8, rect.height * 0.14)
         let bl = CGPoint(x: rect.minX, y: rect.maxY)
         let br = CGPoint(x: rect.maxX, y: rect.maxY)
         let tr = CGPoint(x: rect.maxX, y: rect.minY)
@@ -644,14 +924,18 @@ private struct RampWedgeShape: Shape {
 }
 
 /// Graduated rising triangular Liquid Glass ramp slider (e.g. *Canvas Gravity / Tilt*):
-/// translucent right-triangle wedge (`16pt` tall) with progressive luminous cerulean water fill,
-/// crisp Fresnel glass outline, hairline crystal indicator, and a petite water droplet riding the slope.
+/// translucent right-triangle crystal glass wedge (`94×15pt` compact inline or full-width stacked)
+/// with soft translucent icy-blue liquid fill rising smoothly to the droplet, gleaming white/silver
+/// Fresnel glass outline, and a miniature 3D crystal water droplet riding the rising hypotenuse.
 struct AtelierRampSlider: View {
     let title: String
     let valueText: String
     @Binding var value: Double
     let range: ClosedRange<Double>
-    var isDisabled: Bool = false
+    var isDisabled: Bool
+    var compactInline: Bool
+    var showValueReadoutOnHoverOnly: Bool
+    var onTitleTap: (() -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -659,176 +943,324 @@ struct AtelierRampSlider: View {
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @GestureState private var isDragging: Bool = false
 
+    private var _isHovering = SwiftUI.State<Bool>(initialValue: false)
+    private var _isTitleHovering = SwiftUI.State<Bool>(initialValue: false)
+
+    private var isHovering: Bool {
+        get { _isHovering.wrappedValue }
+        nonmutating set { _isHovering.wrappedValue = newValue }
+    }
+
+    private var isTitleHovering: Bool {
+        get { _isTitleHovering.wrappedValue }
+        nonmutating set { _isTitleHovering.wrappedValue = newValue }
+    }
+
+    init(
+        title: String,
+        valueText: String,
+        value: Binding<Double>,
+        range: ClosedRange<Double>,
+        isDisabled: Bool = false,
+        compactInline: Bool = false,
+        showValueReadoutOnHoverOnly: Bool = false,
+        onTitleTap: (() -> Void)? = nil
+    ) {
+        self.title = title
+        self.valueText = valueText
+        self._value = value
+        self.range = range
+        self.isDisabled = isDisabled
+        self.compactInline = compactInline
+        self.showValueReadoutOnHoverOnly = showValueReadoutOnHoverOnly
+        self.onTitleTap = onTitleTap
+    }
+
     private var normalizedFraction: Double {
         let span = max(range.upperBound - range.lowerBound, 1e-6)
         return min(max((value - range.lowerBound) / span, 0.0), 1.0)
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline) {
+        Group {
+            if compactInline {
+                compactInlineBody
+            } else {
+                stackedBody
+            }
+        }
+        .opacity(isDisabled ? 0.42 : 1.0)
+        .allowsHitTesting(!isDisabled)
+        .onHover { hovering in
+            if reduceMotion {
+                isHovering = hovering
+            } else {
+                withAnimation(.easeOut(duration: 0.16)) {
+                    isHovering = hovering
+                }
+            }
+        }
+    }
+
+    // MARK: - Title View (Optional Tap Action)
+
+    @ViewBuilder
+    private func titleLabel(fontSize: CGFloat) -> some View {
+        let accent = LiquidGlassTokens.accentForeground(for: colorScheme)
+
+        if let onTitleTap {
+            Button {
+                NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+                onTitleTap()
+            } label: {
                 Text(title)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(isDisabled ? .tertiary : .primary)
+                    .font(.system(size: fontSize, weight: .medium))
+                    .foregroundStyle(isDisabled ? AnyShapeStyle(.tertiary) : (isTitleHovering ? AnyShapeStyle(accent) : AnyShapeStyle(.primary)))
+                    .underline(isTitleHovering, color: accent.opacity(0.45))
                     .lineLimit(1)
-                    .minimumScaleFactor(0.9)
+                    .minimumScaleFactor(0.85)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { hovering in
+                isTitleHovering = hovering
+            }
+        } else {
+            Text(title)
+                .font(.system(size: fontSize, weight: .medium))
+                .foregroundStyle(isDisabled ? .tertiary : .primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+        }
+    }
+
+    // MARK: - Layouts
+
+    private var stackedBody: some View {
+        let readoutVisible = !showValueReadoutOnHoverOnly || isHovering || isDragging
+
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .firstTextBaseline) {
+                titleLabel(fontSize: 11)
                 Spacer(minLength: 6)
                 Text(valueText)
                     .font(.system(size: 10, weight: .semibold, design: .monospaced))
                     .monospacedDigit()
                     .foregroundStyle(isDisabled ? .tertiary : .secondary)
+                    .opacity(showValueReadoutOnHoverOnly ? (readoutVisible ? 0.85 : 0.0) : 1.0)
+                    .animation(reduceMotion ? .none : .easeOut(duration: 0.16), value: readoutVisible)
             }
 
-            GeometryReader { proxy in
-                let width = max(proxy.size.width, 1)
-                let controlHeight = proxy.size.height
-                let rampHeight: CGFloat = 16.0
-                let rampBottomY = controlHeight - 2.0
-                let rampTopY = rampBottomY - rampHeight
+            rampWedgeControl(
+                rampHeight: 16.0,
+                restDropletW: 13.0,
+                activeDropletW: reduceMotion ? 13.0 : 15.5,
+                restDropletH: 17.5,
+                activeDropletH: reduceMotion ? 17.5 : 21.0
+            )
+            .frame(height: 25)
+        }
+    }
 
-                let restDropletW: CGFloat = 11.0
-                let activeDropletW: CGFloat = reduceMotion ? 11.0 : 13.5
-                let dropletW: CGFloat = isDragging ? activeDropletW : restDropletW
-                let dropletH: CGFloat = (isDragging && !reduceMotion) ? 16.5 : 14.0
+    private var compactInlineBody: some View {
+        let showFloatingPill = showValueReadoutOnHoverOnly && (isHovering || isDragging)
 
-                let travel = max(width - restDropletW, 1)
-                let rawX = restDropletW * 0.5 + CGFloat(normalizedFraction) * travel
-                let visualX = min(max(rawX, dropletW * 0.5), width - dropletW * 0.5)
-                let fillExtentX = normalizedFraction <= 0.001 ? 0 : (normalizedFraction >= 0.999 ? width : rawX)
+        return HStack(alignment: .center, spacing: 8) {
+            titleLabel(fontSize: 10.5)
 
-                // Exact height of the hypotenuse directly at `rawX`
-                let slopeProgress = min(max(rawX / width, 0), 1)
-                let slopeYAtIndicator = rampBottomY - slopeProgress * rampHeight
-                let dropletCenterY = min(
-                    max(slopeYAtIndicator - 1.5, dropletH * 0.5),
-                    controlHeight - dropletH * 0.5
-                )
+            Spacer(minLength: 4)
 
-                ZStack(alignment: .topLeading) {
-                    // Translucent recessed glass triangle wedge
-                    ZStack(alignment: .leading) {
-                        RampWedgeShape()
-                            .fill(LiquidGlassTokens.recessedTrough(for: colorScheme, reduceTransparency: reduceTransparency))
+            if !showValueReadoutOnHoverOnly {
+                Text(valueText)
+                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(isDisabled ? .tertiary : .secondary)
+            }
 
-                        // Subtle glass frost reflection along the inside of the triangle
-                        RampWedgeShape()
-                            .fill(
-                                LinearGradient(
+            rampWedgeControl(
+                rampHeight: 15.0,
+                restDropletW: 11.5,
+                activeDropletW: reduceMotion ? 11.5 : 13.5,
+                restDropletH: 15.5,
+                activeDropletH: reduceMotion ? 15.5 : 18.0
+            )
+            .frame(width: 94, height: 20)
+            .overlay(alignment: .topTrailing) {
+                if showFloatingPill {
+                    CompactSliderReadoutPill(text: valueText, colorScheme: colorScheme)
+                        .offset(y: -18)
+                        .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                }
+            }
+            .animation(reduceMotion ? .none : .easeOut(duration: 0.14), value: showFloatingPill)
+        }
+        .contentShape(Rectangle())
+    }
+
+    // MARK: - Rising Crystal Triangle Ramp Control
+
+    private func rampWedgeControl(
+        rampHeight: CGFloat,
+        restDropletW: CGFloat,
+        activeDropletW: CGFloat,
+        restDropletH: CGFloat,
+        activeDropletH: CGFloat
+    ) -> some View {
+        GeometryReader { proxy in
+            let width = max(proxy.size.width, 1)
+            let controlHeight = proxy.size.height
+            let rampBottomY = controlHeight - 1.5
+            let rampTopY = rampBottomY - rampHeight
+
+            let dropletW: CGFloat = isDragging ? activeDropletW : restDropletW
+            let dropletH: CGFloat = isDragging ? activeDropletH : restDropletH
+
+            let travel = max(width - restDropletW, 1)
+            let rawX = restDropletW * 0.5 + CGFloat(normalizedFraction) * travel
+            let visualX = min(max(rawX, dropletW * 0.5), width - dropletW * 0.5)
+            let fillExtentX = normalizedFraction <= 0.001 ? 0 : (normalizedFraction >= 0.999 ? width : rawX)
+
+            // Exact hypotenuse height directly at `rawX`
+            let slopeProgress = min(max(rawX / width, 0), 1)
+            let slopeYAtIndicator = rampBottomY - slopeProgress * rampHeight
+            let dropletCenterY = min(
+                max(slopeYAtIndicator - 1.2, dropletH * 0.5),
+                controlHeight - dropletH * 0.5
+            )
+
+            ZStack(alignment: .topLeading) {
+                // Translucent rising right-triangle crystal glass wedge
+                ZStack(alignment: .leading) {
+                    RampWedgeShape()
+                        .fill(
+                            colorScheme == .dark
+                                ? LinearGradient(
                                     colors: [
-                                        Color.white.opacity(colorScheme == .dark ? 0.12 : 0.42),
-                                        Color.clear,
+                                        Color(.displayP3, red: 0.16, green: 0.19, blue: 0.24, opacity: reduceTransparency ? 0.78 : 0.42),
+                                        Color(.displayP3, red: 0.22, green: 0.26, blue: 0.32, opacity: reduceTransparency ? 0.78 : 0.34),
                                     ],
                                     startPoint: .topTrailing,
                                     endPoint: .bottomLeading
                                 )
-                            )
-
-                        // Progressive luminous cerulean aquatic fill clipped cleanly to the full wedge silhouette
-                        if fillExtentX > 0 {
-                            Color.clear
-                                .overlay(alignment: .leading) {
-                                    Rectangle()
-                                        .fill(
-                                            LinearGradient(
-                                                colors: [
-                                                    LiquidGlassTokens.aquaCeruleanLight.opacity(0.88),
-                                                    LiquidGlassTokens.aquaCeruleanDeep.opacity(0.96),
-                                                ],
-                                                startPoint: .leading,
-                                                endPoint: .trailing
-                                            )
-                                        )
-                                        .overlay(
-                                            LinearGradient(
-                                                colors: [Color.white.opacity(0.42), Color.clear],
-                                                startPoint: .top,
-                                                endPoint: .bottom
-                                            )
-                                        )
-                                        .frame(width: min(fillExtentX, width), height: rampHeight)
-                                }
-                                .frame(width: width, height: rampHeight)
-                                .clipShape(RampWedgeShape())
-                        }
-
-                        // Crisp hairline crystal vertical indicator inside the wedge
-                        if normalizedFraction > 0.01 {
-                            let barHeight = max(rampBottomY - slopeYAtIndicator, 1.5)
-                            Rectangle()
-                                .fill(
-                                    LinearGradient(
-                                        colors: [
-                                            Color.white.opacity(colorScheme == .dark ? 0.90 : 0.98),
-                                            LiquidGlassTokens.aquaCeruleanLight.opacity(0.65),
-                                        ],
-                                        startPoint: .top,
-                                        endPoint: .bottom
-                                    )
-                                )
-                                .frame(width: 1.0, height: barHeight)
-                                .position(x: rawX, y: rampHeight - barHeight * 0.5)
-                        }
-
-                        // Thin Fresnel glass outline tracing the triangular ramp
-                        RampWedgeShape()
-                            .stroke(
-                                LinearGradient(
-                                    colors: colorScheme == .dark
-                                        ? [
-                                            Color.white.opacity(colorSchemeContrast == .increased ? 0.52 : 0.34),
-                                            Color.white.opacity(0.16),
-                                        ]
-                                        : [
-                                            Color(.displayP3, red: 0.25, green: 0.45, blue: 0.62, opacity: colorSchemeContrast == .increased ? 0.50 : 0.32),
-                                            Color.white.opacity(0.82),
-                                        ],
+                                : LinearGradient(
+                                    colors: [
+                                        Color.white.opacity(reduceTransparency ? 0.74 : 0.52),
+                                        Color(.displayP3, red: 0.84, green: 0.88, blue: 0.93, opacity: reduceTransparency ? 0.65 : 0.34),
+                                    ],
                                     startPoint: .topTrailing,
                                     endPoint: .bottomLeading
-                                ),
-                                lineWidth: colorSchemeContrast == .increased ? 1.05 : 0.85
-                            )
-                    }
-                    .frame(width: width, height: rampHeight)
-                    .offset(y: rampTopY)
+                                )
+                        )
 
-                    // Petite crystal water droplet riding smoothly up and down the rising slope
-                    WaterDropletThumbView(
-                        width: dropletW,
-                        height: dropletH,
-                        isDragging: isDragging,
-                        causticColor: LiquidGlassTokens.aquaCeruleanLight,
-                        tintColor: isDragging ? LiquidGlassTokens.aquaCeruleanDeep.opacity(0.28) : nil
-                    )
-                    .position(x: visualX, y: dropletCenterY)
-                    .animation(
-                        reduceMotion ? .easeOut(duration: 0.10) : LiquidGlassMotion.sliderSwell,
-                        value: isDragging
-                    )
+                    // Soft translucent icy-blue liquid fill rising smoothly to the droplet position
+                    if fillExtentX > 0 {
+                        Color.clear
+                            .overlay(alignment: .leading) {
+                                Rectangle()
+                                    .fill(
+                                        LinearGradient(
+                                            colors: colorScheme == .dark
+                                                ? [
+                                                    Color(.displayP3, red: 0.34, green: 0.74, blue: 0.96, opacity: 0.68),
+                                                    Color(.displayP3, red: 0.56, green: 0.88, blue: 1.0, opacity: 0.84),
+                                                ]
+                                                : [
+                                                    Color(.displayP3, red: 0.72, green: 0.91, blue: 0.99, opacity: 0.74),
+                                                    Color(.displayP3, red: 0.44, green: 0.79, blue: 0.97, opacity: 0.86),
+                                                ],
+                                            startPoint: .leading,
+                                            endPoint: .trailing
+                                        )
+                                    )
+                                    .overlay(
+                                        LinearGradient(
+                                            colors: [Color.white.opacity(colorScheme == .dark ? 0.38 : 0.56), Color.clear],
+                                            startPoint: .top,
+                                            endPoint: .bottom
+                                        )
+                                    )
+                                    .frame(width: min(fillExtentX, width), height: rampHeight)
+                            }
+                            .frame(width: width, height: rampHeight)
+                            .clipShape(RampWedgeShape())
+                    }
+
+                    // Crisp hairline crystal vertical meniscus marker at the active slope position
+                    if normalizedFraction > 0.01 {
+                        let barHeight = max(rampBottomY - slopeYAtIndicator, 1.5)
+                        Rectangle()
+                            .fill(
+                                LinearGradient(
+                                    colors: [
+                                        Color.white.opacity(colorScheme == .dark ? 0.92 : 0.98),
+                                        Color(.displayP3, red: 0.64, green: 0.89, blue: 0.99, opacity: 0.65),
+                                    ],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            )
+                            .frame(width: 1.0, height: barHeight)
+                            .position(x: rawX, y: rampHeight - barHeight * 0.5)
+                    }
+
+                    // Gleaming white/silver Fresnel glass outline tracing the triangular wedge
+                    RampWedgeShape()
+                        .stroke(
+                            LinearGradient(
+                                colors: colorScheme == .dark
+                                    ? [
+                                        Color.white.opacity(colorSchemeContrast == .increased ? 0.64 : 0.48),
+                                        Color(.displayP3, red: 0.64, green: 0.84, blue: 0.98, opacity: 0.28),
+                                        Color.white.opacity(0.32),
+                                    ]
+                                    : [
+                                        Color(.displayP3, red: 0.44, green: 0.56, blue: 0.68, opacity: colorSchemeContrast == .increased ? 0.62 : 0.42),
+                                        Color.white.opacity(0.96),
+                                        Color(.displayP3, red: 0.58, green: 0.70, blue: 0.80, opacity: 0.44),
+                                    ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: colorSchemeContrast == .increased ? 1.15 : 0.95
+                        )
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .updating($isDragging) { _, state, _ in
-                            if !isDisabled {
-                                state = true
-                            }
-                        }
-                        .onChanged { drag in
-                            guard !isDisabled else { return }
-                            let rawFraction = (drag.location.x - restDropletW * 0.5) / travel
-                            let clamped = min(max(Double(rawFraction), 0.0), 1.0)
-                            let nextValue = range.lowerBound + clamped * (range.upperBound - range.lowerBound)
-                            if clamped == 0.0 && normalizedFraction > 0.0 {
-                                NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
-                            }
-                            value = nextValue
-                        }
+                .frame(width: width, height: rampHeight)
+                .offset(y: rampTopY)
+
+                // Miniature 3D crystal water droplet riding smoothly along the rising hypotenuse
+                WaterDropletThumbView(
+                    width: dropletW,
+                    height: dropletH,
+                    isDragging: isDragging,
+                    causticColor: Color(.displayP3, red: 0.58, green: 0.86, blue: 0.99, opacity: 1.0),
+                    tintColor: isDragging ? Color(.displayP3, red: 0.44, green: 0.79, blue: 0.97, opacity: 0.28) : nil
+                )
+                .position(x: visualX, y: dropletCenterY)
+                .animation(
+                    reduceMotion ? .easeOut(duration: 0.10) : LiquidGlassMotion.sliderSwell,
+                    value: isDragging
                 )
             }
-            .frame(height: 24)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .updating($isDragging) { _, state, _ in
+                        if !isDisabled {
+                            state = true
+                        }
+                    }
+                    .onChanged { drag in
+                        guard !isDisabled else { return }
+                        let rawFraction = (drag.location.x - restDropletW * 0.5) / travel
+                        let clamped = min(max(Double(rawFraction), 0.0), 1.0)
+                        let nextValue = range.lowerBound + clamped * (range.upperBound - range.lowerBound)
+                        if clamped == 0.0 && normalizedFraction > 0.0 {
+                            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+                        }
+                        value = nextValue
+                    }
+            )
         }
-        .opacity(isDisabled ? 0.42 : 1.0)
-        .allowsHitTesting(!isDisabled)
     }
 }

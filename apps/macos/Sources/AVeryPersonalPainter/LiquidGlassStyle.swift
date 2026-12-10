@@ -1,3 +1,4 @@
+import AVeryPersonalPainterCore
 import AppKit
 import SwiftUI
 
@@ -46,7 +47,8 @@ enum LiquidGlassTokens {
             : nil
     }
 
-    /// Crisp overhead-lit Fresnel bezel catching light along the upper rim and softening around the base.
+    /// Thick blown-glass overhead-lit Fresnel outer rim catching bright sunlit white along the upper-left
+    /// curve, subtle cool silver-slate glass thickness along the side, and luminous ice bounce below.
     static func bezelRim(
         for scheme: ColorScheme,
         accent: Color? = nil,
@@ -56,20 +58,21 @@ enum LiquidGlassTokens {
         if isSelected, let accent {
             return LinearGradient(
                 colors: [
-                    Color.white.opacity(scheme == .dark ? 0.42 : 0.88),
-                    accent.opacity(scheme == .dark ? 0.78 : 0.68),
-                    accent.opacity(scheme == .dark ? 0.56 : 0.46),
+                    Color.white.opacity(scheme == .dark ? 0.56 : 0.96),
+                    accent.opacity(scheme == .dark ? 0.82 : 0.72),
+                    accent.opacity(scheme == .dark ? 0.58 : 0.48),
+                    Color.white.opacity(scheme == .dark ? 0.34 : 0.72),
                 ],
-                startPoint: .top,
-                endPoint: .bottom
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
             )
         }
 
         if highContrast {
             return LinearGradient(
                 colors: [
-                    Color.primary.opacity(scheme == .dark ? 0.55 : 0.34),
-                    Color.primary.opacity(scheme == .dark ? 0.36 : 0.22),
+                    Color.primary.opacity(scheme == .dark ? 0.62 : 0.40),
+                    Color.primary.opacity(scheme == .dark ? 0.40 : 0.24),
                 ],
                 startPoint: .top,
                 endPoint: .bottom
@@ -79,10 +82,10 @@ enum LiquidGlassTokens {
         if scheme == .dark {
             return LinearGradient(
                 colors: [
-                    Color.white.opacity(0.32),
-                    Color.white.opacity(0.13),
-                    Color.white.opacity(0.06),
-                    Color.white.opacity(0.16),
+                    Color.white.opacity(0.54),
+                    Color(.displayP3, red: 0.74, green: 0.88, blue: 0.98, opacity: 0.26),
+                    Color.white.opacity(0.11),
+                    Color(.displayP3, red: 0.62, green: 0.86, blue: 0.99, opacity: 0.30),
                 ],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
@@ -90,13 +93,68 @@ enum LiquidGlassTokens {
         } else {
             return LinearGradient(
                 colors: [
-                    Color.white.opacity(0.92),
-                    Color.white.opacity(0.45),
-                    Color.black.opacity(0.08),
-                    Color.white.opacity(0.55),
+                    Color.white.opacity(0.98),
+                    Color(.displayP3, red: 0.95, green: 0.98, blue: 1.0, opacity: 0.82),
+                    Color(.displayP3, red: 0.56, green: 0.65, blue: 0.75, opacity: 0.34),
+                    Color.white.opacity(0.88),
                 ],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
+            )
+        }
+    }
+
+    /// Secondary inner sculpted Fresnel catchlight & cool icy-aqua lower refractive edge bounce.
+    static func innerBevelCatchlight(
+        for scheme: ColorScheme,
+        accent: Color? = nil
+    ) -> LinearGradient {
+        if scheme == .dark {
+            return LinearGradient(
+                colors: [
+                    Color.white.opacity(0.32),
+                    Color.white.opacity(0.05),
+                    Color.clear,
+                    (accent ?? aquaCeruleanLight).opacity(0.24),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        } else {
+            return LinearGradient(
+                colors: [
+                    Color.white.opacity(0.86),
+                    Color.white.opacity(0.18),
+                    Color.clear,
+                    (accent ?? Color(.displayP3, red: 0.66, green: 0.89, blue: 0.99, opacity: 1.0)).opacity(0.36),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        }
+    }
+
+    /// Curved upper-edge internal light catchlight sheen giving blown-glass thickness to floating capsules.
+    static func upperGlassCatchlight(for scheme: ColorScheme) -> LinearGradient {
+        if scheme == .dark {
+            return LinearGradient(
+                colors: [
+                    Color.white.opacity(0.16),
+                    Color.white.opacity(0.04),
+                    Color.clear,
+                ],
+                startPoint: .top,
+                endPoint: UnitPoint(x: 0.5, y: 0.42)
+            )
+        } else {
+            return LinearGradient(
+                colors: [
+                    Color.white.opacity(0.46),
+                    Color.white.opacity(0.12),
+                    Color.clear,
+                ],
+                startPoint: .top,
+                endPoint: UnitPoint(x: 0.5, y: 0.40)
             )
         }
     }
@@ -125,8 +183,8 @@ enum LiquidGlassTokens {
         if scheme == .dark {
             return LinearGradient(
                 colors: [
-                    Color.white.opacity(reduceTransparency ? 0.14 : 0.095),
-                    Color.white.opacity(reduceTransparency ? 0.08 : 0.042),
+                    Color.white.opacity(reduceTransparency ? 0.16 : 0.105),
+                    Color.white.opacity(reduceTransparency ? 0.09 : 0.050),
                 ],
                 startPoint: .top,
                 endPoint: .bottom
@@ -134,8 +192,8 @@ enum LiquidGlassTokens {
         } else {
             return LinearGradient(
                 colors: [
-                    Color.white.opacity(reduceTransparency ? 0.72 : 0.50),
-                    Color.white.opacity(reduceTransparency ? 0.48 : 0.22),
+                    Color.white.opacity(reduceTransparency ? 0.84 : 0.64),
+                    Color(.displayP3, red: 0.965, green: 0.975, blue: 0.985, opacity: reduceTransparency ? 0.72 : 0.42),
                 ],
                 startPoint: .top,
                 endPoint: .bottom
@@ -207,9 +265,9 @@ enum LiquidGlassTokens {
         Color.black.opacity((scheme == .dark ? 0.38 : 0.14) * strength)
     }
 
-    /// Radiant AQUA • Atelier sky-cerulean aquatic fill endpoints (matches reference water tracks & glows).
-    static let aquaCeruleanLight = Color(.displayP3, red: 0.580, green: 0.867, blue: 0.988, opacity: 1.0)
-    static let aquaCeruleanDeep = Color(.displayP3, red: 0.208, green: 0.604, blue: 0.910, opacity: 1.0)
+    /// Radiant AQUA • Atelier sky-cerulean aquatic fill endpoints (soft translucent icy-sky glow).
+    static let aquaCeruleanLight = Color(.displayP3, red: 0.72, green: 0.91, blue: 0.99, opacity: 1.0)
+    static let aquaCeruleanDeep = Color(.displayP3, red: 0.32, green: 0.72, blue: 0.95, opacity: 1.0)
 
     /// Subtle solid/frosted surface wash ONLY for macOS 14–15 fallback or Reduce Transparency.
     static func fallbackSurfaceWash(for scheme: ColorScheme, reduceTransparency: Bool) -> Color {
@@ -219,11 +277,11 @@ enum LiquidGlassTokens {
                 : Color(.displayP3, red: 0.965, green: 0.960, blue: 0.950, opacity: 0.96)
         }
         return scheme == .dark
-            ? Color(.displayP3, red: 0.145, green: 0.142, blue: 0.138, opacity: 0.34)
-            : Color(.displayP3, red: 0.985, green: 0.982, blue: 0.976, opacity: 0.38)
+            ? Color(.displayP3, red: 0.140, green: 0.145, blue: 0.155, opacity: 0.34)
+            : Color(.displayP3, red: 0.985, green: 0.990, blue: 0.996, opacity: 0.42)
     }
 
-    /// Subtle sunlit studio frost wash for the full-height AQUA Atelier sidebar panel.
+    /// Bright, luminous translucent sunlit studio frost wash for the full-height AQUA Atelier sidebar panel.
     static func sidebarSurfaceWash(for scheme: ColorScheme, reduceTransparency: Bool) -> LinearGradient {
         if reduceTransparency {
             let base = fallbackSurfaceWash(for: scheme, reduceTransparency: true)
@@ -232,8 +290,9 @@ enum LiquidGlassTokens {
         if scheme == .dark {
             return LinearGradient(
                 colors: [
-                    Color(.displayP3, red: 0.105, green: 0.112, blue: 0.124, opacity: 0.36),
-                    Color(.displayP3, red: 0.082, green: 0.086, blue: 0.095, opacity: 0.44),
+                    Color(.displayP3, red: 0.115, green: 0.122, blue: 0.136, opacity: 0.40),
+                    Color(.displayP3, red: 0.088, green: 0.094, blue: 0.106, opacity: 0.48),
+                    Color(.displayP3, red: 0.105, green: 0.112, blue: 0.124, opacity: 0.44),
                 ],
                 startPoint: .top,
                 endPoint: .bottom
@@ -241,14 +300,97 @@ enum LiquidGlassTokens {
         } else {
             return LinearGradient(
                 colors: [
-                    Color(.displayP3, red: 0.982, green: 0.986, blue: 0.992, opacity: 0.42),
-                    Color(.displayP3, red: 0.955, green: 0.960, blue: 0.966, opacity: 0.30),
-                    Color(.displayP3, red: 0.975, green: 0.978, blue: 0.982, opacity: 0.38),
+                    Color(.displayP3, red: 0.988, green: 0.992, blue: 0.996, opacity: 0.52),
+                    Color(.displayP3, red: 0.966, green: 0.972, blue: 0.978, opacity: 0.38),
+                    Color(.displayP3, red: 0.982, green: 0.986, blue: 0.990, opacity: 0.46),
                 ],
                 startPoint: .top,
                 endPoint: .bottom
             )
         }
+    }
+}
+
+// MARK: - Live Behind-Window Architectural Frosted Glass Studio Backdrop
+
+private struct StudioBehindWindowBlurRepresentable: NSViewRepresentable {
+    let theme: StudioThemeChoice
+
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.blendingMode = .behindWindow
+        view.state = .active
+        view.material = (theme == .lightStone ? .hudWindow : .hudWindow)
+        view.appearance = NSAppearance(named: theme == .lightStone ? .aqua : .darkAqua)
+        view.isEmphasized = false
+        return view
+    }
+
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
+        nsView.blendingMode = .behindWindow
+        nsView.state = .active
+        nsView.material = (theme == .lightStone ? .hudWindow : .hudWindow)
+        nsView.appearance = NSAppearance(named: theme == .lightStone ? .aqua : .darkAqua)
+    }
+}
+
+/// Full-bleed sunlit translucent frosted-glass architectural window backdrop.
+/// Uses live `.behindWindow` `NSVisualEffectView` topped with a luminous pearlescent alabaster-ice
+/// (Light) or smoked obsidian-slate (Dark) glass veil, cleanly falling back to opaque studio stone
+/// when macOS *Reduce Transparency* is enabled.
+struct StudioGlassBackdropView: View {
+    let theme: StudioThemeChoice
+
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    init(theme: StudioThemeChoice) {
+        self.theme = theme
+    }
+
+    var body: some View {
+        ZStack {
+            if reduceTransparency {
+                Color(nsColor: theme.windowBackgroundColor)
+            } else {
+                StudioBehindWindowBlurRepresentable(theme: theme)
+
+                // Sunlit architectural frosted-glass veil allowing desktop light & color to breathe softly through
+                LinearGradient(
+                    colors: theme == .lightStone
+                        ? [
+                            Color(.displayP3, red: 0.985, green: 0.988, blue: 0.992, opacity: 0.38),
+                            Color(.displayP3, red: 0.955, green: 0.960, blue: 0.966, opacity: 0.24),
+                            Color(.displayP3, red: 0.972, green: 0.974, blue: 0.978, opacity: 0.32),
+                        ]
+                        : [
+                            Color(.displayP3, red: 0.105, green: 0.112, blue: 0.125, opacity: 0.38),
+                            Color(.displayP3, red: 0.075, green: 0.080, blue: 0.090, opacity: 0.46),
+                            Color(.displayP3, red: 0.062, green: 0.066, blue: 0.076, opacity: 0.52),
+                        ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+
+                // Subtle overhead sunlit studio glow across the upper-left glass plane
+                RadialGradient(
+                    colors: theme == .lightStone
+                        ? [
+                            Color.white.opacity(0.24),
+                            Color(.displayP3, red: 0.94, green: 0.97, blue: 1.0, opacity: 0.08),
+                            Color.clear,
+                        ]
+                        : [
+                            Color(.displayP3, red: 0.30, green: 0.36, blue: 0.44, opacity: 0.14),
+                            Color.clear,
+                        ],
+                    center: UnitPoint(x: 0.18, y: 0.06),
+                    startRadius: 20,
+                    endRadius: 680
+                )
+            }
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
     }
 }
 
@@ -296,6 +438,19 @@ private struct LiquidGlassShapeModifier<S: InsettableShape>: ViewModifier {
     }
 
     func body(content: Content) -> some View {
+        let outerRimWidth: CGFloat = increaseContrast ? 1.75 : max(strokeWidth * 1.65, 1.45)
+        let innerBevelInset: CGFloat = max(outerRimWidth * 0.95, 1.4)
+        let outerRim = LiquidGlassTokens.bezelRim(
+            for: colorScheme,
+            accent: tint,
+            isSelected: tint != nil && interactive,
+            highContrast: increaseContrast
+        )
+        let innerCatchlight = LiquidGlassTokens.innerBevelCatchlight(
+            for: colorScheme,
+            accent: tint
+        )
+
         if #available(macOS 26.0, *) {
             let base: Glass = tone == .clear ? .clear : .regular
             let effectiveTint: Color? = tint ?? (tone == .regular ? LiquidGlassTokens.darkAdaptiveGlassTint(for: colorScheme) : nil)
@@ -303,21 +458,38 @@ private struct LiquidGlassShapeModifier<S: InsettableShape>: ViewModifier {
             let resolved: Glass = interactive ? tinted.interactive() : tinted
 
             content
-                .overlay(
+                .background(
                     shape
-                        .strokeBorder(
-                            LiquidGlassTokens.bezelRim(
-                                for: colorScheme,
-                                accent: tint,
-                                isSelected: tint != nil && interactive,
-                                highContrast: increaseContrast
-                            ),
-                            lineWidth: increaseContrast ? 1.15 : strokeWidth * 0.72
-                        )
-                        .opacity(increaseContrast ? 0.92 : (colorScheme == .dark ? 0.58 : 0.48))
+                        .inset(by: 1.2)
+                        .fill(LiquidGlassTokens.upperGlassCatchlight(for: colorScheme))
+                        .opacity(reduceTransparency ? 0.25 : 0.72)
                         .allowsHitTesting(false)
                 )
                 .glassEffect(resolved, in: shape)
+                .overlay(
+                    ZStack {
+                        // Inner bright curved specular catchlight & cool icy-aqua lower refractive bounce
+                        shape
+                            .inset(by: innerBevelInset)
+                            .strokeBorder(innerCatchlight, lineWidth: 1.05)
+
+                        // Outer thick gleaming white-silver Fresnel glass rim
+                        shape
+                            .strokeBorder(outerRim, lineWidth: outerRimWidth)
+                            .opacity(increaseContrast ? 0.96 : (colorScheme == .dark ? 0.82 : 0.94))
+                    }
+                    .allowsHitTesting(false)
+                )
+                .shadow(
+                    color: LiquidGlassTokens.shadowColor(for: colorScheme, strength: shadowRadius > 16 ? 0.95 : 0.72),
+                    radius: shadowRadius,
+                    y: shadowY
+                )
+                .shadow(
+                    color: Color.black.opacity(colorScheme == .dark ? 0.26 : 0.08),
+                    radius: 3.0,
+                    y: 1.5
+                )
         } else {
             content
                 .background(
@@ -330,26 +502,32 @@ private struct LiquidGlassShapeModifier<S: InsettableShape>: ViewModifier {
                             if let tint {
                                 shape.fill(tint.opacity(colorScheme == .dark ? 0.22 : 0.14))
                             }
+                            shape
+                                .inset(by: 1.2)
+                                .fill(LiquidGlassTokens.upperGlassCatchlight(for: colorScheme))
                         }
                     }
                 )
                 .overlay(
-                    shape
-                        .strokeBorder(
-                            LiquidGlassTokens.bezelRim(
-                                for: colorScheme,
-                                accent: tint,
-                                isSelected: tint != nil && interactive,
-                                highContrast: increaseContrast
-                            ),
-                            lineWidth: strokeWidth
-                        )
-                        .allowsHitTesting(false)
+                    ZStack {
+                        shape
+                            .inset(by: innerBevelInset)
+                            .strokeBorder(innerCatchlight, lineWidth: 1.05)
+
+                        shape
+                            .strokeBorder(outerRim, lineWidth: outerRimWidth)
+                    }
+                    .allowsHitTesting(false)
                 )
                 .shadow(
                     color: LiquidGlassTokens.shadowColor(for: colorScheme, strength: shadowRadius > 16 ? 1.0 : 0.78),
                     radius: shadowRadius,
                     y: shadowY
+                )
+                .shadow(
+                    color: Color.black.opacity(colorScheme == .dark ? 0.28 : 0.09),
+                    radius: 3.0,
+                    y: 1.5
                 )
         }
     }
@@ -453,34 +631,52 @@ private struct LiquidGlassInnerCardModifier: ViewModifier {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         content
             .background(
-                shape.fill(
-                    LiquidGlassTokens.innerCardFill(
-                        for: colorScheme,
-                        isSelected: isSelected,
-                        accent: accent,
-                        reduceTransparency: reduceTransparency
+                ZStack {
+                    shape.fill(
+                        LiquidGlassTokens.innerCardFill(
+                            for: colorScheme,
+                            isSelected: isSelected,
+                            accent: accent,
+                            reduceTransparency: reduceTransparency
+                        )
                     )
-                )
+                    if !reduceTransparency {
+                        shape
+                            .inset(by: 1.0)
+                            .fill(LiquidGlassTokens.upperGlassCatchlight(for: colorScheme))
+                            .opacity(0.45)
+                    }
+                }
             )
             .overlay(
-                shape
-                    .strokeBorder(
-                        LiquidGlassTokens.bezelRim(
-                            for: colorScheme,
-                            accent: accent,
-                            isSelected: isSelected,
-                            highContrast: increaseContrast
-                        ),
-                        lineWidth: isSelected ? 1.2 : 0.78
-                    )
-                    .allowsHitTesting(false)
+                ZStack {
+                    shape
+                        .inset(by: 1.1)
+                        .strokeBorder(
+                            LiquidGlassTokens.innerBevelCatchlight(for: colorScheme, accent: isSelected ? accent : nil),
+                            lineWidth: 0.75
+                        )
+                        .opacity(0.65)
+
+                    shape
+                        .strokeBorder(
+                            LiquidGlassTokens.bezelRim(
+                                for: colorScheme,
+                                accent: accent,
+                                isSelected: isSelected,
+                                highContrast: increaseContrast
+                            ),
+                            lineWidth: isSelected ? 1.3 : 1.05
+                        )
+                }
+                .allowsHitTesting(false)
             )
             .shadow(
                 color: isSelected
-                    ? accent.opacity(colorScheme == .dark ? 0.22 : 0.14)
-                    : Color.black.opacity(colorScheme == .dark ? 0.16 : 0.045),
-                radius: isSelected ? 6 : 2.5,
-                y: isSelected ? 2 : 1
+                    ? accent.opacity(colorScheme == .dark ? 0.26 : 0.16)
+                    : Color.black.opacity(colorScheme == .dark ? 0.22 : 0.065),
+                radius: isSelected ? 7 : 4.5,
+                y: isSelected ? 2.5 : 1.5
             )
     }
 }
@@ -876,7 +1072,8 @@ struct LiquidGlassSegmentedControl<Option: Identifiable & Hashable, Label: View>
 
 // MARK: - AQUA • Atelier Window Bezel, Organic Ribbon, Sidebar & Crystal Toggle
 
-/// Delicate non-hit-testing 1pt sunlit Fresnel perimeter rim framing the main studio window.
+/// Gleaming non-hit-testing 1.4pt sunlit crystal Fresnel perimeter rim + inner 0.7pt glass sheen
+/// framing the main studio window.
 struct LiquidGlassWindowBezel: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
@@ -896,42 +1093,51 @@ struct LiquidGlassWindowBezel: View {
         let highContrast = colorSchemeContrast == .increased
 
         ZStack {
+            // Outer 1.4pt gleaming crystal perimeter rim (bright top-left ice-white catchlight)
             shape
                 .strokeBorder(
                     LinearGradient(
                         colors: colorScheme == .dark
                             ? [
-                                Color.white.opacity(highContrast ? 0.42 : 0.26),
-                                Color.white.opacity(highContrast ? 0.22 : 0.11),
-                                Color.white.opacity(0.045),
-                                Color.white.opacity(highContrast ? 0.26 : 0.15),
+                                Color.white.opacity(highContrast ? 0.56 : 0.42),
+                                Color(.displayP3, red: 0.76, green: 0.88, blue: 0.98, opacity: highContrast ? 0.30 : 0.18),
+                                Color.white.opacity(0.07),
+                                Color(.displayP3, red: 0.70, green: 0.86, blue: 0.98, opacity: highContrast ? 0.34 : 0.22),
                             ]
                             : [
-                                Color.white.opacity(highContrast ? 0.98 : 0.94),
-                                Color.white.opacity(highContrast ? 0.72 : 0.56),
-                                Color.black.opacity(highContrast ? 0.14 : 0.075),
-                                Color.white.opacity(highContrast ? 0.74 : 0.58),
+                                Color.white.opacity(0.98),
+                                Color(.displayP3, red: 0.94, green: 0.97, blue: 1.0, opacity: highContrast ? 0.86 : 0.78),
+                                Color(.displayP3, red: 0.62, green: 0.68, blue: 0.76, opacity: highContrast ? 0.28 : 0.16),
+                                Color.white.opacity(highContrast ? 0.88 : 0.76),
                             ],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     ),
-                    lineWidth: 1.0
+                    lineWidth: 1.4
                 )
 
-            // Subtle top-edge sunlit glass glint inside the perimeter rim
+            // Inner 0.7pt sunlit crystal bevel sheen along the upper & lower interior edge
             shape
-                .inset(by: 1.0)
+                .inset(by: 1.4)
                 .strokeBorder(
                     LinearGradient(
-                        colors: [
-                            Color.white.opacity(colorScheme == .dark ? 0.11 : 0.42),
-                            Color.clear,
-                            Color.clear,
-                        ],
+                        colors: colorScheme == .dark
+                            ? [
+                                Color.white.opacity(0.18),
+                                Color.clear,
+                                Color.clear,
+                                Color(.displayP3, red: 0.62, green: 0.86, blue: 0.99, opacity: 0.10),
+                            ]
+                            : [
+                                Color.white.opacity(0.62),
+                                Color.white.opacity(0.12),
+                                Color.clear,
+                                Color(.displayP3, red: 0.72, green: 0.90, blue: 1.0, opacity: 0.24),
+                            ],
                         startPoint: .top,
                         endPoint: .bottom
                     ),
-                    lineWidth: 0.6
+                    lineWidth: 0.7
                 )
         }
         .ignoresSafeArea()
@@ -939,8 +1145,9 @@ struct LiquidGlassWindowBezel: View {
     }
 }
 
-/// Sculptural horizontal water-glass ribbon silhouette with pillowy rounded ends and
-/// gentle organic undulating water-meniscus contours along its top and bottom edges.
+/// Sculptural molten horizontal water-glass ribbon silhouette with bulbous pillowy end lobes and
+/// pronounced organic liquid-water undulations pinching smoothly at cluster waists and swelling
+/// around the size spheres, water tumbler, and expressive brush.
 struct OrganicLiquidRibbonShape: InsettableShape {
     private let insetAmount: CGFloat
 
@@ -963,67 +1170,72 @@ struct OrganicLiquidRibbonShape: InsettableShape {
         }
 
         // Fall back smoothly to a continuous capsule if the rect is too narrow for undulations
-        if r.width <= r.height * 1.25 {
+        if r.width <= r.height * 1.3 {
             return Capsule(style: .continuous).path(in: r)
         }
 
         let w = r.width
         let h = r.height
-        let endR = min(h * 0.48, w * 0.20)
-        let amp = min(h * 0.056, 3.1)
+        let endR = min(h * 0.50, w * 0.18)
+        let amp = min(h * 0.11, 6.2)
         let xL = r.minX + endR
         let xR = r.maxX - endR
         let span = max(xR - xL, 0.001)
 
-        // End-cap vertical extents (pillowy rounded lobes)
-        let topEndY = r.minY + amp * 0.12
-        let botEndY = r.maxY - amp * 0.12
-        let halfEndH = (botEndY - topEndY) * 0.5
+        // Bulbous pillowy end-lobe vertical extents
+        let topLeftY = r.minY + amp * 0.04
+        let botLeftY = r.maxY - amp * 0.04
+        let topRightY = r.minY + amp * 0.02
+        let botRightY = r.maxY - amp * 0.02
+        let halfLeftH = (botLeftY - topLeftY) * 0.5
+        let halfRightH = (botRightY - topRightY) * 0.5
         let kappa: CGFloat = 0.55228475
 
-        // Top contour anchors (C1 horizontal tangents at every crest & trough)
-        let t0 = CGPoint(x: xL, y: topEndY)
-        let t1 = CGPoint(x: xL + span * 0.26, y: r.minY + amp * 1.22)
-        let t2 = CGPoint(x: xL + span * 0.50, y: r.minY + amp * 0.16)
-        let t3 = CGPoint(x: xL + span * 0.74, y: r.minY + amp * 1.18)
-        let t4 = CGPoint(x: xR, y: topEndY)
+        // Top molten meniscus contour (C1 horizontal tangents at every organic crest & waist)
+        // Swells over left spheres, pinches gracefully in left waist (~27%), swells over water drop/tumbler (~49%),
+        // dips smoothly in right waist (~73%), and blooms into the bulbous right brush lobe.
+        let t0 = CGPoint(x: xL, y: topLeftY)
+        let t1 = CGPoint(x: xL + span * 0.27, y: r.minY + amp * 1.04)
+        let t2 = CGPoint(x: xL + span * 0.49, y: r.minY + amp * 0.16)
+        let t3 = CGPoint(x: xL + span * 0.73, y: r.minY + amp * 0.96)
+        let t4 = CGPoint(x: xR, y: topRightY)
 
-        // Bottom contour anchors (harmonic subtle waist under divider zones & plump center belly)
-        let b4 = CGPoint(x: xR, y: botEndY)
-        let b3 = CGPoint(x: xL + span * 0.74, y: r.maxY - amp * 1.02)
-        let b2 = CGPoint(x: xL + span * 0.50, y: r.maxY - amp * 0.08)
-        let b1 = CGPoint(x: xL + span * 0.26, y: r.maxY - amp * 1.06)
-        let b0 = CGPoint(x: xL, y: botEndY)
+        // Bottom harmonic liquid belly mirroring surface tension across clusters
+        let b4 = CGPoint(x: xR, y: botRightY)
+        let b3 = CGPoint(x: xL + span * 0.74, y: r.maxY - amp * 0.86)
+        let b2 = CGPoint(x: xL + span * 0.48, y: r.maxY - amp * 0.12)
+        let b1 = CGPoint(x: xL + span * 0.28, y: r.maxY - amp * 0.92)
+        let b0 = CGPoint(x: xL, y: botLeftY)
 
         func addSmoothWave(from a: CGPoint, to b: CGPoint, on path: inout Path) {
             let dx = b.x - a.x
             path.addCurve(
                 to: b,
-                control1: CGPoint(x: a.x + dx * 0.44, y: a.y),
-                control2: CGPoint(x: b.x - dx * 0.44, y: b.y)
+                control1: CGPoint(x: a.x + dx * 0.46, y: a.y),
+                control2: CGPoint(x: b.x - dx * 0.46, y: b.y)
             )
         }
 
         var path = Path()
         path.move(to: t0)
 
-        // Top undulating liquid edge (left -> right)
+        // Top undulating molten water edge (left -> right)
         addSmoothWave(from: t0, to: t1, on: &path)
         addSmoothWave(from: t1, to: t2, on: &path)
         addSmoothWave(from: t2, to: t3, on: &path)
         addSmoothWave(from: t3, to: t4, on: &path)
 
-        // Right pillowy lobe
+        // Right bulbous pillowy lobe
         let rightMid = CGPoint(x: r.maxX, y: r.midY)
         path.addCurve(
             to: rightMid,
-            control1: CGPoint(x: xR + endR * kappa, y: topEndY),
-            control2: CGPoint(x: r.maxX, y: r.midY - halfEndH * kappa)
+            control1: CGPoint(x: xR + endR * kappa * 1.04, y: topRightY),
+            control2: CGPoint(x: r.maxX, y: r.midY - halfRightH * kappa)
         )
         path.addCurve(
             to: b4,
-            control1: CGPoint(x: r.maxX, y: r.midY + halfEndH * kappa),
-            control2: CGPoint(x: xR + endR * kappa, y: botEndY)
+            control1: CGPoint(x: r.maxX, y: r.midY + halfRightH * kappa),
+            control2: CGPoint(x: xR + endR * kappa * 1.04, y: botRightY)
         )
 
         // Bottom undulating liquid edge (right -> left)
@@ -1032,17 +1244,17 @@ struct OrganicLiquidRibbonShape: InsettableShape {
         addSmoothWave(from: b2, to: b1, on: &path)
         addSmoothWave(from: b1, to: b0, on: &path)
 
-        // Left pillowy lobe
+        // Left bulbous pillowy lobe
         let leftMid = CGPoint(x: r.minX, y: r.midY)
         path.addCurve(
             to: leftMid,
-            control1: CGPoint(x: xL - endR * kappa, y: botEndY),
-            control2: CGPoint(x: r.minX, y: r.midY + halfEndH * kappa)
+            control1: CGPoint(x: xL - endR * kappa * 1.04, y: botLeftY),
+            control2: CGPoint(x: r.minX, y: r.midY + halfLeftH * kappa)
         )
         path.addCurve(
             to: t0,
-            control1: CGPoint(x: r.minX, y: r.midY - halfEndH * kappa),
-            control2: CGPoint(x: xL - endR * kappa, y: topEndY)
+            control1: CGPoint(x: r.minX, y: r.midY - halfLeftH * kappa),
+            control2: CGPoint(x: xL - endR * kappa * 1.04, y: topLeftY)
         )
 
         path.closeSubpath()
@@ -1050,44 +1262,153 @@ struct OrganicLiquidRibbonShape: InsettableShape {
     }
 }
 
-/// Glossy top water-meniscus catchlight arc hugging the upper contour of `OrganicLiquidRibbonShape`.
+/// 5 delicate glistening crystal micro-water-droplets (2–5 pt) floating organically right off
+/// the left and right outer edges of the bottom molten liquid ribbon (`allowsHitTesting(false)`).
+struct OrganicRibbonMicroDroplets: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    init() {}
+
+    var body: some View {
+        let dark = colorScheme == .dark
+        GeometryReader { proxy in
+            let w = proxy.size.width
+            let h = proxy.size.height
+
+            // 5 delicate outer crystal beads hugging left & right molten lobes
+            let droplets: [(x: CGFloat, y: CGFloat, d: CGFloat)] = [
+                (-7.0, h * 0.76, 4.6),
+                (-4.5, h * 0.20, 2.5),
+                (w + 6.5, h * 0.22, 4.9),
+                (w + 8.5, h * 0.69, 3.4),
+                (w + 13.5, h * 0.44, 2.2),
+            ]
+
+            ZStack {
+                ForEach(0..<droplets.count, id: \.self) { index in
+                    let drop = droplets[index]
+                    microCrystalBead(diameter: drop.d, dark: dark)
+                        .position(x: drop.x, y: drop.y)
+                }
+            }
+            .frame(width: w, height: h)
+        }
+        .allowsHitTesting(false)
+    }
+
+    private func microCrystalBead(diameter d: CGFloat, dark: Bool) -> some View {
+        ZStack {
+            Circle()
+                .fill(
+                    RadialGradient(
+                        colors: dark
+                            ? [
+                                Color.white.opacity(0.88),
+                                Color(.displayP3, red: 0.62, green: 0.88, blue: 1.0, opacity: 0.56),
+                                Color(.displayP3, red: 0.26, green: 0.60, blue: 0.88, opacity: 0.46),
+                            ]
+                            : [
+                                Color.white.opacity(0.98),
+                                Color(.displayP3, red: 0.74, green: 0.91, blue: 0.99, opacity: 0.64),
+                                Color(.displayP3, red: 0.48, green: 0.66, blue: 0.80, opacity: 0.42),
+                            ],
+                        center: UnitPoint(x: 0.34, y: 0.30),
+                        startRadius: 0.1,
+                        endRadius: d * 0.72
+                    )
+                )
+
+            // Pinpoint top-left crystal catchlight
+            Circle()
+                .fill(Color.white.opacity(dark ? 0.92 : 1.0))
+                .frame(width: max(d * 0.34, 0.9), height: max(d * 0.34, 0.9))
+                .offset(x: -d * 0.17, y: -d * 0.18)
+
+            Circle()
+                .strokeBorder(
+                    LinearGradient(
+                        colors: dark
+                            ? [Color.white.opacity(0.75), Color(.displayP3, red: 0.58, green: 0.86, blue: 1.0, opacity: 0.40)]
+                            : [Color.white.opacity(0.96), Color(.displayP3, red: 0.38, green: 0.56, blue: 0.72, opacity: 0.38)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 0.65
+                )
+        }
+        .frame(width: d, height: d)
+        .shadow(
+            color: Color.black.opacity(dark ? 0.40 : 0.16),
+            radius: max(d * 0.35, 1.0),
+            y: 0.9
+        )
+    }
+}
+
+/// Glossy top water-meniscus catchlight arc & cool icy-aqua lower inner refraction hugging
+/// `OrganicLiquidRibbonShape`.
 private struct OrganicRibbonMeniscusHighlight: View {
     let colorScheme: ColorScheme
 
     var body: some View {
-        OrganicLiquidRibbonShape()
-            .inset(by: 1.5)
-            .fill(
-                LinearGradient(
-                    colors: colorScheme == .dark
-                        ? [
-                            Color.white.opacity(0.24),
-                            Color.white.opacity(0.06),
-                            Color.clear,
-                        ]
-                        : [
-                            Color.white.opacity(0.78),
-                            Color.white.opacity(0.22),
-                            Color.clear,
+        ZStack {
+            // Luminous curved top meniscus sheen
+            OrganicLiquidRibbonShape()
+                .inset(by: 1.6)
+                .fill(
+                    LinearGradient(
+                        colors: colorScheme == .dark
+                            ? [
+                                Color.white.opacity(0.30),
+                                Color.white.opacity(0.08),
+                                Color.clear,
+                            ]
+                            : [
+                                Color.white.opacity(0.84),
+                                Color.white.opacity(0.24),
+                                Color.clear,
+                            ],
+                        startPoint: .top,
+                        endPoint: UnitPoint(x: 0.5, y: 0.46)
+                    )
+                )
+                .mask(
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(0.35),
+                            Color.white,
+                            Color.white,
+                            Color.white,
+                            Color.white.opacity(0.35),
                         ],
-                    startPoint: .top,
-                    endPoint: UnitPoint(x: 0.5, y: 0.48)
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
                 )
-            )
-            .mask(
-                LinearGradient(
-                    colors: [
-                        Color.clear,
-                        Color.white.opacity(0.95),
-                        Color.white,
-                        Color.white.opacity(0.95),
-                        Color.clear,
-                    ],
-                    startPoint: .leading,
-                    endPoint: .trailing
+
+            // Cool icy-aqua inner lower refractive bounce along the bottom undulating belly
+            OrganicLiquidRibbonShape()
+                .inset(by: 1.8)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: colorScheme == .dark
+                            ? [
+                                Color.white.opacity(0.42),
+                                Color.clear,
+                                Color(.displayP3, red: 0.56, green: 0.88, blue: 1.0, opacity: 0.36),
+                            ]
+                            : [
+                                Color.white.opacity(0.94),
+                                Color.white.opacity(0.14),
+                                Color(.displayP3, red: 0.62, green: 0.88, blue: 0.99, opacity: 0.52),
+                            ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 1.25
                 )
-            )
-            .allowsHitTesting(false)
+        }
+        .allowsHitTesting(false)
     }
 }
 
@@ -1107,20 +1428,21 @@ private struct LiquidGlassOrganicRibbonModifier: ViewModifier {
         let bezelGradient = LinearGradient(
             colors: colorScheme == .dark
                 ? [
-                    Color.white.opacity(increaseContrast ? 0.54 : 0.36),
-                    LiquidGlassTokens.aquaCeruleanLight.opacity(0.18),
-                    Color.white.opacity(0.09),
-                    Color.white.opacity(0.24),
+                    Color.white.opacity(increaseContrast ? 0.64 : 0.54),
+                    LiquidGlassTokens.aquaCeruleanLight.opacity(0.30),
+                    Color.white.opacity(0.12),
+                    Color(.displayP3, red: 0.60, green: 0.88, blue: 1.0, opacity: 0.38),
                 ]
                 : [
-                    Color.white.opacity(0.96),
-                    Color.white.opacity(0.62),
-                    Color(.displayP3, red: 0.42, green: 0.62, blue: 0.78, opacity: increaseContrast ? 0.34 : 0.20),
-                    Color.white.opacity(0.78),
+                    Color.white.opacity(0.99),
+                    Color(.displayP3, red: 0.94, green: 0.98, blue: 1.0, opacity: 0.84),
+                    Color(.displayP3, red: 0.44, green: 0.64, blue: 0.80, opacity: increaseContrast ? 0.42 : 0.28),
+                    Color.white.opacity(0.92),
                 ],
             startPoint: .topLeading,
             endPoint: .bottomTrailing
         )
+        let rimWidth: CGFloat = increaseContrast ? 1.85 : 1.6
 
         if #available(macOS 26.0, *) {
             let base: Glass = .regular
@@ -1128,17 +1450,22 @@ private struct LiquidGlassOrganicRibbonModifier: ViewModifier {
             let resolved: Glass = interactive ? tinted.interactive() : tinted
 
             content
+                .glassEffect(resolved, in: shape)
                 .overlay(OrganicRibbonMeniscusHighlight(colorScheme: colorScheme))
                 .overlay(
                     shape
-                        .strokeBorder(bezelGradient, lineWidth: increaseContrast ? 1.25 : 1.0)
+                        .strokeBorder(bezelGradient, lineWidth: rimWidth)
                         .allowsHitTesting(false)
                 )
-                .glassEffect(resolved, in: shape)
                 .shadow(
-                    color: LiquidGlassTokens.shadowColor(for: colorScheme, strength: 0.92),
-                    radius: 18,
-                    y: 7
+                    color: LiquidGlassTokens.shadowColor(for: colorScheme, strength: 0.96),
+                    radius: 20,
+                    y: 8
+                )
+                .shadow(
+                    color: Color.black.opacity(colorScheme == .dark ? 0.28 : 0.09),
+                    radius: 3.5,
+                    y: 1.8
                 )
         } else {
             content
@@ -1155,13 +1482,18 @@ private struct LiquidGlassOrganicRibbonModifier: ViewModifier {
                 .overlay(OrganicRibbonMeniscusHighlight(colorScheme: colorScheme))
                 .overlay(
                     shape
-                        .strokeBorder(bezelGradient, lineWidth: increaseContrast ? 1.25 : 1.0)
+                        .strokeBorder(bezelGradient, lineWidth: rimWidth)
                         .allowsHitTesting(false)
                 )
                 .shadow(
-                    color: LiquidGlassTokens.shadowColor(for: colorScheme, strength: 0.95),
-                    radius: 18,
-                    y: 7
+                    color: LiquidGlassTokens.shadowColor(for: colorScheme, strength: 1.0),
+                    radius: 20,
+                    y: 8
+                )
+                .shadow(
+                    color: Color.black.opacity(colorScheme == .dark ? 0.28 : 0.10),
+                    radius: 3.5,
+                    y: 1.8
                 )
         }
     }
@@ -1178,38 +1510,38 @@ private struct LiquidGlassSidebarPanelModifier: ViewModifier {
         onRight ? .leading : .trailing
     }
 
+    /// Gleaming 1.5pt vertical white-crystal specular divider seam flanked by a delicate depth bevel.
     private var innerSeamView: some View {
         let highContrast = colorSchemeContrast == .increased
         return HStack(spacing: 0) {
             if !onRight {
-                // Soft depth bevel just inside the specular edge
                 Rectangle()
-                    .fill(Color.black.opacity(colorScheme == .dark ? 0.26 : 0.055))
+                    .fill(Color.black.opacity(colorScheme == .dark ? 0.28 : 0.065))
                     .frame(width: 0.5)
             }
 
             LinearGradient(
                 colors: colorScheme == .dark
                     ? [
-                        Color.white.opacity(highContrast ? 0.42 : 0.28),
-                        Color.white.opacity(highContrast ? 0.28 : 0.16),
-                        Color.white.opacity(highContrast ? 0.22 : 0.11),
+                        Color.white.opacity(highContrast ? 0.56 : 0.42),
+                        Color(.displayP3, red: 0.78, green: 0.90, blue: 1.0, opacity: highContrast ? 0.38 : 0.24),
                         Color.white.opacity(highContrast ? 0.30 : 0.18),
+                        Color(.displayP3, red: 0.74, green: 0.88, blue: 0.98, opacity: highContrast ? 0.42 : 0.28),
                     ]
                     : [
-                        Color.white.opacity(0.95),
-                        Color.white.opacity(0.76),
-                        Color.black.opacity(highContrast ? 0.16 : 0.08),
-                        Color.white.opacity(0.68),
+                        Color.white.opacity(0.99),
+                        Color.white.opacity(0.90),
+                        Color(.displayP3, red: 0.88, green: 0.93, blue: 0.97, opacity: highContrast ? 0.72 : 0.62),
+                        Color.white.opacity(0.92),
                     ],
                 startPoint: .top,
                 endPoint: .bottom
             )
-            .frame(width: 1.0)
+            .frame(width: 1.5)
 
             if onRight {
                 Rectangle()
-                    .fill(Color.black.opacity(colorScheme == .dark ? 0.26 : 0.055))
+                    .fill(Color.black.opacity(colorScheme == .dark ? 0.28 : 0.065))
                     .frame(width: 0.5)
             }
         }
@@ -1229,9 +1561,9 @@ private struct LiquidGlassSidebarPanelModifier: ViewModifier {
                 .glassEffect(resolved, in: Rectangle())
                 .overlay(innerSeamView, alignment: innerEdgeAlignment)
                 .shadow(
-                    color: LiquidGlassTokens.shadowColor(for: colorScheme, strength: 0.72),
-                    radius: 20,
-                    x: onRight ? -6 : 6,
+                    color: LiquidGlassTokens.shadowColor(for: colorScheme, strength: 0.74),
+                    radius: 22,
+                    x: onRight ? -7 : 7,
                     y: 0
                 )
         } else {
@@ -1250,16 +1582,17 @@ private struct LiquidGlassSidebarPanelModifier: ViewModifier {
                 )
                 .overlay(innerSeamView, alignment: innerEdgeAlignment)
                 .shadow(
-                    color: LiquidGlassTokens.shadowColor(for: colorScheme, strength: 0.80),
-                    radius: 20,
-                    x: onRight ? -6 : 6,
+                    color: LiquidGlassTokens.shadowColor(for: colorScheme, strength: 0.82),
+                    radius: 22,
+                    x: onRight ? -7 : 7,
                     y: 0
                 )
         }
     }
 }
 
-/// Sculptural AQUA • Atelier Liquid Glass pill toggle (`34×20pt` track with floating crystal glass knob).
+/// Sculptural AQUA • Atelier Liquid Glass pill toggle (`32×18pt` sculpted frosted crystal pill with
+/// gleaming `14pt` pearl-crystal orb knob).
 struct AquaGlassToggle: View {
     let title: String
     @Binding var isOn: Bool
@@ -1278,9 +1611,9 @@ struct AquaGlassToggle: View {
 
     var body: some View {
         let trackShape = Capsule(style: .continuous)
-        let knobDiameter: CGFloat = 16
-        let trackWidth: CGFloat = 34
-        let trackHeight: CGFloat = 20
+        let knobDiameter: CGFloat = 14
+        let trackWidth: CGFloat = 32
+        let trackHeight: CGFloat = 18
         let travelOffset: CGFloat = (trackWidth - knobDiameter - 4) * 0.5
 
         Button {
@@ -1303,7 +1636,7 @@ struct AquaGlassToggle: View {
                 Spacer(minLength: 4)
 
                 ZStack {
-                    // Sculptural translucent glass capsule track
+                    // Sculpted frosted crystal capsule pill track
                     trackShape
                         .fill(
                             isOn
@@ -1311,31 +1644,40 @@ struct AquaGlassToggle: View {
                                     LinearGradient(
                                         colors: colorScheme == .dark
                                             ? [
-                                                LiquidGlassTokens.aquaCeruleanLight.opacity(0.68),
-                                                LiquidGlassTokens.aquaCeruleanDeep.opacity(0.92),
+                                                Color(.displayP3, red: 0.36, green: 0.76, blue: 0.97, opacity: 0.72),
+                                                Color(.displayP3, red: 0.56, green: 0.88, blue: 1.0, opacity: 0.88),
                                             ]
                                             : [
-                                                LiquidGlassTokens.aquaCeruleanLight.opacity(0.86),
-                                                LiquidGlassTokens.aquaCeruleanDeep.opacity(0.92),
+                                                Color(.displayP3, red: 0.70, green: 0.91, blue: 0.99, opacity: 0.78),
+                                                Color(.displayP3, red: 0.42, green: 0.78, blue: 0.97, opacity: 0.88),
                                             ],
                                         startPoint: .leading,
                                         endPoint: .trailing
                                     )
                                 )
                                 : AnyShapeStyle(
-                                    LiquidGlassTokens.recessedTrough(
-                                        for: colorScheme,
-                                        reduceTransparency: reduceTransparency
+                                    LinearGradient(
+                                        colors: colorScheme == .dark
+                                            ? [
+                                                Color(.displayP3, red: 0.22, green: 0.25, blue: 0.30, opacity: reduceTransparency ? 0.86 : 0.44),
+                                                Color(.displayP3, red: 0.16, green: 0.19, blue: 0.24, opacity: reduceTransparency ? 0.86 : 0.52),
+                                            ]
+                                            : [
+                                                Color(.displayP3, red: 0.86, green: 0.89, blue: 0.93, opacity: reduceTransparency ? 0.85 : 0.46),
+                                                Color(.displayP3, red: 0.94, green: 0.96, blue: 0.98, opacity: reduceTransparency ? 0.85 : 0.58),
+                                            ],
+                                        startPoint: .top,
+                                        endPoint: .bottom
                                     )
                                 )
                         )
                         .overlay(
-                            // Glossy upper water-meniscus sheen when ON
+                            // Glossy upper water-meniscus sheen
                             trackShape
                                 .fill(
                                     LinearGradient(
                                         colors: [
-                                            Color.white.opacity(isOn ? 0.42 : (colorScheme == .dark ? 0.08 : 0.25)),
+                                            Color.white.opacity(isOn ? 0.52 : (colorScheme == .dark ? 0.16 : 0.55)),
                                             Color.clear,
                                         ],
                                         startPoint: .top,
@@ -1346,63 +1688,104 @@ struct AquaGlassToggle: View {
                                 .allowsHitTesting(false)
                         )
                         .overlay(
+                            // Fine white/silver crystal glass bevel rim
                             trackShape
                                 .strokeBorder(
                                     isOn
                                         ? LinearGradient(
                                             colors: [
-                                                Color.white.opacity(colorScheme == .dark ? 0.42 : 0.78),
-                                                LiquidGlassTokens.aquaCeruleanDeep.opacity(0.45),
+                                                Color.white.opacity(colorScheme == .dark ? 0.62 : 0.94),
+                                                Color(.displayP3, red: 0.34, green: 0.68, blue: 0.90, opacity: 0.52),
                                             ],
-                                            startPoint: .top,
-                                            endPoint: .bottom
+                                            startPoint: .topLeading,
+                                            endPoint: .bottomTrailing
                                         )
-                                        : LiquidGlassTokens.recessedStroke(for: colorScheme),
-                                    lineWidth: colorSchemeContrast == .increased ? 1.05 : 0.8
+                                        : LinearGradient(
+                                            colors: colorScheme == .dark
+                                                ? [
+                                                    Color.white.opacity(colorSchemeContrast == .increased ? 0.54 : 0.36),
+                                                    Color.white.opacity(0.14),
+                                                ]
+                                                : [
+                                                    Color(.displayP3, red: 0.62, green: 0.68, blue: 0.75, opacity: colorSchemeContrast == .increased ? 0.55 : 0.38),
+                                                    Color.white.opacity(0.95),
+                                                ],
+                                            startPoint: .topLeading,
+                                            endPoint: .bottomTrailing
+                                        ),
+                                    lineWidth: colorSchemeContrast == .increased ? 1.15 : 0.95
                                 )
                                 .allowsHitTesting(false)
                         )
                         .shadow(
                             color: isOn
-                                ? LiquidGlassTokens.aquaCeruleanDeep.opacity(colorScheme == .dark ? 0.42 : 0.28)
-                                : Color.clear,
-                            radius: isOn ? 5 : 0,
-                            y: 1
+                                ? LiquidGlassTokens.aquaCeruleanDeep.opacity(colorScheme == .dark ? 0.40 : 0.26)
+                                : Color.black.opacity(colorScheme == .dark ? 0.18 : 0.05),
+                            radius: isOn ? 4.5 : 1.5,
+                            y: 0.8
                         )
 
-                    // Floating refractive crystal glass knob
+                    // Gleaming 14pt pearl-crystal orb knob
                     ZStack {
                         Circle()
                             .fill(
                                 RadialGradient(
                                     colors: colorScheme == .dark
                                         ? [
-                                            Color.white.opacity(0.42),
-                                            Color.white.opacity(0.14),
+                                            Color.white.opacity(0.92),
+                                            Color(.displayP3, red: 0.78, green: 0.86, blue: 0.94, opacity: 0.68),
+                                            Color(.displayP3, red: 0.42, green: 0.52, blue: 0.64, opacity: 0.52),
                                         ]
                                         : [
-                                            Color.white.opacity(0.96),
-                                            Color.white.opacity(0.58),
+                                            Color.white.opacity(0.99),
+                                            Color(.displayP3, red: 0.94, green: 0.97, blue: 0.99, opacity: 0.92),
+                                            Color(.displayP3, red: 0.80, green: 0.86, blue: 0.92, opacity: 0.78),
                                         ],
-                                    center: UnitPoint(x: 0.34, y: 0.28),
+                                    center: UnitPoint(x: 0.35, y: 0.28),
                                     startRadius: 0.5,
-                                    endRadius: knobDiameter * 0.65
+                                    endRadius: knobDiameter * 0.68
                                 )
                             )
 
-                        // Crisp top-left crystal catchlight dot
+                        // Lower cool crystal refraction bounce
+                        Circle()
+                            .fill(
+                                RadialGradient(
+                                    colors: [
+                                        (isOn ? LiquidGlassTokens.aquaCeruleanLight : Color.white)
+                                            .opacity(colorScheme == .dark ? 0.46 : 0.54),
+                                        Color.clear,
+                                    ],
+                                    center: UnitPoint(x: 0.65, y: 0.76),
+                                    startRadius: 0.2,
+                                    endRadius: knobDiameter * 0.42
+                                )
+                            )
+
+                        // Crisp top-left pearl catchlight crescent
                         Ellipse()
-                            .fill(Color.white.opacity(colorScheme == .dark ? 0.72 : 0.96))
-                            .frame(width: 4.5, height: 3.0)
+                            .fill(Color.white.opacity(colorScheme == .dark ? 0.88 : 0.99))
+                            .frame(width: 4.4, height: 2.8)
                             .rotationEffect(.degrees(-28))
-                            .offset(x: -2.4, y: -3.0)
+                            .offset(x: -2.0, y: -2.8)
+
+                        Circle()
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: colorScheme == .dark
+                                        ? [Color.white.opacity(0.84), Color.white.opacity(0.26)]
+                                        : [Color.white.opacity(0.98), Color(.displayP3, red: 0.54, green: 0.62, blue: 0.72, opacity: 0.44)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                ),
+                                lineWidth: 0.85
+                            )
                     }
                     .frame(width: knobDiameter, height: knobDiameter)
-                    .liquidGlassLens(
-                        in: Circle(),
-                        tint: isOn ? LiquidGlassTokens.aquaCeruleanLight.opacity(0.24) : nil,
-                        interactive: true,
-                        isProminent: isOn
+                    .shadow(
+                        color: Color.black.opacity(colorScheme == .dark ? 0.42 : 0.20),
+                        radius: 2.6,
+                        y: 1.2
                     )
                     .offset(x: isOn ? travelOffset : -travelOffset)
                 }
