@@ -227,10 +227,15 @@ final class StudioAppDelegate: NSObject, NSApplicationDelegate {
     func configureMainWindow(theme: StudioThemeChoice) {
         referencePanelController?.updateTheme(theme)
         guard let window = resolvedMainStudioWindow() else { return }
+        if !window.styleMask.contains(.fullSizeContentView) {
+            window.styleMask.insert(.fullSizeContentView)
+        }
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
+        window.titlebarSeparatorStyle = .none
         window.isMovableByWindowBackground = false
         window.tabbingMode = .disallowed
+        window.hasShadow = true
         window.backgroundColor = theme.windowBackgroundColor
         window.appearance = NSAppearance(named: theme == .lightStone ? .aqua : .darkAqua)
         installMainWindowDelegateIfNeeded(on: window)
@@ -531,12 +536,12 @@ struct AVeryPersonalPainterApp: App {
                     }
                 }
 
-                Menu("Posición de la barra") {
-                    Toggle("Barra izquierda", isOn: Binding(
+                Menu("Disposición del estudio") {
+                    Toggle("Diestro (útiles izq. · estudio der.)", isOn: Binding(
                         get: { model.handedness == .rightHanded },
                         set: { if $0 { model.handedness = .rightHanded } }
                     ))
-                    Toggle("Barra derecha", isOn: Binding(
+                    Toggle("Zurdo (estudio izq. · útiles der.)", isOn: Binding(
                         get: { model.handedness == .leftHanded },
                         set: { if $0 { model.handedness = .leftHanded } }
                     ))
