@@ -11,9 +11,9 @@
 #include <stdlib.h>
 
 /**
- * Expected RGBA8 byte length for the 512x512 ceramic mixing tray preview buffer.
+ * Expected RGBA8 byte length for the Retina sculpted porcelain mixing tray preview buffer (`672*672*4`).
  */
-#define MIXING_TRAY_RGBA8_BYTES ((512 * 512) * 4)
+#define MIXING_TRAY_RGBA8_BYTES (((uintptr_t)MIXING_TRAY_SIZE * (uintptr_t)MIXING_TRAY_SIZE) * 4)
 
 /**
  * Canvas resolution preset enum for C ABI.
@@ -403,6 +403,27 @@ typedef struct AvppLayerInfoC {
     uint8_t _pad[3];
     uint8_t name[64];
 } AvppLayerInfoC;
+
+/**
+ * Safe viewport margins occupied by floating studio chrome (top bar, studio rail) in logical points.
+ */
+typedef struct AvppSafeInsetsC {
+    float top;
+    float left;
+    float bottom;
+    float right;
+} AvppSafeInsetsC;
+
+/**
+ * Brush dynamics parameters passed across the narrow C ABI.
+ */
+typedef struct AvppBrushDynamicsC {
+    float opacity;
+    float flow;
+    float granulation_boost;
+    float spacing_scale;
+    float jitter;
+} AvppBrushDynamicsC;
 
 /**
  * Result of physical sampling (`I`) on canvas wet paint or dried pigment.
@@ -849,6 +870,54 @@ void engine_stroke_mixing_tray_mode(struct AvppEngine *engine,
                                     float pressure,
                                     bool is_start,
                                     AvppMixingTrayMode mode);
+
+/**
+ * Set safe viewport margins (in logical points) reserved by floating studio chrome.
+ *
+ * # Safety
+ * `engine` must be a valid pointer to `AvppEngine`.
+ */
+void engine_set_viewport_safe_insets(struct AvppEngine *engine, struct AvppSafeInsetsC insets);
+
+/**
+ * Update active brush dynamics (opacity/body, flow, granulation boost, spacing scale, jitter).
+ *
+ * # Safety
+ * `engine` must be a valid pointer to `AvppEngine`.
+ */
+void engine_set_brush_dynamics(struct AvppEngine *engine, struct AvppBrushDynamicsC dynamics);
+
+/**
+ * Query active brush dynamics.
+ *
+ * # Safety
+ * `engine` must be a valid pointer to `AvppEngine`.
+ */
+struct AvppBrushDynamicsC engine_get_brush_dynamics(const struct AvppEngine *engine);
+
+/**
+ * Return the native Retina pixel width/height (`672`) of the sculpted porcelain mixing tray texture.
+ */
+uint32_t engine_mixing_tray_size(void);
+
+/**
+ * Return the exact normalized mixing tray brush radius (`radius / tray_width`) matching WGSL.
+ */
+float engine_mixing_tray_brush_radius_norm(float pressure, AvppMixingTrayMode mode);
+
+/**
+ * Deposit a fresh luminous dollop of pigment `slot (0..15)` directly into a porcelain mixing well
+ * at logical coordinate `(x, y)` in `[0.0, 512.0]`.
+ *
+ * # Safety
+ * `engine` must be a valid pointer to `AvppEngine`.
+ */
+void engine_deposit_pigment_on_tray(struct AvppEngine *engine,
+                                    uint32_t slot,
+                                    float x,
+                                    float y,
+                                    float water,
+                                    float load);
 
 /**
  * Render an authentic GPU real-media stroke preview strip (`width * height * 4` RGBA8 bytes)

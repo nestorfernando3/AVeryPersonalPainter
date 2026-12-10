@@ -584,6 +584,80 @@ impl ToolProfile {
     }
 }
 
+/// Fine-grained brush dynamics configurable from the compact Brush Dynamics popover.
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BrushDynamics {
+    /// Optical body / opacity multiplier in `[0.05, 1.0]` (controls Gouache body & glaze strength).
+    pub opacity: f32,
+    /// Pigment and water transfer flow multiplier in `[0.10, 1.0]`.
+    pub flow: f32,
+    /// Extra valley granulation boost in `[0.0, 1.0]`.
+    pub granulation_boost: f32,
+    /// Arc-length dab spacing multiplier in `[0.40, 2.50]`.
+    pub spacing_scale: f32,
+    /// Organic positional/size/angle scatter jitter in `[0.0, 1.0]`.
+    pub jitter: f32,
+}
+
+impl Default for BrushDynamics {
+    fn default() -> Self {
+        Self {
+            opacity: 1.0,
+            flow: 1.0,
+            granulation_boost: 0.0,
+            spacing_scale: 1.0,
+            jitter: 0.0,
+        }
+    }
+}
+
+impl BrushDynamics {
+    pub fn sanitized(self) -> Self {
+        let f = |v: f32, fallback: f32, lo: f32, hi: f32| {
+            if v.is_finite() {
+                v.clamp(lo, hi)
+            } else {
+                fallback
+            }
+        };
+        Self {
+            opacity: f(self.opacity, 1.0, 0.05, 1.0),
+            flow: f(self.flow, 1.0, 0.10, 1.0),
+            granulation_boost: f(self.granulation_boost, 0.0, 0.0, 1.0),
+            spacing_scale: f(self.spacing_scale, 1.0, 0.40, 2.50),
+            jitter: f(self.jitter, 0.0, 0.0, 1.0),
+        }
+    }
+}
+
+/// Safe viewport margins occupied by floating studio chrome (top bar, left/right rail),
+/// allowing the cotton sheet to center gracefully in the unobstructed desk area.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ViewportSafeInsets {
+    pub top: f32,
+    pub left: f32,
+    pub bottom: f32,
+    pub right: f32,
+}
+
+impl ViewportSafeInsets {
+    pub fn sanitized(self) -> Self {
+        let f = |v: f32| {
+            if v.is_finite() {
+                v.clamp(0.0, 2000.0)
+            } else {
+                0.0
+            }
+        };
+        Self {
+            top: f(self.top),
+            left: f(self.left),
+            bottom: f(self.bottom),
+            right: f(self.right),
+        }
+    }
+}
+
 /// Active brush parameters controlled by the studio UI.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct BrushConfig {
@@ -597,6 +671,8 @@ pub struct BrushConfig {
     pub load: f32,
     /// Full 16-slot active pigment recipe (synchronized with single-pan taps, mixing tray, & `I` sampling).
     pub recipe: PigmentRecipe,
+    /// Per-brush dynamics (opacity/body, flow, granulation boost, spacing scale, organic jitter).
+    pub dynamics: BrushDynamics,
 }
 
 impl Default for BrushConfig {
@@ -608,6 +684,7 @@ impl Default for BrushConfig {
             water: 0.65,
             load: 0.72,
             recipe: PigmentRecipe::single(PigmentId::UltramarineBlue, 0.65, 0.72),
+            dynamics: BrushDynamics::default(),
         }
     }
 }

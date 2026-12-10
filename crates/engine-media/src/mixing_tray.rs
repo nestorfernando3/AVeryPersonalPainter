@@ -17,8 +17,11 @@ use crate::watercolor::COMMON_WGSL;
 
 const MIXING_TRAY_WGSL: &str = include_str!("shaders/mixing_tray.wgsl");
 
-/// Canonical resolution of the studio sculpted porcelain mixing table (`512x512`).
-pub const MIXING_TRAY_SIZE: u32 = 512;
+/// Canonical Retina-native resolution of the studio sculpted porcelain mixing table (`672x672`,
+/// exact 2x backing match for the 336x336 pt square porcelain canvas, divisible by 8).
+pub const MIXING_TRAY_SIZE: u32 = 672;
+/// Logical coordinate span `[0.0, 512.0]` accepted by FFI & API methods (scaled cleanly to `MIXING_TRAY_SIZE`).
+pub const MIXING_TRAY_LOGICAL_SIZE: f32 = 512.0;
 const TRAY_STRIDE_U32: usize = 10;
 const TRAY_PIXEL_BYTES: u64 = (TRAY_STRIDE_U32 * 4) as u64;
 const TRAY_BUFFER_BYTES: u64 =
@@ -308,17 +311,67 @@ impl CeramicMixingTray {
         }
     }
 
+    /// Exact shader brush radius as a normalized fraction of tray width (`radius_px / MIXING_TRAY_SIZE`),
+    /// shared as single source of truth between WGSL and the macOS hover cursor ring.
+    pub fn brush_radius_normalized(pressure: f32, mode: MixingTrayToolMode) -> f32 {
+        let press = if pressure.is_finite() {
+            pressure.clamp(0.10, 1.0)
+        } else {
+            0.68
+        };
+        let logical_radius = match mode {
+            MixingTrayToolMode::WaterDropper => 20.0 + 14.0 * press,
+            MixingTrayToolMode::CleanWipe => 24.0 + 18.0 * press,
+            MixingTrayToolMode::SampleOnly => 10.0,
+            MixingTrayToolMode::MixBrush => 22.0 + 16.0 * press,
+        };
+        logical_radius / MIXING_TRAY_LOGICAL_SIZE
+    }
+
+    /// Directly deposit a fresh luminous dollop of a single pigment pan (`slot 0..15`) onto the porcelain tray
+    /// at logical coordinate `(x, y)` in `[0.0, 512.0]`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn deposit_pigment_dollop(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        slot: u32,
+        x: f32,
+        y: f32,
+        water: f32,
+        load: f32,
+    ) -> PigmentRecipe {
+        let mut recipe = PigmentRecipe::default();
+        let idx = (slot as usize).min(MAX_PIGMENT_SLOTS - 1);
+        recipe.slots[idx] = 1.0;
+        recipe.water = water.clamp(0.25, 0.95);
+        recipe.load = load.clamp(0.35, 1.0);
+        self.stroke_with_mode(
+            device,
+            queue,
+            x,
+            y,
+            x,
+            y,
+            0.85,
+            true,
+            MixingTrayToolMode::MixBrush,
+            &recipe,
+        )
+    }
+
     fn sample_tap_coords(x: f32, y: f32) -> [(i32, i32); SAMPLE_TAP_COUNT] {
+        let scale = (MIXING_TRAY_SIZE as f32) / MIXING_TRAY_LOGICAL_SIZE;
         let max_i = (MIXING_TRAY_SIZE - 1) as i32;
         let cx = if x.is_finite() {
-            (x.round() as i32).clamp(0, max_i)
+            ((x.clamp(0.0, MIXING_TRAY_LOGICAL_SIZE) * scale).round() as i32).clamp(0, max_i)
         } else {
-            256
+            (MIXING_TRAY_SIZE / 2) as i32
         };
         let cy = if y.is_finite() {
-            (y.round() as i32).clamp(0, max_i)
+            ((y.clamp(0.0, MIXING_TRAY_LOGICAL_SIZE) * scale).round() as i32).clamp(0, max_i)
         } else {
-            256
+            (MIXING_TRAY_SIZE / 2) as i32
         };
         [
             (cx, cy),

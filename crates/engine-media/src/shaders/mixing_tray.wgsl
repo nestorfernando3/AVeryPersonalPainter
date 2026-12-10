@@ -13,7 +13,7 @@
 //   [6..7]: bank 3 (slots 12..15) pack_rgba16f
 //   [8..9]: water_aux = vec4(water, pool_thickness, 0.0, 0.0) pack_rgba16f
 
-const TRAY_SIZE: u32 = 512u;
+const TRAY_SIZE: u32 = 672u;
 const TRAY_STRIDE_U32: u32 = 10u;
 
 const TRAY_MODE_MIX_BRUSH: u32 = 0u;

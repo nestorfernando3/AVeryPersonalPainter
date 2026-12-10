@@ -17,11 +17,12 @@ use std::time::Instant;
 
 use engine_core::{
     kubelka_compose_layers, linear_p3_encode_transfer, nnls_match_pigments, recipe_preview_p3,
-    saunderson_apply, saunderson_k2_for_water, BrushConfig, CanvasSizePreset, ColorP3,
-    CustomOpacityLevel, CustomPigmentEntry, EngineTelemetry, ExportFormat, LayerInfo,
+    saunderson_apply, saunderson_k2_for_water, BrushConfig, BrushDynamics, CanvasSizePreset,
+    ColorP3, CustomOpacityLevel, CustomPigmentEntry, EngineTelemetry, ExportFormat, LayerInfo,
     LayerWetState, MixingTrayToolMode, PigmentCatalog, PigmentGpuData, PigmentId, PigmentRecipe,
     PigmentSetKind, ProceduralColdPressSupport, SampledRecipeResult, Spectral8, SpectralPair,
-    StudioTheme, SupportDescriptor, SupportKind, ToolKind, MAX_PIGMENT_SLOTS, SUPPORT_TEXTURE_SIZE,
+    StudioTheme, SupportDescriptor, SupportKind, ToolKind, ViewportSafeInsets, MAX_PIGMENT_SLOTS,
+    SUPPORT_TEXTURE_SIZE,
 };
 use engine_media::{
     create_pigment_table_buffer, tile_grid_dims, write_pigment_table_buffer, CeramicMixingTray,
@@ -64,7 +65,8 @@ impl RenderMode {
     }
 }
 
-/// Camera transform for smooth 60–120 fps pan, zoom, free rotation, and horizontal flip.
+/// Camera transform for smooth 60–120 fps pan, zoom, free rotation, horizontal flip,
+/// and optional safe margins for floating studio chrome.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct ViewportTransform {
     pub pan_x: f32,
@@ -72,6 +74,7 @@ pub struct ViewportTransform {
     pub zoom: f32,
     pub rotation_rad: f32,
     pub flip_x: bool,
+    pub safe_insets: ViewportSafeInsets,
 }
 
 impl Default for ViewportTransform {
@@ -82,6 +85,7 @@ impl Default for ViewportTransform {
             zoom: 1.0,
             rotation_rad: 0.0,
             flip_x: false,
+            safe_insets: ViewportSafeInsets::default(),
         }
     }
 }
@@ -89,10 +93,14 @@ impl Default for ViewportTransform {
 impl ViewportTransform {
     /// Exact screen-to-canvas inverse transform matching `viewport.wgsl` and macOS `CanvasNSView`.
     pub fn screen_to_canvas(self, screen_px: Vec2, view_size: Vec2, canvas_size: Vec2) -> Vec2 {
+        let insets = self.safe_insets.sanitized();
+        let safe_w = (view_size.x - insets.left - insets.right).max(64.0);
+        let safe_h = (view_size.y - insets.top - insets.bottom).max(64.0);
+        let safe_center = Vec2::new(insets.left + safe_w * 0.5, insets.top + safe_h * 0.5);
         let fit_scale =
-            0.90 * (view_size.x / canvas_size.x.max(1.0)).min(view_size.y / canvas_size.y.max(1.0));
+            0.90 * (safe_w / canvas_size.x.max(1.0)).min(safe_h / canvas_size.y.max(1.0));
         let eff_scale = (fit_scale * self.zoom.max(0.05)).max(1e-4);
-        let mut d = (screen_px - view_size * 0.5) / eff_scale;
+        let mut d = (screen_px - safe_center) / eff_scale;
         if self.flip_x {
             d.x = -d.x;
         }
@@ -937,8 +945,52 @@ impl WatercolorEngine {
         self.refresh_telemetry(60.0);
     }
 
-    pub fn set_viewport(&mut self, viewport: ViewportTransform) {
+    pub fn set_viewport(&mut self, mut viewport: ViewportTransform) {
+        // Preserve engine-tracked safe insets when caller only updates pan/zoom/rotation/flip.
+        if viewport.safe_insets == ViewportSafeInsets::default() {
+            viewport.safe_insets = self.viewport.safe_insets;
+        }
         self.viewport = viewport;
+    }
+
+    pub fn set_viewport_safe_insets(&mut self, insets: ViewportSafeInsets) {
+        self.viewport.safe_insets = insets.sanitized();
+    }
+
+    pub fn set_brush_dynamics(&mut self, dynamics: BrushDynamics) {
+        self.brush.dynamics = dynamics.sanitized();
+    }
+
+    pub fn brush_dynamics(&self) -> BrushDynamics {
+        self.brush.dynamics
+    }
+
+    pub fn deposit_pigment_on_mixing_tray(
+        &mut self,
+        slot: u32,
+        x: f32,
+        y: f32,
+        water: f32,
+        load: f32,
+    ) {
+        let picked = self.mixing_tray.deposit_pigment_dollop(
+            &self.device,
+            &self.queue,
+            slot,
+            x,
+            y,
+            water,
+            load,
+        );
+        self.set_pigment_recipe(picked);
+    }
+
+    pub fn mixing_tray_dimension() -> u32 {
+        MIXING_TRAY_SIZE
+    }
+
+    pub fn mixing_tray_brush_radius_norm(pressure: f32, mode: MixingTrayToolMode) -> f32 {
+        CeramicMixingTray::brush_radius_normalized(pressure, mode)
     }
 
     pub fn viewport(&self) -> ViewportTransform {
@@ -2287,6 +2339,7 @@ impl WatercolorEngine {
                 water,
                 load,
                 recipe: PigmentRecipe::single(pigment, water, load),
+                dynamics: BrushDynamics::default(),
             };
 
         let mut t = 0.0f64;
@@ -3081,6 +3134,7 @@ mod tests {
             zoom: 2.0,
             rotation_rad: core::f32::consts::FRAC_PI_2,
             flip_x: true,
+            safe_insets: ViewportSafeInsets::default(),
         };
         let c2 = vt_flip.screen_to_canvas(view * 0.5, view, canvas);
         assert!((c2.x - (1024.0 - 100.0)).abs() < 1e-3);

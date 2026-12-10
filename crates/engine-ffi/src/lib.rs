@@ -9,20 +9,22 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 
 use engine_core::{
-    linear_p3_encode_transfer, CanvasSizePreset, ColorP3, CustomOpacityLevel, EngineTelemetry,
-    ExportFormat, LayerInfo, LayerWetState, MixingTrayToolMode, PigmentCatalog, PigmentId,
-    PigmentRecipe, PigmentSetKind, SampledRecipeResult, StudioTheme, SupportKind, ToolKind,
-    MAX_PIGMENT_SLOTS,
+    linear_p3_encode_transfer, BrushDynamics, CanvasSizePreset, ColorP3, CustomOpacityLevel,
+    EngineTelemetry, ExportFormat, LayerInfo, LayerWetState, MixingTrayToolMode, PigmentCatalog,
+    PigmentId, PigmentRecipe, PigmentSetKind, SampledRecipeResult, StudioTheme, SupportKind,
+    ToolKind, ViewportSafeInsets, MAX_PIGMENT_SLOTS,
 };
 use engine_gpu::{EngineConfig, RenderMode, ViewportTransform, WatercolorEngine};
+use engine_media::MIXING_TRAY_SIZE;
 use engine_stroke::{
     PointerKind, PressureCurvePreset, StabilizationMode, StrokePhase, StrokeSample,
 };
 
 const INITIAL_SCRATCH_SAMPLES_CAPACITY: usize = 1024;
 const MAX_STROKE_SAMPLE_BATCH: usize = isize::MAX as usize / core::mem::size_of::<StrokeSampleC>();
-/// Expected RGBA8 byte length for the 512x512 ceramic mixing tray preview buffer.
-pub const MIXING_TRAY_RGBA8_BYTES: usize = 512 * 512 * 4;
+/// Expected RGBA8 byte length for the Retina sculpted porcelain mixing tray preview buffer (`672*672*4`).
+pub const MIXING_TRAY_RGBA8_BYTES: usize =
+    (MIXING_TRAY_SIZE as usize) * (MIXING_TRAY_SIZE as usize) * 4;
 
 /// Opaque handle to the Rust watercolor engine owned by the native host.
 pub struct AvppEngine {
@@ -498,7 +500,76 @@ impl From<ViewportStateC> for ViewportTransform {
             zoom: sanitize_f32(state.zoom, 1.0).clamp(0.15, 12.0),
             rotation_rad: sanitize_f32(state.rotation_rad, 0.0),
             flip_x: state.flip_x != 0,
+            safe_insets: ViewportSafeInsets::default(),
         }
+    }
+}
+
+/// Safe viewport margins occupied by floating studio chrome (top bar, studio rail) in logical points.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct AvppSafeInsetsC {
+    pub top: f32,
+    pub left: f32,
+    pub bottom: f32,
+    pub right: f32,
+}
+
+const _: () = assert!(core::mem::size_of::<AvppSafeInsetsC>() == 16);
+
+impl From<AvppSafeInsetsC> for ViewportSafeInsets {
+    fn from(v: AvppSafeInsetsC) -> Self {
+        Self {
+            top: sanitize_f32(v.top, 0.0),
+            left: sanitize_f32(v.left, 0.0),
+            bottom: sanitize_f32(v.bottom, 0.0),
+            right: sanitize_f32(v.right, 0.0),
+        }
+        .sanitized()
+    }
+}
+
+/// Brush dynamics parameters passed across the narrow C ABI.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct AvppBrushDynamicsC {
+    pub opacity: f32,
+    pub flow: f32,
+    pub granulation_boost: f32,
+    pub spacing_scale: f32,
+    pub jitter: f32,
+}
+
+const _: () = assert!(core::mem::size_of::<AvppBrushDynamicsC>() == 20);
+
+impl Default for AvppBrushDynamicsC {
+    fn default() -> Self {
+        Self::from(BrushDynamics::default())
+    }
+}
+
+impl From<BrushDynamics> for AvppBrushDynamicsC {
+    fn from(d: BrushDynamics) -> Self {
+        Self {
+            opacity: d.opacity,
+            flow: d.flow,
+            granulation_boost: d.granulation_boost,
+            spacing_scale: d.spacing_scale,
+            jitter: d.jitter,
+        }
+    }
+}
+
+impl From<AvppBrushDynamicsC> for BrushDynamics {
+    fn from(d: AvppBrushDynamicsC) -> Self {
+        Self {
+            opacity: sanitize_f32(d.opacity, 1.0),
+            flow: sanitize_f32(d.flow, 1.0),
+            granulation_boost: sanitize_f32(d.granulation_boost, 0.0),
+            spacing_scale: sanitize_f32(d.spacing_scale, 1.0),
+            jitter: sanitize_f32(d.jitter, 0.0),
+        }
+        .sanitized()
     }
 }
 
@@ -1686,6 +1757,98 @@ pub unsafe extern "C" fn engine_stroke_mixing_tray_mode(
             let p = sanitize_f32(pressure, 0.6).clamp(0.0, 1.0);
             eng.inner
                 .stroke_mixing_tray_with_mode(cx, cy, px, py, p, is_start, mode.into());
+        }
+    });
+}
+
+/// Set safe viewport margins (in logical points) reserved by floating studio chrome.
+///
+/// # Safety
+/// `engine` must be a valid pointer to `AvppEngine`.
+#[no_mangle]
+pub unsafe extern "C" fn engine_set_viewport_safe_insets(
+    engine: *mut AvppEngine,
+    insets: AvppSafeInsetsC,
+) {
+    ffi_guard("engine_set_viewport_safe_insets", (), || {
+        if let Some(eng) = engine.as_mut() {
+            eng.inner.set_viewport_safe_insets(insets.into());
+        }
+    });
+}
+
+/// Update active brush dynamics (opacity/body, flow, granulation boost, spacing scale, jitter).
+///
+/// # Safety
+/// `engine` must be a valid pointer to `AvppEngine`.
+#[no_mangle]
+pub unsafe extern "C" fn engine_set_brush_dynamics(
+    engine: *mut AvppEngine,
+    dynamics: AvppBrushDynamicsC,
+) {
+    ffi_guard("engine_set_brush_dynamics", (), || {
+        if let Some(eng) = engine.as_mut() {
+            eng.inner.set_brush_dynamics(dynamics.into());
+        }
+    });
+}
+
+/// Query active brush dynamics.
+///
+/// # Safety
+/// `engine` must be a valid pointer to `AvppEngine`.
+#[no_mangle]
+pub unsafe extern "C" fn engine_get_brush_dynamics(
+    engine: *const AvppEngine,
+) -> AvppBrushDynamicsC {
+    ffi_guard(
+        "engine_get_brush_dynamics",
+        AvppBrushDynamicsC::default(),
+        || {
+            engine
+                .as_ref()
+                .map(|eng| AvppBrushDynamicsC::from(eng.inner.brush_dynamics()))
+                .unwrap_or_default()
+        },
+    )
+}
+
+/// Return the native Retina pixel width/height (`672`) of the sculpted porcelain mixing tray texture.
+#[no_mangle]
+pub extern "C" fn engine_mixing_tray_size() -> u32 {
+    WatercolorEngine::mixing_tray_dimension()
+}
+
+/// Return the exact normalized mixing tray brush radius (`radius / tray_width`) matching WGSL.
+#[no_mangle]
+pub extern "C" fn engine_mixing_tray_brush_radius_norm(
+    pressure: f32,
+    mode: AvppMixingTrayMode,
+) -> f32 {
+    WatercolorEngine::mixing_tray_brush_radius_norm(sanitize_f32(pressure, 0.68), mode.into())
+}
+
+/// Deposit a fresh luminous dollop of pigment `slot (0..15)` directly into a porcelain mixing well
+/// at logical coordinate `(x, y)` in `[0.0, 512.0]`.
+///
+/// # Safety
+/// `engine` must be a valid pointer to `AvppEngine`.
+#[no_mangle]
+pub unsafe extern "C" fn engine_deposit_pigment_on_tray(
+    engine: *mut AvppEngine,
+    slot: u32,
+    x: f32,
+    y: f32,
+    water: f32,
+    load: f32,
+) {
+    ffi_guard("engine_deposit_pigment_on_tray", (), || {
+        if let Some(eng) = engine.as_mut() {
+            let cx = sanitize_f32(x, 256.0).clamp(0.0, 512.0);
+            let cy = sanitize_f32(y, 256.0).clamp(0.0, 512.0);
+            let w = sanitize_f32(water, 0.65).clamp(0.05, 1.0);
+            let l = sanitize_f32(load, 0.80).clamp(0.10, 1.0);
+            eng.inner.deposit_pigment_on_mixing_tray(slot, cx, cy, w, l);
         }
     });
 }
