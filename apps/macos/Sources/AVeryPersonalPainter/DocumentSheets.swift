@@ -183,13 +183,12 @@ struct NewDocumentSheet: View {
                             model.newDocWarmthDraft = kind.defaultWarmth
                         } label: {
                             HStack(spacing: 9) {
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .fill(kind.swatchTint)
-                                    .frame(width: 28, height: 28)
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                            .strokeBorder(Color.black.opacity(0.12), lineWidth: 0.7)
-                                    )
+                                CottonPaperSwatchView(
+                                    kind: kind,
+                                    warmth: selected ? model.newDocWarmthDraft : kind.defaultWarmth,
+                                    cornerRadius: 6.5
+                                )
+                                .frame(width: 34, height: 34)
                                 VStack(alignment: .leading, spacing: 1.5) {
                                     Text(kind.label)
                                         .font(.system(size: 11, weight: .semibold))
@@ -220,24 +219,16 @@ struct NewDocumentSheet: View {
             }
 
             // Paper Warmth
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text("Calidez del papel")
-                        .font(.system(size: 11, weight: .medium))
-                    Spacer()
-                    Text("\(Int((model.newDocWarmthDraft * 100).rounded()))%")
-                        .font(.system(size: 10.5, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                }
-                Slider(
-                    value: Binding(
-                        get: { Double(model.newDocWarmthDraft) },
-                        set: { model.newDocWarmthDraft = Float($0) }
-                    ),
-                    in: 0.0...1.0
-                )
-                .controlSize(.small)
-            }
+            AtelierSlider(
+                title: "Calidez del papel",
+                valueText: "\(Int((model.newDocWarmthDraft * 100).rounded()))%",
+                value: Binding(
+                    get: { Double(model.newDocWarmthDraft) },
+                    set: { model.newDocWarmthDraft = Float($0) }
+                ),
+                range: 0.0...1.0,
+                style: .warmth
+            )
 
             // Compact 1-Click Recents Resume Section
             if !model.recentDocumentURLs.isEmpty {

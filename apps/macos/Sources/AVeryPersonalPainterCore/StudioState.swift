@@ -84,7 +84,7 @@ public enum CursorStyleChoice: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-// MARK: - Curated 10-Instrument Medium & Tool Catalog
+// MARK: - Curated 18-Instrument Medium, Category & Tool Catalog
 
 public enum MediumFamily: String, CaseIterable, Identifiable, Sendable {
     case watercolor
@@ -95,7 +95,105 @@ public enum MediumFamily: String, CaseIterable, Identifiable, Sendable {
     public var label: String {
         switch self {
         case .watercolor: "Acuarela"
-        case .graphite: "Grafito"
+        case .graphite: "Grafito y Secos"
+        }
+    }
+}
+
+public enum ToolCategoryChoice: UInt32, CaseIterable, Identifiable, Sendable {
+    case watercolor = 0
+    case gouacheInk = 1
+    case dryMedia = 2
+
+    public var id: UInt32 { rawValue }
+
+    public var label: String {
+        switch self {
+        case .watercolor: "Acuarela"
+        case .gouacheInk: "Gouache y Tinta"
+        case .dryMedia: "Grafito y Secos"
+        }
+    }
+
+    public var shortLabel: String {
+        switch self {
+        case .watercolor: "Acuarela"
+        case .gouacheInk: "Gouache/Tinta"
+        case .dryMedia: "Secos"
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .watercolor: "drop.fill"
+        case .gouacheInk: "paintbrush.fill"
+        case .dryMedia: "pencil"
+        }
+    }
+
+    public var tools: [ToolChoice] {
+        switch self {
+        case .watercolor: ToolChoice.watercolorTools
+        case .gouacheInk: ToolChoice.gouacheInkTools
+        case .dryMedia: ToolChoice.dryMediaTools
+        }
+    }
+}
+
+public enum MixingTrayModeChoice: UInt32, CaseIterable, Identifiable, Sendable {
+    case mixBrush = 0
+    case waterDropper = 1
+    case cleanWipe = 2
+    case sampleOnly = 3
+
+    public var id: UInt32 { rawValue }
+
+    public var label: String {
+        switch self {
+        case .mixBrush: "Mezclar"
+        case .waterDropper: "Agua"
+        case .cleanWipe: "Esponja"
+        case .sampleOnly: "Muestrear"
+        }
+    }
+
+    public var menuLabel: String {
+        switch self {
+        case .mixBrush: "Mezclar con pincel"
+        case .waterDropper: "Gota de agua"
+        case .cleanWipe: "Esponja limpiadora"
+        case .sampleOnly: "Muestrear receta"
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .mixBrush: "paintbrush.pointed.fill"
+        case .waterDropper: "drop.fill"
+        case .cleanWipe: "eraser.line.dashed"
+        case .sampleOnly: "eyedropper"
+        }
+    }
+
+    public var hintText: String {
+        switch self {
+        case .mixBrush:
+            "Arrastra para mezclar sobre la porcelana · clic derecho o ⌥+clic para muestrear"
+        case .waterDropper:
+            "Toca o arrastra para soltar agua limpia y diluir los lavados en la porcelana"
+        case .cleanWipe:
+            "Arrastra para limpiar una zona concreta hasta recuperar la porcelana blanca"
+        case .sampleOnly:
+            "Haz clic sobre cualquier charco para cargar la receta sin alterar la mezcla"
+        }
+    }
+
+    public var ffiValue: UInt32 {
+        switch self {
+        case .mixBrush: UInt32(AvppMixingTrayMode_MixBrush.rawValue)
+        case .waterDropper: UInt32(AvppMixingTrayMode_WaterDropper.rawValue)
+        case .cleanWipe: UInt32(AvppMixingTrayMode_CleanWipe.rawValue)
+        case .sampleOnly: UInt32(AvppMixingTrayMode_SampleOnly.rawValue)
         }
     }
 }
@@ -111,47 +209,86 @@ public enum ToolChoice: UInt32, CaseIterable, Identifiable, Sendable {
     case graphite2B = 7
     case graphite6B = 8
     case kneadedEraser = 9
+    case watercolorFilbert = 10
+    case watercolorFan = 11
+    case watercolorDryBristle = 12
+    case watercolorSplatter = 13
+    case gouacheOpaque = 14
+    case sumiCalligraphy = 15
+    case dipPenInk = 16
+    case willowCharcoal = 17
 
     public static let watercolorTools: [ToolChoice] = [
         .watercolorRound,
         .watercolorMop,
         .watercolorFlat,
         .watercolorLiner,
+        .watercolorFilbert,
+        .watercolorFan,
+        .watercolorDryBristle,
+        .watercolorSplatter,
         .waterBrush,
         .absorbentSponge,
     ]
 
-    public static let graphiteTools: [ToolChoice] = [
+    public static let gouacheInkTools: [ToolChoice] = [
+        .gouacheOpaque,
+        .sumiCalligraphy,
+        .dipPenInk,
+    ]
+
+    public static let dryMediaTools: [ToolChoice] = [
         .graphite2H,
         .graphite2B,
         .graphite6B,
+        .willowCharcoal,
         .kneadedEraser,
+    ]
+
+    /// Legacy alias kept for source compatibility with existing callers/tests.
+    public static let graphiteTools: [ToolChoice] = dryMediaTools
+
+    /// Quick 6-favorite studio dock (keys `1`…`6`).
+    public static let favoriteStudioTools: [ToolChoice] = [
+        .watercolorRound,
+        .watercolorMop,
+        .watercolorFan,
+        .gouacheOpaque,
+        .graphite2B,
+        .willowCharcoal,
     ]
 
     public var id: UInt32 { rawValue }
 
+    public var category: ToolCategoryChoice {
+        switch self {
+        case .gouacheOpaque, .sumiCalligraphy, .dipPenInk:
+            .gouacheInk
+        case .graphite2H, .graphite2B, .graphite6B, .willowCharcoal, .kneadedEraser:
+            .dryMedia
+        default:
+            .watercolor
+        }
+    }
+
     public var medium: MediumFamily {
         switch self {
-        case .graphite2H, .graphite2B, .graphite6B, .kneadedEraser:
+        case .graphite2H, .graphite2B, .graphite6B, .willowCharcoal, .kneadedEraser:
             .graphite
         default:
             .watercolor
         }
     }
 
-    public var isGraphite: Bool { medium == .graphite }
+    public var isDryMedia: Bool { medium == .graphite }
+    public var isGraphite: Bool { isDryMedia }
 
     public var usesWater: Bool {
-        medium == .watercolor && self != .absorbentSponge
+        !isDryMedia && self != .absorbentSponge
     }
 
     public var usesPigmentLoad: Bool {
-        switch self {
-        case .watercolorRound, .watercolorMop, .watercolorFlat, .watercolorLiner:
-            true
-        default:
-            false
-        }
+        !isDryMedia && self != .waterBrush && self != .absorbentSponge
     }
 
     public var name: String {
@@ -160,11 +297,19 @@ public enum ToolChoice: UInt32, CaseIterable, Identifiable, Sendable {
         case .watercolorMop: "Mopa / Aguada"
         case .watercolorFlat: "Pincel Plano"
         case .watercolorLiner: "Delineador"
+        case .watercolorFilbert: "Lengua de Gato"
+        case .watercolorFan: "Abanico"
+        case .watercolorDryBristle: "Cerda Seca"
+        case .watercolorSplatter: "Salpicadura"
         case .waterBrush: "Pincel de Agua"
-        case .absorbentSponge: "Esponja Secante"
+        case .absorbentSponge: "Esponja Porosa"
+        case .gouacheOpaque: "Gouache Cubriente"
+        case .sumiCalligraphy: "Pincel Sumi"
+        case .dipPenInk: "Plumilla de Tinta"
         case .graphite2H: "Lápiz 2H"
         case .graphite2B: "Lápiz 2B"
         case .graphite6B: "Lápiz 6B"
+        case .willowCharcoal: "Carboncillo Natural"
         case .kneadedEraser: "Borrador Moldeable"
         }
     }
@@ -175,12 +320,51 @@ public enum ToolChoice: UInt32, CaseIterable, Identifiable, Sendable {
         case .watercolorMop: "Mopa"
         case .watercolorFlat: "Plano"
         case .watercolorLiner: "Delineador"
+        case .watercolorFilbert: "Lengua"
+        case .watercolorFan: "Abanico"
+        case .watercolorDryBristle: "Cerda Seca"
+        case .watercolorSplatter: "Salpicadura"
         case .waterBrush: "Agua"
         case .absorbentSponge: "Esponja"
+        case .gouacheOpaque: "Gouache"
+        case .sumiCalligraphy: "Sumi"
+        case .dipPenInk: "Plumilla"
         case .graphite2H: "2H"
         case .graphite2B: "2B"
         case .graphite6B: "6B"
+        case .willowCharcoal: "Carboncillo"
         case .kneadedEraser: "Borrador"
+        }
+    }
+
+    public var compactChipLabel: String {
+        switch self {
+        case .willowCharcoal: "Carb."
+        case .kneadedEraser: "Borr."
+        default: shortName
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .watercolorRound: "Marta natural · punta fina y vientre equilibrado"
+        case .watercolorMop: "Pelo de ardilla · gran carga para cielos y lavados"
+        case .watercolorFlat: "Cincel angular · aristas nítidas y arquitectura"
+        case .watercolorLiner: "Rigger largo · líneas finas y detalles botánicos"
+        case .watercolorFilbert: "Punta almendrada · pétalos y veladuras suaves"
+        case .watercolorFan: "Cerdas separadas · follaje, hierba y reflejos"
+        case .watercolorDryBristle: "Pincel seco rugoso · atrapa las crestas del algodón"
+        case .watercolorSplatter: "Gotas y rocío húmedo · textura orgánica libre"
+        case .waterBrush: "Agua limpia · rehumedece, funde y crea floraciones"
+        case .absorbentSponge: "Esponja marina · levanta charcos, nubes y luces"
+        case .gouacheOpaque: "Cuerpo cremoso y mate · cubre sobre veladuras secas"
+        case .sumiCalligraphy: "Tinta oriental · gran contraste y barrido seco veloz"
+        case .dipPenInk: "Acero fino · trazo nítido con mordida capilar sutil"
+        case .graphite2H: "Mina dura · encaje fino bajo veladuras de acuarela"
+        case .graphite2B: "Grafito equilibrado · sombreado expresivo y grano"
+        case .graphite6B: "Mina blanda oscura · bruñido satinado al presionar"
+        case .willowCharcoal: "Sauce carbonizado · negro mate aterciopelado y grano"
+        case .kneadedEraser: "Goma maleable · levanta solo grafito y carboncillo"
         }
     }
 
@@ -190,11 +374,19 @@ public enum ToolChoice: UInt32, CaseIterable, Identifiable, Sendable {
         case .watercolorMop: "drop.triangle.fill"
         case .watercolorFlat: "rectangle.portrait.tophalf.filled"
         case .watercolorLiner: "pencil.tip"
+        case .watercolorFilbert: "leaf.fill"
+        case .watercolorFan: "rays"
+        case .watercolorDryBristle: "scribble"
+        case .watercolorSplatter: "sparkles"
         case .waterBrush: "drop.fill"
         case .absorbentSponge: "rectangle.dashed"
+        case .gouacheOpaque: "paintbrush.fill"
+        case .sumiCalligraphy: "signature"
+        case .dipPenInk: "pencil.and.outline"
         case .graphite2H: "pencil.line"
         case .graphite2B: "pencil"
         case .graphite6B: "scribble.variable"
+        case .willowCharcoal: "flame.fill"
         case .kneadedEraser: "eraser.fill"
         }
     }
@@ -205,11 +397,19 @@ public enum ToolChoice: UInt32, CaseIterable, Identifiable, Sendable {
         case .watercolorMop: 120.0
         case .watercolorFlat: 64.0
         case .watercolorLiner: 14.0
+        case .watercolorFilbert: 56.0
+        case .watercolorFan: 92.0
+        case .watercolorDryBristle: 68.0
+        case .watercolorSplatter: 96.0
         case .waterBrush: 60.0
         case .absorbentSponge: 84.0
+        case .gouacheOpaque: 52.0
+        case .sumiCalligraphy: 38.0
+        case .dipPenInk: 9.0
         case .graphite2H: 6.0
         case .graphite2B: 10.0
         case .graphite6B: 18.0
+        case .willowCharcoal: 26.0
         case .kneadedEraser: 36.0
         }
     }
@@ -220,11 +420,19 @@ public enum ToolChoice: UInt32, CaseIterable, Identifiable, Sendable {
         case .watercolorMop: 24.0
         case .watercolorFlat: 10.0
         case .watercolorLiner: 3.0
+        case .watercolorFilbert: 10.0
+        case .watercolorFan: 22.0
+        case .watercolorDryBristle: 14.0
+        case .watercolorSplatter: 24.0
         case .waterBrush: 8.0
         case .absorbentSponge: 14.0
+        case .gouacheOpaque: 8.0
+        case .sumiCalligraphy: 6.0
+        case .dipPenInk: 2.0
         case .graphite2H: 2.0
         case .graphite2B: 2.5
         case .graphite6B: 3.0
+        case .willowCharcoal: 5.0
         case .kneadedEraser: 6.0
         }
     }
@@ -235,11 +443,19 @@ public enum ToolChoice: UInt32, CaseIterable, Identifiable, Sendable {
         case .watercolorMop: 320.0
         case .watercolorFlat: 280.0
         case .watercolorLiner: 72.0
+        case .watercolorFilbert: 260.0
+        case .watercolorFan: 300.0
+        case .watercolorDryBristle: 280.0
+        case .watercolorSplatter: 320.0
         case .waterBrush: 300.0
         case .absorbentSponge: 300.0
+        case .gouacheOpaque: 260.0
+        case .sumiCalligraphy: 220.0
+        case .dipPenInk: 36.0
         case .graphite2H: 48.0
         case .graphite2B: 72.0
         case .graphite6B: 110.0
+        case .willowCharcoal: 160.0
         case .kneadedEraser: 160.0
         }
     }
@@ -250,9 +466,16 @@ public enum ToolChoice: UInt32, CaseIterable, Identifiable, Sendable {
         case .watercolorMop: 0.84
         case .watercolorFlat: 0.58
         case .watercolorLiner: 0.54
+        case .watercolorFilbert: 0.68
+        case .watercolorFan: 0.48
+        case .watercolorDryBristle: 0.14
+        case .watercolorSplatter: 0.82
         case .waterBrush: 0.78
         case .absorbentSponge: 0.0
-        case .graphite2H, .graphite2B, .graphite6B, .kneadedEraser: 0.0
+        case .gouacheOpaque: 0.32
+        case .sumiCalligraphy: 0.56
+        case .dipPenInk: 0.36
+        case .graphite2H, .graphite2B, .graphite6B, .willowCharcoal, .kneadedEraser: 0.0
         }
     }
 
@@ -262,20 +485,38 @@ public enum ToolChoice: UInt32, CaseIterable, Identifiable, Sendable {
         case .watercolorMop: 0.58
         case .watercolorFlat: 0.76
         case .watercolorLiner: 0.86
+        case .watercolorFilbert: 0.68
+        case .watercolorFan: 0.78
+        case .watercolorDryBristle: 0.82
+        case .watercolorSplatter: 0.76
         case .waterBrush: 0.0
         case .absorbentSponge: 0.0
+        case .gouacheOpaque: 0.94
+        case .sumiCalligraphy: 0.96
+        case .dipPenInk: 0.98
         case .graphite2H: 0.52
         case .graphite2B: 0.74
         case .graphite6B: 0.92
+        case .willowCharcoal: 0.98
         case .kneadedEraser: 0.0
         }
     }
 
     public var cursorBaseAspect: Double {
         switch self {
-        case .watercolorFlat: 2.6
+        case .watercolorMop: 1.08
+        case .watercolorFlat: 3.2
         case .watercolorLiner: 1.15
-        case .absorbentSponge, .kneadedEraser: 1.15
+        case .watercolorFilbert: 1.85
+        case .watercolorFan: 3.6
+        case .watercolorDryBristle: 2.1
+        case .absorbentSponge: 1.12
+        case .gouacheOpaque: 1.35
+        case .sumiCalligraphy: 1.25
+        case .dipPenInk: 1.30
+        case .graphite6B: 1.05
+        case .willowCharcoal: 1.25
+        case .kneadedEraser: 1.15
         default: 1.0
         }
     }
@@ -292,6 +533,14 @@ public enum ToolChoice: UInt32, CaseIterable, Identifiable, Sendable {
         case .graphite2B: UInt32(AvppToolKind_Graphite2B.rawValue)
         case .graphite6B: UInt32(AvppToolKind_Graphite6B.rawValue)
         case .kneadedEraser: UInt32(AvppToolKind_KneadedEraser.rawValue)
+        case .watercolorFilbert: UInt32(AvppToolKind_WatercolorFilbert.rawValue)
+        case .watercolorFan: UInt32(AvppToolKind_WatercolorFan.rawValue)
+        case .watercolorDryBristle: UInt32(AvppToolKind_WatercolorDryBristle.rawValue)
+        case .watercolorSplatter: UInt32(AvppToolKind_WatercolorSplatter.rawValue)
+        case .gouacheOpaque: UInt32(AvppToolKind_GouacheOpaque.rawValue)
+        case .sumiCalligraphy: UInt32(AvppToolKind_SumiCalligraphy.rawValue)
+        case .dipPenInk: UInt32(AvppToolKind_DipPenInk.rawValue)
+        case .willowCharcoal: UInt32(AvppToolKind_WillowCharcoal.rawValue)
         }
     }
 }
@@ -319,9 +568,17 @@ public enum PigmentSetChoice: UInt32, CaseIterable, Identifiable, Sendable {
 
     public var label: String {
         switch self {
-        case .classic14: "Acuarela clásica 14"
-        case .limitedTriad: "Tríada limitada"
-        case .earthBotanical: "Tierras y botánica"
+        case .classic14: "Clásico (14)"
+        case .limitedTriad: "Paisaje"
+        case .earthBotanical: "Botánico"
+        }
+    }
+
+    public var shortLabel: String {
+        switch self {
+        case .classic14: "Clásico"
+        case .limitedTriad: "Paisaje"
+        case .earthBotanical: "Botánico"
         }
     }
 
@@ -600,19 +857,28 @@ public enum SupportKindChoice: UInt32, CaseIterable, Identifiable, Sendable {
 
     public var label: String {
         switch self {
-        case .coldPress: "Prensado en frío"
-        case .rough: "Grano grueso"
-        case .hotPress: "Prensado en caliente"
-        case .warmCream: "Crema cálido"
+        case .coldPress: "Grano Fino"
+        case .rough: "Grano Grueso"
+        case .hotPress: "Satinado"
+        case .warmCream: "Crema Cálido"
         }
     }
 
     public var shortLabel: String {
         switch self {
-        case .coldPress: "Frío"
+        case .coldPress: "Fino"
         case .rough: "Grueso"
-        case .hotPress: "Caliente"
+        case .hotPress: "Satinado"
         case .warmCream: "Crema"
+        }
+    }
+
+    public var paperTextureFilename: String {
+        switch self {
+        case .coldPress: "paper_cold_press"
+        case .rough: "paper_rough"
+        case .hotPress: "paper_hot_press"
+        case .warmCream: "paper_warm_cream"
         }
     }
 
@@ -1435,6 +1701,16 @@ public final class StudioModel {
     public var isPaletteOpen: Bool = false
     public var isPalettePinned: Bool = false
     public var isToolDrawerExpanded: Bool = false
+    public var isBrushGalleryOpen: Bool = false
+    public var isShortcutsGuideOpen: Bool = false
+    public var selectedGalleryCategory: ToolCategoryChoice = .watercolor
+    public var mixingTrayMode: MixingTrayModeChoice = .mixBrush
+
+    /// Lazily cached GPU-rendered real-media brushstroke preview strips (`engine_render_brush_preview_rgba8`).
+    public var brushPreviews: [ToolChoice: CGImage] = [:]
+
+    /// Live viewport bounds size in points, synced by `CanvasNSView` for exact 100 % zoom math.
+    public var viewportViewSize: CGSize = CGSize(width: 1440, height: 900)
 
     // Popovers, Sheets & Transient Dialog Drafts (kept in @Observable for full Swift 6 CLT portability)
     public var isLayersPopoverOpen: Bool = false
@@ -1510,6 +1786,9 @@ public final class StudioModel {
 
     @ObservationIgnored
     public var onOpenAboutWindow: (() -> Void)?
+
+    @ObservationIgnored
+    public var onRequestCanvasSample: (() -> Void)?
 
     public init(
         userDefaults: UserDefaults = .standard,
@@ -1621,8 +1900,26 @@ public final class StudioModel {
         layers.count > 12 || pausedWetLayerCount > 3
     }
 
+    public var activeLayer: LayerItem? {
+        guard activeLayerIndex >= 0, activeLayerIndex < layers.count else {
+            return layers.first
+        }
+        return layers[activeLayerIndex]
+    }
+
     public var documentDisplayTitle: String {
         currentDocumentURL?.deletingPathExtension().lastPathComponent ?? "Obra sin título"
+    }
+
+    /// Lazily populates GPU-rendered brush preview strips once the Metal engine is attached.
+    public func ensureBrushPreviewsLoaded(for tools: [ToolChoice]? = nil) {
+        guard engineBridge.isAttached else { return }
+        let targets = tools ?? ToolChoice.allCases
+        for tool in targets where brushPreviews[tool] == nil {
+            if let image = engineBridge.renderBrushPreview(tool: tool, width: 320, height: 76) {
+                brushPreviews[tool] = image
+            }
+        }
     }
 
     public func pigmentMetadata(forSlot slot: Int) -> PigmentMetadata? {
@@ -1669,6 +1966,7 @@ public final class StudioModel {
     /// 3. Arms the 60 s crash-safe periodic autosave loop and syncs window metadata.
     public func handleEngineAttached() {
         startAutosaveLoop()
+        ensureBrushPreviewsLoaded(for: [selectedTool] + ToolChoice.favoriteStudioTools)
 
         if !pendingOpenDocumentURLs.isEmpty {
             let queued = pendingOpenDocumentURLs
@@ -1771,6 +2069,7 @@ public final class StudioModel {
         }
 
         selectedTool = tool
+        selectedGalleryCategory = tool.category
         if tool.usesPigmentLoad {
             lastWatercolorPaintTool = tool
         }
@@ -1790,7 +2089,42 @@ public final class StudioModel {
         brushSize = memory.size
         brushWater = memory.water
         brushLoad = memory.load
+        if brushPreviews[tool] == nil {
+            ensureBrushPreviewsLoaded(for: [tool])
+        }
         onBrushVisualChanged?()
+    }
+
+    public func toggleBrushGallery() {
+        withAnimation(.snappy(duration: 0.22)) {
+            isBrushGalleryOpen.toggle()
+            if isBrushGalleryOpen {
+                isFocusMode = false
+                if !isPalettePinned {
+                    isPaletteOpen = false
+                }
+                selectedGalleryCategory = selectedTool.category
+                ensureBrushPreviewsLoaded(for: selectedGalleryCategory.tools)
+            }
+        }
+    }
+
+    public func openPreferences() {
+        if isFocusMode {
+            isFocusMode = false
+        }
+        isPreferencesPopoverOpen = true
+    }
+
+    public func requestPhysicalCanvasSample() {
+        if let handler = onRequestCanvasSample {
+            handler()
+        } else {
+            showToast(
+                message: "Muestreo físico (I)",
+                detail: "Mantén pulsada la tecla I y haz clic sobre el soporte"
+            )
+        }
     }
 
     public func toggleRoundAndWaterBrush() {
@@ -1899,38 +2233,63 @@ public final class StudioModel {
         prevX: Float,
         prevY: Float,
         pressure: Float,
-        isStart: Bool
+        isStart: Bool,
+        mode: MixingTrayModeChoice? = nil
     ) {
+        let resolvedMode = mode ?? mixingTrayMode
         engineBridge.strokeMixingTray(
             x: x,
             y: y,
             prevX: prevX,
             prevY: prevY,
             pressure: pressure,
-            isStart: isStart
+            isStart: isStart,
+            mode: resolvedMode
         )
-        let sampled = engineBridge.sampleMixingTray(x: x, y: y)
-        if !sampled.isCleanWater {
-            activeRecipe = sampled
-            hasCustomSampledSwatch = false
-            brushWater = sampled.water
-            brushLoad = sampled.load
+
+        switch resolvedMode {
+        case .mixBrush:
+            if engineBridge.isAttached {
+                let updated = engineBridge.activePigmentRecipe()
+                if !updated.isCleanWater {
+                    activeRecipe = updated
+                    hasCustomSampledSwatch = false
+                    brushWater = updated.water
+                    brushLoad = updated.load
+                }
+            }
+            markDocumentDirty()
+            refreshMixingTrayImage()
+
+        case .waterDropper, .cleanWipe:
+            markDocumentDirty()
+            refreshMixingTrayImage()
+
+        case .sampleOnly:
+            if engineBridge.isAttached {
+                let sampled = engineBridge.activePigmentRecipe()
+                activeRecipe = sampled
+                hasCustomSampledSwatch = false
+                brushWater = sampled.water
+                brushLoad = sampled.load
+            }
+            if isStart {
+                showToast(message: "Receta tomada de la porcelana", detail: activeRecipeSubtitle)
+            }
         }
-        markDocumentDirty()
-        refreshMixingTrayImage()
     }
 
     public func sampleMixingTrayOnly(x: Float, y: Float) {
         let sampled = engineBridge.sampleMixingTray(x: x, y: y)
         applyRecipe(sampled)
-        showToast(message: "Receta tomada de la bandeja", detail: activeRecipeSubtitle)
+        showToast(message: "Receta tomada de la porcelana", detail: activeRecipeSubtitle)
     }
 
     public func clearMixingTray() {
         engineBridge.clearMixingTray()
         markDocumentDirty()
         refreshMixingTrayImage()
-        showToast(message: "Bandeja cerámica limpia", detail: nil)
+        showToast(message: "Mesa de mezcla limpia", detail: nil)
     }
 
     public func refreshMixingTrayImage() {
@@ -2041,6 +2400,43 @@ public final class StudioModel {
         updateCamera(next)
     }
 
+    public func zoomIn(factor: Float = 1.25) {
+        guard factor.isFinite, factor > 0 else { return }
+        var next = camera
+        next.zoom = min(max(next.zoom * factor, ViewportCamera.minZoom), ViewportCamera.maxZoom)
+        updateCamera(next)
+    }
+
+    public func zoomOut(factor: Float = 1.25) {
+        guard factor.isFinite, factor > 0 else { return }
+        var next = camera
+        next.zoom = min(max(next.zoom / factor, ViewportCamera.minZoom), ViewportCamera.maxZoom)
+        updateCamera(next)
+    }
+
+    public func zoomToActualSize() {
+        let viewSize = viewportViewSize.width > 0 && viewportViewSize.height > 0
+            ? viewportViewSize
+            : CGSize(width: 1440, height: 900)
+        let fit = camera.fitScale(viewSize: viewSize, canvasSize: activeCanvasSize)
+        let targetZoom = Float(1.0 / max(fit, 0.05))
+        var next = camera
+        next.zoom = min(max(targetZoom, ViewportCamera.minZoom), ViewportCamera.maxZoom)
+        updateCamera(next)
+    }
+
+    public func rotateBy(degrees: Double) {
+        guard degrees.isFinite else { return }
+        var next = camera
+        let deltaRad = Float(degrees * .pi / 180.0)
+        var rotated = ViewportCamera.normalizedAngle(next.rotationRad + deltaRad)
+        if abs(rotated) < (0.8 * Float.pi / 180.0) {
+            rotated = 0.0
+        }
+        next.rotationRad = rotated
+        updateCamera(next)
+    }
+
     public func toggleFlipX() {
         var next = camera
         next.flipX.toggle()
@@ -2052,6 +2448,7 @@ public final class StudioModel {
             isFocusMode.toggle()
             if isFocusMode {
                 isPaletteOpen = false
+                isBrushGalleryOpen = false
                 radialMenu.isOpen = false
             }
         }
@@ -2062,6 +2459,7 @@ public final class StudioModel {
             isPaletteOpen.toggle()
             if isPaletteOpen {
                 isFocusMode = false
+                isBrushGalleryOpen = false
                 refreshMixingTrayImage()
             }
         }
@@ -2070,6 +2468,11 @@ public final class StudioModel {
     public func handleCanvasTouchDown() {
         if radialMenu.isOpen {
             radialMenu.isOpen = false
+        }
+        if isBrushGalleryOpen {
+            withAnimation(.easeOut(duration: 0.16)) {
+                isBrushGalleryOpen = false
+            }
         }
         if isPaletteOpen && !isPalettePinned {
             withAnimation(.easeOut(duration: 0.16)) {
@@ -2170,6 +2573,33 @@ public final class StudioModel {
             refreshLayersFromEngine()
             showToast(message: "Capa fusionada hacia abajo", detail: nil)
         }
+    }
+
+    public func duplicateActiveLayer() {
+        duplicateLayer(at: activeLayerIndex)
+    }
+
+    public func deleteActiveLayer() {
+        deleteLayer(at: activeLayerIndex)
+    }
+
+    public func mergeActiveLayerDown() {
+        mergeLayerDown(at: activeLayerIndex)
+    }
+
+    public func moveActiveLayer(delta: Int) {
+        let target = activeLayerIndex + delta
+        moveLayer(from: activeLayerIndex, to: target)
+    }
+
+    public func toggleActiveLayerVisibility() {
+        guard let current = activeLayer else { return }
+        setLayerVisibility(at: current.index, visible: !current.visible)
+    }
+
+    public func toggleActiveLayerLock() {
+        guard let current = activeLayer else { return }
+        setLayerLocked(at: current.index, locked: !current.locked)
     }
 
     // MARK: - Undo / Redo

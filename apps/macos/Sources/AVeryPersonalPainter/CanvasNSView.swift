@@ -79,6 +79,17 @@ final class CanvasNSView: NSView {
         model.onBrushVisualChanged = { [weak self] in
             self?.updateHoverCursorGeometry()
         }
+        model.onRequestCanvasSample = { [weak self] in
+            guard let self else { return }
+            if self.isPointerInside {
+                self.performPhysicalSample(atScreenYDown: self.currentHoverYDown())
+            } else {
+                self.model.showToast(
+                    message: "Muestreo físico (I)",
+                    detail: "Sitúa el cursor sobre el pliego y pulsa I"
+                )
+            }
+        }
     }
 
     @available(*, unavailable)
@@ -168,12 +179,18 @@ final class CanvasNSView: NSView {
 
     override func layout() {
         super.layout()
+        if bounds.size.width > 0 && bounds.size.height > 0 {
+            model.viewportViewSize = bounds.size
+        }
         syncDrawableSizeAndEnsureEngine()
         updateOverlayLayerFrames()
     }
 
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
+        if newSize.width > 0 && newSize.height > 0 {
+            model.viewportViewSize = newSize
+        }
         syncDrawableSizeAndEnsureEngine()
         updateOverlayLayerFrames()
     }
@@ -1059,12 +1076,16 @@ final class CanvasNSView: NSView {
     private func handleStudioKeyDown(_ event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection([.command, .control, .option])
 
-        // Escape dismisses radial menu or open palette
+        // Escape dismisses radial menu, brush gallery, or open palette
         if event.keyCode == 53 && modifiers.isEmpty {
             if model.radialMenu.isOpen {
                 withAnimation(.easeOut(duration: 0.12)) {
                     model.radialMenu.isOpen = false
                 }
+                return true
+            }
+            if model.isBrushGalleryOpen {
+                model.toggleBrushGallery()
                 return true
             }
             if model.isPaletteOpen {
@@ -1116,9 +1137,24 @@ final class CanvasNSView: NSView {
                 }
             }
             return true
+        case "b":
+            if !event.isARepeat {
+                model.toggleBrushGallery()
+            }
+            return true
         case "p":
             if !event.isARepeat {
                 model.togglePalette()
+            }
+            return true
+        case "1", "2", "3", "4", "5", "6":
+            if !event.isARepeat, let digit = Int(chars) {
+                let favorites = ToolChoice.favoriteStudioTools
+                let index = digit - 1
+                if index >= 0 && index < favorites.count {
+                    model.selectTool(favorites[index])
+                    updateHoverCursorGeometry()
+                }
             }
             return true
         case "d":

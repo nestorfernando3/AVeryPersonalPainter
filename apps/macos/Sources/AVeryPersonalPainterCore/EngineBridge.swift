@@ -386,7 +386,7 @@ public final class EngineBridge {
         return engine_merge_layer_down(handle, index)
     }
 
-    // MARK: - Mixing Tray & Physical Sampling
+    // MARK: - Mixing Tray, Brush Previews & Physical Sampling
 
     public func strokeMixingTray(
         x: Float,
@@ -394,10 +394,62 @@ public final class EngineBridge {
         prevX: Float,
         prevY: Float,
         pressure: Float,
-        isStart: Bool
+        isStart: Bool,
+        mode: MixingTrayModeChoice = .mixBrush
     ) {
         guard let handle = handleBox?.raw else { return }
-        engine_stroke_mixing_tray(handle, x, y, prevX, prevY, pressure, isStart)
+        engine_stroke_mixing_tray_mode(
+            handle,
+            x,
+            y,
+            prevX,
+            prevY,
+            pressure,
+            isStart,
+            mode.ffiValue
+        )
+    }
+
+    public func renderBrushPreview(
+        tool: ToolChoice,
+        width: Int = 320,
+        height: Int = 76
+    ) -> CGImage? {
+        guard let handle = handleBox?.raw else { return nil }
+        let clampedWidth = min(max(width, 64), 512)
+        let clampedHeight = min(max(height, 24), 256)
+        let byteCount = clampedWidth * clampedHeight * 4
+        var buffer = Data(count: byteCount)
+
+        let ok = buffer.withUnsafeMutableBytes { raw -> Bool in
+            guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else {
+                return false
+            }
+            return engine_render_brush_preview_rgba8(
+                handle,
+                tool.ffiValue,
+                UInt32(clampedWidth),
+                UInt32(clampedHeight),
+                base,
+                UInt(raw.count)
+            )
+        }
+        guard ok else { return nil }
+
+        guard let provider = CGDataProvider(data: buffer as CFData) else { return nil }
+        return CGImage(
+            width: clampedWidth,
+            height: clampedHeight,
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            bytesPerRow: clampedWidth * 4,
+            space: displayP3Space,
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: true,
+            intent: .defaultIntent
+        )
     }
 
     public func sampleMixingTray(x: Float, y: Float) -> PigmentRecipeModel {

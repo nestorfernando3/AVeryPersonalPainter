@@ -74,25 +74,16 @@ struct LayersPopoverView: View {
             // Selected layer optical intensity & structural controls
             if let current = activeLayer {
                 VStack(alignment: .leading, spacing: 9) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text("Intensidad óptica (veladura)")
-                                .font(.system(size: 11, weight: .medium))
-                            Spacer()
-                            Text("\(Int((current.opacity * 100.0).rounded()))%")
-                                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
-                        }
-                        Slider(
-                            value: Binding(
-                                get: { Double(current.opacity) },
-                                set: { model.setLayerOpacity(at: current.index, opacity: Float($0)) }
-                            ),
-                            in: 0.0...1.0
-                        )
-                        .controlSize(.small)
-                    }
+                    AtelierSlider(
+                        title: "Intensidad óptica (veladura)",
+                        valueText: "\(Int((current.opacity * 100.0).rounded()))%",
+                        value: Binding(
+                            get: { Double(current.opacity) },
+                            set: { model.setLayerOpacity(at: current.index, opacity: Float($0)) }
+                        ),
+                        range: 0.0...1.0,
+                        style: .ink
+                    )
 
                     // Order / duplicate / merge / delete toolbar
                     HStack(spacing: 5) {

@@ -2,67 +2,89 @@ import AVeryPersonalPainterCore
 import AppKit
 import SwiftUI
 
-/// Collapsible "Godete Primero" Physical Palette uniting:
-/// 1) Estuche de pigmentos (3 factory sets + ceramic half-pans + custom `+` tone slots 14/15),
-/// 2) Bandeja de mezcla cerámica (`512×512`), and
-/// 3) Vaso de agua (`W`) for instant brush rinse.
+/// Museum-grade ergonomic horizontal floating Porcelain Godete (`~668 pt` wide):
+/// - Left Column (`276 pt`): Curated Estuche de pigmentos (Clásico / Paisaje / Botánico),
+///   sculpted recessed porcelain pans, Active Recipe Summary Card, and illustrated glass Vaso de agua (`W`).
+/// - Right Column (`356 pt`): Mesa de Mezcla de Porcelana with 4 tactile mixing modes
+///   (`Mezclar`, `Agua`, `Esponja`, `Muestrear`) and a true 1:1 SQUARE `336×336 pt` ceramic surface.
 struct PhysicalPaletteView: View {
     @Bindable var model: StudioModel
+    @Environment(\.colorScheme) private var colorScheme
 
-    private var columns: [GridItem] {
-        Array(repeating: GridItem(.flexible(), spacing: 7), count: 5)
+    private var panColumns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: 6), count: 5)
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 11) {
             headerBar
-            hairline
-            pigmentCaseZone
-            hairline
-            mixingTrayZone
-            hairline
-            waterJarZone
+
+            Rectangle()
+                .fill(Color.primary.opacity(0.08))
+                .frame(height: 0.75)
+
+            HStack(alignment: .top, spacing: 14) {
+                leftPigmentColumn
+                    .frame(width: 276)
+
+                Rectangle()
+                    .fill(Color.primary.opacity(0.08))
+                    .frame(width: 0.75)
+
+                rightPorcelainColumn
+                    .frame(width: 356)
+            }
         }
         .padding(14)
-        .frame(width: 316)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.8)
+        .frame(width: 676)
+        .background(
+            ZStack {
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .fill(.regularMaterial)
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .fill(
+                        colorScheme == .dark
+                            ? Color(.displayP3, red: 0.145, green: 0.140, blue: 0.132, opacity: 0.56)
+                            : Color(.displayP3, red: 0.985, green: 0.978, blue: 0.964, opacity: 0.70)
+                    )
+            }
         )
-        .shadow(color: .black.opacity(0.16), radius: 22, y: 10)
+        .overlay(
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .strokeBorder(AtelierPalette.topEdgeSpecular(for: colorScheme), lineWidth: 0.95)
+        )
+        .shadow(color: .black.opacity(colorScheme == .dark ? 0.40 : 0.18), radius: 28, y: 12)
         .onAppear {
             model.refreshMixingTrayImage()
         }
     }
 
-    private var hairline: some View {
-        Rectangle()
-            .fill(Color.primary.opacity(0.08))
-            .frame(height: 0.75)
-    }
-
-    // MARK: - Header
+    // MARK: - Top Header
 
     private var headerBar: some View {
         HStack(spacing: 8) {
-            Text("PALETA FÍSICA")
-                .font(.system(size: 10, weight: .semibold))
-                .tracking(0.8)
-                .foregroundStyle(.secondary)
+            HStack(spacing: 6) {
+                Image(systemName: "paintpalette.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(AtelierPalette.warmTerracotta)
+                Text("PALETA FÍSICA · GODETE DE PORCELANA")
+                    .font(.system(size: 10, weight: .semibold))
+                    .tracking(0.85)
+                    .foregroundStyle(.secondary)
+            }
 
             Spacer()
 
             Button {
                 model.isPalettePinned.toggle()
             } label: {
-                HStack(spacing: 3.5) {
+                HStack(spacing: 4) {
                     Image(systemName: model.isPalettePinned ? "pin.fill" : "pin")
                         .font(.system(size: 10, weight: .semibold))
                     Text(model.isPalettePinned ? "Fijada" : "Fijar")
                         .font(.system(size: 10, weight: .medium))
                 }
-                .padding(.horizontal, 7)
+                .padding(.horizontal, 8)
                 .padding(.vertical, 3.5)
                 .background(
                     Capsule()
@@ -79,7 +101,7 @@ struct PhysicalPaletteView: View {
                 Image(systemName: "xmark")
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(.secondary)
-                    .frame(width: 22, height: 22)
+                    .frame(width: 23, height: 23)
                     .background(Circle().fill(Color.primary.opacity(0.06)))
             }
             .buttonStyle(.plain)
@@ -87,33 +109,62 @@ struct PhysicalPaletteView: View {
         }
     }
 
-    // MARK: - Zone 1: Estuche de pigmentos
+    // MARK: - Left Column (276 pt): Estuche de Pigmentos + Active Recipe + Vaso de Agua
 
-    private var pigmentCaseZone: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack(spacing: 8) {
-                Text("Estuche de pigmentos")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.primary)
+    private var leftPigmentColumn: some View {
+        VStack(alignment: .leading, spacing: 11) {
+            // Estuche header + 3 warm set-selector pills
+            VStack(alignment: .leading, spacing: 7) {
+                HStack {
+                    Text("Estuche de pigmentos")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                    Spacer()
+                    Text("\(model.visibleFactoryPigments().count + model.customPigments.count) pastillas")
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundStyle(.tertiary)
+                }
 
-                Spacer()
-
-                Picker("Estuche", selection: $model.selectedPigmentSet) {
+                HStack(spacing: 4) {
                     ForEach(PigmentSetChoice.allCases) { set in
-                        Text(set.label).tag(set)
+                        let selected = model.selectedPigmentSet == set
+                        Button {
+                            withAnimation(.snappy(duration: 0.16)) {
+                                model.selectedPigmentSet = set
+                            }
+                        } label: {
+                            Text(set.shortLabel)
+                                .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 5)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .fill(
+                                            selected
+                                                ? Color(nsColor: .controlBackgroundColor).opacity(colorScheme == .dark ? 0.90 : 0.98)
+                                                : Color.clear
+                                        )
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .strokeBorder(selected ? Color.primary.opacity(0.10) : Color.clear, lineWidth: 0.7)
+                                )
+                                .foregroundStyle(selected ? .primary : .secondary)
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
-                .pickerStyle(.menu)
-                .labelsHidden()
-                .controlSize(.mini)
+                .padding(3)
+                .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
 
+            // Sculpted porcelain half-pan grid
             let visiblePigments = model.visibleFactoryPigments()
             let activeDominant = model.activeRecipe.isCleanWater ? nil : model.activeRecipe.dominantSlot
 
-            LazyVGrid(columns: columns, spacing: 7) {
+            LazyVGrid(columns: panColumns, spacing: 7) {
                 ForEach(visiblePigments) { pigment in
-                    halfPanWell(
+                    porcelainPanWell(
                         pigment: pigment,
                         isSelected: activeDominant == pigment.id && model.activeRecipe.topComponents.count <= 1
                     )
@@ -122,29 +173,29 @@ struct PhysicalPaletteView: View {
                 // Custom slots 14 & 15 (if defined)
                 ForEach([14, 15], id: \.self) { slot in
                     if let custom = model.customPigments[slot] {
-                        halfPanWell(
+                        porcelainPanWell(
                             pigment: custom,
                             isSelected: activeDominant == slot && model.activeRecipe.topComponents.count <= 1
                         )
                     }
                 }
 
-                // Discreet `+` custom tone creator well
+                // Discreet `+` custom pigment studio button
                 Button {
                     model.isCustomPigmentPopoverOpen.toggle()
                 } label: {
                     VStack(spacing: 3) {
                         ZStack {
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(Color.primary.opacity(0.045))
+                            RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                                .fill(Color.primary.opacity(0.04))
                                 .overlay(
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    RoundedRectangle(cornerRadius: 8.5, style: .continuous)
                                         .strokeBorder(
                                             style: StrokeStyle(lineWidth: 0.9, dash: [3, 2.5])
                                         )
-                                        .foregroundStyle(Color.primary.opacity(0.22))
+                                        .foregroundStyle(Color.primary.opacity(0.24))
                                 )
-                                .frame(height: 36)
+                                .frame(height: 38)
 
                             Image(systemName: "plus")
                                 .font(.system(size: 13, weight: .medium))
@@ -157,45 +208,47 @@ struct PhysicalPaletteView: View {
                     }
                 }
                 .buttonStyle(.plain)
-                .help("Añadir tono personalizado al estuche (espacios 15–16)")
+                .help("Añadir pigmento personalizado al estuche (espacios 15–16)")
                 .popover(isPresented: $model.isCustomPigmentPopoverOpen, arrowEdge: .trailing) {
                     CustomPigmentCreatorView(model: model)
                 }
             }
 
-            // Active pigment detail caption
-            if let dom = activeDominant, let meta = model.pigmentMetadata(forSlot: dom) {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(meta.swatchColor)
-                        .frame(width: 8, height: 8)
-                    Text(meta.name)
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    Text("·")
-                        .foregroundStyle(.tertiary)
-                    Text(meta.traitCaption)
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
+            // Active Recipe Summary Card
+            activeRecipeSummaryCard
+
+            Spacer(minLength: 2)
+
+            // Illustrated glass Vaso de agua (W)
+            waterJarCard
         }
     }
 
-    private func halfPanWell(pigment: PigmentMetadata, isSelected: Bool) -> some View {
+    private func porcelainPanWell(pigment: PigmentMetadata, isSelected: Bool) -> some View {
         Button {
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
             model.selectPigmentWell(slot: pigment.id)
         } label: {
             VStack(spacing: 3) {
                 ZStack(alignment: .topTrailing) {
-                    // Ceramic pan casing
-                    RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-                        .fill(Color.primary.opacity(0.065))
-                        .frame(height: 36)
+                    // Glazed ceramic half-pan rim
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: colorScheme == .dark
+                                    ? [Color.white.opacity(0.11), Color.black.opacity(0.25)]
+                                    : [AtelierPalette.porcelainLight, Color(.displayP3, red: 0.88, green: 0.86, blue: 0.83, opacity: 1.0)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .strokeBorder(Color.black.opacity(colorScheme == .dark ? 0.35 : 0.11), lineWidth: 0.75)
+                        )
+                        .frame(height: 38)
 
-                    // Pigment cake inside porcelain half-pan
+                    // Recessed pigment cake with subtle luminous glaze sheen
                     RoundedRectangle(cornerRadius: 6.5, style: .continuous)
                         .fill(
                             RadialGradient(
@@ -204,19 +257,20 @@ struct PhysicalPaletteView: View {
                                     pigment.swatchColor,
                                     pigment.swatchDeep,
                                 ],
-                                center: UnitPoint(x: 0.35, y: 0.30),
-                                startRadius: 2,
+                                center: UnitPoint(x: 0.34, y: 0.28),
+                                startRadius: 1.5,
                                 endRadius: 28
                             )
                         )
                         .overlay(
                             RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                                .strokeBorder(Color.white.opacity(0.24), lineWidth: 0.65)
+                                .strokeBorder(Color.white.opacity(0.28), lineWidth: 0.65)
                         )
+                        .shadow(color: .black.opacity(0.18), radius: 1.5, y: 0.8)
                         .padding(3.5)
 
-                    // Subtle physical trait indicators: G (granulación) / T (tinción)
-                    HStack(spacing: 2) {
+                    // Physical trait pips: G (granulación) / T (tinción)
+                    HStack(spacing: 1.5) {
                         if pigment.isGranulating {
                             traitMicroBadge("G")
                         }
@@ -227,14 +281,14 @@ struct PhysicalPaletteView: View {
                     .padding(4.5)
 
                     if isSelected {
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .strokeBorder(Color.accentColor, lineWidth: 2)
+                        RoundedRectangle(cornerRadius: 9.5, style: .continuous)
+                            .strokeBorder(Color.accentColor, lineWidth: 2.0)
                     }
                 }
-                .frame(height: 36)
+                .frame(height: 38)
 
                 Text(pigment.code)
-                    .font(.system(size: 8.5, weight: isSelected ? .semibold : .regular, design: .monospaced))
+                    .font(.system(size: 8.5, weight: isSelected ? .bold : .medium, design: .monospaced))
                     .foregroundStyle(isSelected ? .primary : .secondary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
@@ -246,109 +300,125 @@ struct PhysicalPaletteView: View {
 
     private func traitMicroBadge(_ letter: String) -> some View {
         Text(letter)
-            .font(.system(size: 7.5, weight: .bold, design: .rounded))
+            .font(.system(size: 7.2, weight: .bold, design: .rounded))
             .foregroundStyle(.white)
-            .padding(.horizontal, 3)
-            .padding(.vertical, 1)
-            .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 3, style: .continuous))
+            .padding(.horizontal, 2.8)
+            .padding(.vertical, 0.8)
+            .background(Color.black.opacity(0.48), in: RoundedRectangle(cornerRadius: 3, style: .continuous))
     }
 
-    // MARK: - Zone 2: Bandeja de mezcla cerámica
+    private var activeRecipeSummaryCard: some View {
+        let comps = model.activeRecipe.topComponents
+        let activeDominant = model.activeRecipe.isCleanWater ? nil : model.activeRecipe.dominantSlot
 
-    private var mixingTrayZone: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack {
-                Text("Bandeja de mezcla")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.primary)
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 10) {
+                Circle()
+                    .fill(model.activeDisplayRecipeColor)
+                    .frame(width: 34, height: 34)
+                    .overlay(
+                        Circle()
+                            .fill(
+                                RadialGradient(
+                                    colors: [Color.white.opacity(0.32), Color.clear],
+                                    center: UnitPoint(x: 0.30, y: 0.25),
+                                    startRadius: 1,
+                                    endRadius: 16
+                                )
+                            )
+                    )
+                    .overlay(
+                        Circle()
+                            .strokeBorder(Color.white.opacity(0.45), lineWidth: 0.9)
+                    )
+                    .shadow(color: model.activeDisplayRecipeColor.opacity(0.35), radius: 4, y: 1.5)
 
-                Spacer()
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(model.activeRecipeTitle)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
 
-                Button {
-                    model.clearMixingTray()
-                } label: {
-                    Label("Limpiar bandeja", systemImage: "sparkles")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(Color.primary.opacity(0.055), in: Capsule())
+                    if let dom = activeDominant, comps.count <= 1, let meta = model.pigmentMetadata(forSlot: dom) {
+                        Text(meta.traitCaption)
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    } else {
+                        Text("Agua \(Int((model.brushWater * 100).rounded()))% · Carga \(Int((model.brushLoad * 100).rounded()))%")
+                            .font(.system(size: 9.5, design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
                 }
-                .buttonStyle(.plain)
-                .help("Limpiar toda la superficie cerámica de mezcla")
+                Spacer(minLength: 0)
             }
 
-            MixingTrayCanvasView(
-                model: model,
-                image: model.mixingTrayImage,
-                revision: model.mixingTrayRevision
-            )
-            .frame(height: 178)
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.9)
-            )
-            .shadow(color: .black.opacity(0.08), radius: 4, y: 1)
-
-            // Active recipe chips + subtle hint
-            HStack(spacing: 6) {
-                let comps = model.activeRecipe.topComponents
-                if comps.isEmpty || model.activeRecipe.isCleanWater {
-                    Text("Arrastra para mezclar · clic derecho para tomar receta")
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(comps, id: \.slot) { comp in
+            if !model.activeRecipe.isCleanWater && !comps.isEmpty {
+                HStack(spacing: 5) {
+                    ForEach(comps.prefix(3), id: \.slot) { comp in
                         if let meta = model.pigmentMetadata(forSlot: comp.slot) {
                             HStack(spacing: 4) {
                                 Circle()
                                     .fill(meta.swatchColor)
                                     .frame(width: 7, height: 7)
                                 Text("\(meta.code) \(Int((comp.fraction * 100).rounded()))%")
-                                    .font(.system(size: 9, weight: .medium, design: .monospaced))
+                                    .font(.system(size: 9, weight: .semibold, design: .monospaced))
                                     .monospacedDigit()
                             }
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2.5)
-                            .background(Color.primary.opacity(0.055), in: Capsule())
+                            .padding(.horizontal, 6.5)
+                            .padding(.vertical, 3)
+                            .background(Color.primary.opacity(0.06), in: Capsule())
                         }
                     }
+                    Spacer(minLength: 0)
                 }
-                Spacer(minLength: 0)
             }
         }
+        .padding(9.5)
+        .background(Color.primary.opacity(0.042), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
+        )
     }
 
-    // MARK: - Zone 3: Vaso de agua
-
-    private var waterJarZone: some View {
+    private var waterJarCard: some View {
         Button {
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
             model.rinseBrush()
         } label: {
             HStack(spacing: 10) {
+                // Illustrated glass Vaso de agua medallion
                 ZStack {
                     Circle()
                         .fill(
                             RadialGradient(
                                 colors: [
-                                    Color(.displayP3, red: 0.85, green: 0.95, blue: 1.0, opacity: 0.9),
-                                    Color(.displayP3, red: 0.48, green: 0.78, blue: 0.95, opacity: 0.55),
+                                    Color(.displayP3, red: 0.90, green: 0.97, blue: 1.0, opacity: 0.95),
+                                    Color(.displayP3, red: 0.45, green: 0.78, blue: 0.96, opacity: 0.65),
+                                    Color(.displayP3, red: 0.18, green: 0.56, blue: 0.86, opacity: 0.45),
                                 ],
-                                center: UnitPoint(x: 0.35, y: 0.30),
-                                startRadius: 2,
-                                endRadius: 18
+                                center: UnitPoint(x: 0.34, y: 0.28),
+                                startRadius: 1.5,
+                                endRadius: 20
                             )
                         )
-                        .frame(width: 28, height: 28)
+                        .frame(width: 34, height: 34)
                         .overlay(
                             Circle()
-                                .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.8)
+                                .strokeBorder(Color.white.opacity(0.55), lineWidth: 1.1)
+                        )
+                        .overlay(
+                            Circle()
+                                .strokeBorder(AtelierPalette.ceruleanWet.opacity(0.32), lineWidth: 0.8)
+                                .padding(-1.5)
                         )
 
                     Image(systemName: "drop.fill")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(Color(.displayP3, red: 0.14, green: 0.52, blue: 0.82, opacity: 1.0))
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(AtelierPalette.ceruleanWet)
                 }
 
                 VStack(alignment: .leading, spacing: 1.5) {
@@ -358,30 +428,170 @@ struct PhysicalPaletteView: View {
                     Text("Enjuaga el útil con agua limpia (carga 0%)")
                         .font(.system(size: 9.5))
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
 
-                Spacer()
+                Spacer(minLength: 2)
 
                 Text("W")
                     .font(.system(size: 10, weight: .semibold, design: .monospaced))
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 6.5)
                     .padding(.vertical, 3)
-                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .background(Color.primary.opacity(0.065), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 8)
+            .padding(.vertical, 8.5)
             .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color.primary.opacity(0.04))
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .fill(AtelierPalette.ceruleanWet.opacity(colorScheme == .dark ? 0.12 : 0.07))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.75)
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .strokeBorder(AtelierPalette.ceruleanWet.opacity(0.24), lineWidth: 0.8)
             )
         }
         .buttonStyle(.plain)
         .help("Enjuagar el útil pictórico en el vaso de agua (W)")
+    }
+
+    // MARK: - Right Column (356 pt): Mesa de Mezcla de Porcelana (4 Modes + 1:1 336×336 Square)
+
+    private var rightPorcelainColumn: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            // Header + Limpiar button
+            HStack {
+                Text("Mesa de Mezcla de Porcelana")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.primary)
+
+                Spacer()
+
+                Button {
+                    model.clearMixingTray()
+                } label: {
+                    Label("Limpiar", systemImage: "sparkles")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3.5)
+                        .background(Color.primary.opacity(0.06), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Limpiar toda la mesa de mezcla de porcelana")
+            }
+
+            // 4-Mode Tactile Segmented Pill Bar
+            HStack(spacing: 4) {
+                ForEach(MixingTrayModeChoice.allCases) { mode in
+                    let isSelected = model.mixingTrayMode == mode
+                    Button {
+                        withAnimation(.snappy(duration: 0.16)) {
+                            model.mixingTrayMode = mode
+                        }
+                    } label: {
+                        HStack(spacing: 4.5) {
+                            Image(systemName: mode.symbolName)
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(modeIconColor(mode, selected: isSelected))
+                            Text(mode.label)
+                                .font(.system(size: 10.5, weight: isSelected ? .semibold : .medium))
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                        .padding(.horizontal, 4)
+                        .background(
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .fill(
+                                    isSelected
+                                        ? Color(nsColor: .controlBackgroundColor).opacity(colorScheme == .dark ? 0.92 : 0.98)
+                                        : Color.clear
+                                )
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .strokeBorder(
+                                    isSelected ? modeBorderColor(mode) : Color.clear,
+                                    lineWidth: 0.9
+                                )
+                        )
+                        .foregroundStyle(isSelected ? .primary : .secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help(mode.hintText)
+                }
+            }
+            .padding(3.5)
+            .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+            // Sculpted Porcelain Bezel framing the TRUE 1:1 SQUARE 336×336 pt Mixing Table
+            HStack {
+                Spacer(minLength: 0)
+                ZStack {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: colorScheme == .dark
+                                    ? [Color.white.opacity(0.10), Color.black.opacity(0.32)]
+                                    : [Color.white.opacity(0.95), Color(.displayP3, red: 0.90, green: 0.89, blue: 0.86, opacity: 1.0)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .strokeBorder(Color.black.opacity(colorScheme == .dark ? 0.40 : 0.10), lineWidth: 0.9)
+                        )
+                        .shadow(color: .black.opacity(colorScheme == .dark ? 0.30 : 0.10), radius: 10, y: 4)
+
+                    MixingTrayCanvasView(
+                        model: model,
+                        image: model.mixingTrayImage,
+                        revision: model.mixingTrayRevision,
+                        mode: model.mixingTrayMode,
+                        activeColor: model.activeDisplayRecipeColor,
+                        isCleanWater: model.activeRecipe.isCleanWater
+                    )
+                    .frame(width: 336, height: 336)
+                    .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                    .padding(6)
+                }
+                .frame(width: 348, height: 348)
+                Spacer(minLength: 0)
+            }
+
+            // Contextual active mode hint
+            HStack(spacing: 5) {
+                Image(systemName: model.mixingTrayMode.symbolName)
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.secondary)
+                Text(model.mixingTrayMode.hintText)
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 4)
+        }
+    }
+
+    private func modeIconColor(_ mode: MixingTrayModeChoice, selected: Bool) -> Color {
+        guard selected else { return .secondary }
+        switch mode {
+        case .mixBrush: return model.activeRecipe.isCleanWater ? AtelierPalette.ceruleanWet : model.activeDisplayRecipeColor
+        case .waterDropper: return AtelierPalette.ceruleanWet
+        case .cleanWipe: return AtelierPalette.amberUnsaved
+        case .sampleOnly: return .accentColor
+        }
+    }
+
+    private func modeBorderColor(_ mode: MixingTrayModeChoice) -> Color {
+        switch mode {
+        case .mixBrush: return Color.accentColor.opacity(0.45)
+        case .waterDropper: return AtelierPalette.ceruleanWet.opacity(0.55)
+        case .cleanWipe: return AtelierPalette.amberUnsaved.opacity(0.50)
+        case .sampleOnly: return Color.accentColor.opacity(0.55)
+        }
     }
 }
 

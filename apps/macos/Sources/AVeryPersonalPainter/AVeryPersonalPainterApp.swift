@@ -150,12 +150,21 @@ struct AVeryPersonalPainterApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1440, height: 900)
         .commands {
+            // MARK: AVeryPersonalPainter (App Menu)
             CommandGroup(replacing: .appInfo) {
                 Button("Acerca de AVeryPersonalPainter") {
                     openWindow(id: "about")
                 }
             }
 
+            CommandGroup(replacing: .appSettings) {
+                Button("Preferencias del estudio…") {
+                    model.openPreferences()
+                }
+                .keyboardShortcut(",", modifiers: [.command])
+            }
+
+            // MARK: Archivo
             CommandGroup(replacing: .newItem) {
                 Button("Nuevo pliego…") {
                     model.isNewDocumentSheetOpen = true
@@ -204,6 +213,7 @@ struct AVeryPersonalPainterApp: App {
                 .keyboardShortcut("e", modifiers: [.command, .shift])
             }
 
+            // MARK: Edición
             CommandGroup(replacing: .undoRedo) {
                 Button("Deshacer") {
                     model.undo()
@@ -218,14 +228,65 @@ struct AVeryPersonalPainterApp: App {
                 .disabled(!model.telemetry.canRedo)
             }
 
-            CommandMenu("Estudio") {
-                Button("Paleta física (P)") {
-                    model.togglePalette()
+            CommandGroup(after: .undoRedo) {
+                Divider()
+
+                Button("Muestreo físico del lienzo (I)") {
+                    model.requestPhysicalCanvasSample()
                 }
 
-                Button("Vaso de agua · Enjuagar útil (W)") {
-                    model.rinseBrush()
+                Button("Limpiar capa activa") {
+                    model.clearCanvas()
                 }
+            }
+
+            // MARK: Capas
+            CommandMenu("Capas") {
+                Button("Nueva capa") {
+                    model.addLayer()
+                }
+                .keyboardShortcut("n", modifiers: [.command, .shift])
+
+                Button("Duplicar capa activa") {
+                    model.duplicateActiveLayer()
+                }
+                .keyboardShortcut("j", modifiers: [.command])
+                .disabled(model.layers.isEmpty)
+
+                Button("Eliminar capa activa") {
+                    model.deleteActiveLayer()
+                }
+                .disabled(model.layers.count <= 1)
+
+                Button("Fusionar hacia abajo") {
+                    model.mergeActiveLayerDown()
+                }
+                .keyboardShortcut("e", modifiers: [.command])
+                .disabled(model.activeLayerIndex <= 0)
+
+                Divider()
+
+                Button("Subir capa") {
+                    model.moveActiveLayer(delta: 1)
+                }
+                .disabled(model.activeLayerIndex >= model.layers.count - 1)
+
+                Button("Bajar capa") {
+                    model.moveActiveLayer(delta: -1)
+                }
+                .disabled(model.activeLayerIndex <= 0)
+
+                Divider()
+
+                Button(model.activeLayer?.visible == false ? "Mostrar capa activa" : "Ocultar capa activa") {
+                    model.toggleActiveLayerVisibility()
+                }
+                .disabled(model.activeLayer == nil)
+
+                Button(model.activeLayer?.locked == true ? "Desbloquear capa activa" : "Bloquear capa activa") {
+                    model.toggleActiveLayerLock()
+                }
+                .disabled(model.activeLayer == nil)
 
                 Divider()
 
@@ -234,12 +295,44 @@ struct AVeryPersonalPainterApp: App {
                 }
                 .keyboardShortcut("d", modifiers: [.command])
 
-                Button(model.dryingPaused ? "Reanudar secado" : "Pausar secado") {
-                    model.dryingPaused.toggle()
+                Button("Humedecer toda la capa") {
+                    model.wetEntireSupport()
+                }
+            }
+
+            // MARK: Útiles (18 Curated Physical Studio Instruments)
+            CommandMenu("Útiles") {
+                Button("Galería de útiles (B)") {
+                    model.toggleBrushGallery()
                 }
 
-                Button("Humedecer todo el soporte") {
-                    model.wetEntireSupport()
+                Divider()
+
+                Menu("Acuarela · \(ToolChoice.watercolorTools.count)") {
+                    ForEach(ToolChoice.watercolorTools) { tool in
+                        Toggle(tool.name, isOn: Binding(
+                            get: { model.selectedTool == tool },
+                            set: { if $0 { model.selectTool(tool) } }
+                        ))
+                    }
+                }
+
+                Menu("Gouache y Tinta · \(ToolChoice.gouacheInkTools.count)") {
+                    ForEach(ToolChoice.gouacheInkTools) { tool in
+                        Toggle(tool.name, isOn: Binding(
+                            get: { model.selectedTool == tool },
+                            set: { if $0 { model.selectTool(tool) } }
+                        ))
+                    }
+                }
+
+                Menu("Grafito y Secos · \(ToolChoice.dryMediaTools.count)") {
+                    ForEach(ToolChoice.dryMediaTools) { tool in
+                        Toggle(tool.name, isOn: Binding(
+                            get: { model.selectedTool == tool },
+                            set: { if $0 { model.selectTool(tool) } }
+                        ))
+                    }
                 }
 
                 Divider()
@@ -254,30 +347,143 @@ struct AVeryPersonalPainterApp: App {
 
                 Divider()
 
-                Button("Restablecer inclinación 0°") {
-                    model.resetGravity()
-                }
-
-                Button("Limpiar capa activa") {
-                    model.clearCanvas()
+                Menu("Estabilización") {
+                    Toggle("Directo 1€", isOn: Binding(
+                        get: { model.stabilization == .directOneEuro },
+                        set: { if $0 { model.stabilization = .directOneEuro } }
+                    ))
+                    Toggle("Suave circular", isOn: Binding(
+                        get: { model.stabilization == .smoothCircular },
+                        set: { if $0 { model.stabilization = .smoothCircular } }
+                    ))
                 }
             }
 
-            CommandMenu("Vista") {
-                Button("Restablecer vista y rotación 0° (0)") {
-                    model.resetCamera()
+            // MARK: Paleta
+            CommandMenu("Paleta") {
+                Button(model.isPaletteOpen ? "Ocultar Paleta física (P)" : "Mostrar Paleta física (P)") {
+                    model.togglePalette()
                 }
-                .keyboardShortcut("0", modifiers: [.command])
 
-                Button("Volteo espejo horizontal (F)") {
-                    model.toggleFlipX()
+                Menu("Estuche de pigmentos") {
+                    ForEach(PigmentSetChoice.allCases) { set in
+                        Toggle(set.shortLabel, isOn: Binding(
+                            get: { model.selectedPigmentSet == set },
+                            set: { if $0 { model.selectedPigmentSet = set } }
+                        ))
+                    }
                 }
-                .keyboardShortcut("f", modifiers: [.command, .shift])
+
+                Divider()
+
+                Button("Vaso de agua · Enjuagar útil (W)") {
+                    model.rinseBrush()
+                }
+
+                Divider()
+
+                Menu("Modo de mesa de mezcla") {
+                    ForEach(MixingTrayModeChoice.allCases) { mode in
+                        Toggle(mode.menuLabel, isOn: Binding(
+                            get: { model.mixingTrayMode == mode },
+                            set: { if $0 { model.mixingTrayMode = mode } }
+                        ))
+                    }
+                }
+
+                Button("Limpiar mesa de mezcla") {
+                    model.clearMixingTray()
+                }
+            }
+
+            // MARK: Soporte
+            CommandMenu("Soporte") {
+                Menu("Papel de algodón") {
+                    ForEach(SupportKindChoice.allCases) { kind in
+                        Toggle(kind.label, isOn: Binding(
+                            get: { model.supportKind == kind },
+                            set: { if $0 { model.setSupport(kind: kind) } }
+                        ))
+                    }
+                }
+
+                Divider()
+
+                Toggle("Pausar secado", isOn: Binding(
+                    get: { model.dryingPaused },
+                    set: { model.dryingPaused = $0 }
+                ))
+
+                Button("Restablecer inclinación 0°") {
+                    model.resetGravity()
+                }
 
                 Toggle("Mapa de humedad", isOn: Binding(
                     get: { model.renderMoistureMap },
                     set: { model.renderMoistureMap = $0 }
                 ))
+            }
+
+            // MARK: Vista
+            CommandMenu("Vista") {
+                Button("Acercar") {
+                    model.zoomIn()
+                }
+                .keyboardShortcut("+", modifiers: [.command])
+
+                Button("Alejar") {
+                    model.zoomOut()
+                }
+                .keyboardShortcut("-", modifiers: [.command])
+
+                Button("Ajustar a ventana") {
+                    model.resetCamera()
+                }
+                .keyboardShortcut("0", modifiers: [.command])
+
+                Button("Tamaño real 100 %") {
+                    model.zoomToActualSize()
+                }
+                .keyboardShortcut("1", modifiers: [.command])
+
+                Divider()
+
+                Button("Rotar −15°") {
+                    model.rotateBy(degrees: -15.0)
+                }
+
+                Button("Rotar +15°") {
+                    model.rotateBy(degrees: 15.0)
+                }
+
+                Button("Volteo espejo (F)") {
+                    model.toggleFlipX()
+                }
+                .keyboardShortcut("f", modifiers: [.command, .shift])
+
+                Divider()
+
+                Menu("Tema del estudio") {
+                    ForEach(StudioThemeChoice.allCases) { theme in
+                        Toggle(theme.label, isOn: Binding(
+                            get: { model.studioTheme == theme },
+                            set: { if $0 { model.studioTheme = theme } }
+                        ))
+                    }
+                }
+
+                Menu("Posición de la barra") {
+                    Toggle("Barra izquierda", isOn: Binding(
+                        get: { model.handedness == .rightHanded },
+                        set: { if $0 { model.handedness = .rightHanded } }
+                    ))
+                    Toggle("Barra derecha", isOn: Binding(
+                        get: { model.handedness == .leftHanded },
+                        set: { if $0 { model.handedness = .leftHanded } }
+                    ))
+                }
+
+                Divider()
 
                 Toggle("Modo enfoque (Tab)", isOn: Binding(
                     get: { model.isFocusMode },
@@ -288,6 +494,14 @@ struct AVeryPersonalPainterApp: App {
                     get: { model.showTelemetryHUD },
                     set: { model.showTelemetryHUD = $0 }
                 ))
+            }
+
+            // MARK: Ayuda
+            CommandGroup(replacing: .help) {
+                Button("Guía del estudio y atajos…") {
+                    model.isShortcutsGuideOpen = true
+                }
+                .keyboardShortcut("/", modifiers: [.command])
             }
         }
 

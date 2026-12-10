@@ -33,25 +33,16 @@ struct SupportPopoverView: View {
                 }
 
                 // Live paper warmth slider
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        Text("Calidez del papel")
-                            .font(.system(size: 11, weight: .medium))
-                        Spacer()
-                        Text("\(Int((model.supportWarmth * 100.0).rounded()))%")
-                            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                    }
-                    Slider(
-                        value: Binding(
-                            get: { Double(model.supportWarmth) },
-                            set: { model.setSupportWarmth(Float($0)) }
-                        ),
-                        in: 0.0...1.0
-                    )
-                    .controlSize(.small)
-                }
+                AtelierSlider(
+                    title: "Calidez del papel",
+                    valueText: "\(Int((model.supportWarmth * 100.0).rounded()))%",
+                    value: Binding(
+                        get: { Double(model.supportWarmth) },
+                        set: { model.setSupportWarmth(Float($0)) }
+                    ),
+                    range: 0.0...1.0,
+                    style: .warmth
+                )
 
                 // Pre-wet whole sheet
                 Button {
@@ -162,14 +153,23 @@ struct SupportPopoverView: View {
         return Button {
             model.setSupport(kind: kind)
         } label: {
-            VStack(alignment: .leading, spacing: 5) {
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(kind.swatchTint)
-                    .frame(height: 24)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(Color.black.opacity(0.10), lineWidth: 0.6)
+            VStack(alignment: .leading, spacing: 6) {
+                ZStack(alignment: .topTrailing) {
+                    CottonPaperSwatchView(
+                        kind: kind,
+                        warmth: selected ? model.supportWarmth : kind.defaultWarmth,
+                        cornerRadius: 7
                     )
+                    .frame(height: 44)
+
+                    if selected {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Color.accentColor)
+                            .background(Circle().fill(Color.white.opacity(0.88)).padding(1.5))
+                            .padding(5)
+                    }
+                }
 
                 Text(kind.label)
                     .font(.system(size: 10.5, weight: .semibold))
@@ -182,14 +182,14 @@ struct SupportPopoverView: View {
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(7)
+            .padding(7.5)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
                     .fill(selected ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.035))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
                     .strokeBorder(
                         selected ? Color.accentColor : Color.primary.opacity(0.08),
                         lineWidth: selected ? 1.3 : 0.7
