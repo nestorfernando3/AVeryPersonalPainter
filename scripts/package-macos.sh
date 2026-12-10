@@ -9,6 +9,8 @@ fi
 
 CONFIG="release"
 RUST_ARG="--release"
+BUILD_DMG=0
+SIGN_IDENTITY="${APPLE_SIGN_IDENTITY:-}"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -22,13 +24,25 @@ while [[ $# -gt 0 ]]; do
             RUST_ARG="--debug"
             shift
             ;;
+        --dmg)
+            BUILD_DMG=1
+            shift
+            ;;
+        --sign-identity)
+            if [[ $# -lt 2 ]]; then
+                echo "Error: --sign-identity requires an argument" >&2
+                exit 1
+            fi
+            SIGN_IDENTITY="$2"
+            shift 2
+            ;;
         -h|--help)
-            echo "Usage: $0 [--release | --debug]"
+            echo "Usage: $0 [--release | --debug] [--dmg] [--sign-identity <IDENTITY>]"
             exit 0
             ;;
         *)
             echo "Unknown argument: $1" >&2
-            echo "Usage: $0 [--release | --debug]" >&2
+            echo "Usage: $0 [--release | --debug] [--dmg] [--sign-identity <IDENTITY>]" >&2
             exit 1
             ;;
     esac
@@ -48,8 +62,10 @@ fi
 
 DIST_DIR="$ROOT_DIR/dist"
 APP_DIR="$DIST_DIR/AVeryPersonalPainter.app"
+DMG_PATH="$DIST_DIR/AVeryPersonalPainter-arm64.dmg"
+SHA_PATH="$DIST_DIR/SHA256SUMS.txt"
 
-# Stage and ad-hoc codesign outside iCloud/FileProvider-managed directories (e.g. ~/Documents)
+# Stage and codesign outside iCloud/FileProvider-managed directories (e.g. ~/Documents)
 # so macOS does not attach `com.apple.FinderInfo` detritus before codesign seals the bundle.
 STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/avpp-pkg.XXXXXX")"
 trap 'rm -rf "$STAGE_DIR"' EXIT
@@ -67,6 +83,13 @@ chmod +x "$MACOS_DIR/AVeryPersonalPainter"
 cp -X "$ROOT_DIR/apps/macos/Resources/Info.plist" "$CONTENTS_DIR/Info.plist"
 printf 'APPL????' > "$CONTENTS_DIR/PkgInfo"
 
+if [[ -f "$ROOT_DIR/apps/macos/Resources/AppIcon.icns" ]]; then
+    cp -X "$ROOT_DIR/apps/macos/Resources/AppIcon.icns" "$RESOURCES_DIR/AppIcon.icns"
+else
+    echo "Error: expected AppIcon.icns at $ROOT_DIR/apps/macos/Resources/AppIcon.icns" >&2
+    exit 1
+fi
+
 if [[ -f "$ROOT_DIR/LICENSE" ]]; then
     cp -X "$ROOT_DIR/LICENSE" "$RESOURCES_DIR/LICENSE"
 fi
@@ -74,9 +97,16 @@ if [[ -f "$ROOT_DIR/NOTICE" ]]; then
     cp -X "$ROOT_DIR/NOTICE" "$RESOURCES_DIR/NOTICE"
 fi
 
-echo "==> Ad-hoc codesigning $STAGED_APP..."
 xattr -cr "$STAGED_APP" 2>/dev/null || true
-codesign --force --deep --sign - "$STAGED_APP"
+
+if [[ -n "$SIGN_IDENTITY" ]]; then
+    echo "==> Codesigning $STAGED_APP with Developer ID ($SIGN_IDENTITY)..."
+    codesign --force --deep --options runtime --timestamp --sign "$SIGN_IDENTITY" "$STAGED_APP"
+else
+    echo "==> Ad-hoc codesigning $STAGED_APP..."
+    codesign --force --deep --sign - "$STAGED_APP"
+fi
+
 codesign --verify --deep --strict --verbose=2 "$STAGED_APP"
 
 rm -rf "$APP_DIR"
@@ -89,3 +119,42 @@ if ! codesign --verify --deep --strict "$APP_DIR" 2>/dev/null; then
 fi
 
 echo "==> Packaged cleanly: $APP_DIR ($(du -sh "$APP_DIR" | awk '{print $1}'))"
+
+if [[ "$BUILD_DMG" -eq 1 ]]; then
+    echo "==> Creating compressed disk image $DMG_PATH..."
+    DMG_STAGE="$STAGE_DIR/dmg-root"
+    STAGED_DMG="$STAGE_DIR/AVeryPersonalPainter-arm64.dmg"
+    mkdir -p "$DMG_STAGE"
+    ditto --norsrc --noextattr "$STAGED_APP" "$DMG_STAGE/AVeryPersonalPainter.app"
+    ln -s /Applications "$DMG_STAGE/Applications"
+    if [[ -f "$ROOT_DIR/LICENSE" ]]; then
+        cp -X "$ROOT_DIR/LICENSE" "$DMG_STAGE/LICENSE"
+    fi
+    if [[ -f "$ROOT_DIR/NOTICE" ]]; then
+        cp -X "$ROOT_DIR/NOTICE" "$DMG_STAGE/NOTICE"
+    fi
+
+    hdiutil create \
+        -volname "AVeryPersonalPainter" \
+        -srcfolder "$DMG_STAGE" \
+        -ov \
+        -format UDZO \
+        "$STAGED_DMG"
+
+    if [[ -n "$SIGN_IDENTITY" ]]; then
+        echo "==> Codesigning DMG with Developer ID ($SIGN_IDENTITY)..."
+        codesign --force --timestamp --sign "$SIGN_IDENTITY" "$STAGED_DMG"
+        codesign --verify --verbose=2 "$STAGED_DMG"
+    fi
+
+    rm -f "$DMG_PATH"
+    cp -X "$STAGED_DMG" "$DMG_PATH"
+
+    (
+        cd "$DIST_DIR"
+        shasum -a 256 "$(basename "$DMG_PATH")" > "$(basename "$SHA_PATH")"
+    )
+
+    echo "==> DMG ready: $DMG_PATH ($(du -h "$DMG_PATH" | awk '{print $1}'))"
+    echo "==> Checksums written to: $SHA_PATH"
+fi

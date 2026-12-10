@@ -1,0 +1,134 @@
+name: Release macOS (.app + .dmg)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  release-macos:
+    name: Build, Sign & Publish macOS arm64 Release
+    runs-on: macos-15
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust toolchain (rustfmt, clippy)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install build-time tools (cbindgen, cargo-deny)
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cbindgen,cargo-deny
+
+      - name: Run release preflight checks
+        run: |
+          cargo fmt --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
+          cargo deny check licenses
+
+      - name: Import Apple Developer ID certificate (when configured)
+        id: apple-signing
+        env:
+          CERT_P12_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_CERT_P12_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_CERT_PASSWORD }}
+          SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
+          NOTARY_APPLE_ID: ${{ secrets.APPLE_NOTARY_APPLE_ID }}
+          NOTARY_TEAM_ID: ${{ secrets.APPLE_NOTARY_TEAM_ID }}
+          NOTARY_APP_PASSWORD: ${{ secrets.APPLE_NOTARY_APP_PASSWORD }}
+        run: |
+          if [[ -n "$CERT_P12_BASE64" && -n "$CERT_PASSWORD" && -n "$SIGN_IDENTITY" ]]; then
+            KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
+            KEYCHAIN_PASS="$(uuidgen)"
+            CERT_PATH="$RUNNER_TEMP/developer-id.p12"
+
+            echo "$CERT_P12_BASE64" | base64 --decode > "$CERT_PATH"
+            security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+            security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security import "$CERT_PATH" -P "$CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+            security list-keychain -d user -s "$KEYCHAIN_PATH" login.keychain-db
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            rm -f "$CERT_PATH"
+
+            echo "mode=developer-id" >> "$GITHUB_OUTPUT"
+            if [[ -n "$NOTARY_APPLE_ID" && -n "$NOTARY_TEAM_ID" && -n "$NOTARY_APP_PASSWORD" ]]; then
+              echo "notarize=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "notarize=false" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "No Developer ID secrets configured; defaulting to open-source ad-hoc signing."
+            echo "mode=adhoc" >> "$GITHUB_OUTPUT"
+            echo "notarize=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Package AVeryPersonalPainter.app and .dmg
+        env:
+          APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
+        run: ./scripts/package-macos.sh --release --dmg
+
+      - name: Notarize and staple .dmg (when Apple notary secrets are configured)
+        if: steps.apple-signing.outputs.notarize == 'true'
+        env:
+          NOTARY_APPLE_ID: ${{ secrets.APPLE_NOTARY_APPLE_ID }}
+          NOTARY_TEAM_ID: ${{ secrets.APPLE_NOTARY_TEAM_ID }}
+          NOTARY_APP_PASSWORD: ${{ secrets.APPLE_NOTARY_APP_PASSWORD }}
+        run: |
+          xcrun notarytool submit dist/AVeryPersonalPainter-arm64.dmg \
+            --apple-id "$NOTARY_APPLE_ID" \
+            --team-id "$NOTARY_TEAM_ID" \
+            --password "$NOTARY_APP_PASSWORD" \
+            --wait
+          xcrun stapler staple dist/AVeryPersonalPainter-arm64.dmg
+          xcrun stapler validate dist/AVeryPersonalPainter-arm64.dmg
+
+      - name: Package .app.zip and generate SHA256SUMS.txt
+        run: |
+          ditto -c -k --keepParent dist/AVeryPersonalPainter.app dist/AVeryPersonalPainter-arm64.app.zip
+          (
+            cd dist
+            shasum -a 256 AVeryPersonalPainter-arm64.dmg AVeryPersonalPainter-arm64.app.zip > SHA256SUMS.txt
+          )
+          cat dist/SHA256SUMS.txt
+
+      - name: Clean up temporary signing keychain
+        if: always() && steps.apple-signing.outputs.mode == 'developer-id'
+        run: |
+          security delete-keychain "$RUNNER_TEMP/app-signing.keychain-db" 2>/dev/null || true
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          draft: false
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          body: |
+            ## AVeryPersonalPainter ${{ github.ref_name }} (macOS Apple Silicon `arm64`)
+
+            - **Requisitos:** macOS 14 Sonoma o posterior en Apple Silicon (Metal + Display P3).
+            - **Licencia:** Apache License 2.0 (consulta `LICENSE` y `NOTICE` dentro del paquete).
+            - **Firma:** ${{ steps.apple-signing.outputs.notarize == 'true' && 'Developer ID + Notarizado por Apple' || (steps.apple-signing.outputs.mode == 'developer-id' && 'Developer ID' || 'Ad-hoc open-source (si Gatekeeper muestra aviso al primer inicio, abre con clic derecho → Abrir o ejecuta `xattr -dr com.apple.quarantine /Applications/AVeryPersonalPainter.app`)') }}.
+
+            Verifica la integridad descargando `SHA256SUMS.txt` y ejecutando `shasum -a 256 -c SHA256SUMS.txt`.
+          files: |
+            dist/AVeryPersonalPainter-arm64.dmg
+            dist/AVeryPersonalPainter-arm64.app.zip
+            dist/SHA256SUMS.txt

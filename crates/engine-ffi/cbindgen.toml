@@ -23,4 +23,13 @@ include = [
     "AvppPressurePreset",
     "AvppStrokePhase",
     "AvppPointerKind",
+    "AvppSupportKind",
+    "AvppStudioTheme",
+    "AvppExportFormat",
+    "AvppCustomOpacityLevel",
+    "AvppPigmentSetKind",
+    "AvppLayerInfoC",
+    "AvppRecipeC",
+    "AvppSampledRecipeC",
+    "AvppPigmentMetaC",
 ]

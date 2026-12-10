@@ -11,6 +11,11 @@
 #include <stdlib.h>
 
 /**
+ * Expected RGBA8 byte length for the 512x512 ceramic mixing tray preview buffer.
+ */
+#define MIXING_TRAY_RGBA8_BYTES ((512 * 512) * 4)
+
+/**
  * Canvas resolution preset enum for C ABI.
  */
 enum AvppCanvasPreset
@@ -91,6 +96,26 @@ typedef uint32_t AvppPigmentId;
 #endif // __cplusplus
 
 /**
+ * Discreet 3-level optical covering level for custom `+` pigments (Issue #9).
+ */
+enum AvppCustomOpacityLevel
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+    AvppCustomOpacityLevel_Transparent = 0,
+    AvppCustomOpacityLevel_SemiOpaque = 1,
+    AvppCustomOpacityLevel_Opaque = 2,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum AvppCustomOpacityLevel AvppCustomOpacityLevel;
+#else
+typedef uint32_t AvppCustomOpacityLevel;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
  * Stroke stabilization mode for C ABI.
  */
 enum AvppStabilizationMode
@@ -130,6 +155,46 @@ typedef uint32_t AvppPressurePreset;
 #endif // __cplusplus
 
 /**
+ * Neutral studio desk surround theme for C ABI.
+ */
+enum AvppStudioTheme
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+    AvppStudioTheme_LightStone = 0,
+    AvppStudioTheme_DarkNeutral = 1,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum AvppStudioTheme AvppStudioTheme;
+#else
+typedef uint32_t AvppStudioTheme;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
+ * Curated cotton paper support kind for C ABI (Issue #7).
+ */
+enum AvppSupportKind
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+    AvppSupportKind_ColdPressCotton = 0,
+    AvppSupportKind_RoughCotton = 1,
+    AvppSupportKind_HotPressCotton = 2,
+    AvppSupportKind_WarmCreamCotton = 3,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum AvppSupportKind AvppSupportKind;
+#else
+typedef uint32_t AvppSupportKind;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
  * Viewport visualization mode for C ABI.
  */
 enum AvppRenderMode
@@ -145,6 +210,28 @@ enum AvppRenderMode
 typedef enum AvppRenderMode AvppRenderMode;
 #else
 typedef uint32_t AvppRenderMode;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
+ * Export image format enum for C ABI (ADR-0006 & Issue #12).
+ */
+enum AvppExportFormat
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+    AvppExportFormat_Png8DisplayP3 = 0,
+    AvppExportFormat_Png16DisplayP3 = 1,
+    AvppExportFormat_Png8Srgb = 2,
+    AvppExportFormat_JpegDisplayP3 = 3,
+    AvppExportFormat_JpegSrgb = 4,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum AvppExportFormat AvppExportFormat;
+#else
+typedef uint32_t AvppExportFormat;
 #endif // __STDC_VERSION__ >= 202311L
 #endif // __cplusplus
 
@@ -192,6 +279,26 @@ typedef uint8_t AvppPointerKind;
 #endif // __cplusplus
 
 /**
+ * Curated factory pigment set selector for C ABI (Issue #7).
+ */
+enum AvppPigmentSetKind
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+    AvppPigmentSetKind_Classic14 = 0,
+    AvppPigmentSetKind_LimitedTriad = 1,
+    AvppPigmentSetKind_EarthBotanical = 2,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum AvppPigmentSetKind AvppPigmentSetKind;
+#else
+typedef uint32_t AvppPigmentSetKind;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
  * Opaque handle to the Rust watercolor engine owned by the native host.
  */
 typedef struct AvppEngine AvppEngine;
@@ -207,6 +314,33 @@ typedef struct ViewportStateC {
     uint8_t flip_x;
     uint8_t _pad[3];
 } ViewportStateC;
+
+/**
+ * Physical and colorimetric metadata for one curated traditional pigment (indices `0..14`).
+ * `preview_r/g/b` are transfer-encoded Display P3 values in `[0.0, 1.0]`.
+ */
+typedef struct AvppPigmentMetaC {
+    uint32_t id;
+    float preview_r;
+    float preview_g;
+    float preview_b;
+    float granulation;
+    float staining;
+    float transparency;
+    bool valid;
+    uint8_t _pad[3];
+    uint8_t name[64];
+    uint8_t code[16];
+} AvppPigmentMetaC;
+
+/**
+ * 16-slot physical pigment recipe exchanged with the palette, mixing tray, and sampler.
+ */
+typedef struct AvppRecipeC {
+    float slots[16];
+    float water;
+    float load;
+} AvppRecipeC;
 
 /**
  * Zero-copy 40-byte aligned stylus/mouse sample matching Issue #13 contract.
@@ -226,7 +360,39 @@ typedef struct StrokeSampleC {
 } StrokeSampleC;
 
 /**
- * Engine telemetry snapshot polled by the macOS HUD.
+ * Fixed-size layer metadata snapshot for the Layers popover.
+ */
+typedef struct AvppLayerInfoC {
+    uint64_t id;
+    float opacity;
+    uint32_t wet_state;
+    bool visible;
+    bool locked;
+    bool has_graphite;
+    bool has_paint;
+    bool valid;
+    uint8_t _pad[3];
+    uint8_t name[64];
+} AvppLayerInfoC;
+
+/**
+ * Result of physical sampling (`I`) on canvas wet paint or dried pigment.
+ * `preview_r/g/b` are transfer-encoded Display P3 values in `[0.0, 1.0]`.
+ */
+typedef struct AvppSampledRecipeC {
+    struct AvppRecipeC recipe;
+    float preview_r;
+    float preview_g;
+    float preview_b;
+    float perceptual_delta;
+    bool exact_wet_sample;
+    bool used_custom_fallback;
+    uint8_t _pad[2];
+} AvppSampledRecipeC;
+
+/**
+ * Engine telemetry snapshot polled by the macOS HUD and studio rail.
+ * `active_recipe_r/g/b` are transfer-encoded Display P3 values in `[0.0, 1.0]`.
  */
 typedef struct EngineTelemetryC {
     float fps;
@@ -240,6 +406,17 @@ typedef struct EngineTelemetryC {
     uint64_t vram_bytes;
     float brush_water_remaining;
     float brush_pigment_remaining;
+    uint32_t layer_count;
+    uint32_t active_layer_index;
+    uint32_t undo_steps;
+    uint32_t redo_steps;
+    uint64_t undo_ram_bytes;
+    float active_recipe_r;
+    float active_recipe_g;
+    float active_recipe_b;
+    bool can_undo;
+    bool can_redo;
+    uint8_t _pad[2];
 } EngineTelemetryC;
 
 #ifdef __cplusplus
@@ -279,7 +456,7 @@ void engine_resize_surface(struct AvppEngine *engine,
                            float scale_factor);
 
 /**
- * Switch between 2K (2048x2048) and 4K (4096x4096) canvas presets.
+ * Switch canvas resolution preset (`2K`, `4K`, `A4`, `3:2`).
  *
  * # Safety
  * `engine` must be a valid pointer to `AvppEngine`.
@@ -309,6 +486,50 @@ void engine_set_tool(struct AvppEngine *engine, AvppToolKind tool);
  * `engine` must be a valid pointer to `AvppEngine`.
  */
 void engine_set_pigment(struct AvppEngine *engine, AvppPigmentId pigment);
+
+/**
+ * Query static metadata for one of the 14 traditional factory pigments (`index` in `0..14`).
+ */
+struct AvppPigmentMetaC engine_get_pigment_meta(uint32_t index);
+
+/**
+ * Set the full 16-slot active pigment recipe, water ratio, and pigment load.
+ *
+ * # Safety
+ * `engine` must be a valid pointer to `AvppEngine`.
+ */
+void engine_set_pigment_recipe(struct AvppEngine *engine, struct AvppRecipeC recipe);
+
+/**
+ * Query the active 16-slot pigment recipe.
+ *
+ * # Safety
+ * `engine` must be null or a valid pointer to `AvppEngine`.
+ */
+struct AvppRecipeC engine_get_pigment_recipe(const struct AvppEngine *engine);
+
+/**
+ * Define a custom `+` pigment in slot `14` or `15` from transfer-encoded Display P3 RGB `[0..1]`.
+ *
+ * # Safety
+ * `engine` must be a valid pointer to `AvppEngine`, and `name_utf8` must be null or a valid
+ * null-terminated C string.
+ */
+bool engine_set_custom_pigment(struct AvppEngine *engine,
+                               uint32_t slot,
+                               float r,
+                               float g,
+                               float b,
+                               AvppCustomOpacityLevel opacity,
+                               const char *name_utf8);
+
+/**
+ * Rinse the brush in the water jar (clears pigment load to `0`, hydrates cleanly).
+ *
+ * # Safety
+ * `engine` must be a valid pointer to `AvppEngine`.
+ */
+void engine_rinse_brush(struct AvppEngine *engine);
 
 /**
  * Set brush diameter in canvas pixels.
@@ -351,6 +572,19 @@ void engine_set_stabilization(struct AvppEngine *engine, AvppStabilizationMode m
 void engine_set_pressure_preset(struct AvppEngine *engine, AvppPressurePreset preset);
 
 /**
+ * Set custom monotone cubic Bezier pressure spline control points and deadzone.
+ *
+ * # Safety
+ * `engine` must be a valid pointer to `AvppEngine`.
+ */
+void engine_set_pressure_spline(struct AvppEngine *engine,
+                                float p1x,
+                                float p1y,
+                                float p2x,
+                                float p2y,
+                                float deadzone);
+
+/**
  * Set board tilt/gravity vector in `[-1.0, 1.0] x [-1.0, 1.0]`. `(0, 0)` is flat `0°`.
  *
  * # Safety
@@ -365,6 +599,46 @@ void engine_set_gravity(struct AvppEngine *engine, float tilt_x, float tilt_y);
  * `engine` must be a valid pointer to `AvppEngine`.
  */
 void engine_set_drying_paused(struct AvppEngine *engine, bool paused);
+
+/**
+ * Set continuous evaporation speed multiplier in `[0.4, 2.5]`.
+ *
+ * # Safety
+ * `engine` must be a valid pointer to `AvppEngine`.
+ */
+void engine_set_drying_speed(struct AvppEngine *engine, float speed);
+
+/**
+ * Set neutral studio desk surround theme (`LightStone` / `DarkNeutral`).
+ *
+ * # Safety
+ * `engine` must be a valid pointer to `AvppEngine`.
+ */
+void engine_set_studio_theme(struct AvppEngine *engine, AvppStudioTheme theme);
+
+/**
+ * Switch physical cotton paper support and paper warmth (`0.0..1.0`).
+ *
+ * # Safety
+ * `engine` must be a valid pointer to `AvppEngine`.
+ */
+void engine_set_support(struct AvppEngine *engine, AvppSupportKind kind, float warmth);
+
+/**
+ * Query the active physical paper support kind.
+ *
+ * # Safety
+ * `engine` must be null or a valid pointer to `AvppEngine`.
+ */
+AvppSupportKind engine_get_support_kind(const struct AvppEngine *engine);
+
+/**
+ * Query the active paper warmth in `[0.0, 1.0]`.
+ *
+ * # Safety
+ * `engine` must be null or a valid pointer to `AvppEngine`.
+ */
+float engine_get_support_warmth(const struct AvppEngine *engine);
 
 /**
  * Toggle viewport rendering between Studio Paper and auxiliary Moisture Map.
@@ -401,12 +675,223 @@ void engine_wet_entire_support(struct AvppEngine *engine, float amount);
 void engine_dry_instantly(struct AvppEngine *engine);
 
 /**
- * Clear all wet and dry paint on the active sheet.
+ * Clear all wet and dry paint on the active layer/sheet.
  *
  * # Safety
  * `engine` must be a valid pointer to `AvppEngine`.
  */
 void engine_clear_canvas(struct AvppEngine *engine);
+
+/**
+ * Return the current number of layers in the document.
+ *
+ * # Safety
+ * `engine` must be null or a valid pointer to `AvppEngine`.
+ */
+uint32_t engine_layer_count(const struct AvppEngine *engine);
+
+/**
+ * Return the active layer index (`0` = bottom layer).
+ *
+ * # Safety
+ * `engine` must be null or a valid pointer to `AvppEngine`.
+ */
+uint32_t engine_active_layer_index(const struct AvppEngine *engine);
+
+/**
+ * Query metadata for layer at `index`. Returns `valid = false` if out of bounds or `engine` is null.
+ *
+ * # Safety
+ * `engine` must be null or a valid pointer to `AvppEngine`.
+ */
+struct AvppLayerInfoC engine_get_layer_info(const struct AvppEngine *engine,
+                                            uint32_t index);
+
+/**
+ * Add a new layer above the active layer. Returns the new layer index, or `u32::MAX` if `engine` is null.
+ *
+ * # Safety
+ * `engine` must be a valid pointer to `AvppEngine`, and `name_utf8` must be null or a valid C string.
+ */
+uint32_t engine_add_layer(struct AvppEngine *engine,
+                          const char *name_utf8);
+
+/**
+ * Duplicate layer at `index`. Returns new layer index (`>= 0`) or `-1` on failure.
+ *
+ * # Safety
+ * `engine` must be a valid pointer to `AvppEngine`.
+ */
+int32_t engine_duplicate_layer(struct AvppEngine *engine, uint32_t index);
+
+/**
+ * Delete layer at `index`. Returns `true` if removed.
+ *
+ * # Safety
+ * `engine` must be a valid pointer to `AvppEngine`.
+ */
+bool engine_delete_layer(struct AvppEngine *engine, uint32_t index);
+
+/**
+ * Select layer at `index` as the sole active simulation layer (ADR-0003).
+ *
+ * # Safety
+ * `engine` must be a valid pointer to `AvppEngine`.
+ */
+bool engine_select_layer(struct AvppEngine *engine, uint32_t index);
+
+/**
+ * Move a layer from `from_index` to `to_index`.
+ *
+ * # Safety
+ * `engine` must be a valid pointer to `AvppEngine`.
+ */
+bool engine_move_layer(struct AvppEngine *engine, uint32_t from_index, uint32_t to_index);
+
+/**
+ * Set layer visibility flag.
+ *
+ * # Safety
+ * `engine` must be a valid pointer to `AvppEngine`.
+ */
+void engine_set_layer_visibility(struct AvppEngine *engine, uint32_t index, bool visible);
+
+/**
+ * Set layer Kubelka optical glaze intensity in `[0.0, 1.0]`.
+ *
+ * # Safety
+ * `engine` must be a valid pointer to `AvppEngine`.
+ */
+void engine_set_layer_opacity(struct AvppEngine *engine, uint32_t index, float opacity);
+
+/**
+ * Lock or unlock layer at `index` against further strokes.
+ *
+ * # Safety
+ * `engine` must be a valid pointer to `AvppEngine`.
+ */
+void engine_set_layer_locked(struct AvppEngine *engine, uint32_t index, bool locked);
+
+/**
+ * Rename layer at `index`.
+ *
+ * # Safety
+ * `engine` must be a valid pointer to `AvppEngine`, and `name_utf8` must be null or a valid C string.
+ */
+void engine_rename_layer(struct AvppEngine *engine,
+                         uint32_t index,
+                         const char *name_utf8);
+
+/**
+ * Merge layer at `index` down onto `index - 1` (automatically executes instant dry if wet per ADR-0003).
+ *
+ * # Safety
+ * `engine` must be a valid pointer to `AvppEngine`.
+ */
+bool engine_merge_layer_down(struct AvppEngine *engine,
+                             uint32_t index);
+
+/**
+ * Stroke on the 512x512 ceramic mixing tray using tray pixel coordinates in `[0.0, 512.0]`.
+ *
+ * # Safety
+ * `engine` must be a valid pointer to `AvppEngine`.
+ */
+void engine_stroke_mixing_tray(struct AvppEngine *engine,
+                               float x,
+                               float y,
+                               float prev_x,
+                               float prev_y,
+                               float pressure,
+                               bool is_start);
+
+/**
+ * Sample the physical pigment recipe from tray pixel coordinates `[0.0, 512.0]` on the mixing tray.
+ *
+ * # Safety
+ * `engine` must be a valid pointer to `AvppEngine`.
+ */
+struct AvppRecipeC engine_sample_mixing_tray(struct AvppEngine *engine, float x, float y);
+
+/**
+ * Wipe the ceramic mixing tray clean.
+ *
+ * # Safety
+ * `engine` must be a valid pointer to `AvppEngine`.
+ */
+void engine_clear_mixing_tray(struct AvppEngine *engine);
+
+/**
+ * Render the 512x512 ceramic mixing tray into a caller-allocated RGBA8 buffer (`512 * 512 * 4` bytes).
+ *
+ * # Safety
+ * `engine` must be a valid pointer to `AvppEngine`, and `out_buf` must point to at least `buf_len`
+ * writable bytes (`buf_len >= 512 * 512 * 4`).
+ */
+bool engine_render_mixing_tray_rgba8(struct AvppEngine *engine,
+                                     uint8_t *out_buf,
+                                     uintptr_t buf_len);
+
+/**
+ * Perform physical sampling (`I`) at canvas coordinates `(x, y)` in pixels.
+ *
+ * # Safety
+ * `engine` must be a valid pointer to `AvppEngine`.
+ */
+struct AvppSampledRecipeC engine_sample_canvas_physical(struct AvppEngine *engine,
+                                                        float x,
+                                                        float y);
+
+/**
+ * Undo the last discrete artist action. Returns `true` if state changed.
+ *
+ * # Safety
+ * `engine` must be a valid pointer to `AvppEngine`.
+ */
+bool engine_undo(struct AvppEngine *engine);
+
+/**
+ * Redo the last undone artist action. Returns `true` if state changed.
+ *
+ * # Safety
+ * `engine` must be a valid pointer to `AvppEngine`.
+ */
+bool engine_redo(struct AvppEngine *engine);
+
+/**
+ * Create a fresh document sheet with the chosen canvas preset, paper support, and warmth.
+ *
+ * # Safety
+ * `engine` must be a valid pointer to `AvppEngine`.
+ */
+void engine_new_document(struct AvppEngine *engine,
+                         AvppCanvasPreset preset,
+                         AvppSupportKind support,
+                         float warmth);
+
+/**
+ * Save the full physical document as a native `.avpp` archive at `path_utf8`.
+ *
+ * # Safety
+ * `engine` must be valid and `path_utf8` must be null or a valid null-terminated UTF-8 path.
+ */
+bool engine_save_avpp(struct AvppEngine *engine, const char *path_utf8);
+
+/**
+ * Load a native `.avpp` archive from `path_utf8`, restoring layers, support, and mixing tray.
+ *
+ * # Safety
+ * `engine` must be valid and `path_utf8` must be null or a valid null-terminated UTF-8 path.
+ */
+bool engine_load_avpp(struct AvppEngine *engine, const char *path_utf8);
+
+/**
+ * Export the composed painting with paper grain to PNG (8/16-bit) or JPEG in Display P3 / sRGB.
+ *
+ * # Safety
+ * `engine` must be valid and `path_utf8` must be null or a valid null-terminated UTF-8 path.
+ */
+bool engine_export_image(struct AvppEngine *engine, const char *path_utf8, AvppExportFormat format);
 
 /**
  * Step the decoupled physics clock and present one viewport frame.
