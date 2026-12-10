@@ -109,10 +109,12 @@ struct StudioView: View {
                     focusModeExitHint
                 }
 
-                // Canvas-corner camera transform badge (when rotated/mirrored, or in Focus mode)
+                // Canvas-corner camera transform badge (when zoomed/mirrored, or any non-default transform in Focus mode).
+                // When only rotated in Normal mode (`100%`, not mirrored), the Top Capsule's coalescing `15° ↺`
+                // crystal droplet pill acts as the single calm rotation indicator with zero duplicate pills.
                 // Always clears Top Capsule (`y = 10..64pt`), Left/Right Dock (`74pt`), Sidebar (`274pt`),
                 // and macOS top-left traffic lights (`y = 12..28pt`) in both Right- and Left-Handed modes.
-                if !model.camera.isDefault && (model.isFocusMode || abs(model.camera.rotationDegrees) >= 0.5 || model.camera.flipX) {
+                if !model.camera.isDefault && (model.isFocusMode || abs(model.camera.zoom - 1.0) >= 0.015 || model.camera.flipX) {
                     VStack {
                         HStack {
                             if !sidebarOnRight { Spacer() }

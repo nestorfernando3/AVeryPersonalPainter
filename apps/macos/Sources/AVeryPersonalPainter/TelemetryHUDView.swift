@@ -135,17 +135,25 @@ struct ViewportStatusPill: View {
             Button {
                 model.resetCamera()
             } label: {
-                Text("0°")
-                    .font(.system(size: 10, weight: .semibold))
-                    .padding(.horizontal, 6.5)
-                    .padding(.vertical, 2.5)
+                Image(systemName: "arrow.counterclockwise")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .frame(width: 20, height: 20)
                     .background(
-                        Capsule()
-                            .fill(colorScheme == .dark ? Color.white.opacity(0.12) : Color.black.opacity(0.06))
+                        Circle()
+                            .fill(colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.06))
+                    )
+                    .overlay(
+                        Circle()
+                            .strokeBorder(
+                                colorScheme == .dark ? Color.white.opacity(0.18) : Color.black.opacity(0.08),
+                                lineWidth: 0.6
+                            )
                     )
             }
             .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.92))
             .help("Restablecer vista y rotación (⌘0)")
+            .accessibilityLabel("Restablecer vista")
         }
         .padding(.horizontal, 11)
         .padding(.vertical, 5.5)

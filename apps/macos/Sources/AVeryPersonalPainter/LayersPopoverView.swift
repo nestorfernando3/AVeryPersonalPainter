@@ -29,7 +29,7 @@ struct LayersPopoverView: View {
                     Text("CAPAS")
                         .font(.system(size: 10, weight: .semibold))
                         .tracking(0.8)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(colorScheme == .dark ? Color.primary.opacity(0.76) : Color.secondary)
                     Text("\(model.layers.count) \(model.layers.count == 1 ? "capa" : "capas") sobre soporte compartido")
                         .font(.system(size: 10))
                         .foregroundStyle(colorScheme == .dark ? Color.primary.opacity(0.76) : Color.secondary)
@@ -146,7 +146,7 @@ struct LayersPopoverView: View {
         return HStack(spacing: 8) {
             Text("Modo óptico")
                 .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(colorScheme == .dark ? Color.primary.opacity(0.78) : Color.secondary)
 
             Spacer()
 
@@ -166,14 +166,18 @@ struct LayersPopoverView: View {
                 HStack(spacing: 5) {
                     Image(systemName: blendModeSymbol(layer.blendMode))
                         .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(isCustomMode ? tint : .secondary)
+                        .foregroundStyle(
+                            isCustomMode
+                                ? tint
+                                : (colorScheme == .dark ? Color.primary.opacity(0.78) : Color.secondary)
+                        )
                     Text(layer.blendMode.label)
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(isCustomMode ? tint : .primary)
                         .lineLimit(1)
                     Image(systemName: "chevron.up.chevron.down")
                         .font(.system(size: 8, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(colorScheme == .dark ? Color.primary.opacity(0.76) : Color.secondary)
                 }
                 .padding(.horizontal, 9)
                 .padding(.vertical, 4.5)
@@ -210,14 +214,14 @@ struct LayersPopoverView: View {
 
     private func layerRow(_ layer: LayerItem) -> some View {
         let isActive = layer.index == model.activeLayerIndex
-        let rowSecondary: Color = (isActive && colorScheme == .dark)
-            ? Color.primary.opacity(0.76)
+        let rowSecondary: Color = colorScheme == .dark
+            ? Color.primary.opacity(isActive ? 0.82 : 0.76)
             : Color.secondary
         let lockedTint: Color = colorScheme == .dark
             ? Color(.displayP3, red: 1.0, green: 0.80, blue: 0.34, opacity: 1.0)
             : Color.orange
-        let unlockedTint: Color = (isActive && colorScheme == .dark)
-            ? Color.primary.opacity(0.76)
+        let unlockedTint: Color = colorScheme == .dark
+            ? Color.primary.opacity(isActive ? 0.80 : 0.76)
             : Color.secondary.opacity(0.65)
         let accentFg = LiquidGlassTokens.accentForeground(for: colorScheme)
 
@@ -231,7 +235,7 @@ struct LayersPopoverView: View {
                     .foregroundStyle(
                         layer.visible
                             ? Color.primary
-                            : ((isActive && colorScheme == .dark) ? Color.primary.opacity(0.55) : Color.secondary.opacity(0.55))
+                            : (colorScheme == .dark ? Color.primary.opacity(0.60) : Color.secondary.opacity(0.55))
                     )
                     .frame(width: 20, height: 20)
             }
@@ -278,7 +282,7 @@ struct LayersPopoverView: View {
                         blendModeRowBadge(layer)
                     }
                     Text("\(Int((layer.opacity * 100).rounded()))%")
-                        .font(.system(size: 9, weight: (isActive && colorScheme == .dark) ? .medium : .regular, design: .monospaced))
+                        .font(.system(size: 9, weight: colorScheme == .dark ? .medium : .regular, design: .monospaced))
                         .foregroundStyle(rowSecondary)
                 }
             }
@@ -404,8 +408,8 @@ struct LayersPopoverView: View {
     }
 
     private func wetStateBadge(_ status: WetStatus, isActiveRow: Bool = false) -> some View {
-        let dryTint: Color = (isActiveRow && colorScheme == .dark)
-            ? Color.primary.opacity(0.76)
+        let dryTint: Color = colorScheme == .dark
+            ? Color.primary.opacity(isActiveRow ? 0.80 : 0.76)
             : Color.secondary
         let tint: Color = switch status {
         case .dry:
@@ -650,8 +654,8 @@ private struct LayerCompactIconButton: View {
                 )
                 .foregroundStyle(
                     disabled
-                        ? Color.secondary.opacity(dark ? 0.45 : 0.35)
-                        : (destructive ? destructiveTint : (activeHover ? hoverAccent : Color.primary))
+                        ? (dark ? Color.primary.opacity(0.42) : Color.secondary.opacity(0.35))
+                        : (destructive ? destructiveTint : (activeHover ? hoverAccent : (dark ? Color.primary.opacity(0.88) : Color.primary)))
                 )
         }
         .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.92))
@@ -694,7 +698,9 @@ private struct LayerPhysicalActionButton: View {
             HStack(spacing: 4) {
                 Image(systemName: symbol)
                     .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(iconTint ?? (isHovered ? accent : Color.secondary))
+                    .foregroundStyle(
+                        iconTint ?? (isHovered ? accent : (dark ? Color.primary.opacity(0.84) : Color.secondary))
+                    )
                 Text(title)
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(.primary)

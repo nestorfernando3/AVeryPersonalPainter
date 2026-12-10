@@ -896,7 +896,7 @@ public struct PigmentMetadata: Identifiable, Equatable, Sendable {
         switch id {
         case 0: return "Ultramar"
         case 1: return "Amarillo I."
-        case 2: return "S. Tostada"
+        case 2: return "Sombra T."
         case 3: return "Limón"
         case 4: return "Ocre"
         case 5: return "Pirrol"
@@ -1303,7 +1303,7 @@ public enum StabilizationChoice: UInt32, CaseIterable, Identifiable, Sendable {
 
     public var label: String {
         switch self {
-        case .directOneEuro: "1€ Directo"
+        case .directOneEuro: "Directo 1€"
         case .smoothCircular: "Suave"
         }
     }

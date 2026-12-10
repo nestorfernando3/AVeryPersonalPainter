@@ -400,7 +400,7 @@ struct AtelierTopBarView: View {
                 Text(String(format: "%.0f°", model.camera.rotationDegrees))
                     .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                     .monospacedDigit()
-                Image(systemName: "rotate.left")
+                Image(systemName: "arrow.counterclockwise")
                     .font(.system(size: 9.5, weight: .semibold))
             }
             .foregroundStyle(LiquidGlassTokens.accentForeground(for: colorScheme))

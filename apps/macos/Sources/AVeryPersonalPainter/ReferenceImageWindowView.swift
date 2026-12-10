@@ -318,30 +318,37 @@ struct ReferenceImageWindowView: View {
     private var topToolbar: some View {
         VStack(spacing: 7) {
             HStack(spacing: 6) {
-                Button {
-                    openReferenceImageSheet()
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "photo.badge.plus")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(accentForeground)
-                        Text(model.referenceImage == nil ? "Cargar imagen…" : "Cambiar…")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(.primary)
+                if model.referenceImage == nil {
+                    Label("Referencia", systemImage: "photo.on.rectangle.angled")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, 4)
+                } else {
+                    Button {
+                        openReferenceImageSheet()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "photo.badge.plus")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(accentForeground)
+                            Text("Cambiar imagen…")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(.primary)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(LiquidGlassTokens.innerCardFill(for: colorScheme))
+                        )
+                        .overlay(
+                            Capsule(style: .continuous)
+                                .strokeBorder(LiquidGlassTokens.bezelRim(for: colorScheme), lineWidth: 0.75)
+                        )
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(LiquidGlassTokens.innerCardFill(for: colorScheme))
-                    )
-                    .overlay(
-                        Capsule(style: .continuous)
-                            .strokeBorder(LiquidGlassTokens.bezelRim(for: colorScheme), lineWidth: 0.75)
-                    )
+                    .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.95))
+                    .help("Cambiar imagen de referencia (PNG, JPEG, HEIC, WebP, TIFF)")
                 }
-                .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.95))
-                .help("Abrir imagen de referencia (PNG, JPEG, HEIC, WebP, TIFF)")
 
                 Spacer(minLength: 4)
 
@@ -685,7 +692,7 @@ struct ReferenceImageWindowView: View {
             HStack(alignment: .bottom, spacing: 8) {
                 AtelierSlider(
                     title: "Zoom",
-                    valueText: "\(Int((model.referenceZoom * 100.0).rounded()))%",
+                    valueText: "",
                     value: Binding(
                         get: { model.referenceZoom },
                         set: { next in
@@ -709,11 +716,12 @@ struct ReferenceImageWindowView: View {
                     NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
                     model.resetReferenceView()
                 } label: {
-                    Text("100%")
+                    Text(verbatim: "\(Int((model.referenceZoom * 100.0).rounded()))%")
                         .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
                         .monospacedDigit()
                         .foregroundStyle(isZoomOrPanModified ? accentForeground : .secondary)
-                        .padding(.horizontal, 8.5)
+                        .frame(minWidth: 34)
+                        .padding(.horizontal, 8)
                         .padding(.vertical, 4.5)
                         .background(
                             Capsule(style: .continuous)

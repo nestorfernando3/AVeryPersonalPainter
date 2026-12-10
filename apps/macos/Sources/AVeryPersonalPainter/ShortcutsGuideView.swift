@@ -15,30 +15,30 @@ struct ShortcutsGuideView: View {
         ShortcutRow(keys: "B", label: "Abrir o cerrar la Galería de 18 útiles"),
         ShortcutRow(keys: "1 – 6", label: "Cambiar entre los 6 útiles favoritos"),
         ShortcutRow(keys: "[  /  ]", label: "Reducir o aumentar tamaño del útil"),
-        ShortcutRow(keys: "Arrastrar S–L", label: "Deslizar tamaño en la cinta inferior"),
-        ShortcutRow(keys: "⌥ + Arrastrar", label: "Ajustar Tamaño y Agua / Humedad en vivo"),
+        ShortcutRow(keys: "Arrastrar S–L", label: "Deslizar tamaño en la cinta"),
+        ShortcutRow(keys: "⌥ + Arrastrar", label: "Tamaño y Agua / Humedad en vivo"),
         ShortcutRow(keys: "Clic derecho", label: "Menú radial brújula de cristal"),
-        ShortcutRow(keys: "Doble toque Pencil", label: "Alternar útil activo y Pincel de Agua"),
+        ShortcutRow(keys: "Doble toque Pencil", label: "Alternar con Pincel de Agua"),
     ]
 
     private let paletteShortcuts: [ShortcutRow] = [
         ShortcutRow(keys: "P", label: "Mostrar u ocultar la Paleta física y porcelana"),
         ShortcutRow(keys: "W", label: "Vaso de agua · enjuagar el útil (carga 0 %)"),
-        ShortcutRow(keys: "⌥ + Clic en Vaso", label: "Secar al instante (o tecla D / ⌘D)"),
-        ShortcutRow(keys: "Clic en Inclinación", label: "Nivel esférico de gravedad 360°"),
-        ShortcutRow(keys: "I  /  ⌥⌘I", label: "Muestreo físico de receta sobre el soporte"),
-        ShortcutRow(keys: "Arrastrar pastilla", label: "Depositar pigmento directo sobre la porcelana"),
-        ShortcutRow(keys: "⌥ + Clic / Clic der.", label: "Muestrear porcelana sin alterar los charcos"),
+        ShortcutRow(keys: "D / ⌥+Vaso", label: "Secar al instante"),
+        ShortcutRow(keys: "Clic en Inclinación", label: "Nivel de gravedad 360°"),
+        ShortcutRow(keys: "I  /  ⌥⌘I", label: "Muestrear receta del soporte"),
+        ShortcutRow(keys: "Arrastrar pastilla", label: "Depositar pigmento en porcelana"),
+        ShortcutRow(keys: "⌥ + Clic / Clic der.", label: "Muestrear sin alterar charcos"),
     ]
 
     private let navigationShortcuts: [ShortcutRow] = [
-        ShortcutRow(keys: "Espacio + Arrastrar", label: "Desplazar el soporte libremente"),
-        ShortcutRow(keys: "R + Arrastrar", label: "Rotar el pliego con imán suave a 0°"),
-        ShortcutRow(keys: "⌥⌘[  /  ⌥⌘]  /  ⌥⌘0", label: "Rotar ±15° o restablecer rotación 0°"),
-        ShortcutRow(keys: "⌘=  /  ⌘−", label: "Acercar o alejar alrededor del pliego"),
-        ShortcutRow(keys: "0  /  ⌘0  /  ⌘1", label: "Ajustar a ventana o tamaño real 100 %"),
+        ShortcutRow(keys: "Espacio + Arrastrar", label: "Desplazar el soporte"),
+        ShortcutRow(keys: "R + Arrastrar", label: "Rotar pliego con imán 0°"),
+        ShortcutRow(keys: "⌥⌘[  /  ⌥⌘]  /  ⌥⌘0", label: "Rotar ±15° / 0°"),
+        ShortcutRow(keys: "⌘=  /  ⌘−", label: "Acercar o alejar el pliego"),
+        ShortcutRow(keys: "0  /  ⌘0  /  ⌘1", label: "Ajustar a ventana o 100 %"),
         ShortcutRow(keys: "F  /  ⇧⌘F", label: "Volteo espejo horizontal"),
-        ShortcutRow(keys: "⇧⌘R  /  Tab", label: "Imagen de referencia / Modo enfoque"),
+        ShortcutRow(keys: "⇧⌘R  /  Tab", label: "Referencia / Modo enfoque"),
     ]
 
     private let layerAndFileShortcuts: [ShortcutRow] = [
@@ -117,7 +117,7 @@ struct ShortcutsGuideView: View {
             }
         }
         .padding(20)
-        .frame(width: 680)
+        .frame(width: 696)
         .liquidGlassPopoverSurface()
     }
 

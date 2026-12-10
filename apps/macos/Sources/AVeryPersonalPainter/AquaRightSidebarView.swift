@@ -222,6 +222,7 @@ struct AquaRightSidebarView: View {
                 compactInline: true,
                 showValueReadoutOnHoverOnly: true
             )
+            .frame(maxWidth: .infinity)
 
             // 2. Inclinación del lienzo (compact single-line rising triangle ramp + title-tap 360° popover)
             AtelierRampSlider(
@@ -256,6 +257,7 @@ struct AquaRightSidebarView: View {
                 .liquidGlassPopoverSurface()
             }
             .help("Arrastra la rampa o pulsa el título para abrir el nivel esférico 360°")
+            .frame(maxWidth: .infinity)
 
             // 3. Floración de pigmento (compact single-line horizontal row)
             AtelierSlider(
@@ -272,6 +274,7 @@ struct AquaRightSidebarView: View {
                 compactInline: true,
                 showValueReadoutOnHoverOnly: true
             )
+            .frame(maxWidth: .infinity)
 
             // 4. Flujo húmedo sobre húmedo (compact single-line glass pill toggle)
             AquaGlassToggle(
@@ -279,6 +282,7 @@ struct AquaRightSidebarView: View {
                 isOn: $model.wetOnWetFlowEnabled,
                 help: "Mantiene el agua activa sin evaporarse para mezclas húmedo sobre húmedo"
             )
+            .frame(maxWidth: .infinity)
 
             // 5. Fricción pincel seco (compact single-line glass pill toggle)
             AquaGlassToggle(
@@ -286,8 +290,9 @@ struct AquaRightSidebarView: View {
                 isOn: $model.dryBrushFrictionEnabled,
                 help: "Aumenta la fricción sobre el grano del algodón para trazos de pincel seco"
             )
+            .frame(maxWidth: .infinity)
         }
-        .padding(.horizontal, 12.5)
+        .padding(.horizontal, 11.5)
         .padding(.vertical, 14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .liquidGlassCard(cornerRadius: 17)

@@ -375,6 +375,9 @@ private struct AboutWindowGlassConfigurator: NSViewRepresentable {
             if !window.styleMask.contains(.fullSizeContentView) {
                 window.styleMask.insert(.fullSizeContentView)
             }
+            if window.titleVisibility != .hidden {
+                window.titleVisibility = .hidden
+            }
             if window.isOpaque {
                 window.isOpaque = false
             }
@@ -390,9 +393,15 @@ private struct AboutWindowGlassConfigurator: NSViewRepresentable {
             if !window.hasShadow {
                 window.hasShadow = true
             }
+            if !window.isMovableByWindowBackground {
+                window.isMovableByWindowBackground = true
+            }
             if window.tabbingMode != .disallowed {
                 window.tabbingMode = .disallowed
             }
+            window.standardWindowButton(.closeButton)?.isHidden = false
+            window.standardWindowButton(.miniaturizeButton)?.isHidden = false
+            window.standardWindowButton(.zoomButton)?.isHidden = false
             let targetAppearanceName: NSAppearance.Name = theme == .lightStone ? .aqua : .darkAqua
             if window.appearance?.name != targetAppearanceName {
                 window.appearance = NSAppearance(named: targetAppearanceName)
@@ -865,6 +874,7 @@ struct AVeryPersonalPainterApp: App {
                         .frame(width: 0, height: 0)
                 )
         }
+        .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentSize)
     }
 }
