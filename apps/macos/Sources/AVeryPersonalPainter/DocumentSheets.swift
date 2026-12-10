@@ -1,3 +1,4 @@
+import AVeryPersonalPainterCore
 import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
@@ -6,11 +7,38 @@ extension UTType {
     static let avppDocument = UTType(exportedAs: "org.averypersonalpainter.document", conformingTo: .data)
 }
 
-// MARK: - Native macOS File Panels (.avpp Open/Save & Image Export)
+// MARK: - Native macOS File Panels (.avpp Open/Save, Unsaved Guard & Image Export)
 
 @MainActor
 enum StudioFilePanels {
+    /// Prompts the user to save or discard unsaved changes using a native macOS `NSAlert`.
+    /// Returns `true` if the caller may proceed safely, or `false` if the user cancelled or saving failed.
+    @discardableResult
+    static func confirmDiscardOrSaveIfNeeded(model: StudioModel) -> Bool {
+        guard model.hasUnsavedChanges else { return true }
+
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "¿Quieres guardar los cambios en «\(model.documentDisplayTitle)»?"
+        alert.informativeText = "Si continúas sin guardar, perderás los cambios realizados desde el último guardado."
+        alert.addButton(withTitle: "Guardar")
+        alert.addButton(withTitle: "No guardar")
+        alert.addButton(withTitle: "Cancelar")
+
+        let response = alert.runModal()
+        switch response {
+        case .alertFirstButtonReturn:
+            return saveAvppDocument(model: model, forceSaveAs: false)
+        case .alertSecondButtonReturn:
+            return true
+        default:
+            return false
+        }
+    }
+
     static func openAvppDocument(model: StudioModel) {
+        guard confirmDiscardOrSaveIfNeeded(model: model) else { return }
+
         let panel = NSOpenPanel()
         panel.title = "Abrir documento AVeryPersonalPainter"
         panel.prompt = "Abrir"
@@ -23,10 +51,25 @@ enum StudioFilePanels {
         }
     }
 
-    static func saveAvppDocument(model: StudioModel, forceSaveAs: Bool) {
+    static func openRecentDocument(url: URL, model: StudioModel) {
+        guard confirmDiscardOrSaveIfNeeded(model: model) else { return }
+        model.loadDocument(from: url)
+    }
+
+    static func createNewDocument(
+        model: StudioModel,
+        preset: CanvasPresetChoice,
+        support: SupportKindChoice,
+        warmth: Float
+    ) {
+        guard confirmDiscardOrSaveIfNeeded(model: model) else { return }
+        model.createNewDocument(preset: preset, support: support, warmth: warmth)
+    }
+
+    @discardableResult
+    static func saveAvppDocument(model: StudioModel, forceSaveAs: Bool) -> Bool {
         if !forceSaveAs, let existing = model.currentDocumentURL {
-            model.saveDocument(to: existing)
-            return
+            return model.saveDocument(to: existing)
         }
 
         let panel = NSSavePanel()
@@ -37,8 +80,9 @@ enum StudioFilePanels {
         panel.nameFieldStringValue = "\(model.documentDisplayTitle).avpp"
 
         if panel.runModal() == .OK, let url = panel.url {
-            model.saveDocument(to: url)
+            return model.saveDocument(to: url)
         }
+        return false
     }
 
     static func exportImage(model: StudioModel, format: ExportFormatChoice) {
@@ -55,18 +99,18 @@ enum StudioFilePanels {
     }
 }
 
-// MARK: - New Document Sheet (⌘N)
+// MARK: - New Document Sheet (⌘N) with 1-Click Recents Resume
 
 struct NewDocumentSheet: View {
     @Bindable var model: StudioModel
     @Binding var isPresented: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 15) {
             VStack(alignment: .leading, spacing: 3) {
                 Text("Nuevo pliego")
                     .font(.system(size: 16, weight: .semibold))
-                Text("Elige el formato y el papel de algodón físico para iniciar una nueva obra.")
+                Text("Elige el formato y el soporte de algodón físico para iniciar una nueva obra.")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
             }
@@ -195,6 +239,34 @@ struct NewDocumentSheet: View {
                 .controlSize(.small)
             }
 
+            // Compact 1-Click Recents Resume Section
+            if !model.recentDocumentURLs.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("RECIENTES")
+                            .font(.system(size: 10, weight: .semibold))
+                            .tracking(0.7)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Limpiar") {
+                            model.clearRecentDocuments()
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    }
+
+                    ScrollView(.vertical, showsIndicators: false) {
+                        VStack(spacing: 4) {
+                            ForEach(model.recentDocumentURLs, id: \.self) { url in
+                                recentDocumentRow(url)
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 116)
+                }
+            }
+
             Divider()
 
             HStack {
@@ -205,24 +277,81 @@ struct NewDocumentSheet: View {
                 .keyboardShortcut(.cancelAction)
 
                 Button("Crear pliego") {
-                    model.createNewDocument(
-                        preset: model.newDocPresetDraft,
-                        support: model.newDocSupportDraft,
-                        warmth: model.newDocWarmthDraft
-                    )
+                    let preset = model.newDocPresetDraft
+                    let support = model.newDocSupportDraft
+                    let warmth = model.newDocWarmthDraft
                     isPresented = false
+                    DispatchQueue.main.async {
+                        StudioFilePanels.createNewDocument(
+                            model: model,
+                            preset: preset,
+                            support: support,
+                            warmth: warmth
+                        )
+                    }
                 }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
             }
         }
         .padding(20)
-        .frame(width: 460)
+        .frame(width: 470)
         .onAppear {
             model.newDocPresetDraft = model.canvasPreset
             model.newDocSupportDraft = model.supportKind
             model.newDocWarmthDraft = model.supportWarmth
+            model.refreshRecentDocuments()
         }
+    }
+
+    private func recentDocumentRow(_ url: URL) -> some View {
+        let stem = url.deletingPathExtension().lastPathComponent
+        let folder = url.deletingLastPathComponent().lastPathComponent
+        return Button {
+            isPresented = false
+            DispatchQueue.main.async {
+                StudioFilePanels.openRecentDocument(url: url, model: model)
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "doc.richtext")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 18)
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(stem)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    if !folder.isEmpty {
+                        Text(folder)
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                    }
+                }
+
+                Spacer(minLength: 4)
+
+                Text(".avpp")
+                    .font(.system(size: 9, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
+                    .background(Color.primary.opacity(0.055), in: Capsule())
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
+            .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.075), lineWidth: 0.7)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(url.path)
     }
 }
 

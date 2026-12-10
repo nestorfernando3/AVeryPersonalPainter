@@ -1,3 +1,4 @@
+import AVeryPersonalPainterCore
 import SwiftUI
 
 /// Collapsible circular spirit-level micro-control for board tilt / gravity with 1-click 0° reset.
