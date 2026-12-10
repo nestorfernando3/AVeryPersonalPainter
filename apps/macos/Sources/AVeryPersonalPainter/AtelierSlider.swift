@@ -13,27 +13,15 @@ enum AtelierPalette {
     static let cottonPaperFrame = Color(.displayP3, red: 0.962, green: 0.954, blue: 0.934, opacity: 1.0)
 
     static func glassTint(for scheme: ColorScheme) -> Color {
-        scheme == .dark
-            ? Color(.displayP3, red: 0.14, green: 0.135, blue: 0.128, opacity: 0.52)
-            : Color(.displayP3, red: 0.975, green: 0.968, blue: 0.952, opacity: 0.58)
+        LiquidGlassTokens.fallbackSurfaceWash(for: scheme, reduceTransparency: false)
     }
 
     static func topEdgeSpecular(for scheme: ColorScheme) -> LinearGradient {
-        LinearGradient(
-            colors: [
-                Color.white.opacity(scheme == .dark ? 0.14 : 0.68),
-                Color.primary.opacity(scheme == .dark ? 0.12 : 0.09),
-                Color.primary.opacity(scheme == .dark ? 0.18 : 0.13),
-            ],
-            startPoint: .top,
-            endPoint: .bottom
-        )
+        LiquidGlassTokens.bezelRim(for: scheme)
     }
 
     static func recessedTrack(for scheme: ColorScheme) -> Color {
-        scheme == .dark
-            ? Color.white.opacity(0.10)
-            : Color(.displayP3, red: 0.32, green: 0.29, blue: 0.24, opacity: 0.11)
+        LiquidGlassTokens.recessedTrough(for: scheme)
     }
 }
 
@@ -86,6 +74,7 @@ final class PaperTextureCache {
     }
 }
 
+/// Color-faithful Display P3 cotton paper macro swatch — NEVER tinted or refracted by Liquid Glass.
 struct CottonPaperSwatchView: View {
     let kind: SupportKindChoice
     var warmth: Float? = nil
@@ -118,7 +107,7 @@ struct CottonPaperSwatchView: View {
     }
 }
 
-// MARK: - Bespoke Tactile Atelier Slider
+// MARK: - Bespoke Refractive Liquid Glass Atelier Slider
 
 enum AtelierSliderStyle {
     case ink
@@ -127,8 +116,10 @@ enum AtelierSliderStyle {
     case warmth
 }
 
-/// Tactile artist slider replacing stock macOS sliders: warm linen/obsidian recessed track,
-/// semantic fluid fill gradient, glazed porcelain circular thumb, and continuous 1:1 drag response.
+/// Tactile Liquid Glass artist slider inspired by `liquidglass.onemorethink.dev`:
+/// translucent recessed channel, semantic Display P3 fluid fill with meniscus sheen,
+/// and a crystal glass droplet lens thumb that swells gently into a wide magnifying capsule on drag
+/// with 1:1 continuous tracking (zero grab jump).
 struct AtelierSlider: View {
     let title: String
     let valueText: String
@@ -138,6 +129,8 @@ struct AtelierSlider: View {
     var isDisabled: Bool = false
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @GestureState private var isDragging: Bool = false
 
     private var normalizedFraction: Double {
@@ -160,59 +153,57 @@ struct AtelierSlider: View {
 
             GeometryReader { proxy in
                 let width = max(proxy.size.width, 1)
-                let thumbDiameter: CGFloat = isDragging ? 16.5 : 14.5
-                let travel = max(width - thumbDiameter, 1)
-                let thumbCenterX = thumbDiameter * 0.5 + CGFloat(normalizedFraction) * travel
+                let restThumbWidth: CGFloat = 22
+                let activeThumbWidth: CGFloat = reduceMotion ? 22 : 31
+                let thumbWidth: CGFloat = isDragging ? activeThumbWidth : restThumbWidth
+                let thumbHeight: CGFloat = isDragging && !reduceMotion ? 17.5 : 14.0
+
+                // Keep travel range anchored to `restThumbWidth` so value never jumps on pointer-down,
+                // while visually clamping the swollen lens inside the slider bounds.
+                let travel = max(width - restThumbWidth, 1)
+                let rawCenterX = restThumbWidth * 0.5 + CGFloat(normalizedFraction) * travel
+                let visualCenterX = min(max(rawCenterX, thumbWidth * 0.5), width - thumbWidth * 0.5)
+                let fillWidth = max(rawCenterX, 7)
 
                 ZStack(alignment: .leading) {
-                    // Recessed linen/obsidian track
+                    // Recessed translucent liquid channel
                     Capsule(style: .continuous)
-                        .fill(AtelierPalette.recessedTrack(for: colorScheme))
+                        .fill(LiquidGlassTokens.recessedTrough(for: colorScheme, reduceTransparency: reduceTransparency))
                         .frame(height: 7)
                         .overlay(
                             Capsule(style: .continuous)
-                                .strokeBorder(Color.black.opacity(colorScheme == .dark ? 0.34 : 0.08), lineWidth: 0.75)
+                                .strokeBorder(LiquidGlassTokens.recessedStroke(for: colorScheme), lineWidth: 0.75)
                         )
 
-                    // Fluid semantic fill
+                    // Semantic fluid fill with glossy top meniscus sheen
                     Capsule(style: .continuous)
                         .fill(fillGradient)
-                        .frame(width: max(thumbCenterX, 7), height: 7)
+                        .frame(width: min(fillWidth, width), height: 7)
                         .overlay(
                             Capsule(style: .continuous)
                                 .fill(
                                     LinearGradient(
-                                        colors: [Color.white.opacity(0.28), Color.clear],
+                                        colors: [Color.white.opacity(0.42), Color.clear],
                                         startPoint: .top,
                                         endPoint: .bottom
                                     )
                                 )
-                                .frame(width: max(thumbCenterX, 7), height: 3.5),
+                                .frame(width: min(fillWidth, width), height: 3.5),
                             alignment: .top
                         )
+                        .shadow(
+                            color: glowAccentColor.opacity(isDragging ? 0.32 : 0.0),
+                            radius: isDragging ? 5 : 0,
+                            y: 0
+                        )
 
-                    // Glazed porcelain thumb
-                    Circle()
-                        .fill(
-                            RadialGradient(
-                                colors: [
-                                    Color.white,
-                                    AtelierPalette.porcelainLight,
-                                    Color(.displayP3, red: 0.90, green: 0.89, blue: 0.86, opacity: 1.0),
-                                ],
-                                center: UnitPoint(x: 0.35, y: 0.28),
-                                startRadius: 1,
-                                endRadius: 10
-                            )
+                    // Refractive crystal droplet lens thumb (swells into wide magnifying capsule on drag)
+                    sliderGlassLensThumb(width: thumbWidth, height: thumbHeight)
+                        .position(x: visualCenterX, y: proxy.size.height * 0.5)
+                        .animation(
+                            reduceMotion ? .easeOut(duration: 0.10) : LiquidGlassMotion.sliderSwell,
+                            value: isDragging
                         )
-                        .frame(width: thumbDiameter, height: thumbDiameter)
-                        .overlay(
-                            Circle()
-                                .strokeBorder(thumbRimColor, lineWidth: isDragging ? 1.4 : 0.9)
-                        )
-                        .shadow(color: .black.opacity(isDragging ? 0.28 : 0.18), radius: isDragging ? 4.5 : 2.5, y: 1.2)
-                        .position(x: thumbCenterX, y: proxy.size.height * 0.5)
-                        .animation(.snappy(duration: 0.12), value: isDragging)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(Rectangle())
@@ -225,16 +216,64 @@ struct AtelierSlider: View {
                         }
                         .onChanged { drag in
                             guard !isDisabled else { return }
-                            let rawFraction = (drag.location.x - thumbDiameter * 0.5) / travel
+                            let rawFraction = (drag.location.x - restThumbWidth * 0.5) / travel
                             let clamped = min(max(Double(rawFraction), 0.0), 1.0)
                             value = range.lowerBound + clamped * (range.upperBound - range.lowerBound)
                         }
                 )
             }
-            .frame(height: 18)
+            .frame(height: 19)
         }
         .opacity(isDisabled ? 0.42 : 1.0)
         .allowsHitTesting(!isDisabled)
+    }
+
+    @ViewBuilder
+    private func sliderGlassLensThumb(width: CGFloat, height: CGFloat) -> some View {
+        let shape = Capsule(style: .continuous)
+        ZStack {
+            // Subtle optical core sheen: crisp crystal pill at rest, magnifying clear lens while dragging
+            shape
+                .fill(
+                    RadialGradient(
+                        colors: colorScheme == .dark
+                            ? [
+                                Color.white.opacity(isDragging ? 0.16 : 0.28),
+                                Color.white.opacity(isDragging ? 0.04 : 0.10),
+                            ]
+                            : [
+                                Color.white.opacity(isDragging ? 0.34 : 0.72),
+                                Color.white.opacity(isDragging ? 0.08 : 0.34),
+                            ],
+                        center: UnitPoint(x: 0.35, y: 0.25),
+                        startRadius: 1,
+                        endRadius: width * 0.65
+                    )
+                )
+
+            // Upper curved lens catchlight ribbon
+            Capsule(style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(colorScheme == .dark ? 0.42 : 0.86),
+                            Color.clear,
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .padding(.horizontal, 2.5)
+                .padding(.top, 1.5)
+                .padding(.bottom, height * 0.50)
+        }
+        .frame(width: width, height: height)
+        .liquidGlassLens(
+            in: shape,
+            tint: isDragging ? thumbTintColor : nil,
+            interactive: true,
+            isProminent: isDragging
+        )
     }
 
     private var fillGradient: LinearGradient {
@@ -243,8 +282,8 @@ struct AtelierSlider: View {
             if colorScheme == .dark {
                 return LinearGradient(
                     colors: [
-                        Color(.displayP3, red: 0.56, green: 0.54, blue: 0.50, opacity: 0.78),
-                        Color(.displayP3, red: 0.82, green: 0.79, blue: 0.74, opacity: 0.95),
+                        Color(.displayP3, red: 0.56, green: 0.55, blue: 0.53, opacity: 0.78),
+                        Color(.displayP3, red: 0.86, green: 0.84, blue: 0.80, opacity: 0.96),
                     ],
                     startPoint: .leading,
                     endPoint: .trailing
@@ -252,8 +291,8 @@ struct AtelierSlider: View {
             } else {
                 return LinearGradient(
                     colors: [
-                        Color(.displayP3, red: 0.36, green: 0.34, blue: 0.31, opacity: 0.62),
-                        Color(.displayP3, red: 0.20, green: 0.19, blue: 0.17, opacity: 0.88),
+                        Color(.displayP3, red: 0.36, green: 0.35, blue: 0.33, opacity: 0.65),
+                        Color(.displayP3, red: 0.18, green: 0.18, blue: 0.17, opacity: 0.90),
                     ],
                     startPoint: .leading,
                     endPoint: .trailing
@@ -263,7 +302,7 @@ struct AtelierSlider: View {
         case .water:
             return LinearGradient(
                 colors: [
-                    Color(.displayP3, red: 0.54, green: 0.84, blue: 0.98, opacity: 0.65),
+                    Color(.displayP3, red: 0.52, green: 0.84, blue: 0.99, opacity: 0.70),
                     AtelierPalette.ceruleanWet,
                 ],
                 startPoint: .leading,
@@ -273,8 +312,8 @@ struct AtelierSlider: View {
         case .pigment(let swatch):
             return LinearGradient(
                 colors: [
-                    swatch.opacity(0.42),
-                    swatch.opacity(0.95),
+                    swatch.opacity(0.45),
+                    swatch.opacity(0.96),
                 ],
                 startPoint: .leading,
                 endPoint: .trailing
@@ -283,8 +322,8 @@ struct AtelierSlider: View {
         case .warmth:
             return LinearGradient(
                 colors: [
-                    Color(.displayP3, red: 0.90, green: 0.93, blue: 0.96, opacity: 0.92),
-                    Color(.displayP3, red: 0.92, green: 0.78, blue: 0.54, opacity: 0.96),
+                    Color(.displayP3, red: 0.88, green: 0.92, blue: 0.97, opacity: 0.94),
+                    Color(.displayP3, red: 0.93, green: 0.77, blue: 0.52, opacity: 0.96),
                 ],
                 startPoint: .leading,
                 endPoint: .trailing
@@ -292,14 +331,27 @@ struct AtelierSlider: View {
         }
     }
 
-    private var thumbRimColor: Color {
+    private var thumbTintColor: Color? {
         switch style {
         case .water:
-            return AtelierPalette.ceruleanWet.opacity(isDragging ? 0.85 : 0.45)
+            return AtelierPalette.ceruleanWet.opacity(0.28)
         case .pigment(let swatch):
-            return swatch.opacity(isDragging ? 0.85 : 0.42)
+            return swatch.opacity(0.26)
         case .ink, .warmth:
-            return Color.black.opacity(isDragging ? 0.30 : 0.16)
+            return nil
+        }
+    }
+
+    private var glowAccentColor: Color {
+        switch style {
+        case .water:
+            return AtelierPalette.ceruleanWet
+        case .pigment(let swatch):
+            return swatch
+        case .warmth:
+            return AtelierPalette.amberUnsaved
+        case .ink:
+            return colorScheme == .dark ? .white : .black
         }
     }
 }

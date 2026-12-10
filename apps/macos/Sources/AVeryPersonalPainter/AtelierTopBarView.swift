@@ -1,65 +1,70 @@
 import AVeryPersonalPainterCore
+import AppKit
 import SwiftUI
 
-/// Museum-grade floating frosted-glass Top Studio Bar positioned cleanly clear of macOS traffic
-/// lights. Owns document, history, layers, cotton support, zoom/rotation, reference panel, theme,
-/// settings, and shortcuts — with zero duplication against the Studio Rail and exact popover anchoring.
+/// Coalescing Liquid Glass Top Studio Bar positioned cleanly clear of macOS traffic lights.
+/// Organizes document/history, layers/support/zoom (+ dynamic coalescing rotation droplet),
+/// and studio utilities into 3 native `GlassEffectContainer` capsules with zero duplication
+/// against the Studio Rail and exact popover anchoring.
 struct AtelierTopBarView: View {
     @Bindable var model: StudioModel
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var topBarNamespace
 
     private var isRotated: Bool {
         abs(model.camera.rotationDegrees) >= 0.5
     }
 
     var body: some View {
-        HStack(spacing: 8) {
-            // Left Cluster: Document title + unsaved amber dot + Archivo dropdown + Undo/Redo
-            documentMenuCluster
-            undoRedoGroup
+        LiquidGlassContainer(spacing: 10) {
+            HStack(spacing: 8) {
+                // Island 1: Document title + unsaved amber dot + Archivo dropdown + Undo/Redo
+                HStack(spacing: 5) {
+                    documentMenuCluster
+                    LiquidGlassDivider(.vertical(height: 16))
+                    undoRedoGroup
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 4.5)
+                .liquidGlassCapsule(tone: .regular, interactive: false, shadowRadius: 16, shadowY: 6)
+                .liquidGlassID("topBarDocument", in: topBarNamespace)
 
-            verticalHairline
+                // Island 2: Capas, Soporte & Interactive Zoom Menu
+                HStack(spacing: 4.5) {
+                    layersPill
+                    supportPill
+                    zoomMenuPill
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 4.5)
+                .liquidGlassCapsule(tone: .regular, interactive: false, shadowRadius: 16, shadowY: 6)
+                .liquidGlassID("topBarCanvas", in: topBarNamespace)
 
-            // Center Cluster: Capas, Soporte, Interactive Zoom Menu & Rotation Reset Badge
-            HStack(spacing: 5) {
-                layersPill
-                supportPill
-                zoomMenuPill
+                // Dynamic Coalescing Rotation Droplet (buds out of the glass bar when rotated != 0°)
                 if isRotated {
                     rotationBadgePill
-                        .transition(.scale(scale: 0.90).combined(with: .opacity))
+                        .liquidGlassID("topBarRotation", in: topBarNamespace, transition: .materialize)
+                        .transition(.scale(scale: 0.86).combined(with: .opacity))
                 }
-            }
-            .animation(.snappy(duration: 0.18), value: isRotated)
 
-            verticalHairline
-
-            // Right Cluster: Reference Image, Theme, Preferences (popover anchored here!), Shortcuts
-            HStack(spacing: 5) {
-                referenceImageButton
-                themeToggleButton
-                preferencesButton
-                shortcutsButton
+                // Island 3: Reference Image, Theme, Preferences (popover anchored here!), Shortcuts
+                HStack(spacing: 3) {
+                    referenceImageButton
+                    themeToggleButton
+                    preferencesButton
+                    shortcutsButton
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 4.5)
+                .liquidGlassCapsule(tone: .regular, interactive: false, shadowRadius: 16, shadowY: 6)
+                .liquidGlassID("topBarUtilities", in: topBarNamespace)
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5.5)
-        .background(
-            ZStack {
-                Capsule(style: .continuous)
-                    .fill(.ultraThinMaterial)
-                Capsule(style: .continuous)
-                    .fill(AtelierPalette.glassTint(for: colorScheme))
-            }
-        )
-        .overlay(
-            Capsule(style: .continuous)
-                .strokeBorder(AtelierPalette.topEdgeSpecular(for: colorScheme), lineWidth: 0.85)
-        )
-        .shadow(color: .black.opacity(colorScheme == .dark ? 0.34 : 0.12), radius: 18, y: 6)
+        .animation(reduceMotion ? .easeOut(duration: 0.14) : LiquidGlassMotion.morphSpring, value: isRotated)
         .opacity(model.isActivelyPainting ? 0.22 : 1.0)
         .allowsHitTesting(!model.isActivelyPainting)
-        .animation(.easeOut(duration: 0.16), value: model.isActivelyPainting)
+        .animation(LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
         .onChange(of: model.isActivelyPainting) { _, isPainting in
             if isPainting {
                 model.dismissTransientPopoversForStroke()
@@ -67,13 +72,7 @@ struct AtelierTopBarView: View {
         }
     }
 
-    private var verticalHairline: some View {
-        Rectangle()
-            .fill(Color.primary.opacity(0.11))
-            .frame(width: 0.75, height: 18)
-    }
-
-    // MARK: - Left Cluster
+    // MARK: - Island 1: Document & History
 
     private var documentMenuCluster: some View {
         Menu {
@@ -104,6 +103,7 @@ struct AtelierTopBarView: View {
                     Circle()
                         .fill(AtelierPalette.amberUnsaved)
                         .frame(width: 6.5, height: 6.5)
+                        .shadow(color: AtelierPalette.amberUnsaved.opacity(0.45), radius: 3)
                         .help("Cambios sin guardar")
                 }
                 Text(model.documentDisplayTitle)
@@ -117,23 +117,20 @@ struct AtelierTopBarView: View {
                     .foregroundStyle(.secondary)
             }
             .padding(.horizontal, 9.5)
-            .padding(.vertical, 5)
-            .background(Color.primary.opacity(0.045), in: Capsule())
-            .overlay(
-                Capsule()
-                    .strokeBorder(Color.primary.opacity(0.075), lineWidth: 0.7)
-            )
+            .padding(.vertical, 4.5)
+            .background(innerCapsuleFill(isActive: false))
+            .overlay(innerCapsuleStroke(isActive: false))
             .contentShape(Capsule())
         }
         .menuStyle(.button)
-        .buttonStyle(.plain)
+        .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.97))
         .menuIndicator(.hidden)
         .fixedSize()
         .help("Archivo: Nuevo, Abrir, Guardar o Exportar")
     }
 
     private var undoRedoGroup: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: 1.5) {
             topIconButton(
                 symbol: "arrow.uturn.backward",
                 disabled: !model.telemetry.canUndo,
@@ -151,15 +148,14 @@ struct AtelierTopBarView: View {
                 model.redo()
             }
         }
-        .padding(.horizontal, 2)
-        .background(Color.primary.opacity(0.04), in: Capsule())
     }
 
-    // MARK: - Center Cluster (Layers, Support, Zoom)
+    // MARK: - Island 2: Layers, Cotton Support, Zoom & Rotation
 
     private var layersPill: some View {
         let isWetActive = model.telemetry.wetStatus == .wetActive
         let isWetPaused = model.telemetry.wetStatus == .wetPaused
+        let active = model.isLayersPopoverOpen
 
         return Button {
             model.isLayersPopoverOpen.toggle()
@@ -178,31 +174,23 @@ struct AtelierTopBarView: View {
                 Text("Capas")
                     .font(.system(size: 10.5, weight: .medium))
                 Text("\(model.telemetry.layerCount)")
-                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
                     .monospacedDigit()
-                    .padding(.horizontal, 4.5)
+                    .padding(.horizontal, 5)
                     .padding(.vertical, 1)
                     .background(
                         Capsule()
-                            .fill(model.isLayersPopoverOpen ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.07))
+                            .fill(active ? Color.accentColor.opacity(0.22) : Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.07))
                     )
             }
             .padding(.horizontal, 9)
             .padding(.vertical, 4.5)
-            .background(
-                Capsule()
-                    .fill(model.isLayersPopoverOpen ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.045))
-            )
-            .overlay(
-                Capsule()
-                    .strokeBorder(
-                        model.isLayersPopoverOpen ? Color.accentColor.opacity(0.50) : Color.primary.opacity(0.08),
-                        lineWidth: 0.75
-                    )
-            )
-            .foregroundStyle(model.isLayersPopoverOpen ? Color.accentColor : .primary)
+            .background(innerCapsuleFill(isActive: active))
+            .overlay(innerCapsuleStroke(isActive: active))
+            .foregroundStyle(active ? LiquidGlassTokens.accentForeground(for: colorScheme) : .primary)
+            .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.96))
         .help("Capas del soporte")
         .popover(isPresented: $model.isLayersPopoverOpen, arrowEdge: .bottom) {
             LayersPopoverView(model: model)
@@ -210,32 +198,26 @@ struct AtelierTopBarView: View {
     }
 
     private var supportPill: some View {
-        Button {
+        let active = model.isSupportPopoverOpen
+        return Button {
             model.isSupportPopoverOpen.toggle()
         } label: {
             HStack(spacing: 5.5) {
+                // Color-faithful Display P3 cotton paper swatch (untouched by glass tint)
                 CottonPaperSwatchView(kind: model.supportKind, warmth: model.supportWarmth, cornerRadius: 3.5)
                     .frame(width: 14, height: 14)
                 Text(model.supportKind.label)
                     .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(model.isSupportPopoverOpen ? Color.accentColor : .primary)
+                    .foregroundStyle(active ? LiquidGlassTokens.accentForeground(for: colorScheme) : .primary)
                     .lineLimit(1)
             }
             .padding(.horizontal, 9)
             .padding(.vertical, 4.5)
-            .background(
-                Capsule()
-                    .fill(model.isSupportPopoverOpen ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.045))
-            )
-            .overlay(
-                Capsule()
-                    .strokeBorder(
-                        model.isSupportPopoverOpen ? Color.accentColor.opacity(0.50) : Color.primary.opacity(0.08),
-                        lineWidth: 0.75
-                    )
-            )
+            .background(innerCapsuleFill(isActive: active))
+            .overlay(innerCapsuleStroke(isActive: active))
+            .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.96))
         .help("Soporte de algodón y física")
         .popover(isPresented: $model.isSupportPopoverOpen, arrowEdge: .bottom) {
             SupportPopoverView(model: model)
@@ -280,16 +262,13 @@ struct AtelierTopBarView: View {
                     .foregroundStyle(.secondary)
             }
             .padding(.horizontal, 8.5)
-            .padding(.vertical, 5)
-            .background(Color.primary.opacity(0.045), in: Capsule())
-            .overlay(
-                Capsule()
-                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.7)
-            )
+            .padding(.vertical, 4.5)
+            .background(innerCapsuleFill(isActive: false))
+            .overlay(innerCapsuleStroke(isActive: false))
             .contentShape(Capsule())
         }
         .menuStyle(.button)
-        .buttonStyle(.plain)
+        .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.96))
         .menuIndicator(.hidden)
         .fixedSize()
         .help("Zoom y encuadre del pliego (⌘0 ajustar · ⌘1 tamaño real)")
@@ -297,32 +276,35 @@ struct AtelierTopBarView: View {
 
     private var rotationBadgePill: some View {
         Button {
-            withAnimation(.snappy(duration: 0.18)) {
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+            withAnimation(reduceMotion ? .easeOut(duration: 0.12) : LiquidGlassMotion.lensSpring) {
                 model.resetRotation()
             }
         } label: {
-            HStack(spacing: 3.5) {
+            HStack(spacing: 4) {
                 Image(systemName: "rotate.left")
-                    .font(.system(size: 9, weight: .semibold))
+                    .font(.system(size: 9.5, weight: .semibold))
                 Text(String(format: "%.0f°", model.camera.rotationDegrees))
-                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                     .monospacedDigit()
             }
-            .foregroundStyle(Color.accentColor)
-            .padding(.horizontal, 7.5)
-            .padding(.vertical, 4.5)
-            .background(Color.accentColor.opacity(0.14), in: Capsule())
-            .overlay(
-                Capsule()
-                    .strokeBorder(Color.accentColor.opacity(0.40), lineWidth: 0.75)
-            )
+            .foregroundStyle(LiquidGlassTokens.accentForeground(for: colorScheme))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7.5)
             .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.95))
+        .liquidGlassCapsule(
+            tone: .regular,
+            tint: Color.accentColor.opacity(colorScheme == .dark ? 0.24 : 0.14),
+            interactive: true,
+            shadowRadius: 14,
+            shadowY: 5
+        )
         .help("Restablecer rotación del pliego a 0°")
     }
 
-    // MARK: - Right Cluster (Reference, Theme, Preferences, Shortcuts)
+    // MARK: - Island 3: Reference, Theme, Preferences, Shortcuts
 
     private var referenceImageButton: some View {
         topIconButton(
@@ -343,7 +325,7 @@ struct AtelierTopBarView: View {
             isActive: false,
             help: isLight ? "Cambiar a tema Oscuro neutro" : "Cambiar a tema Claro piedra"
         ) {
-            withAnimation(.easeInOut(duration: 0.2)) {
+            withAnimation(.easeInOut(duration: 0.22)) {
                 model.studioTheme = isLight ? .darkNeutral : .lightStone
             }
         }
@@ -387,17 +369,54 @@ struct AtelierTopBarView: View {
                 .frame(width: 26, height: 24)
                 .background(
                     Circle()
-                        .fill(isActive ? Color.accentColor.opacity(0.16) : Color.clear)
+                        .fill(
+                            isActive
+                                ? Color.accentColor.opacity(colorScheme == .dark ? 0.26 : 0.16)
+                                : Color.clear
+                        )
+                )
+                .overlay(
+                    Circle()
+                        .strokeBorder(
+                            isActive ? Color.accentColor.opacity(0.45) : Color.clear,
+                            lineWidth: 0.75
+                        )
                 )
                 .foregroundStyle(
                     disabled
                         ? Color.secondary.opacity(0.35)
-                        : (isActive ? Color.accentColor : Color.primary)
+                        : (isActive ? LiquidGlassTokens.accentForeground(for: colorScheme) : Color.primary)
                 )
                 .contentShape(Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.92))
         .disabled(disabled)
         .help(help)
+    }
+
+    // MARK: - Inner Pill Specular Styling (Zero Double-Blur Inside Glass Islands)
+
+    private func innerCapsuleFill(isActive: Bool) -> some View {
+        Capsule(style: .continuous)
+            .fill(
+                LiquidGlassTokens.innerCardFill(
+                    for: colorScheme,
+                    isSelected: isActive,
+                    accent: .accentColor
+                )
+            )
+    }
+
+    private func innerCapsuleStroke(isActive: Bool) -> some View {
+        Capsule(style: .continuous)
+            .strokeBorder(
+                LiquidGlassTokens.bezelRim(
+                    for: colorScheme,
+                    accent: .accentColor,
+                    isSelected: isActive
+                ),
+                lineWidth: isActive ? 0.95 : 0.65
+            )
+            .allowsHitTesting(false)
     }
 }

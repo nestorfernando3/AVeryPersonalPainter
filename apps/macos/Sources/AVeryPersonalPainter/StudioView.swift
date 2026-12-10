@@ -2,17 +2,20 @@ import AVeryPersonalPainterCore
 import AppKit
 import SwiftUI
 
-/// Museum-calm, non-redundant native macOS Atelier Studio UI:
+/// Museum-calm, non-redundant native macOS Liquid Glass Atelier Studio UI:
 /// - Full-bleed Metal watercolor, gouache/ink & dry-media canvas framed cleanly via safe viewport insets
-/// - Floating frosted-glass Top Studio Bar owning Document, Undo/Redo, Layers, Support, Zoom,
+/// - Coalescing Liquid Glass Top Studio Bar owning Document, Undo/Redo, Layers, Support, Zoom,
 ///   Reference Image, Theme, Preferences, and Shortcuts with direct popover anchoring
-/// - Content-hugging 248 pt Floating Studio Rail owning ONLY painting controls: active pigment card,
-///   active GPU brush showcase (with Dynamics popover + Gallery trigger), 6 customizable favorites,
-///   contextual `AtelierSlider`s, and illustrated Vaso/Secar actions — zero duplication, zero dead space
-/// - Artist-First wetness whisper pill by default (full developer Telemetry HUD opt-in only)
+/// - Content-hugging 248 pt Floating Liquid Glass Studio Rail owning ONLY painting controls: active
+///   pigment card, active GPU brush showcase (with Dynamics popover + Gallery trigger), 6 customizable
+///   favorites, refractive `AtelierSlider`s, and illustrated Vaso/Secar actions — zero duplication
+/// - Artist-First Liquid Glass wetness whisper pill by default (full developer Telemetry HUD opt-in)
 struct StudioView: View {
     @Bindable var model: StudioModel
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var chromeNamespace
+    @Namespace private var bannerNamespace
 
     private var railOnRight: Bool {
         model.handedness.isRailOnRight
@@ -39,11 +42,11 @@ struct StudioView: View {
             let maxChromeHeight = max(proxy.size.height - 76, 320)
 
             ZStack {
-                // Full-bleed Metal watercolor & dry-media surface
+                // Full-bleed Metal watercolor & dry-media surface (100 % Display P3 color-faithful)
                 CanvasRepresentable(model: model)
                     .ignoresSafeArea()
 
-                // Floating Top Studio Bar (hidden in Focus mode, dimmed during active strokes)
+                // Floating Coalescing Liquid Glass Top Studio Bar
                 if !model.isFocusMode {
                     VStack(spacing: 0) {
                         HStack(spacing: 0) {
@@ -57,7 +60,7 @@ struct StudioView: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
                 }
 
-                // Floating Studio Rail + Visual Brush Gallery / Collapsible Physical Palette
+                // Floating Liquid Glass Studio Rail + Visual Brush Gallery / Physical Palette
                 if !model.isFocusMode {
                     studioChromeLayer(maxChromeHeight: maxChromeHeight)
                         .transition(
@@ -82,33 +85,42 @@ struct StudioView: View {
                     }
                     .opacity(model.isActivelyPainting ? 0.28 : 1.0)
                     .allowsHitTesting(!model.isActivelyPainting)
-                    .animation(.easeOut(duration: 0.16), value: model.isActivelyPainting)
+                    .animation(LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
                 }
 
-                // Top-center recovery banner & quiet studio toast (positioned neatly beneath Top Bar)
+                // Recovery banner & quiet studio toast (glides cleanly to bottom-center when Palette/Gallery is open so headers never overlap)
                 if model.isRecoveryBannerVisible || model.toast != nil {
-                    VStack(spacing: 8) {
-                        if model.isRecoveryBannerVisible {
-                            recoveryBanner
-                                .opacity(model.isActivelyPainting ? 0.28 : 1.0)
-                                .allowsHitTesting(!model.isActivelyPainting)
-                                .transition(.move(edge: .top).combined(with: .opacity))
-                        }
+                    let secondaryPanelOpen = !model.isFocusMode && (model.isPaletteOpen || model.isBrushGalleryOpen)
+                    LiquidGlassContainer(spacing: 8) {
+                        VStack(spacing: 8) {
+                            if secondaryPanelOpen { Spacer() }
 
-                        if let toast = model.toast {
-                            toastPill(toast)
-                                .allowsHitTesting(false)
-                                .transition(.move(edge: .top).combined(with: .opacity))
-                        }
+                            if model.isRecoveryBannerVisible {
+                                recoveryBanner
+                                    .liquidGlassID("recoveryBanner", in: bannerNamespace, transition: .materialize)
+                                    .opacity(model.isActivelyPainting ? 0.28 : 1.0)
+                                    .allowsHitTesting(!model.isActivelyPainting)
+                                    .transition(.move(edge: secondaryPanelOpen ? .bottom : .top).combined(with: .opacity))
+                            }
 
-                        Spacer()
+                            if let toast = model.toast {
+                                toastPill(toast)
+                                    .liquidGlassID("studioToast", in: bannerNamespace, transition: .materialize)
+                                    .allowsHitTesting(false)
+                                    .transition(.move(edge: secondaryPanelOpen ? .bottom : .top).combined(with: .opacity))
+                            }
+
+                            if !secondaryPanelOpen { Spacer() }
+                        }
                     }
-                    .padding(.top, model.isFocusMode ? 14 : 58)
+                    .padding(.top, secondaryPanelOpen ? 0 : (model.isFocusMode ? 14 : 58))
+                    .padding(.bottom, secondaryPanelOpen ? 16 : 0)
                     .animation(.easeOut(duration: 0.18), value: model.isRecoveryBannerVisible)
-                    .animation(.easeOut(duration: 0.16), value: model.isActivelyPainting)
+                    .animation(LiquidGlassMotion.morphSpring, value: secondaryPanelOpen)
+                    .animation(LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
                 }
 
-                // Spring-loaded Option+drag live Size & Water HUD pill
+                // Spring-loaded Option+drag live Size & Water Liquid Glass HUD pill
                 if let hud = model.optionDragHUD {
                     optionDragPill(hud)
                         .position(
@@ -126,12 +138,12 @@ struct StudioView: View {
                         }
                         .opacity(model.isActivelyPainting ? 0.26 : 0.96)
                         .allowsHitTesting(false)
-                        .animation(.easeOut(duration: 0.16), value: model.isActivelyPainting)
+                        .animation(LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
                     } else if model.telemetry.wetStatus != .dry || model.isActivelyPainting {
                         bottomOppositeCorner {
                             ArtistWetnessWhisperPill(model: model)
                         }
-                        .opacity(model.isActivelyPainting ? 0.58 : 0.92)
+                        .opacity(model.isActivelyPainting ? 0.58 : 0.94)
                         .allowsHitTesting(false)
                         .transition(.opacity.combined(with: .scale(scale: 0.96)))
                         .animation(.easeOut(duration: 0.18), value: model.isActivelyPainting)
@@ -139,7 +151,7 @@ struct StudioView: View {
                     }
                 }
 
-                // Radial Quick Menu (stylus barrel / secondary button)
+                // Coalescing Liquid Glass Radial Quick Menu (stylus barrel / secondary button)
                 if model.radialMenu.isOpen {
                     RadialMenuView(
                         model: model,
@@ -181,66 +193,74 @@ struct StudioView: View {
         }
     }
 
-    // MARK: - Floating Rail, Brush Gallery & Porcelain Palette Assembly
+    // MARK: - Floating Liquid Glass Rail, Brush Gallery & Porcelain Palette Assembly
 
     private func studioChromeLayer(maxChromeHeight: CGFloat) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            if railOnRight {
-                Spacer(minLength: 0)
+        LiquidGlassContainer(spacing: 14) {
+            HStack(alignment: .top, spacing: 12) {
+                if railOnRight {
+                    Spacer(minLength: 0)
 
-                if model.isBrushGalleryOpen {
-                    BrushGalleryView(model: model, maxAvailableHeight: maxChromeHeight)
+                    if model.isBrushGalleryOpen {
+                        BrushGalleryView(model: model, maxAvailableHeight: maxChromeHeight)
+                            .liquidGlassID("studioSecondaryPanel", in: chromeNamespace, transition: .materialize)
+                            .padding(.top, 58)
+                            .padding(.bottom, 16)
+                            .opacity(model.isActivelyPainting ? 0.26 : 1.0)
+                            .allowsHitTesting(!model.isActivelyPainting)
+                            .transition(.move(edge: .trailing).combined(with: .opacity))
+                    } else if model.isPaletteOpen {
+                        PhysicalPaletteView(model: model, maxAvailableHeight: maxChromeHeight)
+                            .liquidGlassID("studioSecondaryPanel", in: chromeNamespace, transition: .materialize)
+                            .padding(.top, 58)
+                            .padding(.bottom, 16)
+                            .opacity(model.isActivelyPainting ? 0.26 : 1.0)
+                            .allowsHitTesting(!model.isActivelyPainting)
+                            .transition(.move(edge: .trailing).combined(with: .opacity))
+                    }
+
+                    studioRail(maxHeight: maxChromeHeight)
+                        .liquidGlassID("studioRail", in: chromeNamespace)
+                        .padding(.trailing, 14)
                         .padding(.top, 58)
                         .padding(.bottom, 16)
                         .opacity(model.isActivelyPainting ? 0.26 : 1.0)
                         .allowsHitTesting(!model.isActivelyPainting)
-                        .transition(.move(edge: .trailing).combined(with: .opacity))
-                } else if model.isPaletteOpen {
-                    PhysicalPaletteView(model: model, maxAvailableHeight: maxChromeHeight)
+                } else {
+                    studioRail(maxHeight: maxChromeHeight)
+                        .liquidGlassID("studioRail", in: chromeNamespace)
+                        .padding(.leading, 14)
                         .padding(.top, 58)
                         .padding(.bottom, 16)
                         .opacity(model.isActivelyPainting ? 0.26 : 1.0)
                         .allowsHitTesting(!model.isActivelyPainting)
-                        .transition(.move(edge: .trailing).combined(with: .opacity))
+
+                    if model.isBrushGalleryOpen {
+                        BrushGalleryView(model: model, maxAvailableHeight: maxChromeHeight)
+                            .liquidGlassID("studioSecondaryPanel", in: chromeNamespace, transition: .materialize)
+                            .padding(.top, 58)
+                            .padding(.bottom, 16)
+                            .opacity(model.isActivelyPainting ? 0.26 : 1.0)
+                            .allowsHitTesting(!model.isActivelyPainting)
+                            .transition(.move(edge: .leading).combined(with: .opacity))
+                    } else if model.isPaletteOpen {
+                        PhysicalPaletteView(model: model, maxAvailableHeight: maxChromeHeight)
+                            .liquidGlassID("studioSecondaryPanel", in: chromeNamespace, transition: .materialize)
+                            .padding(.top, 58)
+                            .padding(.bottom, 16)
+                            .opacity(model.isActivelyPainting ? 0.26 : 1.0)
+                            .allowsHitTesting(!model.isActivelyPainting)
+                            .transition(.move(edge: .leading).combined(with: .opacity))
+                    }
+
+                    Spacer(minLength: 0)
                 }
-
-                studioRail(maxHeight: maxChromeHeight)
-                    .padding(.trailing, 14)
-                    .padding(.top, 58)
-                    .padding(.bottom, 16)
-                    .opacity(model.isActivelyPainting ? 0.26 : 1.0)
-                    .allowsHitTesting(!model.isActivelyPainting)
-            } else {
-                studioRail(maxHeight: maxChromeHeight)
-                    .padding(.leading, 14)
-                    .padding(.top, 58)
-                    .padding(.bottom, 16)
-                    .opacity(model.isActivelyPainting ? 0.26 : 1.0)
-                    .allowsHitTesting(!model.isActivelyPainting)
-
-                if model.isBrushGalleryOpen {
-                    BrushGalleryView(model: model, maxAvailableHeight: maxChromeHeight)
-                        .padding(.top, 58)
-                        .padding(.bottom, 16)
-                        .opacity(model.isActivelyPainting ? 0.26 : 1.0)
-                        .allowsHitTesting(!model.isActivelyPainting)
-                        .transition(.move(edge: .leading).combined(with: .opacity))
-                } else if model.isPaletteOpen {
-                    PhysicalPaletteView(model: model, maxAvailableHeight: maxChromeHeight)
-                        .padding(.top, 58)
-                        .padding(.bottom, 16)
-                        .opacity(model.isActivelyPainting ? 0.26 : 1.0)
-                        .allowsHitTesting(!model.isActivelyPainting)
-                        .transition(.move(edge: .leading).combined(with: .opacity))
-                }
-
-                Spacer(minLength: 0)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: railOnRight ? .topTrailing : .topLeading)
-        .animation(.easeOut(duration: 0.16), value: model.isActivelyPainting)
-        .animation(.snappy(duration: 0.22), value: model.isPaletteOpen)
-        .animation(.snappy(duration: 0.22), value: model.isBrushGalleryOpen)
+        .animation(LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
+        .animation(reduceMotion ? .easeOut(duration: 0.14) : LiquidGlassMotion.morphSpring, value: model.isPaletteOpen)
+        .animation(reduceMotion ? .easeOut(duration: 0.14) : LiquidGlassMotion.morphSpring, value: model.isBrushGalleryOpen)
     }
 
     private var focusModeExitHint: some View {
@@ -252,36 +272,32 @@ struct StudioView: View {
                 } label: {
                     Label("Tab · Estudio", systemImage: railOnRight ? "sidebar.right" : "sidebar.left")
                         .font(.system(size: 10.5, weight: .medium))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
                 }
-                .buttonStyle(.plain)
-                .background(.ultraThinMaterial, in: Capsule())
-                .overlay(
-                    Capsule()
-                        .strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.75)
-                )
+                .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.96))
+                .liquidGlassCapsule(tone: .regular, interactive: true, shadowRadius: 12, shadowY: 4)
                 .padding(railOnRight ? .trailing : .leading, 14)
                 .padding(.top, 38)
                 if !railOnRight { Spacer() }
             }
             Spacer()
         }
-        .opacity(model.isActivelyPainting ? 0.14 : 0.72)
+        .opacity(model.isActivelyPainting ? 0.14 : 0.84)
         .allowsHitTesting(!model.isActivelyPainting)
-        .animation(.easeOut(duration: 0.16), value: model.isActivelyPainting)
+        .animation(LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
     }
 
-    // MARK: - Content-Hugging 248 pt Floating Atelier Rail (Zero Dead Space, Only Painting Controls)
+    // MARK: - Content-Hugging 248 pt Floating Liquid Glass Atelier Rail
 
     private var railContent: some View {
         VStack(alignment: .leading, spacing: 13) {
             activePigmentCard
-            hairlineDivider
+            LiquidGlassDivider(.horizontal)
             activeBrushShowcaseSection
-            hairlineDivider
+            LiquidGlassDivider(.horizontal)
             contextualSlidersSection
-            hairlineDivider
+            LiquidGlassDivider(.horizontal)
             tactileWaterAndDrySection
         }
         .padding(14)
@@ -298,25 +314,7 @@ struct StudioView: View {
             }
             .frame(width: 248, height: maxHeight)
         }
-        .background(
-            ZStack {
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .fill(.ultraThinMaterial)
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .fill(AtelierPalette.glassTint(for: colorScheme))
-            }
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(AtelierPalette.topEdgeSpecular(for: colorScheme), lineWidth: 0.9)
-        )
-        .shadow(color: .black.opacity(colorScheme == .dark ? 0.36 : 0.15), radius: 24, y: 10)
-    }
-
-    private var hairlineDivider: some View {
-        Rectangle()
-            .fill(Color.primary.opacity(0.08))
-            .frame(height: 0.75)
+        .liquidGlassPanel(cornerRadius: 22, tone: .regular, interactive: false, shadowRadius: 26, shadowY: 12)
     }
 
     // MARK: - 1. Active Pigment & Palette Card (P)
@@ -343,7 +341,7 @@ struct StudioView: View {
                             )
                             .frame(width: 44, height: 44)
 
-                        // Luminous pigment orb
+                        // Pure Display P3 pigment orb (untouched by glass tint/refraction)
                         Circle()
                             .fill(model.activeDisplayRecipeColor)
                             .frame(width: 34, height: 34)
@@ -360,7 +358,7 @@ struct StudioView: View {
                             )
                             .overlay(
                                 Circle()
-                                    .strokeBorder(Color.white.opacity(0.38), lineWidth: 0.85)
+                                    .strokeBorder(Color.white.opacity(0.42), lineWidth: 0.85)
                             )
                             .shadow(color: model.activeDisplayRecipeColor.opacity(0.36), radius: 5, y: 1.5)
 
@@ -379,15 +377,7 @@ struct StudioView: View {
                                 .lineLimit(2)
                                 .fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 2)
-                            Text("P")
-                                .font(.system(size: 9, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(model.isPaletteOpen ? Color.accentColor : .secondary)
-                                .padding(.horizontal, 5.5)
-                                .padding(.vertical, 1.5)
-                                .background(
-                                    Capsule()
-                                        .fill(model.isPaletteOpen ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.06))
-                                )
+                            LiquidGlassKeycap(text: "P", isActive: model.isPaletteOpen)
                         }
 
                         Text(model.activeRecipeSubtitle)
@@ -412,9 +402,12 @@ struct StudioView: View {
                                         .font(.system(size: 8.5, weight: .medium, design: .monospaced))
                                         .monospacedDigit()
                                 }
-                                .padding(.horizontal, 5.5)
+                                .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
-                                .background(Color.primary.opacity(0.055), in: Capsule())
+                                .background(
+                                    Capsule()
+                                        .fill(colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.055))
+                                )
                             }
                         }
                         Spacer(minLength: 0)
@@ -422,19 +415,9 @@ struct StudioView: View {
                 }
             }
             .padding(9.5)
-            .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(model.isPaletteOpen ? Color.accentColor.opacity(0.11) : Color.primary.opacity(0.04))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(
-                        model.isPaletteOpen ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.085),
-                        lineWidth: model.isPaletteOpen ? 1.1 : 0.75
-                    )
-            )
+            .liquidGlassCard(cornerRadius: 14, isSelected: model.isPaletteOpen, accent: .accentColor)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.975))
         .help("Abrir o cerrar la Paleta física y mesa de mezcla (P)")
     }
 
@@ -469,31 +452,38 @@ struct StudioView: View {
                     Button {
                         model.isBrushDynamicsPopoverOpen.toggle()
                     } label: {
+                        let highlighted = model.isBrushDynamicsPopoverOpen || isToolModified
+                        let accentFg = LiquidGlassTokens.accentForeground(for: colorScheme)
                         ZStack(alignment: .topTrailing) {
                             Image(systemName: "slider.vertical.3")
                                 .font(.system(size: 9.5, weight: .semibold))
-                                .frame(width: 22, height: 19)
+                                .frame(width: 23, height: 19)
                                 .background(
                                     Capsule()
                                         .fill(
-                                            model.isBrushDynamicsPopoverOpen || isToolModified
-                                                ? Color.accentColor.opacity(0.18)
-                                                : Color.primary.opacity(0.06)
+                                            highlighted
+                                                ? Color.accentColor.opacity(colorScheme == .dark ? 0.28 : 0.16)
+                                                : (colorScheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.055))
                                         )
                                 )
-                                .foregroundStyle(
-                                    model.isBrushDynamicsPopoverOpen || isToolModified
-                                        ? Color.accentColor
-                                        : .secondary
+                                .overlay(
+                                    Capsule()
+                                        .strokeBorder(
+                                            highlighted
+                                                ? accentFg.opacity(0.55)
+                                                : (colorScheme == .dark ? Color.white.opacity(0.16) : Color.white.opacity(0.75)),
+                                            lineWidth: 0.65
+                                        )
                                 )
+                                .foregroundStyle(highlighted ? accentFg : .secondary)
                             if isToolModified {
                                 Circle()
-                                    .fill(Color.accentColor)
+                                    .fill(accentFg)
                                     .frame(width: 5, height: 5)
                                     .overlay(
                                         Circle()
                                             .strokeBorder(
-                                                colorScheme == .dark ? Color.black.opacity(0.55) : Color.white.opacity(0.85),
+                                                colorScheme == .dark ? Color.black.opacity(0.55) : Color.white.opacity(0.90),
                                                 lineWidth: 0.75
                                             )
                                     )
@@ -501,7 +491,7 @@ struct StudioView: View {
                             }
                         }
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.92))
                     .help(
                         isToolModified
                             ? "Dinámica y curva de presión (útil ajustado · clic para afinar o restablecer)"
@@ -515,25 +505,39 @@ struct StudioView: View {
                     Button {
                         model.toggleBrushGallery()
                     } label: {
+                        let accentFg = LiquidGlassTokens.accentForeground(for: colorScheme)
                         HStack(spacing: 3) {
                             Image(systemName: "square.grid.2x2")
                                 .font(.system(size: 8.5, weight: .semibold))
                             Text("B")
                                 .font(.system(size: 9, weight: .semibold, design: .monospaced))
                         }
-                        .foregroundStyle(model.isBrushGalleryOpen ? Color.accentColor : .secondary)
-                        .padding(.horizontal, 6)
+                        .foregroundStyle(model.isBrushGalleryOpen ? accentFg : .secondary)
+                        .padding(.horizontal, 6.5)
                         .padding(.vertical, 2.5)
                         .background(
                             Capsule()
-                                .fill(model.isBrushGalleryOpen ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.06))
+                                .fill(
+                                    model.isBrushGalleryOpen
+                                        ? Color.accentColor.opacity(colorScheme == .dark ? 0.28 : 0.16)
+                                        : (colorScheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.055))
+                                )
+                        )
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(
+                                    model.isBrushGalleryOpen
+                                        ? accentFg.opacity(0.55)
+                                        : (colorScheme == .dark ? Color.white.opacity(0.16) : Color.white.opacity(0.75)),
+                                    lineWidth: 0.65
+                                )
                         )
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.94))
                     .help("Explorar los 18 útiles pictóricos en la Galería (B)")
                 }
 
-                // Tappable GPU stroke strip + full 2-line wrap subtitle (NEVER truncated with ...)
+                // Tappable GPU stroke strip (100 % pure Display P3) + full 2-line wrap subtitle
                 Button {
                     model.toggleBrushGallery()
                 } label: {
@@ -553,21 +557,11 @@ struct StudioView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.985))
                 .help("Abrir Galería de 18 útiles (B)")
             }
             .padding(8.5)
-            .background(
-                RoundedRectangle(cornerRadius: 13, style: .continuous)
-                    .fill(model.isBrushGalleryOpen ? Color.accentColor.opacity(0.11) : Color.primary.opacity(0.04))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 13, style: .continuous)
-                    .strokeBorder(
-                        model.isBrushGalleryOpen ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.085),
-                        lineWidth: model.isBrushGalleryOpen ? 1.1 : 0.75
-                    )
-            )
+            .liquidGlassCard(cornerRadius: 14, isSelected: model.isBrushGalleryOpen, accent: .accentColor)
 
             // Customizable 6-Favorite Studio Dock (keys 1..6)
             VStack(alignment: .leading, spacing: 5) {
@@ -575,16 +569,16 @@ struct StudioView: View {
                     Text("FAVORITOS")
                         .font(.system(size: 9, weight: .semibold))
                         .tracking(0.8)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                     Spacer()
                     Button {
                         model.toggleBrushGallery()
                     } label: {
                         Text("Ver 18 útiles →")
-                            .font(.system(size: 9.5, weight: .medium))
-                            .foregroundStyle(Color.accentColor)
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(LiquidGlassTokens.accentForeground(for: colorScheme))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.96))
                 }
 
                 LazyVGrid(
@@ -613,8 +607,8 @@ struct StudioView: View {
                     Spacer()
                 }
                 .padding(.horizontal, 8)
-                .padding(.vertical, 4.5)
-                .background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .padding(.vertical, 5)
+                .liquidGlassCard(cornerRadius: 9, isSelected: true, accent: .orange)
                 .foregroundStyle(.orange)
             }
         }
@@ -622,6 +616,7 @@ struct StudioView: View {
 
     private func favoriteToolChip(_ tool: ToolChoice, shortcutDigit: Int) -> some View {
         let active = model.selectedTool == tool && !model.stylusEraserActive
+        let accentFg = LiquidGlassTokens.accentForeground(for: colorScheme)
         return Button {
             NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
             model.selectTool(tool)
@@ -635,7 +630,7 @@ struct StudioView: View {
                 .overlay(alignment: .topTrailing) {
                     Text("\(shortcutDigit)")
                         .font(.system(size: 7.5, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(active ? Color.accentColor.opacity(0.85) : Color.secondary.opacity(0.55))
+                        .foregroundStyle(active ? accentFg.opacity(0.95) : Color.secondary.opacity(0.65))
                 }
 
                 Text(tool.compactChipLabel)
@@ -646,24 +641,14 @@ struct StudioView: View {
             .padding(.horizontal, 4)
             .padding(.vertical, 6)
             .frame(maxWidth: .infinity)
-            .background(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(active ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.04))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .strokeBorder(
-                        active ? Color.accentColor.opacity(0.62) : Color.primary.opacity(0.075),
-                        lineWidth: active ? 1.05 : 0.7
-                    )
-            )
-            .foregroundStyle(active ? Color.accentColor : .primary)
+            .liquidGlassCard(cornerRadius: 10, isSelected: active, accent: .accentColor)
+            .foregroundStyle(active ? accentFg : .primary)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.94))
         .help("\(tool.name) (tecla \(shortcutDigit))")
     }
 
-    // MARK: - 3. Contextual Bespoke Atelier Sliders
+    // MARK: - 3. Contextual Bespoke Refractive Liquid Glass Atelier Sliders
 
     private var contextualSlidersSection: some View {
         VStack(alignment: .leading, spacing: 11) {
@@ -739,6 +724,7 @@ struct StudioView: View {
     private func dryToolChip(_ tool: ToolChoice) -> some View {
         let active = model.selectedTool == tool
         return Button {
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
             model.selectTool(tool)
         } label: {
             HStack(spacing: 3.5) {
@@ -751,20 +737,10 @@ struct StudioView: View {
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 3)
             .padding(.vertical, 5.5)
-            .background(
-                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                    .fill(active ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.05))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                    .strokeBorder(
-                        active ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.07),
-                        lineWidth: 0.75
-                    )
-            )
+            .liquidGlassCard(cornerRadius: 8.5, isSelected: active, accent: .accentColor)
             .foregroundStyle(active ? Color.accentColor : .primary)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.95))
         .help(tool.name)
     }
 
@@ -779,15 +755,17 @@ struct StudioView: View {
         }
     }
 
-    // MARK: - 4. Tactile Vaso (W) & Secar (D) Illustrated Buttons
+    // MARK: - 4. Tactile Vaso (W) & Secar (D) Liquid Glass Illustrated Buttons
 
     private var tactileWaterAndDrySection: some View {
         let isWetActive = model.telemetry.wetStatus == .wetActive
         let isWetPaused = model.telemetry.wetStatus == .wetPaused
         let isWet = isWetActive || isWetPaused
+        let dryAccent: Color = isWetActive ? AtelierPalette.ceruleanWet : (isWetPaused ? AtelierPalette.amberUnsaved : .accentColor)
 
-        return HStack(spacing: 6) {
+        return HStack(spacing: 7) {
             Button {
+                NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
                 model.rinseBrush()
             } label: {
                 HStack(spacing: 6) {
@@ -796,15 +774,20 @@ struct StudioView: View {
                             .fill(
                                 RadialGradient(
                                     colors: [
-                                        AtelierPalette.ceruleanLight.opacity(0.85),
-                                        AtelierPalette.ceruleanWet.opacity(0.35),
+                                        Color.white.opacity(0.85),
+                                        AtelierPalette.ceruleanLight.opacity(0.75),
+                                        AtelierPalette.ceruleanWet.opacity(0.36),
                                     ],
                                     center: UnitPoint(x: 0.32, y: 0.28),
                                     startRadius: 1,
                                     endRadius: 12
                                 )
                             )
-                            .frame(width: 20, height: 20)
+                            .frame(width: 21, height: 21)
+                            .overlay(
+                                Circle()
+                                    .strokeBorder(Color.white.opacity(0.65), lineWidth: 0.8)
+                            )
                         Image(systemName: "drop.fill")
                             .font(.system(size: 9.5, weight: .semibold))
                             .foregroundStyle(AtelierPalette.ceruleanWet)
@@ -816,22 +799,17 @@ struct StudioView: View {
 
                     Spacer(minLength: 0)
 
-                    Text("W")
-                        .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(.secondary)
+                    LiquidGlassKeycap(text: "W")
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 7)
-                .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(0.085), lineWidth: 0.75)
-                )
+                .liquidGlassCard(cornerRadius: 11, isSelected: false, accent: AtelierPalette.ceruleanWet)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.95))
             .help("Enjuagar el útil en el vaso de agua (W)")
 
             Button {
+                NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
                 model.dryInstantly()
             } label: {
                 HStack(spacing: 6) {
@@ -840,10 +818,14 @@ struct StudioView: View {
                             Circle()
                                 .fill(
                                     isWetActive
-                                        ? AtelierPalette.ceruleanWet.opacity(0.18)
-                                        : (isWetPaused ? AtelierPalette.amberUnsaved.opacity(0.18) : Color.primary.opacity(0.06))
+                                        ? AtelierPalette.ceruleanWet.opacity(0.20)
+                                        : (isWetPaused ? AtelierPalette.amberUnsaved.opacity(0.20) : Color.primary.opacity(0.06))
                                 )
-                                .frame(width: 20, height: 20)
+                                .frame(width: 21, height: 21)
+                                .overlay(
+                                    Circle()
+                                        .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.16 : 0.55), lineWidth: 0.7)
+                                )
                             Image(systemName: "wind")
                                 .font(.system(size: 9.5, weight: .semibold))
                                 .foregroundStyle(
@@ -874,36 +856,18 @@ struct StudioView: View {
 
                     Spacer(minLength: 0)
 
-                    Text("D")
-                        .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(.secondary)
+                    LiquidGlassKeycap(text: "D", isActive: isWet, accent: dryAccent)
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 7)
-                .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(
-                            isWetActive
-                                ? AtelierPalette.ceruleanWet.opacity(0.09)
-                                : (isWetPaused ? AtelierPalette.amberUnsaved.opacity(0.09) : Color.primary.opacity(0.045))
-                        )
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(
-                            isWetActive
-                                ? AtelierPalette.ceruleanWet.opacity(0.38)
-                                : (isWetPaused ? AtelierPalette.amberUnsaved.opacity(0.38) : Color.primary.opacity(0.085)),
-                            lineWidth: 0.75
-                        )
-                )
+                .liquidGlassCard(cornerRadius: 11, isSelected: isWet, accent: dryAccent)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.95))
             .help("Secar capa al instante (D / ⌘D)")
         }
     }
 
-    // MARK: - Transient On-Canvas HUDs
+    // MARK: - Transient On-Canvas Liquid Glass HUDs
 
     private func optionDragPill(_ hud: OptionDragHUDState) -> some View {
         HStack(spacing: 10) {
@@ -915,9 +879,7 @@ struct StudioView: View {
                     .monospacedDigit()
             }
             if hud.showWater {
-                Rectangle()
-                    .fill(Color.primary.opacity(0.15))
-                    .frame(width: 0.75, height: 11)
+                LiquidGlassDivider(.vertical(height: 11))
                 HStack(spacing: 4) {
                     Text("Agua")
                         .foregroundStyle(.secondary)
@@ -928,25 +890,21 @@ struct StudioView: View {
             }
         }
         .font(.system(size: 11, design: .rounded))
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(.regularMaterial, in: Capsule())
-        .overlay(
-            Capsule()
-                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.8)
-        )
-        .shadow(color: .black.opacity(0.14), radius: 10, y: 3)
+        .padding(.horizontal, 13)
+        .padding(.vertical, 6.5)
+        .liquidGlassCapsule(tone: .regular, interactive: false, shadowRadius: 14, shadowY: 4)
     }
 
     private func toastPill(_ toast: StudioToast) -> some View {
         HStack(spacing: 8) {
             if let swatch = toast.swatchColor {
+                // Pure Display P3 color swatch
                 Circle()
                     .fill(swatch)
                     .frame(width: 14, height: 14)
                     .overlay(
                         Circle()
-                            .strokeBorder(Color.white.opacity(0.45), lineWidth: 0.8)
+                            .strokeBorder(Color.white.opacity(0.55), lineWidth: 0.85)
                     )
             }
             VStack(alignment: .leading, spacing: 1) {
@@ -960,14 +918,9 @@ struct StudioView: View {
                 }
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .background(.regularMaterial, in: Capsule())
-        .overlay(
-            Capsule()
-                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.8)
-        )
-        .shadow(color: .black.opacity(0.12), radius: 10, y: 3)
+        .padding(.horizontal, 13)
+        .padding(.vertical, 7.5)
+        .liquidGlassCapsule(tone: .regular, interactive: false, shadowRadius: 14, shadowY: 5)
     }
 
     private var recoveryBanner: some View {
@@ -990,34 +943,43 @@ struct StudioView: View {
             Button {
                 model.restoreAutosaveRecovery()
             } label: {
+                let accentFg = LiquidGlassTokens.accentForeground(for: colorScheme)
                 Text("Restaurar recuperación automática")
                     .font(.system(size: 10.5, weight: .semibold))
                     .padding(.horizontal, 10)
                     .padding(.vertical, 4.5)
-                    .background(Color.accentColor.opacity(0.18), in: Capsule())
-                    .foregroundStyle(Color.accentColor)
+                    .background(Color.accentColor.opacity(colorScheme == .dark ? 0.30 : 0.16), in: Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(accentFg.opacity(0.55), lineWidth: 0.75)
+                    )
+                    .foregroundStyle(accentFg)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.96))
 
             Button {
                 model.discardAutosaveRecovery()
             } label: {
                 Text("Descartar")
                     .font(.system(size: 10.5, weight: .medium))
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, 9)
                     .padding(.vertical, 4.5)
-                    .background(Color.primary.opacity(0.06), in: Capsule())
+                    .background(
+                        Capsule()
+                            .fill(colorScheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.055))
+                    )
                     .foregroundStyle(.secondary)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.96))
         }
-        .padding(.horizontal, 13)
-        .padding(.vertical, 8)
-        .background(.regularMaterial, in: Capsule())
-        .overlay(
-            Capsule()
-                .strokeBorder(Color.accentColor.opacity(0.28), lineWidth: 0.9)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8.5)
+        .liquidGlassCapsule(
+            tone: .regular,
+            tint: Color.accentColor.opacity(0.08),
+            interactive: false,
+            shadowRadius: 16,
+            shadowY: 6
         )
-        .shadow(color: .black.opacity(0.14), radius: 12, y: 4)
     }
 }

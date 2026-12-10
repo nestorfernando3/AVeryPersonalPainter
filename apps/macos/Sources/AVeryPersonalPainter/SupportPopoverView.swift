@@ -1,8 +1,10 @@
 import AVeryPersonalPainterCore
+import AppKit
 import SwiftUI
 
-/// Support & Physics Popover exposing all 4 curated cotton papers, live paper warmth,
-/// pre-wetting, collapsible gravity/tilt level, drying pause, moisture map, and sheet formats.
+/// Liquid Glass Support & Physics Popover exposing all 4 curated Display P3 cotton papers
+/// (untouched color-faithful swatches), live paper warmth lens slider, pre-wetting, collapsible
+/// crystal gravity/tilt spirit level, drying pause, moisture map, and sheet formats.
 struct SupportPopoverView: View {
     @Bindable var model: StudioModel
 
@@ -14,7 +16,7 @@ struct SupportPopoverView: View {
                     .tracking(0.8)
                     .foregroundStyle(.secondary)
 
-                // 4 Curated Cotton Papers
+                // 4 Curated Cotton Papers (Display P3 texture swatches untouched by glass tint)
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Papel de algodón")
                         .font(.system(size: 11, weight: .semibold))
@@ -32,7 +34,7 @@ struct SupportPopoverView: View {
                     }
                 }
 
-                // Live paper warmth slider
+                // Live paper warmth refractive lens slider
                 AtelierSlider(
                     title: "Calidez del papel",
                     valueText: "\(Int((model.supportWarmth * 100.0).rounded()))%",
@@ -46,31 +48,30 @@ struct SupportPopoverView: View {
 
                 // Pre-wet whole sheet
                 Button {
+                    NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
                     model.wetEntireSupport()
                 } label: {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 6.5) {
                         Image(systemName: "humidity.fill")
                             .font(.system(size: 11))
+                            .foregroundStyle(AtelierPalette.ceruleanWet)
                         Text("Humedecer todo el soporte")
                             .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.primary)
                         Spacer()
                     }
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
-                    .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.75)
-                    )
+                    .padding(.vertical, 7.5)
+                    .liquidGlassCard(cornerRadius: 10, isSelected: false, accent: AtelierPalette.ceruleanWet)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.97))
 
-                Divider()
+                LiquidGlassDivider(.horizontal)
 
-                // Collapsible circular spirit-level Gravity/Tilt micro-control
+                // Collapsible circular crystal spirit-level Gravity/Tilt micro-control
                 VStack(alignment: .leading, spacing: 6) {
                     Button {
-                        withAnimation(.snappy(duration: 0.18)) {
+                        withAnimation(LiquidGlassMotion.lensSpring) {
                             model.isGravityExpanded.toggle()
                         }
                     } label: {
@@ -100,7 +101,7 @@ struct SupportPopoverView: View {
                     }
                 }
 
-                Divider()
+                LiquidGlassDivider(.horizontal)
 
                 // Physics toggles
                 VStack(alignment: .leading, spacing: 8) {
@@ -119,7 +120,7 @@ struct SupportPopoverView: View {
                     .controlSize(.mini)
                 }
 
-                Divider()
+                LiquidGlassDivider(.horizontal)
 
                 // Sheet format selector
                 VStack(alignment: .leading, spacing: 5) {
@@ -144,17 +145,20 @@ struct SupportPopoverView: View {
             }
             .padding(14)
         }
-        .frame(width: 286)
-        .frame(maxHeight: 500)
+        .frame(width: 288)
+        .frame(maxHeight: 510)
+        .liquidGlassPopoverSurface()
     }
 
     private func paperCard(_ kind: SupportKindChoice) -> some View {
         let selected = model.supportKind == kind
         return Button {
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
             model.setSupport(kind: kind)
         } label: {
             VStack(alignment: .leading, spacing: 6) {
                 ZStack(alignment: .topTrailing) {
+                    // Pure Display P3 cotton paper texture swatch
                     CottonPaperSwatchView(
                         kind: kind,
                         warmth: selected ? model.supportWarmth : kind.defaultWarmth,
@@ -166,7 +170,7 @@ struct SupportPopoverView: View {
                         Image(systemName: "checkmark.circle.fill")
                             .font(.system(size: 12))
                             .foregroundStyle(Color.accentColor)
-                            .background(Circle().fill(Color.white.opacity(0.88)).padding(1.5))
+                            .background(Circle().fill(Color.white.opacity(0.92)).padding(1.5))
                             .padding(5)
                     }
                 }
@@ -184,18 +188,8 @@ struct SupportPopoverView: View {
             }
             .padding(7.5)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .fill(selected ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.035))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .strokeBorder(
-                        selected ? Color.accentColor : Color.primary.opacity(0.08),
-                        lineWidth: selected ? 1.3 : 0.7
-                    )
-            )
+            .liquidGlassCard(cornerRadius: 12, isSelected: selected, accent: .accentColor)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.965))
     }
 }

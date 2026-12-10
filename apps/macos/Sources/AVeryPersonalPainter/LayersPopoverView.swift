@@ -1,7 +1,8 @@
 import AVeryPersonalPainterCore
+import AppKit
 import SwiftUI
 
-/// Compact Layers Popover implementing ADR-0003 & Issue #12:
+/// Compact Liquid Glass Layers Popover implementing ADR-0003 & Issue #12:
 /// independent wet layers over shared paper support with explicit `Seca` / `Húmeda activa` /
 /// `Húmeda en pausa` badges and Kubelka optical glaze intensity (`0–100%`).
 struct LayersPopoverView: View {
@@ -27,22 +28,30 @@ struct LayersPopoverView: View {
                         .foregroundStyle(.secondary)
                     Text("\(model.layers.count) \(model.layers.count == 1 ? "capa" : "capas") sobre soporte compartido")
                         .font(.system(size: 10))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                 }
 
                 Spacer()
 
                 Button {
+                    NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
                     model.addLayer()
                 } label: {
                     Label("Nueva", systemImage: "plus")
                         .font(.system(size: 11, weight: .semibold))
-                        .padding(.horizontal, 9)
+                        .padding(.horizontal, 9.5)
                         .padding(.vertical, 4.5)
-                        .background(Color.accentColor.opacity(0.16), in: Capsule())
-                        .foregroundStyle(Color.accentColor)
+                        .background(
+                            Capsule()
+                                .fill(Color.accentColor.opacity(colorScheme == .dark ? 0.25 : 0.16))
+                        )
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(LiquidGlassTokens.accentForeground(for: colorScheme).opacity(0.48), lineWidth: 0.75)
+                        )
+                        .foregroundStyle(LiquidGlassTokens.accentForeground(for: colorScheme))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.94))
                 .help("Añadir nueva capa encima de la capa activa")
             }
 
@@ -57,13 +66,13 @@ struct LayersPopoverView: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                .padding(8)
-                .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .padding(8.5)
+                .liquidGlassCard(cornerRadius: 10, isSelected: true, accent: .orange)
             }
 
             // Top-to-bottom layer stack
             ScrollView(.vertical, showsIndicators: true) {
-                VStack(spacing: 5) {
+                VStack(spacing: 5.5) {
                     ForEach(Array(model.layers.reversed())) { layer in
                         layerRow(layer)
                     }
@@ -71,7 +80,7 @@ struct LayersPopoverView: View {
             }
             .frame(maxHeight: 240)
 
-            Divider()
+            LiquidGlassDivider(.horizontal)
 
             // Selected layer optical blend mode, intensity & structural controls
             if let current = activeLayer {
@@ -90,7 +99,7 @@ struct LayersPopoverView: View {
                     )
 
                     // Order / duplicate / merge / delete toolbar
-                    HStack(spacing: 5) {
+                    HStack(spacing: 5.5) {
                         compactIconButton("arrow.up", help: "Subir capa", disabled: current.index >= model.layers.count - 1) {
                             model.moveLayer(from: current.index, to: current.index + 1)
                         }
@@ -125,7 +134,8 @@ struct LayersPopoverView: View {
             }
         }
         .padding(14)
-        .frame(width: 296)
+        .frame(width: 298)
+        .liquidGlassPopoverSurface()
         .onAppear {
             model.refreshLayersFromEngine()
         }
@@ -136,6 +146,7 @@ struct LayersPopoverView: View {
 
     private func activeLayerBlendModeRow(_ layer: LayerItem) -> some View {
         let tint = blendModeTint(layer.blendMode)
+        let isCustomMode = layer.blendMode != .normal
         return HStack(spacing: 8) {
             Text("Modo óptico")
                 .font(.system(size: 10.5, weight: .medium))
@@ -159,38 +170,42 @@ struct LayersPopoverView: View {
                 HStack(spacing: 5) {
                     Image(systemName: blendModeSymbol(layer.blendMode))
                         .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(layer.blendMode == .normal ? .secondary : tint)
+                        .foregroundStyle(isCustomMode ? tint : .secondary)
                     Text(layer.blendMode.label)
                         .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(layer.blendMode == .normal ? .primary : tint)
+                        .foregroundStyle(isCustomMode ? tint : .primary)
                         .lineLimit(1)
                     Image(systemName: "chevron.up.chevron.down")
                         .font(.system(size: 8, weight: .semibold))
                         .foregroundStyle(.secondary)
                 }
-                .padding(.horizontal, 8.5)
-                .padding(.vertical, 4)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4.5)
                 .background(
                     Capsule()
                         .fill(
-                            layer.blendMode == .normal
-                                ? Color.primary.opacity(0.055)
-                                : tint.opacity(colorScheme == .dark ? 0.20 : 0.12)
+                            LiquidGlassTokens.innerCardFill(
+                                for: colorScheme,
+                                isSelected: isCustomMode,
+                                accent: tint
+                            )
                         )
                 )
                 .overlay(
                     Capsule()
                         .strokeBorder(
-                            layer.blendMode == .normal
-                                ? Color.primary.opacity(0.10)
-                                : tint.opacity(colorScheme == .dark ? 0.50 : 0.36),
-                            lineWidth: 0.75
+                            LiquidGlassTokens.bezelRim(
+                                for: colorScheme,
+                                accent: tint,
+                                isSelected: isCustomMode
+                            ),
+                            lineWidth: isCustomMode ? 0.95 : 0.7
                         )
                 )
                 .contentShape(Capsule())
             }
             .menuStyle(.button)
-            .buttonStyle(.plain)
+            .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.96))
             .menuIndicator(.hidden)
             .fixedSize()
             .help("Modo de fusión óptica Kubelka-Munk para la capa activa")
@@ -209,7 +224,7 @@ struct LayersPopoverView: View {
                     .foregroundStyle(layer.visible ? .primary : .tertiary)
                     .frame(width: 20, height: 20)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.90))
             .help(layer.visible ? "Ocultar capa" : "Mostrar capa")
 
             // Layer name + badges
@@ -253,7 +268,7 @@ struct LayersPopoverView: View {
                     }
                     Text("\(Int((layer.opacity * 100).rounded()))%")
                         .font(.system(size: 9, design: .monospaced))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                 }
             }
 
@@ -274,7 +289,7 @@ struct LayersPopoverView: View {
                     .foregroundStyle(.secondary)
                     .frame(width: 18, height: 18)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.90))
             .help("Renombrar capa")
 
             // Lock toggle
@@ -283,25 +298,15 @@ struct LayersPopoverView: View {
             } label: {
                 Image(systemName: layer.locked ? "lock.fill" : "lock.open")
                     .font(.system(size: 10.5))
-                    .foregroundStyle(layer.locked ? Color.orange : Color.secondary.opacity(0.6))
+                    .foregroundStyle(layer.locked ? Color.orange : Color.secondary.opacity(0.65))
                     .frame(width: 20, height: 20)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.90))
             .help(layer.locked ? "Desbloquear capa" : "Bloquear capa")
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 8.5)
         .padding(.vertical, 6.5)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(isActive ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.035))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(
-                    isActive ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.07),
-                    lineWidth: isActive ? 1.0 : 0.7
-                )
-        )
+        .liquidGlassCard(cornerRadius: 11, isSelected: isActive, accent: .accentColor)
         .contentShape(Rectangle())
         .onTapGesture {
             if model.renamingLayerID != layer.id {
@@ -350,10 +355,10 @@ struct LayersPopoverView: View {
                 .foregroundStyle(tint)
                 .padding(.horizontal, 5.5)
                 .padding(.vertical, 1.5)
-                .background(tint.opacity(colorScheme == .dark ? 0.22 : 0.13), in: Capsule())
+                .background(tint.opacity(colorScheme == .dark ? 0.24 : 0.14), in: Capsule())
                 .overlay(
                     Capsule()
-                        .strokeBorder(tint.opacity(colorScheme == .dark ? 0.45 : 0.30), lineWidth: 0.65)
+                        .strokeBorder(tint.opacity(colorScheme == .dark ? 0.48 : 0.34), lineWidth: 0.65)
                 )
                 .contentShape(Capsule())
         }
@@ -406,7 +411,7 @@ struct LayersPopoverView: View {
         }
         .padding(.horizontal, 5.5)
         .padding(.vertical, 1.5)
-        .background(tint.opacity(0.12), in: Capsule())
+        .background(tint.opacity(colorScheme == .dark ? 0.18 : 0.12), in: Capsule())
     }
 
     private func compactIconButton(
@@ -419,14 +424,11 @@ struct LayersPopoverView: View {
         Button(action: action) {
             Image(systemName: systemImage)
                 .font(.system(size: 11, weight: .medium))
-                .frame(width: 28, height: 24)
-                .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(Color.primary.opacity(0.055))
-                )
-                .foregroundStyle(disabled ? Color.secondary.opacity(0.35) : (destructive ? Color.red.opacity(0.85) : Color.primary))
+                .frame(width: 28, height: 25)
+                .liquidGlassCard(cornerRadius: 8)
+                .foregroundStyle(disabled ? Color.secondary.opacity(0.35) : (destructive ? Color.red.opacity(0.88) : Color.primary))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.92))
         .disabled(disabled)
         .help(help)
     }
@@ -441,13 +443,9 @@ struct LayersPopoverView: View {
                     .lineLimit(1)
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 5.5)
-            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.7)
-            )
+            .padding(.vertical, 6)
+            .liquidGlassCard(cornerRadius: 9)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.95))
     }
 }

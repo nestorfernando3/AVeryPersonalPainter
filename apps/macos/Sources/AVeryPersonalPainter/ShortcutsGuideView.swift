@@ -6,7 +6,7 @@ private struct ShortcutRow: Identifiable {
     let label: String
 }
 
-/// Calm, museum-grade 2-column Atelier Shortcuts & Gestures reference sheet (`⌘/`).
+/// Calm, museum-grade 2-column Liquid Glass Atelier Shortcuts & Gestures reference sheet (`⌘/`).
 struct ShortcutsGuideView: View {
     @Binding var isPresented: Bool
 
@@ -52,9 +52,10 @@ struct ShortcutsGuideView: View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .center, spacing: 10) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(AtelierPalette.ceruleanWet.opacity(0.14))
-                        .frame(width: 34, height: 34)
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .fill(Color.clear)
+                        .frame(width: 36, height: 36)
+                        .liquidGlassCard(cornerRadius: 11, isSelected: true, accent: AtelierPalette.ceruleanWet)
                     Image(systemName: "paintbrush.pointed.fill")
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(AtelierPalette.ceruleanWet)
@@ -73,12 +74,12 @@ struct ShortcutsGuideView: View {
                 Button("Listo") {
                     isPresented = false
                 }
-                .buttonStyle(.borderedProminent)
+                .liquidGlassNativeButton(prominent: true)
                 .controlSize(.regular)
                 .keyboardShortcut(.cancelAction)
             }
 
-            Divider()
+            LiquidGlassDivider(.horizontal)
 
             HStack(alignment: .top, spacing: 16) {
                 VStack(alignment: .leading, spacing: 14) {
@@ -111,7 +112,8 @@ struct ShortcutsGuideView: View {
             }
         }
         .padding(20)
-        .frame(width: 660)
+        .frame(width: 668)
+        .liquidGlassPopoverSurface()
     }
 
     private func shortcutSection(
@@ -130,7 +132,7 @@ struct ShortcutsGuideView: View {
                     .foregroundStyle(.secondary)
             }
 
-            VStack(spacing: 5.5) {
+            VStack(spacing: 6) {
                 ForEach(rows) { row in
                     HStack(alignment: .center, spacing: 10) {
                         Text(row.label)
@@ -138,29 +140,13 @@ struct ShortcutsGuideView: View {
                             .foregroundStyle(.primary)
                             .lineLimit(2)
                         Spacer(minLength: 6)
-                        Text(row.keys)
-                            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(.primary)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .background(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .fill(Color.primary.opacity(0.065))
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.7)
-                            )
+                        LiquidGlassKeycap(text: row.keys)
                             .fixedSize()
                     }
                 }
             }
-            .padding(10)
-            .background(Color.primary.opacity(0.032), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.075), lineWidth: 0.75)
-            )
+            .padding(10.5)
+            .liquidGlassWell(cornerRadius: 13)
         }
     }
 }

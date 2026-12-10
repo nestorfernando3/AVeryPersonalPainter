@@ -167,11 +167,12 @@ enum StudioFilePanels {
     }
 }
 
-// MARK: - New Document Sheet (⌘N) with 1-Click Recents Resume
+// MARK: - Liquid Glass New Document Sheet (⌘N) with 1-Click Recents Resume
 
 struct NewDocumentSheet: View {
     @Bindable var model: StudioModel
     @Binding var isPresented: Bool
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 15) {
@@ -201,6 +202,7 @@ struct NewDocumentSheet: View {
                     ForEach(CanvasPresetChoice.allCases) { preset in
                         let selected = model.newDocPresetDraft == preset
                         Button {
+                            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
                             model.newDocPresetDraft = preset
                         } label: {
                             VStack(spacing: 3) {
@@ -213,24 +215,14 @@ struct NewDocumentSheet: View {
                             }
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 9)
-                            .background(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(selected ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.04))
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .strokeBorder(
-                                        selected ? Color.accentColor : Color.primary.opacity(0.09),
-                                        lineWidth: selected ? 1.4 : 0.8
-                                    )
-                            )
+                            .liquidGlassCard(cornerRadius: 11, isSelected: selected, accent: .accentColor)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.96))
                     }
                 }
             }
 
-            // Paper Support
+            // Paper Support (pure Display P3 cotton paper swatches preserved untouched)
             VStack(alignment: .leading, spacing: 7) {
                 Text("SOPORTE DE ALGODÓN")
                     .font(.system(size: 10, weight: .semibold))
@@ -247,6 +239,7 @@ struct NewDocumentSheet: View {
                     ForEach(SupportKindChoice.allCases) { kind in
                         let selected = model.newDocSupportDraft == kind
                         Button {
+                            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
                             model.newDocSupportDraft = kind
                             model.newDocWarmthDraft = kind.defaultWarmth
                         } label: {
@@ -269,24 +262,14 @@ struct NewDocumentSheet: View {
                                 Spacer(minLength: 0)
                             }
                             .padding(8)
-                            .background(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(selected ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.04))
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .strokeBorder(
-                                        selected ? Color.accentColor : Color.primary.opacity(0.09),
-                                        lineWidth: selected ? 1.4 : 0.8
-                                    )
-                            )
+                            .liquidGlassCard(cornerRadius: 11, isSelected: selected, accent: .accentColor)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.97))
                     }
                 }
             }
 
-            // Paper Warmth
+            // Paper Warmth refractive Liquid Glass slider
             AtelierSlider(
                 title: "Calidez del papel",
                 valueText: "\(Int((model.newDocWarmthDraft * 100).rounded()))%",
@@ -316,7 +299,7 @@ struct NewDocumentSheet: View {
                     }
 
                     ScrollView(.vertical, showsIndicators: false) {
-                        VStack(spacing: 4) {
+                        VStack(spacing: 4.5) {
                             ForEach(model.recentDocumentURLs, id: \.self) { url in
                                 recentDocumentRow(url)
                             }
@@ -326,13 +309,14 @@ struct NewDocumentSheet: View {
                 }
             }
 
-            Divider()
+            LiquidGlassDivider(.horizontal)
 
             HStack {
                 Spacer()
                 Button("Cancelar") {
                     isPresented = false
                 }
+                .liquidGlassNativeButton(prominent: false)
                 .keyboardShortcut(.cancelAction)
 
                 Button("Crear pliego") {
@@ -349,12 +333,13 @@ struct NewDocumentSheet: View {
                         )
                     }
                 }
-                .buttonStyle(.borderedProminent)
+                .liquidGlassNativeButton(prominent: true)
                 .keyboardShortcut(.defaultAction)
             }
         }
         .padding(20)
-        .frame(width: 470)
+        .frame(width: 474)
+        .liquidGlassPopoverSurface()
         .onAppear {
             model.newDocPresetDraft = model.canvasPreset
             model.newDocSupportDraft = model.supportKind
@@ -386,7 +371,7 @@ struct NewDocumentSheet: View {
                     if !folder.isEmpty {
                         Text(folder)
                             .font(.system(size: 9.5))
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
                 }
@@ -396,29 +381,29 @@ struct NewDocumentSheet: View {
                 Text(".avpp")
                     .font(.system(size: 9, weight: .medium, design: .monospaced))
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 5)
+                    .padding(.horizontal, 5.5)
                     .padding(.vertical, 1.5)
-                    .background(Color.primary.opacity(0.055), in: Capsule())
+                    .background(
+                        Capsule()
+                            .fill(colorScheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.055))
+                    )
             }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 6)
-            .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.075), lineWidth: 0.7)
-            )
+            .padding(.horizontal, 9.5)
+            .padding(.vertical, 6.5)
+            .liquidGlassCard(cornerRadius: 9)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.98))
         .help(url.path)
     }
 }
 
-// MARK: - Export Image Sheet (⇧⌘E)
+// MARK: - Liquid Glass Export Image Sheet (⇧⌘E)
 
 struct ExportImageSheet: View {
     @Bindable var model: StudioModel
     @Binding var isPresented: Bool
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 15) {
@@ -430,10 +415,11 @@ struct ExportImageSheet: View {
                     .foregroundStyle(.secondary)
             }
 
-            VStack(spacing: 7) {
+            VStack(spacing: 7.5) {
                 ForEach(ExportFormatChoice.allCases) { format in
                     let selected = model.exportFormatDraft == format
                     Button {
+                        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
                         model.exportFormatDraft = format
                     } label: {
                         HStack(spacing: 10) {
@@ -453,29 +439,22 @@ struct ExportImageSheet: View {
                             Text(".\(format.fileExtension)")
                                 .font(.system(size: 10, weight: .semibold, design: .monospaced))
                                 .foregroundStyle(.secondary)
-                                .padding(.horizontal, 6)
+                                .padding(.horizontal, 6.5)
                                 .padding(.vertical, 2)
-                                .background(Color.primary.opacity(0.06), in: Capsule())
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 8)
-                        .background(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(selected ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.035))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .strokeBorder(
-                                    selected ? Color.accentColor.opacity(0.75) : Color.primary.opacity(0.08),
-                                    lineWidth: selected ? 1.2 : 0.75
+                                .background(
+                                    Capsule()
+                                        .fill(colorScheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.055))
                                 )
-                        )
+                        }
+                        .padding(.horizontal, 10.5)
+                        .padding(.vertical, 8.5)
+                        .liquidGlassCard(cornerRadius: 11, isSelected: selected, accent: .accentColor)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.98))
                 }
             }
 
-            Divider()
+            LiquidGlassDivider(.horizontal)
 
             HStack {
                 Text("\(Int(model.activeCanvasSize.width)) × \(Int(model.activeCanvasSize.height)) px")
@@ -485,6 +464,7 @@ struct ExportImageSheet: View {
                 Button("Cancelar") {
                     isPresented = false
                 }
+                .liquidGlassNativeButton(prominent: false)
                 .keyboardShortcut(.cancelAction)
 
                 Button("Elegir destino…") {
@@ -494,19 +474,41 @@ struct ExportImageSheet: View {
                         StudioFilePanels.exportImage(model: model, format: format)
                     }
                 }
-                .buttonStyle(.borderedProminent)
+                .liquidGlassNativeButton(prominent: true)
                 .keyboardShortcut(.defaultAction)
             }
         }
         .padding(20)
-        .frame(width: 440)
+        .frame(width: 444)
+        .liquidGlassPopoverSurface()
     }
 }
 
-// MARK: - About Window with Bundled LICENSE & NOTICE
+// MARK: - Liquid Glass About Window with Bundled LICENSE & NOTICE
+
+private enum AboutDocumentTab: Int, CaseIterable, Identifiable, Hashable {
+    case notice = 0
+    case license = 1
+
+    var id: Int { rawValue }
+
+    var label: String {
+        switch self {
+        case .notice: "Aviso y créditos (NOTICE)"
+        case .license: "Licencia Apache-2.0"
+        }
+    }
+}
 
 struct AboutView: View {
     @Bindable var model: StudioModel
+
+    private var selectedTabBinding: Binding<AboutDocumentTab> {
+        Binding(
+            get: { model.aboutShowsLicense ? .license : .notice },
+            set: { model.aboutShowsLicense = ($0 == .license) }
+        )
+    }
 
     private var appVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.0-beta.1"
@@ -529,8 +531,8 @@ struct AboutView: View {
                     .resizable()
                     .interpolation(.high)
                     .frame(width: 64, height: 64)
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
+                    .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                    .shadow(color: .black.opacity(0.20), radius: 8, y: 3)
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text("AVeryPersonalPainter")
@@ -545,12 +547,18 @@ struct AboutView: View {
                 }
             }
 
-            Picker("Documentación legal", selection: $model.aboutShowsLicense) {
-                Text("Aviso y créditos (NOTICE)").tag(false)
-                Text("Licencia Apache-2.0").tag(true)
+            LiquidGlassSegmentedControl(
+                options: Array(AboutDocumentTab.allCases),
+                selection: selectedTabBinding,
+                cornerRadius: 8.5,
+                padding: 3,
+                spacing: 3
+            ) { tab, selected in
+                Text(tab.label)
+                    .font(.system(size: 11, weight: selected ? .semibold : .medium))
+                    .foregroundStyle(selected ? .primary : .secondary)
+                    .padding(.vertical, 5)
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
 
             ScrollView {
                 Text(model.aboutShowsLicense ? licenseText : noticeText)
@@ -559,14 +567,10 @@ struct AboutView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(12)
             }
-            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.75)
-            )
+            .liquidGlassWell(cornerRadius: 12)
         }
         .padding(20)
-        .frame(width: 560, height: 480)
+        .frame(width: 560, height: 484)
     }
 
     private func loadBundledText(named resourceName: String) -> String? {

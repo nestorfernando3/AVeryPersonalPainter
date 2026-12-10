@@ -2,11 +2,12 @@ import AVeryPersonalPainterCore
 import AppKit
 import SwiftUI
 
-// MARK: - Real GPU Brushstroke Preview Strip (with Expressive Procedural Fallback)
+// MARK: - Real GPU Brushstroke Preview Strip (100 % Pure Display P3 Cotton Paper Frame)
 
 /// Displays the live Retina (`420×96`, `scale: 2.0`) GPU-rendered stroke strip from
 /// `engine_render_brush_preview_rgba8` inside a warm cotton-paper frame, falling back gracefully
 /// to a characteristic procedural stroke before the Metal engine attaches.
+/// Strictly protected from Liquid Glass tint or refraction to preserve pigment fidelity.
 struct BrushStrokePreviewStrip: View {
     let tool: ToolChoice
     let previewImage: CGImage?
@@ -16,7 +17,7 @@ struct BrushStrokePreviewStrip: View {
 
     var body: some View {
         ZStack {
-            // Warm cotton paper frame base
+            // Warm cotton paper frame base (opaque Display P3)
             AtelierPalette.cottonPaperFrame
 
             if let cgImage = previewImage {
@@ -148,11 +149,12 @@ private struct ProceduralBrushStrokeFallback: View {
     }
 }
 
-// MARK: - Visual 18-Brush Atelier Gallery
+// MARK: - Visual 18-Brush Liquid Glass Atelier Gallery
 
-/// Museum-grade 484 pt visual Brush Gallery organizing all 18 curated real-media instruments into
-/// 3 tabs (*Acuarela · 10*, *Gouache y Tinta · 3*, *Grafito y Secos · 5*) with Retina GPU stroke
-/// strips, adaptive row-aligned height (never chopping rows in half), and 1-click favorite pinning.
+/// Museum-grade 484 pt floating Liquid Glass Brush Gallery organizing all 18 curated real-media
+/// instruments into 3 traveling-lens tabs (*Acuarela · 10*, *Gouache y Tinta · 3*,
+/// *Grafito y Secos · 5*) with untouched Retina GPU stroke strips, adaptive row-aligned height,
+/// and high-contrast 1-click favorite pinning.
 struct BrushGalleryView: View {
     @Bindable var model: StudioModel
     var maxAvailableHeight: CGFloat = 760
@@ -164,7 +166,7 @@ struct BrushGalleryView: View {
     ]
 
     private var gridMaxScrollHeight: CGFloat {
-        // Reserve clean headroom for header + category tabs + padding (~128 pt)
+        // Reserve clean headroom for header + category tabs + padding (~134 pt)
         max(maxAvailableHeight - 134, 240)
     }
 
@@ -176,19 +178,7 @@ struct BrushGalleryView: View {
         }
         .padding(16)
         .frame(width: 484)
-        .background(
-            ZStack {
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .fill(.regularMaterial)
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .fill(AtelierPalette.glassTint(for: colorScheme))
-            }
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(AtelierPalette.topEdgeSpecular(for: colorScheme), lineWidth: 0.9)
-        )
-        .shadow(color: .black.opacity(colorScheme == .dark ? 0.38 : 0.16), radius: 26, y: 12)
+        .liquidGlassPanel(cornerRadius: 22, tone: .regular, interactive: false, shadowRadius: 26, shadowY: 12)
         .onAppear {
             model.ensureBrushPreviewsLoaded(for: model.selectedGalleryCategory.tools)
         }
@@ -205,11 +195,7 @@ struct BrushGalleryView: View {
         return HStack(spacing: 10) {
             ToolGlyph(tool: model.selectedTool, size: 18, tint: Color.accentColor)
                 .frame(width: 30, height: 30)
-                .background(Color.accentColor.opacity(colorScheme == .dark ? 0.20 : 0.13), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .strokeBorder(Color.accentColor.opacity(0.32), lineWidth: 0.75)
-                )
+                .liquidGlassCard(cornerRadius: 9.5, isSelected: true, accent: .accentColor)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text("GALERÍA DE ÚTILES")
@@ -231,26 +217,21 @@ struct BrushGalleryView: View {
                 Text("\(model.favoriteTools.count)/\(StudioModel.maxFavoriteTools)")
                     .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
                     .monospacedDigit()
-                    .foregroundStyle(colorScheme == .dark ? Color.primary.opacity(0.92) : .secondary)
+                    .foregroundStyle(colorScheme == .dark ? Color.primary.opacity(0.94) : .secondary)
             }
-            .padding(.horizontal, 7.5)
-            .padding(.vertical, 3)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3.5)
             .background(
                 Capsule()
-                    .fill(colorScheme == .dark ? Color.white.opacity(0.11) : Color.primary.opacity(0.055))
+                    .fill(LiquidGlassTokens.innerCardFill(for: colorScheme))
             )
             .overlay(
                 Capsule()
-                    .strokeBorder(colorScheme == .dark ? Color.white.opacity(0.18) : Color.primary.opacity(0.09), lineWidth: 0.7)
+                    .strokeBorder(LiquidGlassTokens.bezelRim(for: colorScheme), lineWidth: 0.7)
             )
             .help("Haz clic en la estrella de cualquier útil para fijarlo en los 6 favoritos")
 
-            Text("B")
-                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2.5)
-                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            LiquidGlassKeycap(text: "B")
 
             Button {
                 model.toggleBrushGallery()
@@ -259,64 +240,49 @@ struct BrushGalleryView: View {
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(.secondary)
                     .frame(width: 24, height: 24)
-                    .background(Circle().fill(Color.primary.opacity(0.06)))
+                    .background(
+                        Circle()
+                            .fill(LiquidGlassTokens.innerCardFill(for: colorScheme))
+                    )
+                    .overlay(
+                        Circle()
+                            .strokeBorder(LiquidGlassTokens.bezelRim(for: colorScheme), lineWidth: 0.7)
+                    )
             }
-            .buttonStyle(.plain)
+            .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.92))
             .help("Cerrar galería de útiles (B / Esc)")
         }
     }
 
     private var categoryTabBar: some View {
-        HStack(spacing: 5) {
-            ForEach(ToolCategoryChoice.allCases) { category in
-                let isSelected = model.selectedGalleryCategory == category
-                Button {
-                    withAnimation(.snappy(duration: 0.18)) {
-                        model.selectedGalleryCategory = category
-                    }
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: category.symbolName)
-                            .font(.system(size: 10, weight: .semibold))
-                        Text(category.label)
-                            .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
-                            .lineLimit(1)
-                        Text("\(category.tools.count)")
-                            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                            .monospacedDigit()
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(
-                                Capsule()
-                                    .fill(isSelected ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.07))
-                            )
-                            .foregroundStyle(isSelected ? Color.accentColor : .secondary)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6.5)
-                    .padding(.horizontal, 6)
+        LiquidGlassSegmentedControl(
+            options: Array(ToolCategoryChoice.allCases),
+            selection: $model.selectedGalleryCategory,
+            cornerRadius: 10,
+            padding: 3.5,
+            spacing: 5
+        ) { category, isSelected in
+            HStack(spacing: 5) {
+                Image(systemName: category.symbolName)
+                    .font(.system(size: 10, weight: .semibold))
+                Text(category.label)
+                    .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                    .lineLimit(1)
+                Text("\(category.tools.count)")
+                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                    .monospacedDigit()
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
                     .background(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(
-                                isSelected
-                                    ? Color(nsColor: .controlBackgroundColor).opacity(colorScheme == .dark ? 0.90 : 0.96)
-                                    : Color.clear
-                            )
+                        Capsule()
+                            .fill(isSelected ? Color.accentColor.opacity(colorScheme == .dark ? 0.30 : 0.18) : Color.primary.opacity(0.09))
                     )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(
-                                isSelected ? Color.primary.opacity(0.10) : Color.clear,
-                                lineWidth: 0.75
-                            )
-                    )
-                    .foregroundStyle(isSelected ? .primary : .secondary)
-                }
-                .buttonStyle(.plain)
+                    .foregroundStyle(isSelected ? LiquidGlassTokens.accentForeground(for: colorScheme) : .secondary)
             }
+            .padding(.vertical, 6.5)
+            .padding(.horizontal, 6)
+            .foregroundStyle(isSelected ? .primary : .secondary)
         }
-        .padding(3.5)
-        .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
     }
 
     private var gridContent: some View {
@@ -368,6 +334,7 @@ struct BrushGalleryView: View {
                 model.selectTool(tool)
             } label: {
                 VStack(alignment: .leading, spacing: 7) {
+                    // Untouched pure Display P3 GPU stroke strip on cotton paper
                     BrushStrokePreviewStrip(
                         tool: tool,
                         previewImage: model.brushPreviews[tool],
@@ -378,12 +345,13 @@ struct BrushGalleryView: View {
 
                     VStack(alignment: .leading, spacing: 2.5) {
                         HStack(spacing: 5.5) {
+                            let accentFg = LiquidGlassTokens.accentForeground(for: colorScheme)
                             ToolGlyph(
                                 tool: tool,
                                 size: 15,
-                                tint: isSelected ? Color.accentColor : nil
+                                tint: isSelected ? accentFg : nil
                             )
-                            .foregroundStyle(isSelected ? Color.accentColor : Color.primary.opacity(0.82))
+                            .foregroundStyle(isSelected ? accentFg : Color.primary.opacity(0.84))
                             Text(tool.name)
                                 .font(.system(size: 11.5, weight: .semibold))
                                 .foregroundStyle(.primary)
@@ -393,7 +361,7 @@ struct BrushGalleryView: View {
                             if isSelected {
                                 Image(systemName: "checkmark.circle.fill")
                                     .font(.system(size: 11.5))
-                                    .foregroundStyle(Color.accentColor)
+                                    .foregroundStyle(accentFg)
                             }
                         }
 
@@ -406,43 +374,29 @@ struct BrushGalleryView: View {
                 }
                 .padding(9)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        .fill(
-                            isSelected
-                                ? Color.accentColor.opacity(colorScheme == .dark ? 0.20 : 0.12)
-                                : Color.primary.opacity(colorScheme == .dark ? 0.05 : 0.035)
-                        )
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        .strokeBorder(
-                            isSelected ? Color.accentColor.opacity(0.75) : Color.primary.opacity(0.085),
-                            lineWidth: isSelected ? 1.35 : 0.75
-                        )
-                )
+                .liquidGlassCard(cornerRadius: 14, isSelected: isSelected, accent: .accentColor)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.975))
             .help("\(tool.name) — \(tool.subtitle)")
 
-            // Tactile Favorite Pin / Unpin Star Pill with crisp high-contrast Light & Dark Mode badges
+            // Tactile Favorite Pin / Unpin Star Pill with crisp high-contrast Light & Dark Mode legibility
             let pinnedForeground: Color = colorScheme == .dark
                 ? Color(.displayP3, red: 1.0, green: 0.80, blue: 0.28, opacity: 1.0)
                 : Color(.displayP3, red: 0.72, green: 0.42, blue: 0.05, opacity: 1.0)
             let pinnedBackground: Color = colorScheme == .dark
                 ? Color(.displayP3, red: 0.11, green: 0.105, blue: 0.10, opacity: 0.92)
-                : Color.white.opacity(0.92)
+                : Color.white.opacity(0.94)
             let pinnedBorder: Color = colorScheme == .dark
                 ? Color(.displayP3, red: 1.0, green: 0.78, blue: 0.28, opacity: 0.76)
-                : AtelierPalette.amberUnsaved.opacity(0.52)
+                : AtelierPalette.amberUnsaved.opacity(0.54)
             let unpinnedForeground: Color = colorScheme == .dark
-                ? Color.white.opacity(0.82)
-                : Color.black.opacity(0.52)
+                ? Color.white.opacity(0.86)
+                : Color.black.opacity(0.56)
             let unpinnedBackground: Color = colorScheme == .dark
-                ? Color.black.opacity(0.64)
-                : Color.white.opacity(0.84)
+                ? Color.black.opacity(0.68)
+                : Color.white.opacity(0.88)
             let unpinnedBorder: Color = colorScheme == .dark
-                ? Color.white.opacity(0.26)
+                ? Color.white.opacity(0.28)
                 : Color.black.opacity(0.14)
 
             Button {
@@ -474,7 +428,7 @@ struct BrushGalleryView: View {
                 )
                 .shadow(color: .black.opacity(colorScheme == .dark ? 0.34 : 0.12), radius: 2.5, y: 1)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.90))
             .padding(13)
             .help(
                 isPinned

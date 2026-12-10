@@ -1,10 +1,11 @@
 import AVeryPersonalPainterCore
 import SwiftUI
 
-/// Serene Artist-First Wetness & Reservoir Whisper Pill shown by default ONLY while a layer is wet
-/// or while painting — zero FPS/ms/Hz/tiles/MiB developer clutter.
+/// Serene Artist-First Liquid Glass Wetness & Reservoir Whisper Pill shown by default ONLY while
+/// a layer is wet or while painting — zero FPS/ms/Hz/tiles/MiB developer clutter.
 struct ArtistWetnessWhisperPill: View {
     let model: StudioModel
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         let t = model.telemetry
@@ -15,15 +16,14 @@ struct ArtistWetnessWhisperPill: View {
                 Circle()
                     .fill(wetDotColor(t.wetStatus))
                     .frame(width: 6, height: 6)
+                    .shadow(color: wetDotColor(t.wetStatus).opacity(isWet ? 0.50 : 0.0), radius: 3)
                 Text(t.wetStatus.label)
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(isWet ? .primary : .secondary)
             }
 
             if !model.selectedTool.isDryMedia {
-                Rectangle()
-                    .fill(Color.primary.opacity(0.11))
-                    .frame(width: 0.75, height: 11)
+                LiquidGlassDivider(.vertical(height: 11))
 
                 VStack(alignment: .leading, spacing: 3) {
                     whisperHairline(
@@ -39,25 +39,20 @@ struct ArtistWetnessWhisperPill: View {
                 }
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(
-            Capsule()
-                .strokeBorder(Color.primary.opacity(0.085), lineWidth: 0.75)
-        )
-        .shadow(color: .black.opacity(0.08), radius: 8, y: 2)
+        .padding(.horizontal, 11)
+        .padding(.vertical, 6.5)
+        .liquidGlassCapsule(tone: .regular, interactive: false, shadowRadius: 12, shadowY: 3)
     }
 
     private func whisperHairline(value: Float, tint: Color) -> some View {
         let clamped = CGFloat(min(max(value, 0.0), 1.0))
         return ZStack(alignment: .leading) {
             Capsule()
-                .fill(Color.primary.opacity(0.10))
-                .frame(width: 34, height: 2.5)
+                .fill(LiquidGlassTokens.recessedTrough(for: colorScheme))
+                .frame(width: 34, height: 2.8)
             Capsule()
                 .fill(tint)
-                .frame(width: max(34 * clamped, clamped > 0.01 ? 2.5 : 0), height: 2.5)
+                .frame(width: max(34 * clamped, clamped > 0.01 ? 2.8 : 0), height: 2.8)
         }
     }
 
@@ -73,9 +68,10 @@ struct ArtistWetnessWhisperPill: View {
     }
 }
 
-/// Optional technical telemetry strip enabled from `Visualización → HUD de telemetría`.
+/// Optional technical Liquid Glass telemetry strip enabled from `Visualización → HUD de telemetría`.
 struct TelemetryHUDView: View {
     let model: StudioModel
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         let t = model.telemetry
@@ -91,7 +87,7 @@ struct TelemetryHUDView: View {
                     .foregroundStyle(.primary)
             }
 
-            divider
+            LiquidGlassDivider(.vertical(height: 14))
 
             // Brush reservoir micro-meters (water & pigment)
             if !model.selectedTool.isGraphite {
@@ -110,7 +106,7 @@ struct TelemetryHUDView: View {
                     )
                 }
 
-                divider
+                LiquidGlassDivider(.vertical(height: 14))
             }
 
             // Numeric performance & memory stats
@@ -122,20 +118,9 @@ struct TelemetryHUDView: View {
                 metricCell(String(format: "%.1f", t.vramMiB), unit: "MiB")
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(
-            Capsule()
-                .strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.75)
-        )
-        .shadow(color: .black.opacity(0.10), radius: 10, y: 3)
-    }
-
-    private var divider: some View {
-        Rectangle()
-            .fill(Color.primary.opacity(0.12))
-            .frame(width: 0.75, height: 14)
+        .padding(.horizontal, 13)
+        .padding(.vertical, 7.5)
+        .liquidGlassCapsule(tone: .regular, interactive: false, shadowRadius: 14, shadowY: 4)
     }
 
     private func metricCell(_ value: String, unit: String) -> some View {
@@ -158,7 +143,7 @@ struct TelemetryHUDView: View {
                 .foregroundStyle(.secondary)
             ZStack(alignment: .leading) {
                 Capsule()
-                    .fill(Color.primary.opacity(0.10))
+                    .fill(LiquidGlassTokens.recessedTrough(for: colorScheme))
                     .frame(width: 34, height: 4)
                 Capsule()
                     .fill(tint)
@@ -179,9 +164,10 @@ struct TelemetryHUDView: View {
     }
 }
 
-/// Unobtrusive camera status pill visible whenever viewport zoom/rotation/flip differs from 0° fit.
+/// Unobtrusive Liquid Glass camera status pill visible whenever viewport zoom/rotation/flip differs from 0° fit.
 struct ViewportStatusPill: View {
     let model: StudioModel
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         HStack(spacing: 8) {
@@ -207,20 +193,18 @@ struct ViewportStatusPill: View {
             } label: {
                 Text("0°")
                     .font(.system(size: 10, weight: .semibold))
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
+                    .padding(.horizontal, 6.5)
+                    .padding(.vertical, 2.5)
+                    .background(
+                        Capsule()
+                            .fill(colorScheme == .dark ? Color.white.opacity(0.12) : Color.black.opacity(0.06))
+                    )
             }
-            .buttonStyle(.plain)
-            .background(Color.primary.opacity(0.08), in: Capsule())
+            .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.92))
             .help("Restablecer vista y rotación (⌘0)")
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(
-            Capsule()
-                .strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.75)
-        )
-        .shadow(color: .black.opacity(0.08), radius: 8, y: 2)
+        .padding(.horizontal, 11)
+        .padding(.vertical, 5.5)
+        .liquidGlassCapsule(tone: .regular, interactive: true, shadowRadius: 12, shadowY: 3)
     }
 }

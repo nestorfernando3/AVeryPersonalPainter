@@ -2,10 +2,10 @@ import AVeryPersonalPainterCore
 import AppKit
 import SwiftUI
 
-/// Compact Brush Dynamics Popover anchored directly on the active brush card in the Studio Rail:
-/// exposes tactile `AtelierSlider`s for Opacity/Body, Flow, Extra Granulation, Spacing, and Scatter,
-/// an interactive 2-handle Cubic Bézier Pressure Curve Editor with live stylus pressure telemetry,
-/// quick presets, and a 1-click Reset Tool action (`Restablecer útil`).
+/// Compact Liquid Glass Brush Dynamics Popover anchored directly on the active brush card in the
+/// Studio Rail: exposes refractive `AtelierSlider`s for Opacity/Body, Flow, Extra Granulation,
+/// Spacing, and Scatter, an interactive 2-handle Cubic Bézier Pressure Curve Editor with live
+/// stylus pressure telemetry and crystal glass handles, quick presets, and 1-click Reset Tool.
 struct BrushDynamicsPopoverView: View {
     @Bindable var model: StudioModel
     @Environment(\.colorScheme) private var colorScheme
@@ -29,12 +29,12 @@ struct BrushDynamicsPopoverView: View {
 
     var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 11) {
+            VStack(alignment: .leading, spacing: 9) {
                 headerSection
 
-                Divider()
+                LiquidGlassDivider(.horizontal)
 
-                VStack(alignment: .leading, spacing: 9.5) {
+                VStack(alignment: .leading, spacing: 7.5) {
                     AtelierSlider(
                         title: "Opacidad / Cuerpo",
                         valueText: "\(Int((model.brushDynamics.opacity * 100.0).rounded()))%",
@@ -91,11 +91,11 @@ struct BrushDynamicsPopoverView: View {
                     )
                 }
 
-                Divider()
+                LiquidGlassDivider(.horizontal)
 
                 pressureCurveSection
 
-                Divider()
+                LiquidGlassDivider(.horizontal)
 
                 Button {
                     NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
@@ -104,29 +104,20 @@ struct BrushDynamicsPopoverView: View {
                     Label("Restablecer útil", systemImage: "arrow.counterclockwise")
                         .font(.system(size: 10.5, weight: .semibold))
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6.5)
-                        .background(
-                            RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-                                .fill(isToolModified ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.05))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-                                .strokeBorder(
-                                    isToolModified ? Color.accentColor.opacity(0.42) : Color.primary.opacity(0.09),
-                                    lineWidth: 0.75
-                                )
-                        )
+                        .padding(.vertical, 7)
+                        .liquidGlassCard(cornerRadius: 9.5, isSelected: isToolModified, accent: .accentColor)
                         .foregroundStyle(isToolModified ? Color.accentColor : .secondary)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.97))
                 .disabled(!isToolModified)
                 .opacity(isToolModified ? 1.0 : 0.48)
                 .help("Restablece tamaño, agua, carga y dinámica de \(model.selectedTool.name) a sus valores de taller")
             }
-            .padding(14)
+            .padding(13)
         }
         .frame(width: 294)
-        .frame(maxHeight: 620)
+        .frame(maxHeight: 540)
+        .liquidGlassPopoverSurface()
     }
 
     private var headerSection: some View {
@@ -145,11 +136,23 @@ struct BrushDynamicsPopoverView: View {
             Spacer()
 
             ToolGlyph(tool: model.selectedTool, size: 17, tint: Color.accentColor)
-                .frame(width: 28, height: 28)
-                .background(Color.accentColor.opacity(colorScheme == .dark ? 0.20 : 0.14), in: Circle())
+                .frame(width: 29, height: 29)
+                .background(
+                    Circle()
+                        .fill(
+                            LiquidGlassTokens.innerCardFill(
+                                for: colorScheme,
+                                isSelected: true,
+                                accent: .accentColor
+                            )
+                        )
+                )
                 .overlay(
                     Circle()
-                        .strokeBorder(Color.accentColor.opacity(0.32), lineWidth: 0.75)
+                        .strokeBorder(
+                            LiquidGlassTokens.bezelRim(for: colorScheme, accent: .accentColor, isSelected: true),
+                            lineWidth: 0.85
+                        )
                 )
         }
     }
@@ -167,9 +170,13 @@ struct BrushDynamicsPopoverView: View {
                     Text("Personalizada")
                         .font(.system(size: 9, weight: .semibold))
                         .foregroundStyle(Color.accentColor)
-                        .padding(.horizontal, 6)
+                        .padding(.horizontal, 6.5)
                         .padding(.vertical, 2)
-                        .background(Color.accentColor.opacity(0.14), in: Capsule())
+                        .background(Color.accentColor.opacity(colorScheme == .dark ? 0.24 : 0.14), in: Capsule())
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(Color.accentColor.opacity(0.42), lineWidth: 0.65)
+                        )
                 }
             }
 
@@ -179,32 +186,22 @@ struct BrushDynamicsPopoverView: View {
                     let isSelected = activeMatchingPreset == preset
                     Button {
                         NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
-                        withAnimation(.snappy(duration: 0.16)) {
+                        withAnimation(LiquidGlassMotion.lensSpring) {
                             model.applyPressurePreset(preset)
                         }
                     } label: {
                         Text(preset.label)
                             .font(.system(size: 10.5, weight: isSelected ? .semibold : .medium))
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 5)
-                            .background(
-                                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                                    .fill(isSelected ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.05))
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                                    .strokeBorder(
-                                        isSelected ? Color.accentColor.opacity(0.50) : Color.primary.opacity(0.08),
-                                        lineWidth: 0.75
-                                    )
-                            )
+                            .padding(.vertical, 5.5)
+                            .liquidGlassCard(cornerRadius: 8.5, isSelected: isSelected, accent: .accentColor)
                             .foregroundStyle(isSelected ? Color.accentColor : .primary)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.95))
                 }
             }
 
-            // Interactive 2-Handle Draggable Cubic Bézier Pressure Curve Editor (~160 pt)
+            // Interactive 2-Handle Draggable Cubic Bézier Pressure Curve Editor (~138 pt)
             DynamicsPressureCurveEditorView(
                 spline: Binding(
                     get: { model.pressureSpline },
@@ -212,7 +209,7 @@ struct BrushDynamicsPopoverView: View {
                 ),
                 liveStylusPressure: model.liveStylusPressure
             )
-            .frame(height: 160)
+            .frame(height: 138)
         }
     }
 }
@@ -223,6 +220,7 @@ private struct DynamicsPressureCurveEditorView: View {
     @Binding var spline: PressureSplineState
     let liveStylusPressure: Float
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @GestureState private var activeDragHandle: Int? = nil
 
     private let inset: CGFloat = 14
@@ -251,20 +249,10 @@ private struct DynamicsPressureCurveEditorView: View {
             let livePt = viewPoint(normX: CGFloat(clampedRaw), normY: CGFloat(liveOut), w: w, h: h)
 
             ZStack {
-                // Recessed museum-calm plot surface
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .fill(
-                        colorScheme == .dark
-                            ? Color(.displayP3, red: 0.10, green: 0.10, blue: 0.11, opacity: 0.62)
-                            : Color(.displayP3, red: 0.955, green: 0.950, blue: 0.938, opacity: 0.85)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .strokeBorder(
-                                colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.10),
-                                lineWidth: 0.85
-                            )
-                    )
+                // Recessed Liquid Glass plot basin
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color.clear)
+                    .liquidGlassWell(cornerRadius: 12)
 
                 // Plot grid, linear baseline, gradient area fill, Display P3 curve, and live guides
                 Canvas { ctx, _ in
@@ -272,7 +260,7 @@ private struct DynamicsPressureCurveEditorView: View {
                     if spline.deadzone > 0.002 {
                         let dzWidth = CGFloat(spline.deadzone) * w
                         let dzRect = CGRect(x: inset, y: inset, width: dzWidth, height: h)
-                        ctx.fill(Path(dzRect), with: .color(AtelierPalette.amberUnsaved.opacity(0.13)))
+                        ctx.fill(Path(dzRect), with: .color(AtelierPalette.amberUnsaved.opacity(0.14)))
                     }
 
                     // 4x4 reference gridlines
@@ -288,7 +276,7 @@ private struct DynamicsPressureCurveEditorView: View {
                     }
                     ctx.stroke(
                         grid,
-                        with: .color(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.075)),
+                        with: .color(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.08)),
                         lineWidth: 0.65
                     )
 
@@ -298,7 +286,7 @@ private struct DynamicsPressureCurveEditorView: View {
                     diag.addLine(to: CGPoint(x: inset + w, y: inset))
                     ctx.stroke(
                         diag,
-                        with: .color(Color.primary.opacity(colorScheme == .dark ? 0.22 : 0.16)),
+                        with: .color(Color.primary.opacity(colorScheme == .dark ? 0.24 : 0.18)),
                         style: StrokeStyle(lineWidth: 0.85, dash: [3.5, 3.0])
                     )
 
@@ -343,7 +331,7 @@ private struct DynamicsPressureCurveEditorView: View {
                     arms.addLine(to: p2)
                     ctx.stroke(
                         arms,
-                        with: .color(curveAccentP3.opacity(colorScheme == .dark ? 0.45 : 0.36)),
+                        with: .color(curveAccentP3.opacity(colorScheme == .dark ? 0.45 : 0.38)),
                         style: StrokeStyle(lineWidth: 1.0, dash: [2.5, 2.0])
                     )
 
@@ -388,11 +376,11 @@ private struct DynamicsPressureCurveEditorView: View {
                                 .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
                                 .monospacedDigit()
                                 .foregroundStyle(liveDotP3)
-                                .padding(.horizontal, 5.5)
+                                .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
                                 .background(
                                     Capsule()
-                                        .fill(liveDotP3.opacity(colorScheme == .dark ? 0.18 : 0.13))
+                                        .fill(liveDotP3.opacity(colorScheme == .dark ? 0.22 : 0.14))
                                 )
                         } else if let handleIdx = activeDragHandle {
                             let hx = handleIdx == 1 ? spline.p1x : spline.p2x
@@ -401,16 +389,16 @@ private struct DynamicsPressureCurveEditorView: View {
                                 .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
                                 .monospacedDigit()
                                 .foregroundStyle(curveAccentP3)
-                                .padding(.horizontal, 5.5)
+                                .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
                                 .background(
                                     Capsule()
-                                        .fill(curveAccentP3.opacity(colorScheme == .dark ? 0.20 : 0.12))
+                                        .fill(curveAccentP3.opacity(colorScheme == .dark ? 0.22 : 0.14))
                                 )
                         } else {
                             Text("Salida")
                                 .font(.system(size: 8.0, weight: .medium))
-                                .foregroundStyle(.tertiary)
+                                .foregroundStyle(.secondary)
                         }
                         Spacer()
                     }
@@ -419,7 +407,7 @@ private struct DynamicsPressureCurveEditorView: View {
                         Spacer()
                         Text("Presión")
                             .font(.system(size: 8.0, weight: .medium))
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(.secondary)
                     }
                 }
                 .padding(.horizontal, 8)
@@ -473,24 +461,30 @@ private struct DynamicsPressureCurveEditorView: View {
     }
 
     private func controlHandle(position: CGPoint, isDragging: Bool) -> some View {
-        ZStack {
+        let size: CGFloat = isDragging && !reduceMotion ? 16.0 : 13.0
+        return ZStack {
             if isDragging {
                 Circle()
                     .fill(curveAccentP3.opacity(0.24))
-                    .frame(width: 22, height: 22)
+                    .frame(width: 24, height: 24)
             }
             Circle()
-                .fill(Color.white)
+                .fill(Color.white.opacity(colorScheme == .dark ? 0.92 : 0.98))
+                .frame(width: size, height: size)
+                .liquidGlassLens(
+                    in: Circle(),
+                    tint: curveAccentP3.opacity(isDragging ? 0.35 : 0.16),
+                    interactive: false,
+                    isProminent: isDragging
+                )
                 .overlay(
                     Circle()
-                        .strokeBorder(curveAccentP3, lineWidth: isDragging ? 2.4 : 2.0)
+                        .strokeBorder(curveAccentP3, lineWidth: isDragging ? 2.2 : 1.8)
                 )
-                .shadow(color: .black.opacity(colorScheme == .dark ? 0.42 : 0.22), radius: isDragging ? 4 : 2.5, y: 1)
-                .frame(width: isDragging ? 13.5 : 12, height: isDragging ? 13.5 : 12)
         }
         .frame(width: 28, height: 28)
         .contentShape(Circle())
         .position(position)
-        .animation(.snappy(duration: 0.12), value: isDragging)
+        .animation(reduceMotion ? .easeOut(duration: 0.10) : LiquidGlassMotion.pressSpring, value: isDragging)
     }
 }

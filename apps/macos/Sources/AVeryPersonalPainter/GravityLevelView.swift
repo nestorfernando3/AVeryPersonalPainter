@@ -1,34 +1,40 @@
 import AVeryPersonalPainterCore
 import SwiftUI
 
-/// Collapsible circular spirit-level micro-control for board tilt / gravity with 1-click 0° reset.
+/// Collapsible circular crystal Liquid Glass spirit-level micro-control for board tilt / gravity
+/// with a refractive meniscus bubble and 1-click 0° reset.
 struct GravityLevelView: View {
     let model: StudioModel
+    @Environment(\.colorScheme) private var colorScheme
 
-    private let dialDiameter: CGFloat = 96
+    private let dialDiameter: CGFloat = 98
 
     var body: some View {
         VStack(spacing: 8) {
-            HStack(spacing: 10) {
+            HStack(spacing: 12) {
                 ZStack {
-                    // Dial well background
+                    // Recessed optical glass dial basin
                     Circle()
-                        .fill(Color.primary.opacity(0.055))
+                        .fill(LiquidGlassTokens.recessedTrough(for: colorScheme))
+                        .overlay(
+                            Circle()
+                                .strokeBorder(LiquidGlassTokens.recessedStroke(for: colorScheme), lineWidth: 0.9)
+                        )
 
                     // Concentric tilt rings (15°, 30°, 45°)
                     Circle()
-                        .stroke(Color.primary.opacity(0.10), lineWidth: 0.75)
+                        .stroke(Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.10), lineWidth: 0.75)
                         .frame(width: dialDiameter * 0.34, height: dialDiameter * 0.34)
                     Circle()
-                        .stroke(Color.primary.opacity(0.10), lineWidth: 0.75)
+                        .stroke(Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.10), lineWidth: 0.75)
                         .frame(width: dialDiameter * 0.67, height: dialDiameter * 0.67)
 
                     // Hairline crosshairs
                     Rectangle()
-                        .fill(Color.primary.opacity(0.10))
+                        .fill(Color.primary.opacity(colorScheme == .dark ? 0.13 : 0.09))
                         .frame(width: dialDiameter - 12, height: 0.75)
                     Rectangle()
-                        .fill(Color.primary.opacity(0.10))
+                        .fill(Color.primary.opacity(colorScheme == .dark ? 0.13 : 0.09))
                         .frame(width: 0.75, height: dialDiameter - 12)
 
                     // Gravity flow vector from center to bubble
@@ -39,41 +45,42 @@ struct GravityLevelView: View {
                         path.addLine(to: bubble)
                     }
                     .stroke(
-                        Color.accentColor.opacity(isFlat ? 0.0 : 0.45),
-                        style: StrokeStyle(lineWidth: 1.5, lineCap: .round)
+                        AtelierPalette.ceruleanWet.opacity(isFlat ? 0.0 : 0.58),
+                        style: StrokeStyle(lineWidth: 1.6, lineCap: .round)
                     )
 
                     // Center 0° target reticle
                     Circle()
-                        .fill(Color.primary.opacity(0.22))
+                        .fill(Color.primary.opacity(0.26))
                         .frame(width: 4, height: 4)
 
-                    // Spirit-level bubble
+                    // Refractive crystal liquid spirit-level bubble
                     Circle()
                         .fill(
                             RadialGradient(
                                 colors: [
                                     Color.white.opacity(0.95),
                                     isFlat
-                                        ? Color.secondary.opacity(0.55)
-                                        : Color.accentColor.opacity(0.85),
+                                        ? Color.secondary.opacity(0.42)
+                                        : AtelierPalette.ceruleanWet.opacity(0.86),
                                 ],
-                                center: .topLeading,
+                                center: UnitPoint(x: 0.32, y: 0.26),
                                 startRadius: 1,
                                 endRadius: 11
                             )
                         )
-                        .overlay(
-                            Circle()
-                                .stroke(Color.primary.opacity(0.25), lineWidth: 0.75)
+                        .frame(width: 15, height: 15)
+                        .liquidGlassLens(
+                            in: Circle(),
+                            tint: isFlat ? nil : AtelierPalette.ceruleanWet.opacity(0.32),
+                            interactive: false,
+                            isProminent: !isFlat
                         )
-                        .shadow(color: .black.opacity(0.18), radius: 2, y: 1)
-                        .frame(width: 14, height: 14)
                         .position(bubblePosition)
 
-                    // Outer bezel
+                    // Outer Fresnel specular rim
                     Circle()
-                        .stroke(Color.primary.opacity(0.16), lineWidth: 1)
+                        .strokeBorder(LiquidGlassTokens.bezelRim(for: colorScheme), lineWidth: 1.0)
                 }
                 .frame(width: dialDiameter, height: dialDiameter)
                 .contentShape(Circle())
@@ -87,7 +94,7 @@ struct GravityLevelView: View {
 
                 VStack(alignment: .leading, spacing: 6) {
                     Text(angleLabel)
-                        .font(.system(size: 12, weight: .semibold, design: .rounded))
+                        .font(.system(size: 12.5, weight: .semibold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(.primary)
 
@@ -96,16 +103,16 @@ struct GravityLevelView: View {
                         .foregroundStyle(.secondary)
 
                     Button {
-                        withAnimation(.snappy(duration: 0.16)) {
+                        withAnimation(LiquidGlassMotion.lensSpring) {
                             model.resetGravity()
                         }
                     } label: {
                         Text("0° Plano")
                             .font(.system(size: 10.5, weight: .medium))
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 4)
+                            .padding(.vertical, 3)
                     }
-                    .buttonStyle(.bordered)
+                    .liquidGlassNativeButton(prominent: false)
                     .controlSize(.mini)
                     .disabled(isFlat)
                 }
@@ -120,7 +127,7 @@ struct GravityLevelView: View {
     }
 
     private var bubblePosition: CGPoint {
-        let radius = (dialDiameter * 0.5) - 9
+        let radius = (dialDiameter * 0.5) - 9.5
         let cx = dialDiameter * 0.5 + CGFloat(model.gravityX) * radius
         let cy = dialDiameter * 0.5 + CGFloat(model.gravityY) * radius
         return CGPoint(x: cx, y: cy)
@@ -149,7 +156,7 @@ struct GravityLevelView: View {
     }
 
     private func updateTilt(from location: CGPoint) {
-        let radius = (dialDiameter * 0.5) - 9
+        let radius = (dialDiameter * 0.5) - 9.5
         let nx = Float((location.x - dialDiameter * 0.5) / radius)
         let ny = Float((location.y - dialDiameter * 0.5) / radius)
         let mag = hypot(nx, ny)

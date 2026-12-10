@@ -13,7 +13,9 @@ struct RadialMenuItem: Identifiable {
     let action: @MainActor () -> Void
 }
 
-/// Fixed 8-sector (45°) muscle-memory radial quick menu triggered by stylus barrel / secondary click:
+/// Fixed 8-sector (45°) muscle-memory Liquid Glass radial quick menu triggered by stylus barrel /
+/// secondary click, rendered inside a coalescing `LiquidGlassContainer` with bespoke `ToolGlyph`
+/// vectors for the 3 recent tools:
 /// 0 (N, -90°): Deshacer · 1 (NE, -45°): Útil reciente 1 · 2 (E, 0°): Vaso / Agua limpia ·
 /// 3 (SE, +45°): Útil reciente 2 · 4 (S, +90°): Secar · 5 (SW, +135°): Útil reciente 3 ·
 /// 6 (W, 180°): Paleta física · 7 (NW, -135°): Dinámica del útil.
@@ -21,6 +23,10 @@ struct RadialMenuView: View {
     let model: StudioModel
     let center: CGPoint
     let containerSize: CGSize
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var radialNamespace
 
     private let ringRadius: CGFloat = RadialMenuState.defaultRingRadius
 
@@ -149,103 +155,124 @@ struct RadialMenuView: View {
                     dismiss()
                 }
 
-            // Translucent outer halo ring
+            // Whisper-delicate optical orbit guide halo (keeps underlying painting completely clear)
             Circle()
-                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
-                .background(Circle().fill(.ultraThinMaterial.opacity(0.45)))
-                .frame(width: ringRadius * 2 + 56, height: ringRadius * 2 + 56)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: colorScheme == .dark
+                            ? [Color.white.opacity(0.22), Color.white.opacity(0.06)]
+                            : [Color.white.opacity(0.85), Color.black.opacity(0.09)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 0.9
+                )
+                .frame(width: ringRadius * 2 + 52, height: ringRadius * 2 + 52)
                 .position(origin)
                 .allowsHitTesting(false)
 
-            // Center dismiss / active recipe hub
-            Button {
-                dismiss()
-            } label: {
+            // Coalescing Liquid Glass Hub + 8 Muscle-Memory Petals
+            LiquidGlassContainer(spacing: 24) {
                 ZStack {
-                    Circle()
-                        .fill(.regularMaterial)
-                        .frame(width: 44, height: 44)
-                        .overlay(
-                            Circle()
-                                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.9)
-                        )
-                    Circle()
-                        .fill(model.activeDisplayRecipeColor)
-                        .frame(width: 24, height: 24)
-                        .overlay(
-                            Circle()
-                                .strokeBorder(Color.white.opacity(0.45), lineWidth: 0.8)
-                        )
-                }
-            }
-            .buttonStyle(.plain)
-            .position(origin)
-            .help("Cerrar menú rápido (Esc)")
-
-            // Fixed 8-sector muscle-memory petals
-            ForEach(menuItems) { item in
-                let angle = RadialMenuState.angleRadians(forSector: item.id)
-                let px = origin.x + cos(angle) * ringRadius
-                let py = origin.y + sin(angle) * ringRadius
-                let isHovered = model.radialMenu.hoveredIndex == item.id
-
-                Button {
-                    guard !item.isDisabled else { return }
-                    NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
-                    item.action()
-                    dismiss()
-                } label: {
-                    VStack(spacing: 2.5) {
-                        if let glyphTool = item.toolGlyph {
-                            ToolGlyph(tool: glyphTool, size: 15)
-                        } else {
-                            Image(systemName: item.symbolName)
-                                .font(.system(size: 12.5, weight: .semibold))
-                        }
-                        Text(item.title)
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .lineLimit(1)
-                        if let sub = item.subtitle {
-                            Text(sub)
-                                .font(.system(size: 8, weight: .medium, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
+                    // Center dismiss / active Display P3 pigment hub
+                    // Glass sits strictly behind the pure Display P3 pigment orb so color stays 100 % faithful.
+                    Button {
+                        dismiss()
+                    } label: {
+                        Circle()
+                            .fill(model.activeDisplayRecipeColor)
+                            .frame(width: 24, height: 24)
+                            .overlay(
+                                Circle()
+                                    .fill(
+                                        RadialGradient(
+                                            colors: [Color.white.opacity(0.32), Color.clear],
+                                            center: UnitPoint(x: 0.30, y: 0.25),
+                                            startRadius: 1,
+                                            endRadius: 12
+                                        )
+                                    )
+                            )
+                            .overlay(
+                                Circle()
+                                    .strokeBorder(Color.white.opacity(0.65), lineWidth: 0.9)
+                            )
+                            .shadow(color: model.activeDisplayRecipeColor.opacity(0.42), radius: 4, y: 1)
+                            .frame(width: 44, height: 44)
+                            .background {
+                                Circle()
+                                    .fill(Color.clear)
+                                    .liquidGlassCircle(tone: .regular, interactive: true, shadowRadius: 14, shadowY: 4)
+                            }
                     }
-                    .frame(width: 68, height: 50)
-                    .background(
-                        RoundedRectangle(cornerRadius: 13, style: .continuous)
-                            .fill(
-                                (isHovered || item.isHighlighted)
-                                    ? AnyShapeStyle(Color.accentColor.opacity(0.22))
-                                    : AnyShapeStyle(.regularMaterial)
+                    .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.93))
+                    .liquidGlassID("radialHub", in: radialNamespace, transition: .materialize)
+                    .position(origin)
+                    .help("Cerrar menú rápido (Esc)")
+
+                    // Fixed 8-sector muscle-memory Liquid Glass petals
+                    ForEach(menuItems) { item in
+                        let angle = RadialMenuState.angleRadians(forSector: item.id)
+                        let px = origin.x + cos(angle) * ringRadius
+                        let py = origin.y + sin(angle) * ringRadius
+                        let isHovered = model.radialMenu.hoveredIndex == item.id
+                        let isEmphasized = isHovered || item.isHighlighted
+                        let accentFg = LiquidGlassTokens.accentForeground(for: colorScheme)
+
+                        Button {
+                            guard !item.isDisabled else { return }
+                            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+                            item.action()
+                            dismiss()
+                        } label: {
+                            VStack(spacing: 2) {
+                                if let glyphTool = item.toolGlyph {
+                                    ToolGlyph(tool: glyphTool, size: 14.5)
+                                } else {
+                                    Image(systemName: item.symbolName)
+                                        .font(.system(size: 12, weight: .semibold))
+                                }
+                                Text(item.title)
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .lineLimit(1)
+                                if let sub = item.subtitle {
+                                    Text(sub)
+                                        .font(.system(size: 7.8, weight: .medium, design: .monospaced))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                            }
+                            .frame(width: 64, height: 47)
+                            .foregroundStyle(
+                                item.isDisabled
+                                    ? Color.secondary.opacity(0.45)
+                                    : (isEmphasized ? accentFg : Color.primary)
                             )
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 13, style: .continuous)
-                            .strokeBorder(
-                                (isHovered || item.isHighlighted)
-                                    ? Color.accentColor.opacity(0.75)
-                                    : Color.primary.opacity(0.12),
-                                lineWidth: (isHovered || item.isHighlighted) ? 1.2 : 0.8
+                            .liquidGlassPanel(
+                                cornerRadius: 14,
+                                tone: .regular,
+                                tint: isEmphasized ? Color.accentColor.opacity(colorScheme == .dark ? 0.30 : 0.16) : nil,
+                                interactive: !item.isDisabled,
+                                shadowRadius: isHovered ? 16 : 10,
+                                shadowY: isHovered ? 5 : 3
                             )
-                    )
-                    .foregroundStyle(
-                        item.isDisabled
-                            ? Color.secondary.opacity(0.45)
-                            : ((isHovered || item.isHighlighted) ? Color.accentColor : Color.primary)
-                    )
-                    .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
-                    .scaleEffect(isHovered ? 1.06 : 1.0)
-                }
-                .buttonStyle(.plain)
-                .disabled(item.isDisabled)
-                .position(x: px, y: py)
-                .onHover { inside in
-                    if inside {
-                        model.radialMenu.hoveredIndex = item.id
-                    } else if model.radialMenu.hoveredIndex == item.id {
-                        model.radialMenu.hoveredIndex = nil
+                            .scaleEffect(isHovered && !reduceMotion ? 1.07 : 1.0)
+                            .animation(
+                                reduceMotion ? .easeOut(duration: 0.10) : LiquidGlassMotion.pressSpring,
+                                value: isHovered
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(item.isDisabled)
+                        .liquidGlassID("radialPetal-\(item.id)", in: radialNamespace, transition: .materialize)
+                        .position(x: px, y: py)
+                        .onHover { inside in
+                            if inside {
+                                model.radialMenu.hoveredIndex = item.id
+                            } else if model.radialMenu.hoveredIndex == item.id {
+                                model.radialMenu.hoveredIndex = nil
+                            }
+                        }
                     }
                 }
             }

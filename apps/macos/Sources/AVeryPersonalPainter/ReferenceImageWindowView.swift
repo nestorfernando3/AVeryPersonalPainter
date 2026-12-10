@@ -39,6 +39,7 @@ final class ReferencePanelController: NSObject, NSWindowDelegate {
 
     func updateTheme(_ theme: StudioThemeChoice) {
         panel?.appearance = NSAppearance(named: theme == .lightStone ? .aqua : .darkAqua)
+        panel?.backgroundColor = theme.windowBackgroundColor
     }
 
     func updateLevel(alwaysOnTop: Bool) {
@@ -69,12 +70,13 @@ final class ReferencePanelController: NSObject, NSWindowDelegate {
         )
         created.title = "Imagen de referencia"
         created.identifier = NSUserInterfaceItemIdentifier("reference-panel")
+        created.titlebarAppearsTransparent = true
         created.isFloatingPanel = true
         created.hidesOnDeactivate = false
         created.becomesKeyOnlyIfNeeded = true
         created.tabbingMode = .disallowed
         created.isReleasedWhenClosed = false
-        created.minSize = NSSize(width: 320, height: 390)
+        created.minSize = NSSize(width: 324, height: 400)
         created.alphaValue = 1.0
         created.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         created.delegate = self
@@ -89,14 +91,15 @@ final class ReferencePanelController: NSObject, NSWindowDelegate {
     private func syncAppearanceAndLevel(on targetPanel: NSPanel) {
         targetPanel.level = model.referenceAlwaysOnTop ? .floating : .normal
         targetPanel.alphaValue = 1.0
+        targetPanel.backgroundColor = model.studioTheme.windowBackgroundColor
         targetPanel.appearance = NSAppearance(
             named: model.studioTheme == .lightStone ? .aqua : .darkAqua
         )
     }
 
     private func initialPanelFrame(relativeTo mainWindow: NSWindow?) -> NSRect {
-        let width: CGFloat = 368
-        let height: CGFloat = 476
+        let width: CGFloat = 372
+        let height: CGFloat = 486
         if let mainFrame = mainWindow?.frame {
             let x = mainFrame.maxX - width - 24
             let y = mainFrame.maxY - height - 76
@@ -112,7 +115,7 @@ final class ReferencePanelController: NSObject, NSWindowDelegate {
 }
 
 /// Keeps the hosting `NSPanel` floating level synced and guarantees `alphaValue = 1.0`
-/// so panel titlebar and controls remain crisp regardless of image opacity.
+/// so panel titlebar and Liquid Glass controls remain crisp regardless of image opacity.
 private struct ReferencePanelConfigurator: NSViewRepresentable {
     let alwaysOnTop: Bool
 
@@ -145,13 +148,14 @@ private struct ReferencePanelConfigurator: NSViewRepresentable {
     }
 }
 
-// MARK: - Reference Image Window View
+// MARK: - Liquid Glass Reference Image Window View
 
 /// Floating Reference Image panel (`Visualización → Imagen de referencia…`, `⇧⌘R`):
-/// supports PNG/JPEG/HEIC/WebP/TIFF loading (sheet modal + bookmark persistence) & Finder drag-drop,
-/// image-only Opacity (`25%..100%`), cached Value Study modes (`Color`, `Grises`, `3 tonos`, `5 tonos`),
-/// Horizontal Flip, smooth non-exponential Pinch Zoom (`100%..400%`) + clamped Pan + Double-Click toggle,
-/// and a cached 5×5 Linear Beer-Lambert Physical Eyedropper with honest Split Swatch + `ΔE`.
+/// wraps an **unmodified, color-faithful Display P3** reference image viewport between floating
+/// Liquid Glass chrome panels — supporting PNG/JPEG/HEIC/WebP/TIFF loading & Finder drag-drop,
+/// image-only Opacity (`25%..100%`), cached Value Study modes (`Color`, `Grises`, `3 tonos`,
+/// `5 tonos`), Horizontal Flip, smooth Pinch Zoom (`100%..400%`) + clamped Pan + Double-Click,
+/// and the cached 5×5 Linear Beer-Lambert Physical Eyedropper with honest Split Swatch + `ΔE`.
 struct ReferenceImageWindowView: View {
     @Bindable var model: StudioModel
     @Environment(\.colorScheme) private var colorScheme
@@ -164,20 +168,42 @@ struct ReferenceImageWindowView: View {
         .tiff,
     ]
 
+    private var neutralGalleryBacking: Color {
+        colorScheme == .dark
+            ? Color(.displayP3, red: 0.13, green: 0.126, blue: 0.120, opacity: 1.0)
+            : Color(.displayP3, red: 0.91, green: 0.90, blue: 0.88, opacity: 1.0)
+    }
+
     var body: some View {
-        VStack(spacing: 0) {
-            topToolbar
+        ZStack {
+            neutralGalleryBacking
+                .ignoresSafeArea()
 
-            Divider()
+            VStack(spacing: 8) {
+                topToolbar
+                    .padding(.horizontal, 8)
+                    .padding(.top, 6)
 
-            imageViewport
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // Pure, color-faithful reference image viewport (ZERO glass blur/refraction over photo)
+                imageViewport
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(
+                                colorScheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.08),
+                                lineWidth: 0.75
+                            )
+                            .allowsHitTesting(false)
+                    )
+                    .padding(.horizontal, 8)
 
-            Divider()
-
-            bottomControls
+                bottomControls
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, 8)
+            }
         }
-        .frame(minWidth: 320, minHeight: 390)
+        .frame(minWidth: 324, minHeight: 400)
         .preferredColorScheme(model.studioTheme.colorScheme)
         .background(
             ReferencePanelConfigurator(alwaysOnTop: model.referenceAlwaysOnTop)
@@ -194,10 +220,10 @@ struct ReferenceImageWindowView: View {
         }
     }
 
-    // MARK: - Top Compact Toolbar
+    // MARK: - Top Floating Liquid Glass Toolbar
 
     private var topToolbar: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: 7) {
             HStack(spacing: 6) {
                 Button {
                     openReferenceImageSheet()
@@ -207,11 +233,18 @@ struct ReferenceImageWindowView: View {
                         systemImage: "photo.badge.plus"
                     )
                     .font(.system(size: 10.5, weight: .semibold))
-                    .padding(.horizontal, 8.5)
-                    .padding(.vertical, 4.5)
-                    .background(Color.primary.opacity(0.06), in: Capsule())
+                    .padding(.horizontal, 9.5)
+                    .padding(.vertical, 5)
+                    .background(
+                        Capsule()
+                            .fill(LiquidGlassTokens.innerCardFill(for: colorScheme))
+                    )
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(LiquidGlassTokens.bezelRim(for: colorScheme), lineWidth: 0.7)
+                    )
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.95))
                 .help("Abrir imagen de referencia (PNG, JPEG, HEIC, WebP, TIFF)")
 
                 Spacer(minLength: 4)
@@ -249,39 +282,24 @@ struct ReferenceImageWindowView: View {
                 }
             }
 
-            // Instant Value-Study Tone Mode Selector (Color / Grises / 3 tonos / 5 tonos)
-            HStack(spacing: 3) {
-                ForEach(ReferenceToneMode.allCases) { mode in
-                    let selected = model.referenceToneMode == mode
-                    Button {
-                        model.referenceToneMode = mode
-                    } label: {
-                        Text(mode.label)
-                            .font(.system(size: 9.5, weight: selected ? .semibold : .medium))
-                            .foregroundStyle(selected ? Color.accentColor : .secondary)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 3.5)
-                            .background(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .fill(selected ? Color.accentColor.opacity(0.16) : Color.clear)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .strokeBorder(
-                                        selected ? Color.accentColor.opacity(0.42) : Color.clear,
-                                        lineWidth: 0.7
-                                    )
-                            )
-                    }
-                    .buttonStyle(.plain)
-                }
+            // Traveling Liquid Glass Lens Value-Study Tone Mode Selector
+            LiquidGlassSegmentedControl(
+                options: Array(ReferenceToneMode.allCases),
+                selection: $model.referenceToneMode,
+                cornerRadius: 7.5,
+                padding: 2.5,
+                spacing: 3
+            ) { mode, selected in
+                Text(mode.label)
+                    .font(.system(size: 9.5, weight: selected ? .semibold : .medium))
+                    .foregroundStyle(selected ? .primary : .secondary)
+                    .padding(.vertical, 4)
+                    .lineLimit(1)
             }
-            .padding(2.5)
-            .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(.ultraThinMaterial)
+        .padding(.vertical, 8)
+        .liquidGlassPanel(cornerRadius: 16, tone: .regular, interactive: false, shadowRadius: 12, shadowY: 4)
     }
 
     private func toolbarToggleButton(
@@ -293,33 +311,20 @@ struct ReferenceImageWindowView: View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 11, weight: .semibold))
-                .frame(width: 26, height: 24)
-                .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(isActive ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.045))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .strokeBorder(
-                            isActive ? Color.accentColor.opacity(0.50) : Color.primary.opacity(0.08),
-                            lineWidth: 0.7
-                        )
-                )
+                .frame(width: 27, height: 25)
+                .liquidGlassCard(cornerRadius: 8, isSelected: isActive, accent: .accentColor)
                 .foregroundStyle(isActive ? Color.accentColor : .primary)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.92))
         .help(help)
     }
 
-    // MARK: - Reference Canvas Viewport
+    // MARK: - Reference Canvas Viewport (100 % Untouched Display P3 Color Fidelity)
 
     private var imageViewport: some View {
         GeometryReader { proxy in
             ZStack {
-                // Neutral gallery backing (always opaque so only the image itself adjusts translucency)
-                (colorScheme == .dark
-                    ? Color(.displayP3, red: 0.13, green: 0.126, blue: 0.120, opacity: 1.0)
-                    : Color(.displayP3, red: 0.91, green: 0.90, blue: 0.88, opacity: 1.0))
+                neutralGalleryBacking
 
                 if let nsImage = model.referenceImage {
                     let cachedCG = model.displayReferenceCGImage(for: model.referenceToneMode)
@@ -437,15 +442,18 @@ struct ReferenceImageWindowView: View {
                             HStack(spacing: 5) {
                                 Image(systemName: "eyedropper.halffull")
                                     .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(Color.accentColor)
                                 Text("Haz clic para tomar receta física del pigmento")
                                     .font(.system(size: 10, weight: .medium))
                             }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(.regularMaterial, in: Capsule())
-                            .overlay(
-                                Capsule()
-                                    .strokeBorder(Color.accentColor.opacity(0.45), lineWidth: 0.8)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 5.5)
+                            .liquidGlassCapsule(
+                                tone: .regular,
+                                tint: Color.accentColor.opacity(0.12),
+                                interactive: false,
+                                shadowRadius: 10,
+                                shadowY: 3
                             )
                             .padding(.bottom, 10)
                         }
@@ -458,7 +466,7 @@ struct ReferenceImageWindowView: View {
                 if model.isReferenceDropTargeted {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
-                        .padding(8)
+                        .padding(6)
                         .allowsHitTesting(false)
                 }
             }
@@ -487,9 +495,15 @@ struct ReferenceImageWindowView: View {
 
     private var emptyDropPlaceholder: some View {
         VStack(spacing: 12) {
-            Image(systemName: "photo.on.rectangle.angled")
-                .font(.system(size: 30, weight: .light))
-                .foregroundStyle(.secondary)
+            ZStack {
+                Circle()
+                    .fill(Color.clear)
+                    .frame(width: 56, height: 56)
+                    .liquidGlassCircle(tone: .regular, interactive: false, shadowRadius: 10, shadowY: 3)
+                Image(systemName: "photo.on.rectangle.angled")
+                    .font(.system(size: 24, weight: .light))
+                    .foregroundStyle(.secondary)
+            }
 
             VStack(spacing: 4) {
                 Text("Imagen de referencia")
@@ -508,16 +522,16 @@ struct ReferenceImageWindowView: View {
             } label: {
                 Label("Cargar imagen…", systemImage: "folder")
                     .font(.system(size: 11, weight: .semibold))
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 3)
             }
-            .buttonStyle(.borderedProminent)
+            .liquidGlassNativeButton(prominent: true)
             .controlSize(.small)
         }
         .padding(20)
     }
 
-    // MARK: - Bottom Footer: Honest Split Swatch + ΔE, Opacity & Zoom Controls
+    // MARK: - Bottom Floating Liquid Glass Footer: Split Swatch + ΔE, Opacity & Zoom Controls
 
     private var bottomControls: some View {
         VStack(spacing: 8) {
@@ -569,22 +583,29 @@ struct ReferenceImageWindowView: View {
                     model.resetReferenceView()
                 }
                 .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                .padding(.horizontal, 7)
-                .padding(.vertical, 4)
-                .background(Color.primary.opacity(0.06), in: Capsule())
-                .buttonStyle(.plain)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4.5)
+                .background(
+                    Capsule()
+                        .fill(LiquidGlassTokens.innerCardFill(for: colorScheme))
+                )
+                .overlay(
+                    Capsule()
+                        .strokeBorder(LiquidGlassTokens.bezelRim(for: colorScheme), lineWidth: 0.7)
+                )
+                .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.94))
                 .help("Restablecer zoom al 100 % y centrar la imagen")
             }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .background(.ultraThinMaterial)
+        .padding(.vertical, 9.5)
+        .liquidGlassPanel(cornerRadius: 16, tone: .regular, interactive: false, shadowRadius: 12, shadowY: 4)
     }
 
     private func sampledComparisonBar(target: Color, achieved: Color, deltaE: Double) -> some View {
         let badgeTint: Color = deltaE <= 3.0 ? .green : (deltaE <= 7.0 ? .orange : .red)
         return HStack(spacing: 8) {
-            // Split swatch dot: left half = sampled target, right half = achieved physical pigment mix
+            // Pure Display P3 split swatch dot (left = sampled target, right = achieved physical mix)
             HStack(spacing: 0) {
                 target
                 achieved
@@ -622,16 +643,16 @@ struct ReferenceImageWindowView: View {
                 .foregroundStyle(badgeTint)
                 .padding(.horizontal, 6.5)
                 .padding(.vertical, 2.5)
-                .background(badgeTint.opacity(0.14), in: Capsule())
+                .background(badgeTint.opacity(colorScheme == .dark ? 0.22 : 0.14), in: Capsule())
                 .overlay(
                     Capsule()
-                        .strokeBorder(badgeTint.opacity(0.42), lineWidth: 0.7)
+                        .strokeBorder(badgeTint.opacity(0.45), lineWidth: 0.7)
                 )
                 .help("Error perceptual CIE76 entre el objetivo muestreado y la mezcla física conseguida")
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .padding(.horizontal, 8.5)
+        .padding(.vertical, 5.5)
+        .liquidGlassCard(cornerRadius: 10)
     }
 
     // MARK: - Non-Blocking Sheet File Picker, Drop & Cached 5×5 Display P3 Sampling
