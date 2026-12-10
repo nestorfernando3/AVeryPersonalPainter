@@ -74,7 +74,7 @@ struct RadialMenuView: View {
                 RadialMenuItem(
                     id: 4 + offset,
                     title: tool.shortName,
-                    subtitle: tool.medium == .graphite ? "Grafito" : "Acuarela",
+                    subtitle: tool.category.shortLabel,
                     symbolName: tool.symbolName,
                     isHighlighted: model.selectedTool == tool,
                     isDisabled: false,

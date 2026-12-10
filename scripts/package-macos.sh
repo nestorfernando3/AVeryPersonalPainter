@@ -90,6 +90,15 @@ else
     exit 1
 fi
 
+if [[ -d "$ROOT_DIR/apps/macos/Resources/PaperTextures" ]]; then
+    mkdir -p "$RESOURCES_DIR/PaperTextures"
+    for tex in "$ROOT_DIR/apps/macos/Resources/PaperTextures"/*.png; do
+        if [[ -f "$tex" ]]; then
+            cp -X "$tex" "$RESOURCES_DIR/PaperTextures/$(basename "$tex")"
+        fi
+    done
+fi
+
 if [[ -f "$ROOT_DIR/LICENSE" ]]; then
     cp -X "$ROOT_DIR/LICENSE" "$RESOURCES_DIR/LICENSE"
 fi

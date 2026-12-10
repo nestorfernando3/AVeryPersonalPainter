@@ -2134,9 +2134,41 @@ mod tests {
             (AvppToolKind::Graphite2B, ToolKind::Graphite2B),
             (AvppToolKind::Graphite6B, ToolKind::Graphite6B),
             (AvppToolKind::KneadedEraser, ToolKind::KneadedEraser),
+            (AvppToolKind::WatercolorFilbert, ToolKind::WatercolorFilbert),
+            (AvppToolKind::WatercolorFan, ToolKind::WatercolorFan),
+            (
+                AvppToolKind::WatercolorDryBristle,
+                ToolKind::WatercolorDryBristle,
+            ),
+            (
+                AvppToolKind::WatercolorSplatter,
+                ToolKind::WatercolorSplatter,
+            ),
+            (AvppToolKind::GouacheOpaque, ToolKind::GouacheOpaque),
+            (AvppToolKind::SumiCalligraphy, ToolKind::SumiCalligraphy),
+            (AvppToolKind::DipPenInk, ToolKind::DipPenInk),
+            (AvppToolKind::WillowCharcoal, ToolKind::WillowCharcoal),
         ] {
             assert_eq!(ToolKind::from(c_val), r_val);
             assert_eq!(AvppToolKind::from(r_val), c_val);
+            assert_eq!(ToolKind::from_u32(c_val as u32), r_val);
+        }
+
+        for (c_val, r_val) in [
+            (AvppMixingTrayMode::MixBrush, MixingTrayToolMode::MixBrush),
+            (
+                AvppMixingTrayMode::WaterDropper,
+                MixingTrayToolMode::WaterDropper,
+            ),
+            (AvppMixingTrayMode::CleanWipe, MixingTrayToolMode::CleanWipe),
+            (
+                AvppMixingTrayMode::SampleOnly,
+                MixingTrayToolMode::SampleOnly,
+            ),
+        ] {
+            assert_eq!(MixingTrayToolMode::from(c_val), r_val);
+            assert_eq!(AvppMixingTrayMode::from(r_val), c_val);
+            assert_eq!(MixingTrayToolMode::from_u32(c_val as u32), r_val);
         }
 
         for (c_val, r_val) in [
@@ -2492,6 +2524,24 @@ mod tests {
             assert!(!engine_merge_layer_down(null_eng, 1));
 
             engine_stroke_mixing_tray(null_eng, 0.5, 0.5, 0.4, 0.4, 0.6, true);
+            engine_stroke_mixing_tray_mode(
+                null_eng,
+                128.0,
+                128.0,
+                120.0,
+                120.0,
+                0.7,
+                true,
+                AvppMixingTrayMode::WaterDropper,
+            );
+            assert!(!engine_render_brush_preview_rgba8(
+                null_eng,
+                AvppToolKind::WatercolorRound,
+                160,
+                48,
+                core::ptr::null_mut(),
+                0
+            ));
             let _ = engine_sample_mixing_tray(null_eng, 0.5, 0.5);
             engine_clear_mixing_tray(null_eng);
             assert!(!engine_render_mixing_tray_rgba8(
@@ -2644,8 +2694,16 @@ mod tests {
             let _ = engine_merge_layer_down(eng, 1);
             let _ = engine_delete_layer(eng, 99);
 
-            // Mixing tray & RGBA8 readback
+            // Mixing tray (legacy + all 4 interactive modes) & RGBA8 readback
             engine_stroke_mixing_tray(eng, 220.0, 256.0, 180.0, 256.0, 0.7, true);
+            for mode in [
+                AvppMixingTrayMode::MixBrush,
+                AvppMixingTrayMode::WaterDropper,
+                AvppMixingTrayMode::CleanWipe,
+                AvppMixingTrayMode::SampleOnly,
+            ] {
+                engine_stroke_mixing_tray_mode(eng, 240.0, 260.0, 220.0, 256.0, 0.65, true, mode);
+            }
             let _ = engine_sample_mixing_tray(eng, 220.0, 256.0);
             let mut tray_buf = vec![0u8; MIXING_TRAY_RGBA8_BYTES];
             assert!(!engine_render_mixing_tray_rgba8(
@@ -2659,6 +2717,47 @@ mod tests {
                 tray_buf.len()
             ));
             engine_clear_mixing_tray(eng);
+
+            // Live brush preview RGBA8 across all 18 instruments + buffer bounds guards
+            let preview_w = 160u32;
+            let preview_h = 48u32;
+            let preview_bytes = (preview_w as usize) * (preview_h as usize) * 4;
+            let mut preview_buf = vec![0u8; preview_bytes];
+            assert!(!engine_render_brush_preview_rgba8(
+                eng,
+                AvppToolKind::WatercolorRound,
+                preview_w,
+                preview_h,
+                core::ptr::null_mut(),
+                preview_bytes
+            ));
+            assert!(!engine_render_brush_preview_rgba8(
+                eng,
+                AvppToolKind::WatercolorRound,
+                preview_w,
+                preview_h,
+                preview_buf.as_mut_ptr(),
+                preview_bytes - 1
+            ));
+            for tool in ToolKind::ALL {
+                let c_tool = AvppToolKind::from(tool);
+                preview_buf.fill(0);
+                assert!(
+                    engine_render_brush_preview_rgba8(
+                        eng,
+                        c_tool,
+                        preview_w,
+                        preview_h,
+                        preview_buf.as_mut_ptr(),
+                        preview_buf.len()
+                    ),
+                    "brush preview must succeed for {tool:?}"
+                );
+                assert!(
+                    preview_buf.as_chunks::<4>().0.iter().all(|px| px[3] == 255),
+                    "brush preview alpha must be opaque for {tool:?}"
+                );
+            }
 
             // Physical sampling, undo/redo, documents/export null/empty paths
             let sampled = engine_sample_canvas_physical(eng, 512.0, 512.0);

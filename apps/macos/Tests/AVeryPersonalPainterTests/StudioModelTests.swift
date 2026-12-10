@@ -187,4 +187,144 @@ struct StudioModelTests {
         #expect(!model.autosaveManager.hasRecoverySnapshot)
         #expect(!model.isRecoveryBannerVisible)
     }
+
+    @Test("All 18 curated studio instruments map cleanly across 3 categories with valid physical defaults")
+    func all18BrushCatalogInvariants() {
+        #expect(ToolChoice.allCases.count == 18)
+        #expect(ToolCategoryChoice.allCases.count == 3)
+        #expect(ToolChoice.watercolorTools.count == 10)
+        #expect(ToolChoice.gouacheInkTools.count == 3)
+        #expect(ToolChoice.dryMediaTools.count == 5)
+        #expect(ToolChoice.favoriteStudioTools.count == 6)
+
+        let combined = ToolChoice.watercolorTools + ToolChoice.gouacheInkTools + ToolChoice.dryMediaTools
+        #expect(combined.count == 18)
+        #expect(Set(combined).count == 18)
+
+        let rawValues = Set(ToolChoice.allCases.map(\.rawValue))
+        #expect(rawValues == Set(0..<18))
+
+        for tool in ToolChoice.allCases {
+            #expect(tool.ffiValue == tool.rawValue)
+            #expect(!tool.name.isEmpty)
+            #expect(!tool.shortName.isEmpty)
+            #expect(!tool.subtitle.isEmpty)
+            #expect(!tool.symbolName.isEmpty)
+            #expect(tool.minSize > 0)
+            #expect(tool.minSize <= tool.defaultSize)
+            #expect(tool.defaultSize <= tool.maxSize)
+            #expect(tool.defaultWater >= 0.0 && tool.defaultWater <= 1.0)
+            #expect(tool.defaultLoad >= 0.0 && tool.defaultLoad <= 1.0)
+
+            if tool.category == .dryMedia {
+                #expect(tool.isDryMedia)
+                #expect(!tool.usesWater)
+                #expect(!tool.usesPigmentLoad)
+            } else {
+                #expect(!tool.isDryMedia)
+            }
+        }
+
+        // Verify newly added v2 atelier instruments
+        #expect(ToolChoice.watercolorFilbert.category == .watercolor)
+        #expect(ToolChoice.watercolorFan.category == .watercolor)
+        #expect(ToolChoice.watercolorDryBristle.category == .watercolor)
+        #expect(ToolChoice.watercolorSplatter.category == .watercolor)
+        #expect(ToolChoice.gouacheOpaque.category == .gouacheInk)
+        #expect(ToolChoice.sumiCalligraphy.category == .gouacheInk)
+        #expect(ToolChoice.dipPenInk.category == .gouacheInk)
+        #expect(ToolChoice.willowCharcoal.category == .dryMedia)
+        #expect(ToolChoice.willowCharcoal.isDryMedia)
+    }
+
+    @Test("All 4 mixing tray modes map cleanly to FFI and preserve dirty-state semantics")
+    func mixingTrayModesAndDirtyState() {
+        let (model, defaults, suiteName, tempDir) = makeIsolatedModel()
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        #expect(MixingTrayModeChoice.allCases.count == 4)
+        #expect(MixingTrayModeChoice.mixBrush.ffiValue == 0)
+        #expect(MixingTrayModeChoice.waterDropper.ffiValue == 1)
+        #expect(MixingTrayModeChoice.cleanWipe.ffiValue == 2)
+        #expect(MixingTrayModeChoice.sampleOnly.ffiValue == 3)
+
+        for mode in MixingTrayModeChoice.allCases {
+            #expect(!mode.label.isEmpty)
+            #expect(!mode.menuLabel.isEmpty)
+            #expect(!mode.symbolName.isEmpty)
+            #expect(!mode.hintText.isEmpty)
+        }
+
+        // SampleOnly must NOT dirty the document
+        model.createNewDocument(preset: .preset2K, support: .coldPress, warmth: 0.35)
+        #expect(!model.hasUnsavedChanges)
+        model.strokeMixingTray(x: 200, y: 200, prevX: 200, prevY: 200, pressure: 0.5, isStart: true, mode: .sampleOnly)
+        #expect(!model.hasUnsavedChanges)
+
+        // MixBrush, WaterDropper, and CleanWipe DO modify the porcelain tray and mark dirty
+        for mutatingMode in [MixingTrayModeChoice.mixBrush, .waterDropper, .cleanWipe] {
+            model.createNewDocument(preset: .preset2K, support: .coldPress, warmth: 0.35)
+            model.mixingTrayMode = mutatingMode
+            model.strokeMixingTray(x: 240, y: 240, prevX: 230, prevY: 230, pressure: 0.65, isStart: true)
+            #expect(model.hasUnsavedChanges)
+        }
+    }
+
+    @Test("Camera zoom, actual size, rotation helpers, and Atelier panel transitions behave consistently")
+    func cameraHelpersAndAtelierChromeTransitions() {
+        let (model, defaults, suiteName, tempDir) = makeIsolatedModel()
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        // Zoom in / zoom out / actual size / rotate / reset
+        let baseZoom = model.camera.zoom
+        model.zoomIn()
+        #expect(model.camera.zoom > baseZoom)
+        model.zoomOut()
+        #expect(abs(model.camera.zoom - baseZoom) < 1e-4)
+
+        model.viewportViewSize = CGSize(width: 1440, height: 900)
+        model.zoomToActualSize()
+        #expect(model.camera.zoom > 1.5)
+
+        model.rotateBy(degrees: 15.0)
+        #expect(abs(model.camera.rotationDegrees - 15.0) < 0.2)
+        model.rotateBy(degrees: -15.0)
+        #expect(abs(model.camera.rotationRad) < 1e-4)
+
+        model.resetCamera()
+        #expect(model.camera.isDefault)
+
+        // Brush Gallery, Physical Palette, Focus Mode & Canvas Touch-Down transitions
+        model.toggleBrushGallery()
+        #expect(model.isBrushGalleryOpen)
+        #expect(model.selectedGalleryCategory == model.selectedTool.category)
+
+        model.togglePalette()
+        #expect(model.isPaletteOpen)
+        #expect(!model.isBrushGalleryOpen)
+
+        model.handleCanvasTouchDown()
+        #expect(!model.isPaletteOpen)
+
+        model.toggleBrushGallery()
+        #expect(model.isBrushGalleryOpen)
+        model.handleCanvasTouchDown()
+        #expect(!model.isBrushGalleryOpen)
+
+        model.toggleBrushGallery()
+        model.toggleFocusMode()
+        #expect(model.isFocusMode)
+        #expect(!model.isBrushGalleryOpen)
+        #expect(!model.isPaletteOpen)
+
+        // All 4 cotton supports expose paper texture filenames
+        let textures = Set(SupportKindChoice.allCases.map(\.paperTextureFilename))
+        #expect(textures == ["paper_cold_press", "paper_rough", "paper_hot_press", "paper_warm_cream"])
+    }
 }
