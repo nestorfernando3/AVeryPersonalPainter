@@ -209,7 +209,7 @@ struct BrushGalleryView: View {
                 Text("GALERÍA DE ÚTILES")
                     .font(.system(size: 10, weight: .semibold))
                     .tracking(0.9)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(colorScheme == .dark ? Color.primary.opacity(0.76) : Color.secondary)
                 Text("18 instrumentos físicos · \(model.selectedTool.name)")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.primary)
@@ -246,7 +246,7 @@ struct BrushGalleryView: View {
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(colorScheme == .dark ? Color.primary.opacity(0.80) : Color.secondary)
                     .frame(width: 24, height: 24)
                     .background(
                         Circle()
@@ -270,6 +270,17 @@ struct BrushGalleryView: View {
             padding: 3.5,
             spacing: 5
         ) { category, isSelected in
+            let dark = colorScheme == .dark
+            let activeBadgeText: Color = dark
+                ? Color(.displayP3, red: 0.74, green: 0.92, blue: 1.0, opacity: 1.0)
+                : accentForeground
+            let activeBadgeFill: Color = dark
+                ? Color(.displayP3, red: 0.07, green: 0.19, blue: 0.32, opacity: 0.72)
+                : accentForeground.opacity(0.16)
+            let inactiveBadgeFill: Color = dark
+                ? Color.black.opacity(0.28)
+                : Color.primary.opacity(0.09)
+
             HStack(spacing: 5) {
                 Image(systemName: category.symbolName)
                     .font(.system(size: 10, weight: .semibold))
@@ -283,13 +294,28 @@ struct BrushGalleryView: View {
                     .padding(.vertical, 1)
                     .background(
                         Capsule()
-                            .fill(isSelected ? accentForeground.opacity(colorScheme == .dark ? 0.28 : 0.16) : Color.primary.opacity(0.09))
+                            .fill(isSelected ? activeBadgeFill : inactiveBadgeFill)
                     )
-                    .foregroundStyle(isSelected ? accentForeground : .secondary)
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(
+                                accentForeground.opacity(dark && isSelected ? 0.56 : 0.0),
+                                lineWidth: 0.65
+                            )
+                    )
+                    .foregroundStyle(
+                        isSelected
+                            ? activeBadgeText
+                            : (dark ? Color.primary.opacity(0.76) : Color.secondary)
+                    )
             }
             .padding(.vertical, 6.5)
             .padding(.horizontal, 6)
-            .foregroundStyle(isSelected ? .primary : .secondary)
+            .foregroundStyle(
+                isSelected
+                    ? Color.primary
+                    : (dark ? Color.primary.opacity(0.78) : Color.secondary)
+            )
         }
     }
 
@@ -374,7 +400,11 @@ struct BrushGalleryView: View {
 
                         Text(tool.subtitle)
                             .font(.system(size: 9.5))
-                            .foregroundStyle((isSelected && colorScheme == .dark) ? Color.primary.opacity(0.80) : Color.secondary)
+                            .foregroundStyle(
+                                colorScheme == .dark
+                                    ? Color.primary.opacity(isSelected ? 0.86 : 0.76)
+                                    : Color.secondary
+                            )
                             .lineLimit(2)
                             .fixedSize(horizontal: false, vertical: true)
                     }
