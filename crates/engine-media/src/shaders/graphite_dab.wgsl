@@ -28,6 +28,9 @@ struct GraphiteDabUniform {
     recipe1: vec4<f32>,
     recipe2: vec4<f32>,
     recipe3: vec4<f32>,
+
+    // Per-brush dynamics: [opacity/body, flow, granulation_boost, 0.0]
+    dynamics: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> sim: SimUniforms;
@@ -90,21 +93,25 @@ fn apply_graphite_dab(@builtin(global_invocation_id) gid: vec3<u32>) {
     var burnish = clamp(g_cur.y, 0.0, 1.0);
 
     let pressure = clamp(dab_u.pressure, 0.02, 1.0);
+    let dyn_opacity = clamp(dab_u.dynamics.x, 0.05, 1.0);
+    let dyn_flow = clamp(dab_u.dynamics.y, 0.10, 1.0);
+    let dyn_gran_boost = clamp(dab_u.dynamics.z, 0.0, 1.0);
     let is_eraser = (dab_u.flags & DAB_FLAG_ERASE_GRAPHITE) != 0u || dab_u.tool_kind == TOOL_KNEADED_ERASER;
 
     if (is_eraser) {
-        // Soft kneaded rubber eraser: lifts graphite preferentially from raised paper crests first,
-        // gradually cleaning valleys at higher pressure and restoring tooth by reducing burnish.
-        let tooth_edge = (paper_h - 0.5) * 0.14;
-        let eraser_mask = smoothstep(1.06 + tooth_edge, 0.20, dist);
-        if (eraser_mask <= 0.001) {
+        // Tactile soft kneaded rubber eraser: gentle Gaussian press-lift profile (~18-26% per dab),
+        // lifting graphite preferentially off raised cotton crests first, building smoothly across
+        // passes, and gently lifting highlights on a single stationary "dab lift" tap!
+        let gauss = exp(-dist * dist * 2.6) * smoothstep(1.16, 0.88, dist);
+        if (gauss <= 0.002) {
             return;
         }
-        let crest_reach = mix(0.45 + 0.55 * paper_h, 1.0, smoothstep(0.45, 0.95, pressure));
-        let lift_frac = clamp(eraser_mask * (0.28 + 0.62 * pressure) * crest_reach, 0.0, 0.88);
-        let floor_lift = 0.032 * eraser_mask * pressure * crest_reach;
+        let crest_reach = mix(0.32 + 0.68 * paper_h, 0.92, pressure);
+        let lift_rate = (0.18 + 0.14 * pressure) * dyn_opacity * dyn_flow;
+        let lift_frac = clamp(gauss * lift_rate * crest_reach, 0.0, 0.32);
+        let floor_lift = 0.030 * gauss * (0.45 + 0.55 * pressure) * crest_reach * dyn_opacity;
         density = max(density * (1.0 - lift_frac) - floor_lift, 0.0);
-        burnish = max(burnish * (1.0 - lift_frac * 0.78), 0.0);
+        burnish = max(burnish * (1.0 - lift_frac * 0.60), 0.0);
         graphite[g_idx] = pack_rg16f(vec2<f32>(density, burnish));
         return;
     }
@@ -182,7 +189,7 @@ fn apply_graphite_dab(@builtin(global_invocation_id) gid: vec3<u32>) {
     // Tooth-compaction feedback: burnishing (`bruñido`) flattens paper crests slightly so
     // subsequent heavy 6B passes fill micro-valleys smoothly and build satin graphite sheen!
     let compacted_h = mix(paper_h, 0.74, burnish * 0.58);
-    let tooth_thresh = mix(crest_lo, crest_hi, eff_pressure) + side_shade * 0.14;
+    let tooth_thresh = mix(crest_lo, crest_hi, eff_pressure) + side_shade * 0.14 + dyn_gran_boost * 0.10;
     let rough_amp = select(0.12, 0.22, is_charcoal);
     let grain_bite = smoothstep(
         tooth_thresh - 0.10,
@@ -191,9 +198,10 @@ fn apply_graphite_dab(@builtin(global_invocation_id) gid: vec3<u32>) {
     );
 
     // Paper-cavity saturation prevents unnatural digital over-blackening while allowing rich 6B/Charcoal darks.
-    let capacity_rem = clamp(1.0 - density / max_density, 0.04, 1.0);
-    let dep = (deposit_rate * core_mask * grain_bite * (0.28 + 0.72 * eff_pressure) + dust_add) * capacity_rem;
-    density = clamp(density + dep, 0.0, max_density);
+    let eff_max_density = max_density * (0.25 + 0.75 * dyn_opacity);
+    let capacity_rem = clamp(1.0 - density / max(eff_max_density, 0.05), 0.04, 1.0);
+    let dep = (deposit_rate * core_mask * grain_bite * (0.28 + 0.72 * eff_pressure) + dust_add) * capacity_rem * dyn_flow;
+    density = clamp(density + dep, 0.0, eff_max_density);
 
     if (is_charcoal) {
         // Pure matte willow carbon: zero metallic graphite burnish (gently dulls any underlying sheen).

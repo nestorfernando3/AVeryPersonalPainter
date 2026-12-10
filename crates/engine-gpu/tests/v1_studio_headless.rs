@@ -896,12 +896,13 @@ fn v1_studio_full_mixed_media_layers_tray_sampling_and_undo() {
         );
     }
 
+    let tray_dim = WatercolorEngine::mixing_tray_dimension();
     let tray_rgba = engine
         .render_mixing_tray_rgba8()
-        .expect("render 512x512 mixing tray");
-    assert_eq!(tray_rgba.len(), 512 * 512 * 4);
-    let (tray_mix_rgb, _, _) = sample_roi_stats(&tray_rgba, 512, 512, 160, 200, 195, 235);
-    println!("Ceramic tray green mix RGB at (160..195, 200..235): {tray_mix_rgb:?}");
+        .expect("render Retina mixing tray");
+    assert_eq!(tray_rgba.len(), (tray_dim * tray_dim * 4) as usize);
+    let (tray_mix_rgb, _, _) = sample_roi_stats(&tray_rgba, tray_dim, 512, 160, 195, 195, 222);
+    println!("Ceramic tray green mix RGB at (160..195, 195..222): {tray_mix_rgb:?}");
     assert!(
         tray_mix_rgb[1] > tray_mix_rgb[0] + 6.0 && tray_mix_rgb[1] > tray_mix_rgb[2] + 6.0,
         "mixing tray PB29+PY110 swirl must render natural green (G > R and G > B), got {tray_mix_rgb:?}"
@@ -909,7 +910,7 @@ fn v1_studio_full_mixed_media_layers_tray_sampling_and_undo() {
 
     let target_dir = workspace_target_dir();
     let tray_path = target_dir.join("v1_verify_mixing_tray.png");
-    save_rgba8_png(&tray_path, 512, 512, &tray_rgba);
+    save_rgba8_png(&tray_path, tray_dim, tray_dim, &tray_rgba);
     println!("Exported Mixing Tray PNG: {}", tray_path.display());
 
     // Now paint on Layer 1 with the freshly picked-up green recipe from the mixing tray!

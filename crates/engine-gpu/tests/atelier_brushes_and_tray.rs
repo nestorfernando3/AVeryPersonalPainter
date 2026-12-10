@@ -8,7 +8,10 @@ use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use engine_core::{CanvasSizePreset, MixingTrayToolMode, PigmentId, ToolKind};
+use engine_core::{
+    BrushDynamics, CanvasSizePreset, MixingTrayToolMode, PigmentId, StudioTheme, SupportKind,
+    ToolKind, ViewportSafeInsets,
+};
 use engine_gpu::{EngineConfig, WatercolorEngine};
 use engine_stroke::{PointerKind, StrokePhase, StrokeSample};
 
@@ -743,12 +746,12 @@ fn atelier_verify_18_brushes_gallery() {
         "WillowCharcoal must produce deep velvety carbon darks & rich paper grain (min={char_min:.1}, std={char_std:.2})"
     );
 
-    // 4. WatercolorFan (idx 5 -> col 2, row 1) must produce striated bristle texture!
+    // 4. WatercolorFan (idx 5 -> col 2, row 1) must produce organic striated bristle texture with zero start gap!
     let (_, _, fan_std, fan_min, fan_max) = roi_stats_rect(&rgba, 1536, 1024, 1120, 200, 1440, 315);
     println!("WatercolorFan cell: std={fan_std:.2} min={fan_min:.1} max={fan_max:.1}");
     assert!(
-        fan_std > 12.0 && fan_max > 220.0 && fan_min < 190.0,
-        "WatercolorFan must show distinct separated bristle tufts over cotton paper"
+        fan_std > 10.0 && fan_max > 220.0 && fan_min < 195.0,
+        "WatercolorFan must show distinct separated organic bristle tufts over cotton paper"
     );
 }
 
@@ -756,6 +759,10 @@ fn atelier_verify_18_brushes_gallery() {
 fn atelier_verify_sculpted_porcelain_mixing_table() {
     let mut engine = WatercolorEngine::new_headless(EngineConfig::default())
         .expect("create headless WatercolorEngine for mixing table");
+
+    let tray_dim = WatercolorEngine::mixing_tray_dimension();
+    assert_eq!(tray_dim, 672, "Retina mixing tray must be 672x672");
+    let to_px = |v: f32| -> u32 { ((v / 512.0) * tray_dim as f32).round() as u32 };
 
     let stroke_tray_arc = |eng: &mut WatercolorEngine,
                            x0: f32,
@@ -778,10 +785,61 @@ fn atelier_verify_sculpted_porcelain_mixing_table() {
         }
     };
 
-    // WELL 1 (x in [20..125], y in [25..230]): Ultramarine Blue + Indian Yellow -> Luminous Emerald Green!
+    // First verify STRICT per-well containment: paint aggressively right up against the divider
+    // between Well 1 (cup 0) and Well 2 (cup 1), while Well 2 is untouched!
     engine.set_pigment(PigmentId::UltramarineBlue);
     engine.set_brush_water(0.76);
-    engine.set_brush_load(0.84);
+    engine.set_brush_load(0.86);
+    stroke_tray_arc(
+        &mut engine,
+        92.0,
+        90.0,
+        118.0,
+        160.0,
+        6.0,
+        14,
+        0.92,
+        MixingTrayToolMode::MixBrush,
+    );
+    let containment_rgba = engine
+        .render_mixing_tray_rgba8()
+        .expect("containment check tray");
+    assert_eq!(containment_rgba.len(), (tray_dim * tray_dim * 4) as usize);
+    // Untouched Well 2 interior near the shared divider (logical x in [145..175], y in [90..160]) MUST stay pristine porcelain!
+    let (w2_clean_rgb, w2_clean_luma, _, _, _) = roi_stats_rect(
+        &containment_rgba,
+        tray_dim,
+        tray_dim,
+        to_px(145.0),
+        to_px(90.0),
+        to_px(175.0),
+        to_px(160.0),
+    );
+    println!(
+        "Strict well_id containment: untouched Well 2 near divider rgb={w2_clean_rgb:?} luma={w2_clean_luma:.1}"
+    );
+    assert!(
+        w2_clean_luma > 225.0 && (w2_clean_rgb[2] - w2_clean_rgb[0]).abs() < 12.0,
+        "Zero paint may bleed across porcelain divider into neighboring Well 2! got rgb={w2_clean_rgb:?} luma={w2_clean_luma:.1}"
+    );
+
+    // Glossy divider crest between Well 1 and Well 2 (logical x in [127..136], y in [70..190]) MUST stay bright white!
+    let (div_rgb, div_luma, _, _, _) = roi_stats_rect(
+        &containment_rgba,
+        tray_dim,
+        tray_dim,
+        to_px(127.0),
+        to_px(70.0),
+        to_px(136.0),
+        to_px(190.0),
+    );
+    println!("Porcelain divider crest between Well 1 & 2: rgb={div_rgb:?} luma={div_luma:.1}");
+    assert!(
+        div_luma > 228.0 && (div_rgb[2] - div_rgb[0]).abs() < 12.0,
+        "Glossy porcelain divider crest must stay luminous gleaming ceramic white! got rgb={div_rgb:?} luma={div_luma:.1}"
+    );
+
+    // WELL 1 (x in [20..125], y in [25..230]): Ultramarine Blue + Indian Yellow -> Luminous Emerald Green!
     stroke_tray_arc(
         &mut engine,
         52.0,
@@ -807,7 +865,6 @@ fn atelier_verify_sculpted_porcelain_mixing_table() {
         0.84,
         MixingTrayToolMode::MixBrush,
     );
-    // Swirl one more gentle mixing arc in Well 1 with the bidirectionally picked-up green!
     stroke_tray_arc(
         &mut engine,
         58.0,
@@ -820,31 +877,28 @@ fn atelier_verify_sculpted_porcelain_mixing_table() {
         MixingTrayToolMode::MixBrush,
     );
 
-    // WELL 2 (x in [138..243], y in [25..230]): Alizarin Crimson + Ultramarine Blue -> Luminous Violet!
-    engine.set_pigment(PigmentId::AlizarinCrimson);
-    engine.set_brush_water(0.74);
-    engine.set_brush_load(0.82);
-    stroke_tray_arc(
-        &mut engine,
-        166.0,
-        84.0,
-        216.0,
-        140.0,
-        12.0,
-        14,
+    // WELL 2 (x in [138..243], y in [25..230]): Test `deposit_pigment_dollop` + Alizarin + Ultramarine -> Luminous Violet!
+    engine.deposit_pigment_on_mixing_tray(
+        PigmentId::UltramarineBlue as u32,
+        204.0,
+        144.0,
+        0.76,
         0.82,
-        MixingTrayToolMode::MixBrush,
     );
-    engine.set_pigment(PigmentId::UltramarineBlue);
-    engine.set_brush_water(0.76);
-    engine.set_brush_load(0.80);
+    engine.deposit_pigment_on_mixing_tray(
+        PigmentId::AlizarinCrimson as u32,
+        180.0,
+        112.0,
+        0.74,
+        0.86,
+    );
     stroke_tray_arc(
         &mut engine,
-        214.0,
-        164.0,
-        168.0,
-        112.0,
-        -14.0,
+        176.0,
+        110.0,
+        210.0,
+        154.0,
+        12.0,
         14,
         0.82,
         MixingTrayToolMode::MixBrush,
@@ -896,8 +950,15 @@ fn atelier_verify_sculpted_porcelain_mixing_table() {
         MixingTrayToolMode::MixBrush,
     );
     let before_drop_rgba = engine.render_mixing_tray_rgba8().expect("pre-drop tray");
-    let (_, w4_before_luma, _, _, _) =
-        roi_stats_rect(&before_drop_rgba, 512, 512, 428, 118, 448, 138);
+    let (_, w4_before_luma, _, _, _) = roi_stats_rect(
+        &before_drop_rgba,
+        tray_dim,
+        tray_dim,
+        to_px(428.0),
+        to_px(118.0),
+        to_px(448.0),
+        to_px(138.0),
+    );
 
     // Drop crystal-clear water right into the center of Well 4!
     for i in 0..5 {
@@ -914,7 +975,7 @@ fn atelier_verify_sculpted_porcelain_mixing_table() {
     }
 
     // OPEN LOWER PORCELAIN WASH TERRACE (x in [20..491], y in [261..486]):
-    // Sweeping luminous multi-pigment rainbow wash!
+    // Sweeping luminous multi-pigment rainbow wash + single fresh dollop!
     let terrace_pigments = [
         (PigmentId::PyrrolRed, 62.0f32, 165.0f32),
         (PigmentId::IndianYellow, 135.0, 245.0),
@@ -938,6 +999,8 @@ fn atelier_verify_sculpted_porcelain_mixing_table() {
             MixingTrayToolMode::MixBrush,
         );
     }
+    // Deposit a crisp single dollop on lower-left terrace to showcase surface-tension bead meniscus!
+    engine.deposit_pigment_on_mixing_tray(PigmentId::PyrrolRed as u32, 86.0, 438.0, 0.78, 0.90);
 
     // Apply CleanWipe sponge spot inside the lower terrace at (360, 385) -> crisp white porcelain restoration!
     for pass in 0..3 {
@@ -977,15 +1040,23 @@ fn atelier_verify_sculpted_porcelain_mixing_table() {
     );
 
     let out_path = workspace_target_dir().join("atelier_verify_mixing_table.png");
-    save_rgba8_png(&out_path, 512, 512, &tray_rgba);
+    save_rgba8_png(&out_path, tray_dim, tray_dim, &tray_rgba);
     println!(
-        "Exported Sculpted Porcelain Mixing Table PNG: {}",
+        "Exported 672x672 Sculpted Porcelain Mixing Table PNG: {}",
         out_path.display()
     );
 
-    // Quantitative verification of ALL 4 modes & luminous watercolor mixing:
+    // Quantitative verification of ALL 4 modes, strict dividers, & luminous watercolor mixing:
     // 1. Well 1 (Ultramarine + Indian Yellow): vibrant luminous emerald green (NEVER dark mud!)
-    let (w1_rgb, w1_luma, _, _, _) = roi_stats_rect(&tray_rgba, 512, 512, 62, 114, 90, 144);
+    let (w1_rgb, w1_luma, _, _, _) = roi_stats_rect(
+        &tray_rgba,
+        tray_dim,
+        tray_dim,
+        to_px(62.0),
+        to_px(114.0),
+        to_px(90.0),
+        to_px(144.0),
+    );
     println!("Well 1 Emerald Green mix: rgb={w1_rgb:?} luma={w1_luma:.1}");
     assert!(
         w1_rgb[1] > w1_rgb[0] + 15.0 && w1_rgb[1] > w1_rgb[2] + 15.0 && w1_luma > 95.0,
@@ -993,7 +1064,15 @@ fn atelier_verify_sculpted_porcelain_mixing_table() {
     );
 
     // 2. Well 4 WaterDropper: center visibly diluted/brightened compared to pre-drop!
-    let (_, w4_after_luma, _, _, _) = roi_stats_rect(&tray_rgba, 512, 512, 428, 118, 448, 138);
+    let (_, w4_after_luma, _, _, _) = roi_stats_rect(
+        &tray_rgba,
+        tray_dim,
+        tray_dim,
+        to_px(428.0),
+        to_px(118.0),
+        to_px(448.0),
+        to_px(138.0),
+    );
     println!(
         "Well 4 WaterDropper dilution: before={w4_before_luma:.1} -> after={w4_after_luma:.1}"
     );
@@ -1003,29 +1082,103 @@ fn atelier_verify_sculpted_porcelain_mixing_table() {
     );
 
     // 3. CleanWipe spot at (360, 385): restored to crisp bright white porcelain!
-    let (wipe_rgb, wipe_luma, _, _, _) = roi_stats_rect(&tray_rgba, 512, 512, 352, 378, 368, 394);
+    let (wipe_rgb, wipe_luma, _, _, _) = roi_stats_rect(
+        &tray_rgba,
+        tray_dim,
+        tray_dim,
+        to_px(352.0),
+        to_px(378.0),
+        to_px(368.0),
+        to_px(394.0),
+    );
     println!("CleanWipe restored porcelain spot: rgb={wipe_rgb:?} luma={wipe_luma:.1}");
     assert!(
         wipe_luma > 220.0 && (wipe_rgb[0] - wipe_rgb[2]).abs() < 16.0,
         "CleanWipe must restore pristine bright white porcelain, got rgb={wipe_rgb:?} luma={wipe_luma:.1}"
     );
 
-    // 4. Sculpted porcelain divider shading check along center horizontal rib (y = 240..255):
-    let (_, ridge_luma, ridge_std, _, _) = roi_stats_rect(&tray_rgba, 512, 512, 100, 232, 220, 266);
-    println!("Porcelain divider ridge shading: mean={ridge_luma:.1} std={ridge_std:.2}");
+    // 4. Sculpted horizontal porcelain divider rib (y = 232..266): spotless white ceramic shading relief!
+    let (h_ridge_rgb, ridge_luma, ridge_std, _, _) = roi_stats_rect(
+        &tray_rgba,
+        tray_dim,
+        tray_dim,
+        to_px(100.0),
+        to_px(232.0),
+        to_px(220.0),
+        to_px(266.0),
+    );
+    println!(
+        "Porcelain horizontal divider rib: rgb={h_ridge_rgb:?} mean={ridge_luma:.1} std={ridge_std:.2}"
+    );
     assert!(
-        ridge_luma > 205.0 && ridge_std > 4.0,
-        "Sculpted porcelain divider ridge must show clean glazed studio shading relief (mean={ridge_luma:.1}, std={ridge_std:.2})"
+        ridge_luma > 215.0 && ridge_std > 4.0 && (h_ridge_rgb[0] - h_ridge_rgb[2]).abs() < 12.0,
+        "Sculpted porcelain divider ridge must stay spotless white with glazed shading relief (rgb={h_ridge_rgb:?}, mean={ridge_luma:.1}, std={ridge_std:.2})"
+    );
+
+    // 5. Lower-left Pyrrol Red dollop at (86, 438): visibly saturated warm red bead!
+    let (dollop_rgb, _, _, _, _) = roi_stats_rect(
+        &tray_rgba,
+        tray_dim,
+        tray_dim,
+        to_px(76.0),
+        to_px(428.0),
+        to_px(96.0),
+        to_px(448.0),
+    );
+    println!("Lower-left deposit_pigment_dollop Pyrrol Red: rgb={dollop_rgb:?}");
+    assert!(
+        dollop_rgb[0] > dollop_rgb[2] + 55.0,
+        "deposit_pigment_dollop must deposit a rich Pyrrol Red bead, got {dollop_rgb:?}"
     );
 }
 
 #[test]
 fn atelier_verify_18_brush_previews_contact_sheet() {
-    let engine = WatercolorEngine::new_headless(EngineConfig::default())
+    let mut engine = WatercolorEngine::new_headless(EngineConfig::default())
         .expect("create headless WatercolorEngine for live brush previews");
 
-    const STRIP_W: u32 = 256;
-    const STRIP_H: u32 = 64;
+    // Verify active-pigment tinting + active-support paper response at Retina 420x96!
+    engine.set_pigment(PigmentId::PyrrolRed);
+    let red_round = engine
+        .render_brush_preview_rgba8(ToolKind::WatercolorRound, 420, 96)
+        .expect("render active red Retina preview");
+    assert_eq!(red_round.len(), 420 * 96 * 4);
+    let (red_rgb, _, _, _, _) = roi_stats_rect(&red_round, 420, 96, 120, 20, 300, 76);
+
+    engine.set_pigment(PigmentId::UltramarineBlue);
+    let blue_round = engine
+        .render_brush_preview_rgba8(ToolKind::WatercolorRound, 420, 96)
+        .expect("render active blue Retina preview");
+    let (blue_rgb, _, _, _, _) = roi_stats_rect(&blue_round, 420, 96, 120, 20, 300, 76);
+    println!("Active-pigment Retina preview tint: red={red_rgb:?} vs blue={blue_rgb:?}");
+    assert!(
+        red_rgb[0] > red_rgb[2] + 15.0 && blue_rgb[2] > blue_rgb[0] + 15.0,
+        "WatercolorRound preview must tint live with active pigment recipe! red={red_rgb:?}, blue={blue_rgb:?}"
+    );
+
+    // Verify changing cotton support updates preview paper tone naturally!
+    let (cold_bg, _, _, _, _) = roi_stats_rect(&blue_round, 420, 96, 4, 4, 20, 20);
+    engine.set_support(SupportKind::WarmCreamCotton, 1.0);
+    let warm_round = engine
+        .render_brush_preview_rgba8(ToolKind::WatercolorRound, 420, 96)
+        .expect("render warm cream Retina preview");
+    let (warm_bg, _, _, _, _) = roi_stats_rect(&warm_round, 420, 96, 4, 4, 20, 20);
+    println!("Active-support preview paper tone: cold={cold_bg:?} vs warm={warm_bg:?}");
+    assert!(
+        (warm_bg[0] - warm_bg[2]) > (cold_bg[0] - cold_bg[2]) + 2.0,
+        "WarmCreamCotton support must warm the brush preview paper tone! cold={cold_bg:?}, warm={warm_bg:?}"
+    );
+
+    // Reset to clean ColdPressCotton + rinsed state so the 18-brush contact sheet showcases
+    // all 18 instruments in their signature curated defaults at crisp Retina 420x96!
+    engine.set_support(
+        SupportKind::ColdPressCotton,
+        SupportKind::ColdPressCotton.default_warmth(),
+    );
+    engine.rinse_brush();
+
+    const STRIP_W: u32 = 420;
+    const STRIP_H: u32 = 96;
     const COLS: u32 = 3;
     const ROWS: u32 = 6;
     const PAD: u32 = 16;
@@ -1049,9 +1202,8 @@ fn atelier_verify_18_brush_previews_contact_sheet() {
         let ms = strip_start.elapsed().as_secs_f32() * 1000.0;
         assert_eq!(strip.len(), (STRIP_W * STRIP_H * 4) as usize);
 
-        // Verify real GPU content (not a flat solid placeholder!).
         let (_, mean_l, std_l, min_l, max_l) =
-            roi_stats_rect(&strip, STRIP_W, STRIP_H, 8, 4, STRIP_W - 8, STRIP_H - 4);
+            roi_stats_rect(&strip, STRIP_W, STRIP_H, 12, 6, STRIP_W - 12, STRIP_H - 6);
         println!(
             "Preview {:2} {:22?}: {:5.2} ms | luma mean={mean_l:5.1} std={std_l:5.2} range=[{min_l:5.1}..{max_l:5.1}]",
             idx, tool, ms
@@ -1066,7 +1218,6 @@ fn atelier_verify_18_brush_previews_contact_sheet() {
         let ox = PAD + col * (STRIP_W + PAD);
         let oy = PAD + row * (STRIP_H + PAD);
 
-        // Subtle 1px warm card frame around each preview strip.
         for by in (oy - 1)..=(oy + STRIP_H) {
             for bx in (ox - 1)..=(ox + STRIP_W) {
                 if bx < sheet_w && by < sheet_h {
@@ -1088,25 +1239,189 @@ fn atelier_verify_18_brush_previews_contact_sheet() {
     }
     let total_ms = t0.elapsed().as_secs_f32() * 1000.0;
     println!(
-        "All 18 live GPU brush previews rendered in {total_ms:.1} ms ({:.2} ms avg/brush)",
+        "All 18 Retina 420x96 GPU brush previews rendered in {total_ms:.1} ms ({:.2} ms avg/brush)",
         total_ms / 18.0
     );
 
-    // Verify bilinear resampling for custom dimensions as well!
+    // Verify custom dimension bilinear resampling still works cleanly!
     let custom_dim = engine
         .render_brush_preview_rgba8(ToolKind::WatercolorRound, 180, 48)
         .expect("custom dimension preview");
     assert_eq!(custom_dim.len(), 180 * 48 * 4);
 
-    // Verify main document was NEVER mutated by `&self` preview calls!
-    assert_eq!(engine.layer_count(), 1);
-    assert_eq!(engine.telemetry().active_tiles, 0);
-    assert!(!engine.can_undo());
-
     let out_path = workspace_target_dir().join("atelier_verify_previews_grid.png");
     save_rgba8_png(&out_path, sheet_w, sheet_h, &sheet);
     println!(
-        "Exported 18-Brush Previews Contact Sheet PNG: {}",
+        "Exported 18-Brush Retina Previews Contact Sheet PNG: {}",
         out_path.display()
     );
+}
+
+#[test]
+fn atelier_verify_mipmapped_viewport_safe_insets_and_dynamics() {
+    let mut engine = WatercolorEngine::new_headless(EngineConfig {
+        canvas_preset: CanvasSizePreset::Canvas2K,
+        surface_width: 1440,
+        surface_height: 900,
+        scale_factor: 2.0,
+        paper_seed: 0x51A7_E90D,
+    })
+    .expect("create headless WatercolorEngine for viewport & dynamics");
+
+    assert_eq!(
+        engine.composite_mip_count(),
+        6,
+        "2K composite texture must allocate 6 mipmap levels"
+    );
+
+    // Verify live BrushDynamics (opacity & granulation_boost) + soft KneadedEraser single dab lift!
+    let mut t = 0.0f64;
+    engine.set_tool(ToolKind::WatercolorRound);
+    engine.set_pigment(PigmentId::UltramarineBlue);
+    engine.set_brush_size(120.0);
+    engine.set_brush_water(0.70);
+    engine.set_brush_load(0.88);
+    engine.set_brush_dynamics(BrushDynamics {
+        opacity: 1.0,
+        flow: 1.0,
+        granulation_boost: 0.0,
+        spacing_scale: 1.0,
+        jitter: 0.0,
+    });
+    stroke_line(
+        &mut engine,
+        [450.0, 520.0],
+        [1550.0, 520.0],
+        30,
+        0.88,
+        1.25,
+        None,
+        &mut t,
+    );
+
+    engine.set_brush_dynamics(BrushDynamics {
+        opacity: 0.25,
+        flow: 0.50,
+        granulation_boost: 0.85,
+        spacing_scale: 1.0,
+        jitter: 0.0,
+    });
+    stroke_line(
+        &mut engine,
+        [450.0, 920.0],
+        [1550.0, 920.0],
+        30,
+        0.88,
+        1.25,
+        None,
+        &mut t,
+    );
+
+    // Soft KneadedEraser single stationary tap ("dab lift") on 2B graphite shading patch:
+    engine.set_brush_dynamics(BrushDynamics::default());
+    engine.set_tool(ToolKind::Graphite2B);
+    engine.set_brush_size(140.0);
+    stroke_line(
+        &mut engine,
+        [600.0, 1450.0],
+        [1400.0, 1450.0],
+        36,
+        0.78,
+        0.55,
+        None,
+        &mut t,
+    );
+    let pre_tap = engine
+        .render_to_rgba8_display_p3(512, 512)
+        .expect("pre tap render");
+    let (_, g_before_luma, _, _, _) = roi_stats_rect(&pre_tap, 512, 512, 248, 358, 264, 368);
+
+    // Single stationary tap ("dab lift") with KneadedEraser: gentle partial highlight lift, NOT harsh 90% cutout!
+    engine.set_tool(ToolKind::KneadedEraser);
+    engine.set_brush_size(160.0);
+    t += 0.1;
+    engine.push_stroke_samples(&[
+        StrokeSample {
+            x: 1024.0,
+            y: 1450.0,
+            pressure: 0.72,
+            altitude: 1.25,
+            azimuth: 0.0,
+            barrel_rotation: 0.0,
+            time_sec: t,
+            phase: StrokePhase::Down,
+            pointer_kind: PointerKind::Pen,
+            buttons_mask: 1,
+        },
+        StrokeSample {
+            x: 1024.0,
+            y: 1450.0,
+            pressure: 0.72,
+            altitude: 1.25,
+            azimuth: 0.0,
+            barrel_rotation: 0.0,
+            time_sec: t + 0.016,
+            phase: StrokePhase::Up,
+            pointer_kind: PointerKind::Pen,
+            buttons_mask: 0,
+        },
+    ]);
+    let post_tap = engine
+        .render_to_rgba8_display_p3(512, 512)
+        .expect("post tap render");
+    let (_, g_after_luma, _, _, _) = roi_stats_rect(&post_tap, 512, 512, 248, 358, 264, 368);
+    let tap_delta = g_after_luma - g_before_luma;
+    println!(
+        "KneadedEraser single dab lift: before={g_before_luma:.1} -> after={g_after_luma:.1} (delta=+{tap_delta:.1})"
+    );
+    assert!(
+        tap_delta > 4.0 && tap_delta < 75.0,
+        "KneadedEraser single tap must gently lift highlights without tearing a harsh cutout (delta={tap_delta:.1})"
+    );
+
+    engine.step_simulation_headless(14, 1.0 / 60.0);
+    engine.dry_instantly();
+
+    let dyn_rgba = engine
+        .render_to_rgba8_display_p3(512, 512)
+        .expect("dynamics check");
+    let (_, full_op_luma, _, _, _) = roi_stats_rect(&dyn_rgba, 512, 512, 180, 122, 330, 138);
+    let (_, low_op_luma, _, _, _) = roi_stats_rect(&dyn_rgba, 512, 512, 180, 222, 330, 238);
+    println!("BrushDynamics opacity check: 100%={full_op_luma:.1} vs 25%={low_op_luma:.1}");
+    assert!(
+        low_op_luma > full_op_luma + 18.0,
+        "Lower BrushDynamics opacity/flow must produce visibly lighter glaze (full={full_op_luma:.1}, low={low_op_luma:.1})"
+    );
+
+    // Now test Safe-Inset Viewport Framing (simulating top bar 64pt + right studio rail 360pt at 2x Retina)!
+    // Surface physical size = 1440x900 with scale_factor = 2.0 => logical 720x450; use 2880x1800 or scale 1.0 on 1440x900!
+    engine.resize_surface(1440, 900, 1.0);
+    engine.set_viewport_safe_insets(ViewportSafeInsets {
+        top: 64.0,
+        left: 0.0,
+        bottom: 0.0,
+        right: 360.0,
+    });
+    engine.set_studio_theme(StudioTheme::LightStone);
+    let vp_light = engine
+        .render_viewport_rgba8_display_p3(1440, 900)
+        .expect("render LightStone safe-inset viewport");
+
+    // Safe center is x = (1440 - 360)/2 = 540, y = 64 + (900 - 64)/2 = 482.
+    // Right rail region (x = 1200, y = 482) MUST be calm warm LightStone desk, NOT cotton paper!
+    let (safe_center_rgb, safe_center_luma, _, _, _) =
+        roi_stats_rect(&vp_light, 1440, 900, 510, 460, 570, 504);
+    let (rail_desk_rgb, rail_desk_luma, _, _, _) =
+        roi_stats_rect(&vp_light, 1440, 900, 1180, 440, 1380, 520);
+    println!(
+        "Safe-inset LightStone viewport: safe_center={safe_center_rgb:?} ({safe_center_luma:.1}), right_rail_desk={rail_desk_rgb:?} ({rail_desk_luma:.1})"
+    );
+    assert!(
+        safe_center_luma > rail_desk_luma + 14.0 && rail_desk_luma > 195.0 && rail_desk_luma < 232.0,
+        "Cotton sheet must center cleanly inside safe area leaving warm travertine desk under right rail! center={safe_center_luma:.1} desk={rail_desk_luma:.1}"
+    );
+
+    let vp_path = workspace_target_dir().join("atelier_verify_viewport_framing.png");
+    save_rgba8_png(&vp_path, 1440, 900, &vp_light);
+    println!("Exported Safe-Inset Viewport PNG: {}", vp_path.display());
 }

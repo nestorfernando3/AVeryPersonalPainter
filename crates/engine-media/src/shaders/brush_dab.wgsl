@@ -30,6 +30,9 @@ struct DabDispatchUniform {
     recipe1: vec4<f32>,
     recipe2: vec4<f32>,
     recipe3: vec4<f32>,
+
+    // Per-brush dynamics: [opacity/body, flow, granulation_boost, 0.0]
+    dynamics: vec4<f32>,
 };
 
 struct BrushReservoirGpu {
@@ -288,9 +291,9 @@ fn apply_dab_tiles(@builtin(global_invocation_id) gid: vec3<u32>) {
             let perp_vel = vel_angle + 1.5707963;
             let tilt_follow = clamp((dab_u.tilt_factor - 0.28) / 0.45, 0.0, 1.0);
             axis_angle = lerp_angle(perp_vel, dab_u.angle_rad, tilt_follow);
-        } else if (is_fan && (dab_u.flags & DAB_FLAG_STROKE_START) != 0u) {
-            // Avoid stamping an unoriented sideways tick before the first fan sweep velocity arrives.
-            return;
+        } else {
+            // Smoothly use emitter's perpendicular angle_rad on dab 0 with ZERO skipped start gap!
+            axis_angle = dab_u.angle_rad;
         }
     } else if (!is_flat && speed > 12.0) {
         axis_angle = lerp_angle(dab_u.angle_rad, vel_angle, clamp((speed - 12.0) / 100.0, 0.0, 0.88));
@@ -345,7 +348,7 @@ fn apply_dab_tiles(@builtin(global_invocation_id) gid: vec3<u32>) {
     } else if (is_dip_pen) {
         edge_jag_amp = 0.04;
     } else if (is_gouache) {
-        edge_jag_amp = 0.06;
+        edge_jag_amp = 0.09;
     } else if (is_splatter) {
         edge_jag_amp = 0.14;
     }
@@ -367,7 +370,7 @@ fn apply_dab_tiles(@builtin(global_invocation_id) gid: vec3<u32>) {
     } else if (is_flat) {
         tooth_jag_scale = 0.09;
     } else if (is_gouache) {
-        tooth_jag_scale = 0.07;
+        tooth_jag_scale = 0.11;
     } else if (is_dip_pen) {
         tooth_jag_scale = 0.06;
     } else if (is_sumi) {
@@ -377,6 +380,19 @@ fn apply_dab_tiles(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let paper_edge_jag = (paper_h - 0.5) * tooth_jag_scale;
     let r_eff = dist + edge_jag * (0.45 + 0.55 * (1.0 - reservoir.water)) + paper_edge_jag;
+
+    // Stroke-coherent creamy fine-bristle ridges aligned along stroke direction (`local_y`) for GouacheOpaque.
+    let g_ridge_n = value_noise_2d(
+        vec2<f32>(local_y * 9.5 + 3.1, 1.7),
+        sim.paper_seed ^ 0x6D23u,
+    );
+    let g_ridge_along = value_noise_2d(
+        vec2<f32>(local_y * 5.0 + 1.3, dab_u.bristle_seed * 0.12),
+        sim.paper_seed ^ 0x92A5u,
+    );
+    let g_ridge_lo = 0.5 + 0.5 * sin(local_y * 24.0 + g_ridge_n * 4.4);
+    let g_ridge_hi = 0.5 + 0.5 * sin(local_y * 52.0 + g_ridge_n * 5.8 + g_ridge_along * 1.1);
+    let g_ridges = 0.68 + 0.52 * (g_ridge_lo * 0.60 + g_ridge_hi * 0.40);
 
     // Expressive Sumi flying-white ("feibai") speed factor for fast calligraphic sweeps!
     let sumi_vel_dry = select(0.0, smoothstep(200.0, 560.0, speed), is_sumi);
@@ -398,16 +414,50 @@ fn apply_dab_tiles(@builtin(global_invocation_id) gid: vec3<u32>) {
         // Preserve crisp high-contrast sponge pores while allowing continuous lifting on repeated rubs.
         tip_mask = organic_env * (0.20 + 0.80 * sponge_pores) * (0.34 + 0.66 * sponge_clusters);
     } else if (is_fan) {
-        // WatercolorFan: 8 distinct separated curved bristle tufts splayed cleanly across `local_x`!
-        let y_curve = local_y + 0.30 * local_x * local_x - 0.12;
-        let u_warp = local_x + 0.032 * sin(local_x * 11.7) + (dab_u.bristle_seed - 0.5) * 0.015;
-        // 8 coherent peaks across [-1, 1] (`8 * pi = 25.13274`)
-        let tuft_wave = 0.5 + 0.5 * cos(u_warp * 25.13274);
-        let tuft_sep = smoothstep(0.34, 0.80, tuft_wave);
-        let fine_hairs = 0.60 + 0.40 * smoothstep(0.22, 0.78, 0.5 + 0.5 * sin(u_warp * 76.0 + bristle_noise * 2.4));
-        let wing_taper = smoothstep(1.03, 0.56, abs(local_x));
-        let tip_env = smoothstep(1.04, 0.32, abs(y_curve) + 0.18 * (1.0 - tuft_sep));
-        tip_mask = tip_env * wing_taper * tuft_sep * fine_hairs;
+        // WatercolorFan: 11 organic per-tuft hashed natural bristles across `local_x in [-1, 1]`.
+        // Deterministic hash-varied center offsets, natural clumping, tuft widths (0.35..0.75),
+        // bristle reach/length, pressure-driven splay, and per-tuft depletion (outer tufts dry out
+        // & split into fine wispy hair streaks first while central tufts carry paint longer!).
+        let splay = 0.84 + 0.22 * dab_u.pressure;
+        var fan_acc = 0.0;
+        for (var ti = 0u; ti < 11u; ti = ti + 1u) {
+            let tf = f32(ti);
+            let base_cx = -0.86 + tf * 0.172;
+            let h_pos = hash21(vec2<f32>(tf * 1.73, 11.3), sim.paper_seed ^ 0x4F21u) - 0.5;
+            let h_w = hash21(vec2<f32>(tf * 2.37, 23.9), sim.paper_seed ^ 0x2B95u);
+            let h_len = hash21(vec2<f32>(tf * 3.19, 41.1), sim.paper_seed ^ 0x8E37u);
+            let h_dry = hash21(vec2<f32>(tf * 2.91, 37.7), sim.paper_seed ^ 0x7A4Du);
+            let h_load = hash21(vec2<f32>(tf * 4.13, 59.3), sim.paper_seed ^ 0xC19Du);
+
+            // Organic irregular center clustering + smooth bristle meander along stroke.
+            let tc = (base_cx + h_pos * 0.145) * splay;
+            let sway = (value_noise_2d(vec2<f32>(tf * 2.7, dab_u.bristle_seed * 0.22), sim.paper_seed ^ 0x91B3u) - 0.5) * 0.068;
+            let edge_ness = clamp(abs(tc), 0.0, 1.0);
+
+            // Outer tufts deplete and split into fine hair wisps earlier while central tufts hold paint longer.
+            let dry_thresh = 0.08 + 0.44 * edge_ness * edge_ness + 0.18 * h_dry;
+            let tuft_wet = smoothstep(dry_thresh - 0.14, dry_thresh + 0.26, reservoir.water);
+
+            let tuft_hw = (0.35 + 0.40 * h_w) * 0.105 * (0.82 + 0.28 * dab_u.pressure) * mix(0.36, 1.0, tuft_wet);
+            let dx_t = abs(local_x - (tc + sway)) / max(tuft_hw, 0.010);
+            if (dx_t < 1.30) {
+                let y_arch = local_y + 0.28 * tc * tc - 0.11;
+                let tuft_len = (0.68 + 0.38 * h_len) * (1.0 - 0.22 * edge_ness * edge_ness);
+                let dy_t = abs(y_arch) / max(tuft_len, 0.25);
+                let lat_prof = smoothstep(1.14, 0.14, dx_t);
+                let len_prof = smoothstep(1.06, 0.22, dy_t);
+                let sub_phase = (local_x - (tc + sway)) / max(tuft_hw, 0.016);
+                let sub_hair = 0.5 + 0.5 * sin(sub_phase * (4.6 + 4.2 * h_w) + h_dry * 6.2831853 + bristle_noise * 1.9);
+                let split_mask = mix(smoothstep(0.34, 0.86, sub_hair), 0.66 + 0.34 * sub_hair, tuft_wet);
+                // Drier outer tufts skip softly across cotton paper valleys and kiss raised crests!
+                let crest_touch = mix(smoothstep(0.36, 0.74, paper_h + (h_load - 0.5) * 0.14), 1.0, clamp(tuft_wet * 1.10, 0.0, 1.0));
+                let load_var = 0.58 + 0.42 * h_load;
+                let tuft_val = lat_prof * len_prof * split_mask * crest_touch * load_var * (0.38 + 0.62 * tuft_wet);
+                fan_acc = max(fan_acc, tuft_val);
+            }
+        }
+        let outer_env = smoothstep(1.16, 0.84, abs(local_x));
+        tip_mask = fan_acc * outer_env;
     } else if (is_dry_bristle) {
         // WatercolorDryBristle: bold coarse multi-strand hog/sable bristle rake catching cotton crests!
         let u_rake = local_x + (dab_u.bristle_seed - 0.5) * 0.025;
@@ -440,16 +490,19 @@ fn apply_dab_tiles(@builtin(global_invocation_id) gid: vec3<u32>) {
         } else if (is_splatter) {
             meniscus_mask = smoothstep(1.02, 0.74, r_eff);
         } else if (is_gouache) {
-            meniscus_mask = smoothstep(1.03, 0.80, r_eff);
+            meniscus_mask = smoothstep(1.04, 0.72, r_eff);
         } else if (is_dip_pen) {
             meniscus_mask = smoothstep(1.01, 0.85, r_eff);
         }
-        let bristle_strength = select(1.0, 0.40, is_mop || is_gouache || is_dip_pen || is_splatter);
-        let bristle_mod = mix(
+        let bristle_strength = select(1.0, 0.40, is_mop || is_dip_pen || is_splatter);
+        var bristle_mod = mix(
             mix(0.92 + 0.08 * bristle_wave, 0.72 + 0.28 * bristle_wave, 1.0 - smoothstep(0.10, 0.40, reservoir.water)),
             1.0,
             1.0 - bristle_strength,
         );
+        if (is_gouache) {
+            bristle_mod = clamp(0.74 + 0.28 * (g_ridges - 0.68) / 0.52, 0.70, 1.0);
+        }
         tip_mask = meniscus_mask * bristle_mod;
     }
 
@@ -487,7 +540,11 @@ fn apply_dab_tiles(@builtin(global_invocation_id) gid: vec3<u32>) {
     } else if (is_dip_pen) {
         tool_dep_scale = 1.44;
     }
-    let dab_w = 0.28 * tip_mask * (0.45 + 0.55 * dab_u.pressure) * tool_dep_scale;
+    let dyn_opacity = clamp(dab_u.dynamics.x, 0.05, 1.0);
+    let dyn_flow = clamp(dab_u.dynamics.y, 0.10, 1.0);
+    let dyn_gran_boost = clamp(dab_u.dynamics.z, 0.0, 1.0);
+
+    let dab_w = 0.28 * tip_mask * (0.45 + 0.55 * dab_u.pressure) * tool_dep_scale * dyn_flow;
 
     // Sample wet canvas state sparsely (every 2x2 pixel) for bidirectional 16-slot brush pickup.
     let do_pickup = ((lx & 1u) == 0u) && ((ly & 1u) == 0u) && tip_mask > 0.25;
@@ -563,21 +620,39 @@ fn apply_dab_tiles(@builtin(global_invocation_id) gid: vec3<u32>) {
             write_settled_bank(b, s_slot, lx, ly, settled);
         }
     } else if (is_gouache) {
-        // GouacheOpaque: creamy, cohesive, matte-velvet high-body paint!
-        // Lower free-water flooding, rich concentration (* 1.48), high immediate settle (0.58),
-        // subtle mineral-body opacifier (PW6), and genuine opaque over-painting displacement!
-        let brush_wet = clamp(reservoir.water, 0.05, 1.0);
-        let target_w = brush_wet * (0.34 + 0.22 * dab_u.pressure);
-        let add_w = max(target_w - free_w * 0.85, 0.0) * dab_w * 0.55;
-        free_w = clamp(free_w + add_w, 0.0, 0.90);
-        cap_w = clamp(cap_w + add_w * 0.18 * paper_abs, 0.0, 0.38);
+        // GouacheOpaque: authentic creamy, velvety artist gouache (NO forced TitaniumWhite chalk!).
+        // Pure saturated pigments stay deep & rich; `dynamics.x` (Opacity/Body) controls opaque
+        // displacement cover cleanly, with creamy fine-bristle ridges along `local_y`, subtle
+        // impasto edge pooling along `0.78 < dist < 1.0`, and cotton-crest dry-brush drag as `water < 0.35`.
+        let brush_wet = clamp(reservoir.water, 0.04, 1.0);
+        let light_touch_dry = (1.0 - smoothstep(0.30, 0.62, dab_u.pressure)) * 0.42;
+        let gouache_dry = clamp(max(1.0 - smoothstep(0.05, 0.35, brush_wet), light_touch_dry), 0.0, 1.0);
+        let g_crest_thresh = mix(0.0, 0.52 - 0.14 * dab_u.pressure, gouache_dry);
+        let g_crest_contact = mix(
+            1.0,
+            smoothstep(g_crest_thresh - 0.08, g_crest_thresh + 0.10, paper_h + (g_ridge_n - 0.5) * 0.28),
+            gouache_dry,
+        );
+
+        let target_w = brush_wet * (0.30 + 0.20 * dab_u.pressure);
+        let add_w = max(target_w - free_w * 0.85, 0.0) * dab_w * 0.52 * g_crest_contact;
+        free_w = clamp(free_w + add_w, 0.0, 0.82);
+        cap_w = clamp(cap_w + add_w * 0.16 * paper_abs, 0.0, 0.34);
         if (free_w + cap_w > 0.015) {
             wet_m = max(wet_m, smoothstep(0.015, 0.08, free_w + cap_w));
         }
 
-        let res_total = total_reservoir_pigment();
-        let gouache_settle = 0.58;
-        let cover = clamp(tip_mask * (0.52 + 0.38 * dab_u.pressure) * (0.35 + 0.65 * clamp(dab_u.pigment_load, 0.0, 1.0)), 0.0, 0.86);
+        let impasto_rim = smoothstep(0.76, 0.90, dist) * smoothstep(1.03, 0.92, dist);
+        let impasto_boost = 1.0 + 0.22 * impasto_rim * (0.55 + 0.45 * dab_u.pressure);
+        let g_gran_bias = mix(1.0, 0.45 + 1.35 * pow(clamp(1.0 - paper_h, 0.0, 1.0), 1.3), dyn_gran_boost);
+
+        let gouache_settle = mix(0.62, 0.84, gouache_dry);
+        let load_f = 0.38 + 0.62 * clamp(dab_u.pigment_load, 0.0, 1.0);
+        let cover = clamp(
+            tip_mask * dyn_opacity * (0.62 + 0.34 * dab_u.pressure) * load_f * g_crest_contact * (0.45 + 0.55 * dyn_flow),
+            0.0,
+            0.94,
+        );
 
         for (var b = 0u; b < 4u; b = b + 1u) {
             let w_slot = entry.wet_conc_slots[b];
@@ -585,14 +660,7 @@ fn apply_dab_tiles(@builtin(global_invocation_id) gid: vec3<u32>) {
             if (w_slot == UNALLOCATED_SLOT && s_slot == UNALLOCATED_SLOT) {
                 continue;
             }
-            var res_p = get_reservoir_bank(b);
-            // Authentic gouache mineral chalk body (slot 13 = TitaniumWhite in bank 3 lane y)
-            // provides genuine opaque matte Kubelka-Munk scattering S over dark dried washes!
-            if (b == 3u && res_total > 1e-4) {
-                let existing_white_frac = clamp(res_p.y / res_total, 0.0, 1.0);
-                let chalk_body = (1.0 - existing_white_frac) * 0.24 * res_total;
-                res_p.y += chalk_body;
-            }
+            let res_p = get_reservoir_bank(b);
 
             var conc = read_wet_bank(b, w_slot, lx, ly);
             var settled = read_settled_bank(b, s_slot, lx, ly);
@@ -605,13 +673,13 @@ fn apply_dab_tiles(@builtin(global_invocation_id) gid: vec3<u32>) {
                 atomicAdd(&reservoir.pickup_p[p_base + 3u], u32(clamp(conc.w, 0.0, 4.0) * 1024.0));
             }
 
-            let target_body = res_p * (1.48 * (0.72 + 0.42 * dab_u.pressure));
+            let target_body = res_p * (1.68 * (0.72 + 0.42 * dab_u.pressure) * g_ridges * impasto_boost * g_gran_bias);
             let target_wet = target_body * (1.0 - gouache_settle);
             let target_settled = target_body * gouache_settle;
 
             conc = clamp(mix(conc, target_wet, cover), vec4<f32>(0.0), vec4<f32>(4.5));
             settled = clamp(
-                mix(settled, settled * (1.0 - cover * 0.62) + target_settled, cover),
+                mix(settled, settled * (1.0 - cover * 0.72) + target_settled, cover),
                 vec4<f32>(0.0),
                 vec4<f32>(4.5),
             );
@@ -692,6 +760,10 @@ fn apply_dab_tiles(@builtin(global_invocation_id) gid: vec3<u32>) {
             conc_boost = 1.16 + 0.18 * smoothstep(0.45, 0.92, dist);
         }
 
+        let valley_f = pow(clamp(1.0 - paper_h, 0.0, 1.0), 1.35);
+        let gran_valley_bias = mix(1.0, 0.30 + 1.85 * valley_f, dyn_gran_boost);
+        settle_ratio = clamp(settle_ratio + dyn_gran_boost * 0.28 * valley_f, 0.0, 0.92);
+
         for (var b = 0u; b < 4u; b = b + 1u) {
             let w_slot = entry.wet_conc_slots[b];
             let s_slot = entry.settled_slots[b];
@@ -712,10 +784,10 @@ fn apply_dab_tiles(@builtin(global_invocation_id) gid: vec3<u32>) {
                 continue;
             }
             var settled = read_settled_bank(b, s_slot, lx, ly);
-            let target_p = res_p * ((0.68 + 0.48 * dab_u.pressure) * conc_boost);
+            let target_p = res_p * ((0.68 + 0.48 * dab_u.pressure) * conc_boost * dyn_opacity * gran_valley_bias);
             let eq_delta = max(target_p - conc * 0.78, vec4<f32>(0.0)) * (dab_w * 1.45);
-            let wet_add = eq_delta + res_p * (dab_w * 0.075 * conc_boost);
-            let dry_add = res_p * (dab_w * 0.64 * conc_boost * (0.78 + 0.42 * dab_u.pressure));
+            let wet_add = eq_delta + res_p * (dab_w * 0.075 * conc_boost * dyn_opacity * gran_valley_bias);
+            let dry_add = res_p * (dab_w * 0.64 * conc_boost * dyn_opacity * gran_valley_bias * (0.78 + 0.42 * dab_u.pressure));
             let dep_p = mix(wet_add, dry_add, dry_factor) * crest_contact;
 
             conc = clamp(conc + dep_p * (1.0 - settle_ratio), vec4<f32>(0.0), vec4<f32>(4.5));
