@@ -27,10 +27,8 @@ struct PhysicalPaletteView: View {
             ScrollView(.vertical, showsIndicators: false) {
                 paletteContent
             }
-            .frame(maxHeight: maxAvailableHeight)
+            .frame(width: 676, height: maxAvailableHeight)
         }
-        .frame(width: 676)
-        .frame(maxHeight: maxAvailableHeight, alignment: .top)
         .background(
             ZStack {
                 RoundedRectangle(cornerRadius: 22, style: .continuous)
@@ -72,8 +70,10 @@ struct PhysicalPaletteView: View {
                 rightPorcelainColumn
                     .frame(width: 356)
             }
+            .fixedSize(horizontal: false, vertical: true)
         }
         .padding(14)
+        .frame(width: 676)
     }
 
     // MARK: - Top Header

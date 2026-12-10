@@ -285,6 +285,7 @@ struct StudioView: View {
             tactileWaterAndDrySection
         }
         .padding(14)
+        .frame(width: 248)
     }
 
     private func studioRail(maxHeight: CGFloat) -> some View {
@@ -295,10 +296,8 @@ struct StudioView: View {
             ScrollView(.vertical, showsIndicators: false) {
                 railContent
             }
-            .frame(maxHeight: maxHeight)
+            .frame(width: 248, height: maxHeight)
         }
-        .frame(width: 248)
-        .frame(maxHeight: maxHeight, alignment: .top)
         .background(
             ZStack {
                 RoundedRectangle(cornerRadius: 20, style: .continuous)

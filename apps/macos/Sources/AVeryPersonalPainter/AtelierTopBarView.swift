@@ -108,6 +108,7 @@ struct AtelierTopBarView: View {
             .background(Color.primary.opacity(0.045), in: Capsule())
         }
         .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
         .fixedSize()
         .help("Archivo: Nuevo, Abrir, Guardar o Exportar")
     }
