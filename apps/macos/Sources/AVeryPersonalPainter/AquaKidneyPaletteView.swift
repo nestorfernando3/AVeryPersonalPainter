@@ -6,8 +6,8 @@ import SwiftUI
 
 /// Smooth C1-continuous ergonomic painter's kidney palette silhouette with a lush rounded upper lobe,
 /// sweeping convex outer arc, gentle inward waist concavity on the lower-left, and softly rounded
-/// lower thumb lobe. Implements `InsettableShape` so `.strokeBorder` and `.glassEffect` hug the
-/// exact perimeter without distortion.
+/// lower lobe. Implements `InsettableShape` so `.strokeBorder` and `.glassEffect` hug the exact
+/// perimeter without distortion.
 struct ArtistKidneyPaletteShape: InsettableShape {
     var insetAmount: CGFloat = 0
 
@@ -45,7 +45,7 @@ struct ArtistKidneyPaletteShape: InsettableShape {
             control2: pt(0.810, 0.975)
         )
 
-        // P2 -> P3: Lower base curving smoothly up into lower-left thumb lobe (vertical tangent)
+        // P2 -> P3: Lower base curving smoothly up into lower-left lobe (vertical tangent)
         path.addCurve(
             to: pt(0.145, 0.805),
             control1: pt(0.280, 0.975),
@@ -78,16 +78,18 @@ struct ArtistKidneyPaletteShape: InsettableShape {
     }
 }
 
-// MARK: - AQUA • Atelier Sculpted Crystal Kidney Palette
+// MARK: - AQUA • Atelier Crystal-Clear Sculpted Liquid Glass Kidney Palette
 
-/// Sculpted 3D Liquid Glass painter's kidney palette crowning the AQUA • Atelier sidebar:
-/// - Native macOS 26 `.glassEffect(.regular, in: ArtistKidneyPaletteShape())` with optical fallback
-/// - Bright top-left Fresnel specular bevel, sculpted interior glass thickness rim, and concave
-///   crystal thumbhole depression on the lower-left lobe
-/// - Translucent living watercolor wash blooming gently inside the central mixing terrace (tap to
-///   open the full `672×672` Porcelain Physical Palette)
-/// - Up to 7 concave luminous pigment wells arranged along a graceful chromatic arc, rendered in
-///   pure untouched Display P3 color with zero glass tint over the swatches
+/// Crystal-clear transparent sculpted Liquid Glass painter's kidney palette crowning the AQUA • Atelier sidebar:
+/// - Native macOS 26 `.glassEffect(.clear, in: ArtistKidneyPaletteShape())` (smoked crystal in Dark Mode)
+///   with multi-layered thick refractive outer/inner bevel rims and a curved top-left specular skylight ribbon
+/// - Organic, feathered translucent watercolor tendrils & capillary blooms flowing seamlessly inward from
+///   each carved concave well into the transparent central mixing terrace (tap center to toggle the `672×672`
+///   Porcelain Physical Palette)
+/// - Up to 7 deeply carved concave clear-glass watercolor dishes holding wet liquid Display P3 pools
+///   (translucent watery outer wash + rich organic scalloped pigment heart + delicate wet glass rim glints)
+/// - Calm, uncluttered resting silhouette with a delicate floating glass hover capsule (`• <Active pigment> · Paleta (P)`)
+///   appearing strictly on pointer hover over the crystal kidney without shifting layout height
 struct AquaKidneyPaletteView: View {
     @Bindable var model: StudioModel
 
@@ -98,6 +100,8 @@ struct AquaKidneyPaletteView: View {
 
     private var _hoveredPigmentID = SwiftUI.State<Int?>(initialValue: nil)
     private var _isHoveringCenterTerrace = SwiftUI.State<Bool>(initialValue: false)
+    private var _isHoveringPlate = SwiftUI.State<Bool>(initialValue: false)
+    private var _isHoveringCapsule = SwiftUI.State<Bool>(initialValue: false)
 
     private var hoveredPigmentID: Int? {
         get { _hoveredPigmentID.wrappedValue }
@@ -109,28 +113,39 @@ struct AquaKidneyPaletteView: View {
         nonmutating set { _isHoveringCenterTerrace.wrappedValue = newValue }
     }
 
+    private var isHoveringPlate: Bool {
+        get { _isHoveringPlate.wrappedValue }
+        nonmutating set { _isHoveringPlate.wrappedValue = newValue }
+    }
+
+    private var isHoveringCapsule: Bool {
+        get { _isHoveringCapsule.wrappedValue }
+        nonmutating set { _isHoveringCapsule.wrappedValue = newValue }
+    }
+
     init(model: StudioModel) {
         self.model = model
     }
 
-    private static let plateWidth: CGFloat = 214
-    private static let plateHeight: CGFloat = 222
-    private static let wellDiameter: CGFloat = 31
+    private static let plateWidth: CGFloat = 226
+    private static let plateHeight: CGFloat = 238
+    private static let wellDiameter: CGFloat = 33.0
+    private static let bowlDiameter: CGFloat = 39.5
 
-    /// Graceful outer arc anchors normalized inside `(214 × 222)` with uniform ~11–13 pt glass rim
-    /// clearance and generous central watercolor mixing terrace.
+    /// Graceful outer arc anchors normalized inside `(226 × 238)` with generous thick-glass rim
+    /// clearance, clean inter-bowl crystal spacing, and an open clear mixing terrace.
     private static let arcAnchors: [CGPoint] = [
-        CGPoint(x: 0.195, y: 0.260),
-        CGPoint(x: 0.415, y: 0.145),
-        CGPoint(x: 0.655, y: 0.180),
-        CGPoint(x: 0.822, y: 0.340),
-        CGPoint(x: 0.832, y: 0.545),
-        CGPoint(x: 0.730, y: 0.740),
-        CGPoint(x: 0.530, y: 0.855),
+        CGPoint(x: 0.205, y: 0.275),
+        CGPoint(x: 0.425, y: 0.155),
+        CGPoint(x: 0.665, y: 0.195),
+        CGPoint(x: 0.815, y: 0.360),
+        CGPoint(x: 0.815, y: 0.560),
+        CGPoint(x: 0.705, y: 0.745),
+        CGPoint(x: 0.505, y: 0.840),
     ]
 
     /// Chromatic priority sweep matching the AQUA • Atelier reference arc:
-    /// sky/cobalt blue -> ultramarine -> crimson/rose -> golden yellow -> viridian -> burnt earth -> violet/slate.
+    /// cobalt/sky blue -> ultramarine -> alizarin/rose -> golden yellow -> viridian -> burnt sienna -> violet/slate.
     private static let chromaticPriorityGroups: [[Int]] = [
         [7, 8],
         [0],
@@ -141,9 +156,83 @@ struct AquaKidneyPaletteView: View {
         [12, 11],
     ]
 
+    /// Deterministic organic wash & spill variations per well so inward watercolor plumes and
+    /// capillary puddles look genuinely hand-bled and fluid without flickering across redraws.
+    private struct OrganicWashRecipe: Sendable {
+        let neckReach: CGFloat
+        let neckLateral: CGFloat
+        let neckWidth: CGFloat
+        let primaryReach: CGFloat
+        let primaryLateral: CGFloat
+        let primaryTiltDeg: CGFloat
+        let primarySize: CGSize
+        let tendrilReach: CGFloat
+        let tendrilLateral: CGFloat
+        let tendrilTiltDeg: CGFloat
+        let tendrilSize: CGSize
+        let sideReach: CGFloat
+        let sideLateral: CGFloat
+        let sideSize: CGSize
+        let poolPhase: Double
+    }
+
+    private static let washRecipes: [OrganicWashRecipe] = [
+        OrganicWashRecipe(
+            neckReach: 0.27, neckLateral: 2.5, neckWidth: 16,
+            primaryReach: 0.42, primaryLateral: 5.0, primaryTiltDeg: 14, primarySize: CGSize(width: 44, height: 29),
+            tendrilReach: 0.63, tendrilLateral: -6.0, tendrilTiltDeg: -16, tendrilSize: CGSize(width: 48, height: 24),
+            sideReach: 0.32, sideLateral: -9.5, sideSize: CGSize(width: 26, height: 20),
+            poolPhase: 0.25
+        ),
+        OrganicWashRecipe(
+            neckReach: 0.26, neckLateral: -2.0, neckWidth: 15,
+            primaryReach: 0.40, primaryLateral: -4.0, primaryTiltDeg: -11, primarySize: CGSize(width: 42, height: 27),
+            tendrilReach: 0.60, tendrilLateral: 5.5, tendrilTiltDeg: 15, tendrilSize: CGSize(width: 46, height: 23),
+            sideReach: 0.30, sideLateral: 8.5, sideSize: CGSize(width: 25, height: 19),
+            poolPhase: 1.15
+        ),
+        OrganicWashRecipe(
+            neckReach: 0.28, neckLateral: 3.0, neckWidth: 17,
+            primaryReach: 0.44, primaryLateral: 5.5, primaryTiltDeg: 16, primarySize: CGSize(width: 46, height: 30),
+            tendrilReach: 0.65, tendrilLateral: -4.5, tendrilTiltDeg: -12, tendrilSize: CGSize(width: 50, height: 25),
+            sideReach: 0.31, sideLateral: -8.5, sideSize: CGSize(width: 28, height: 21),
+            poolPhase: 2.10
+        ),
+        OrganicWashRecipe(
+            neckReach: 0.26, neckLateral: -2.5, neckWidth: 16,
+            primaryReach: 0.41, primaryLateral: -5.0, primaryTiltDeg: -13, primarySize: CGSize(width: 43, height: 28),
+            tendrilReach: 0.61, tendrilLateral: 5.0, tendrilTiltDeg: 12, tendrilSize: CGSize(width: 47, height: 23),
+            sideReach: 0.29, sideLateral: 9.0, sideSize: CGSize(width: 26, height: 20),
+            poolPhase: 3.05
+        ),
+        OrganicWashRecipe(
+            neckReach: 0.28, neckLateral: 2.0, neckWidth: 16,
+            primaryReach: 0.43, primaryLateral: 4.5, primaryTiltDeg: 11, primarySize: CGSize(width: 45, height: 29),
+            tendrilReach: 0.64, tendrilLateral: -6.5, tendrilTiltDeg: -14, tendrilSize: CGSize(width: 49, height: 24),
+            sideReach: 0.30, sideLateral: -9.0, sideSize: CGSize(width: 27, height: 21),
+            poolPhase: 4.00
+        ),
+        OrganicWashRecipe(
+            neckReach: 0.25, neckLateral: -2.5, neckWidth: 15,
+            primaryReach: 0.39, primaryLateral: -4.5, primaryTiltDeg: -15, primarySize: CGSize(width: 41, height: 26),
+            tendrilReach: 0.58, tendrilLateral: 4.5, tendrilTiltDeg: 13, tendrilSize: CGSize(width: 44, height: 22),
+            sideReach: 0.28, sideLateral: 8.0, sideSize: CGSize(width: 25, height: 19),
+            poolPhase: 4.95
+        ),
+        OrganicWashRecipe(
+            neckReach: 0.26, neckLateral: 2.0, neckWidth: 15,
+            primaryReach: 0.40, primaryLateral: 4.0, primaryTiltDeg: 13, primarySize: CGSize(width: 43, height: 27),
+            tendrilReach: 0.60, tendrilLateral: -5.0, tendrilTiltDeg: -11, tendrilSize: CGSize(width: 45, height: 23),
+            sideReach: 0.29, sideLateral: -8.5, sideSize: CGSize(width: 26, height: 20),
+            poolPhase: 5.75
+        ),
+    ]
+
     private struct PositionedWell: Identifiable {
+        let index: Int
         let pigment: PigmentMetadata
         let center: CGPoint
+        let inwardUnit: CGVector
 
         var id: Int { pigment.id }
     }
@@ -152,8 +241,16 @@ struct AquaKidneyPaletteView: View {
         colorSchemeContrast == .increased
     }
 
+    private var isShowingHoverCapsule: Bool {
+        isHoveringPlate || isHoveringCapsule
+    }
+
     private var activeDominantSlot: Int? {
         model.activeRecipe.isCleanWater ? nil : model.activeRecipe.dominantSlot
+    }
+
+    private var terraceCenter: CGPoint {
+        CGPoint(x: Self.plateWidth * 0.475, y: Self.plateHeight * 0.500)
     }
 
     private var showcasePigments: [PigmentMetadata] {
@@ -189,62 +286,67 @@ struct AquaKidneyPaletteView: View {
     private var positionedWells: [PositionedWell] {
         let pigments = showcasePigments
         let indices = anchorIndices(forCount: pigments.count)
-        return zip(pigments, indices).map { pigment, anchorIndex in
+        let center = terraceCenter
+        return zip(pigments.enumerated(), indices).map { entry, anchorIndex in
             let normalized = Self.arcAnchors[anchorIndex]
+            let pt = CGPoint(
+                x: normalized.x * Self.plateWidth,
+                y: normalized.y * Self.plateHeight
+            )
+            let dx = center.x - pt.x
+            let dy = center.y - pt.y
+            let dist = max(hypot(dx, dy), 1)
             return PositionedWell(
-                pigment: pigment,
-                center: CGPoint(
-                    x: normalized.x * Self.plateWidth,
-                    y: normalized.y * Self.plateHeight
-                )
+                index: entry.offset,
+                pigment: entry.element,
+                center: pt,
+                inwardUnit: CGVector(dx: dx / dist, dy: dy / dist)
             )
         }
     }
 
     var body: some View {
-        VStack(spacing: 8) {
-            kidneyGlassPlate
-                .frame(width: Self.plateWidth, height: Self.plateHeight)
-
-            paletteCaptionBar
-        }
+        kidneyGlassPlate
+            .frame(width: Self.plateWidth, height: Self.plateHeight)
+            .contentShape(ArtistKidneyPaletteShape())
+            .onHover { hovering in
+                updateHoverState { isHoveringPlate = hovering }
+            }
+            .overlay(alignment: .bottom) {
+                floatingHoverCapsule
+                    .offset(y: 11)
+                    .zIndex(20)
+            }
     }
 
-    // MARK: - Sculpted 3D Liquid Glass Kidney Plate
+    // MARK: - Crystal-Clear Sculpted Liquid Glass Kidney Plate
 
     private var kidneyGlassPlate: some View {
         let wells = positionedWells
-        let terraceCenter = CGPoint(x: Self.plateWidth * 0.495, y: Self.plateHeight * 0.495)
+        let center = terraceCenter
 
         return ZStack {
-            // 1. Sculpted Liquid Glass kidney slab with native macOS 26 refraction + optical fallback
-            sculptedGlassBase
+            // 1. Crystal-clear transparent Liquid Glass kidney slab (smoked crystal in Dark Mode)
+            crystalClearGlassBase
 
-            // 2. Soft living translucent watercolor center bloom gently bleeding inward from wells
-            watercolorCenterBloom(wells: wells, terraceCenter: terraceCenter)
-                .clipShape(ArtistKidneyPaletteShape().inset(by: 6))
+            // 2. Organic bleeding translucent watercolor channels, scalloped blooms & tendrils
+            //    flowing seamlessly inward from each concave well into the clear center
+            watercolorOrganicWashes(wells: wells, terraceCenter: center)
+                .clipShape(ArtistKidneyPaletteShape().inset(by: 5.2))
                 .allowsHitTesting(false)
 
-            // 3. Sculpted 3D crystal bevel rim, interior glass thickness contour & top-left skylight
-            sculptedBevelHighlights
+            // 3. Multi-layered thick refractive crystal outer/inner bevels + curved top-left skylight
+            sculptedCrystalBevels
                 .allowsHitTesting(false)
 
-            // 4. Interactive central mixing terrace tap area -> opens full 672×672 Porcelain Palette
-            centralMixingTerraceButton(at: terraceCenter)
+            // 4. Interactive central crystal mixing terrace tap area -> full 672×672 Porcelain Palette (P)
+            centralMixingTerraceButton(at: center)
 
-            // 5. Authentic sculpted concave crystal thumbhole depression on the lower-left lobe
-            sculptedThumbhole
-                .position(
-                    x: Self.plateWidth * 0.305,
-                    y: Self.plateHeight * 0.775
-                )
-                .allowsHitTesting(false)
-
-            // 6. 7 concave luminous Display P3 pigment wells sitting strictly above glass layers
-            //    so zero glass tint or blur ever alters Display P3 pigment fidelity
+            // 5. 6–7 deeply carved concave clear-glass dishes holding 100% pure Display P3 wet pools
+            //    positioned strictly above glass layers so zero tint or blur alters pigment fidelity
             ForEach(wells) { well in
                 concavePigmentWell(
-                    pigment: well.pigment,
+                    well: well,
                     isSelected: activeDominantSlot == well.pigment.id
                 )
                 .position(well.center)
@@ -252,189 +354,523 @@ struct AquaKidneyPaletteView: View {
         }
         .shadow(
             color: colorScheme == .dark
-                ? Color.black.opacity(0.50)
-                : Color(.displayP3, red: 0.16, green: 0.25, blue: 0.35, opacity: 0.18),
-            radius: colorScheme == .dark ? 15 : 13,
+                ? Color.black.opacity(0.46)
+                : Color(.displayP3, red: 0.14, green: 0.24, blue: 0.34, opacity: 0.15),
+            radius: colorScheme == .dark ? 14 : 11,
             x: 1.5,
-            y: 7.5
+            y: 6.5
         )
         .shadow(
-            color: Color.black.opacity(colorScheme == .dark ? 0.30 : 0.07),
-            radius: 3,
+            color: Color.black.opacity(colorScheme == .dark ? 0.24 : 0.06),
+            radius: 2.8,
             x: 0,
             y: 1.5
         )
     }
 
     @ViewBuilder
-    private var sculptedGlassBase: some View {
+    private var crystalClearGlassBase: some View {
         let shape = ArtistKidneyPaletteShape()
-        let baseGlassSheen = LinearGradient(
-            colors: colorScheme == .dark
+        let dark = colorScheme == .dark
+
+        // Ultra-clear optical base (virtually transparent in Light Mode so frosted sidebar breathes through;
+        // translucent smoked obsidian crystal in Dark Mode)
+        let crystalGlaze = LinearGradient(
+            colors: dark
                 ? [
-                    Color(.displayP3, red: 0.24, green: 0.28, blue: 0.33, opacity: reduceTransparency ? 0.94 : 0.30),
-                    Color(.displayP3, red: 0.12, green: 0.14, blue: 0.17, opacity: reduceTransparency ? 0.96 : 0.42),
-                    Color(.displayP3, red: 0.18, green: 0.22, blue: 0.27, opacity: reduceTransparency ? 0.94 : 0.28),
+                    Color(.displayP3, red: 0.18, green: 0.23, blue: 0.30, opacity: reduceTransparency ? 0.88 : 0.14),
+                    Color(.displayP3, red: 0.08, green: 0.10, blue: 0.14, opacity: reduceTransparency ? 0.92 : 0.10),
+                    Color(.displayP3, red: 0.14, green: 0.20, blue: 0.28, opacity: reduceTransparency ? 0.88 : 0.15),
                 ]
                 : [
-                    Color(.displayP3, red: 1.0, green: 1.0, blue: 1.0, opacity: reduceTransparency ? 0.95 : 0.62),
-                    Color(.displayP3, red: 0.93, green: 0.96, blue: 0.99, opacity: reduceTransparency ? 0.94 : 0.36),
-                    Color(.displayP3, red: 0.87, green: 0.93, blue: 0.98, opacity: reduceTransparency ? 0.92 : 0.44),
+                    Color.white.opacity(reduceTransparency ? 0.88 : 0.05),
+                    Color.clear,
+                    Color(.displayP3, red: 0.78, green: 0.89, blue: 0.97, opacity: reduceTransparency ? 0.84 : 0.045),
                 ],
             startPoint: .topLeading,
             endPoint: .bottomTrailing
         )
 
         if #available(macOS 26.0, *) {
-            let baseGlass: Glass = .regular
-            let resolvedGlass: Glass = if let tint = LiquidGlassTokens.darkAdaptiveGlassTint(for: colorScheme) {
-                baseGlass.tint(tint)
-            } else {
-                baseGlass
-            }
+            let smokedDarkTint = Color(.displayP3, red: 0.07, green: 0.10, blue: 0.14, opacity: 0.20)
+            let resolvedGlass: Glass = dark ? Glass.clear.tint(smokedDarkTint) : .clear
 
             shape
-                .fill(baseGlassSheen)
+                .fill(crystalGlaze)
                 .glassEffect(resolvedGlass, in: shape)
         } else {
             ZStack {
                 if !reduceTransparency {
-                    shape.fill(.regularMaterial)
+                    shape.fill(.ultraThinMaterial).opacity(dark ? 0.65 : 0.45)
                 }
-                shape.fill(LiquidGlassTokens.fallbackSurfaceWash(for: colorScheme, reduceTransparency: reduceTransparency))
-                shape.fill(baseGlassSheen)
+                shape.fill(crystalGlaze)
             }
         }
     }
 
-    private func watercolorCenterBloom(wells: [PositionedWell], terraceCenter: CGPoint) -> some View {
-        let bleedPeakOpacity: Double = colorScheme == .dark ? 0.36 : 0.30
-        let bleedMidOpacity: Double = colorScheme == .dark ? 0.15 : 0.13
-        let activePeakOpacity: Double = colorScheme == .dark ? 0.34 : 0.24
-        let activeMidOpacity: Double = colorScheme == .dark ? 0.12 : 0.09
+    // MARK: - Organic Bleeding Translucent Watercolor Washes & Capillary Blooms
+
+    private func watercolorOrganicWashes(wells: [PositionedWell], terraceCenter: CGPoint) -> some View {
+        let dark = colorScheme == .dark
+        let activeColor = model.activeDisplayRecipeColor
+        let hasActivePigment = !model.activeRecipe.isCleanWater
 
         return ZStack {
-            // Soft radial pastel clouds diffusing inward from each perimeter well
-            ForEach(wells) { well in
-                let driftX = well.center.x + (terraceCenter.x - well.center.x) * 0.44
-                let driftY = well.center.y + (terraceCenter.y - well.center.y) * 0.44
+            // Layer A: Soft gossamer outer watercolor clouds overlapping delicately in the clear center
+            Canvas { context, size in
+                guard size.width > 1, size.height > 1 else { return }
 
-                Circle()
-                    .fill(
-                        RadialGradient(
-                            colors: [
-                                well.pigment.swatchColor.opacity(bleedPeakOpacity),
-                                well.pigment.swatchHighlight.opacity(bleedMidOpacity),
-                                Color.clear,
-                            ],
-                            center: .center,
-                            startRadius: 2,
-                            endRadius: 38
-                        )
+                for well in wells {
+                    let recipe = Self.washRecipes[well.index % Self.washRecipes.count]
+                    let dx = terraceCenter.x - well.center.x
+                    let dy = terraceCenter.y - well.center.y
+                    let dist = max(hypot(dx, dy), 1)
+                    let vx = well.inwardUnit.dx
+                    let vy = well.inwardUnit.dy
+                    let px = -vy
+                    let py = vx
+                    let baseAngle = atan2(vy, vx)
+
+                    // Gossamer feathered tendril reaching into the central clear glass
+                    let tCenter = CGPoint(
+                        x: well.center.x + vx * (dist * recipe.tendrilReach) + px * recipe.tendrilLateral,
+                        y: well.center.y + vy * (dist * recipe.tendrilReach) + py * recipe.tendrilLateral
                     )
-                    .frame(width: 76, height: 76)
-                    .position(x: driftX, y: driftY)
+                    drawFeatheredEllipse(
+                        in: context,
+                        center: tCenter,
+                        width: recipe.tendrilSize.width,
+                        height: recipe.tendrilSize.height,
+                        angle: baseAngle + recipe.tendrilTiltDeg * .pi / 180.0,
+                        stops: [
+                            .init(color: well.pigment.swatchColor.opacity(dark ? 0.34 : 0.27), location: 0.0),
+                            .init(color: well.pigment.swatchHighlight.opacity(dark ? 0.16 : 0.13), location: 0.54),
+                            .init(color: Color.clear, location: 1.0),
+                        ]
+                    )
+
+                    // Organic satellite capillary wash lobe breaking circular symmetry
+                    let sCenter = CGPoint(
+                        x: well.center.x + vx * (dist * recipe.sideReach) + px * recipe.sideLateral,
+                        y: well.center.y + vy * (dist * recipe.sideReach) + py * recipe.sideLateral
+                    )
+                    drawFeatheredEllipse(
+                        in: context,
+                        center: sCenter,
+                        width: recipe.sideSize.width,
+                        height: recipe.sideSize.height,
+                        angle: baseAngle - recipe.primaryTiltDeg * 0.75 * .pi / 180.0,
+                        stops: [
+                            .init(color: well.pigment.swatchColor.opacity(dark ? 0.32 : 0.26), location: 0.0),
+                            .init(color: well.pigment.swatchHighlight.opacity(dark ? 0.13 : 0.10), location: 0.58),
+                            .init(color: Color.clear, location: 1.0),
+                        ]
+                    )
+                }
             }
+            .blur(radius: 3.1)
 
-            // Living active-recipe wash softly blooming in the central mixing terrace
-            Circle()
-                .fill(
-                    RadialGradient(
-                        colors: [
-                            model.activeDisplayRecipeColor.opacity(activePeakOpacity),
-                            model.activeDisplayRecipeColor.opacity(activeMidOpacity),
-                            Color.clear,
-                        ],
-                        center: .center,
-                        startRadius: 4,
-                        endRadius: 48
+            // Layer B: Crisp-feathered organic wet watercolor puddles & liquid spill channels
+            //          flowing directly out of each carved well with delicate capillary water edges
+            Canvas { context, size in
+                guard size.width > 1, size.height > 1 else { return }
+
+                for well in wells {
+                    let recipe = Self.washRecipes[well.index % Self.washRecipes.count]
+                    let dx = terraceCenter.x - well.center.x
+                    let dy = terraceCenter.y - well.center.y
+                    let dist = max(hypot(dx, dy), 1)
+                    let vx = well.inwardUnit.dx
+                    let vy = well.inwardUnit.dy
+                    let px = -vy
+                    let py = vx
+                    let baseAngle = atan2(vy, vx)
+
+                    // 1. Soft organic liquid flare bleeding across the inner concave bowl lip
+                    let neckCenter = CGPoint(
+                        x: well.center.x + vx * (dist * (recipe.neckReach * 0.88)) + px * recipe.neckLateral,
+                        y: well.center.y + vy * (dist * (recipe.neckReach * 0.88)) + py * recipe.neckLateral
                     )
-                )
-                .frame(width: 96, height: 96)
-                .position(terraceCenter)
+                    drawOrganicWatercolorBlob(
+                        in: context,
+                        center: neckCenter,
+                        radiusX: dist * 0.175,
+                        radiusY: recipe.neckWidth * 0.68,
+                        angle: baseAngle + recipe.primaryTiltDeg * 0.85 * .pi / 180.0,
+                        phase: recipe.poolPhase,
+                        fillStops: [
+                            .init(color: well.pigment.swatchColor.opacity(dark ? 0.48 : 0.38), location: 0.0),
+                            .init(color: well.pigment.swatchHighlight.opacity(dark ? 0.28 : 0.22), location: 0.62),
+                            .init(color: well.pigment.swatchHighlight.opacity(0.0), location: 1.0),
+                        ],
+                        capillaryStrokeColor: well.pigment.swatchDeep.opacity(dark ? 0.14 : 0.10)
+                    )
+
+                    // 2. Wider irregular feathered watercolor bloom mingling organically in the clear center
+                    let bloomCenter = CGPoint(
+                        x: well.center.x + vx * (dist * recipe.primaryReach) + px * (recipe.primaryLateral * 1.25),
+                        y: well.center.y + vy * (dist * recipe.primaryReach) + py * (recipe.primaryLateral * 1.25)
+                    )
+                    drawOrganicWatercolorBlob(
+                        in: context,
+                        center: bloomCenter,
+                        radiusX: recipe.primarySize.width * 0.56,
+                        radiusY: recipe.primarySize.height * 0.58,
+                        angle: baseAngle + recipe.primaryTiltDeg * 1.35 * .pi / 180.0,
+                        phase: recipe.poolPhase + 1.4,
+                        fillStops: [
+                            .init(color: well.pigment.swatchHighlight.opacity(dark ? 0.32 : 0.26), location: 0.0),
+                            .init(color: well.pigment.swatchColor.opacity(dark ? 0.26 : 0.21), location: 0.58),
+                            .init(color: well.pigment.swatchColor.opacity(0.0), location: 1.0),
+                        ],
+                        capillaryStrokeColor: well.pigment.swatchColor.opacity(dark ? 0.15 : 0.11)
+                    )
+                }
+            }
+            .blur(radius: 1.95)
+
+            // Layer C: Subtle living active-recipe watercolor shimmer blooming in the transparent center
+            if hasActivePigment {
+                ZStack {
+                    Ellipse()
+                        .fill(
+                            RadialGradient(
+                                colors: [
+                                    activeColor.opacity(dark ? 0.22 : 0.16),
+                                    activeColor.opacity(dark ? 0.08 : 0.06),
+                                    Color.clear,
+                                ],
+                                center: .center,
+                                startRadius: 2,
+                                endRadius: 30
+                            )
+                        )
+                        .frame(width: 60, height: 42)
+                        .rotationEffect(.degrees(-22))
+                        .position(x: terraceCenter.x - 5, y: terraceCenter.y - 3)
+
+                    Ellipse()
+                        .fill(
+                            RadialGradient(
+                                colors: [
+                                    activeColor.opacity(dark ? 0.17 : 0.12),
+                                    Color.clear,
+                                ],
+                                center: .center,
+                                startRadius: 1,
+                                endRadius: 24
+                            )
+                        )
+                        .frame(width: 48, height: 32)
+                        .rotationEffect(.degrees(26))
+                        .position(x: terraceCenter.x + 6, y: terraceCenter.y + 5)
+                }
+                .blur(radius: 3.6)
                 .animation(
                     reduceMotion ? nil : .easeInOut(duration: 0.32),
                     value: model.activeRecipe
                 )
+            }
         }
-        .blur(radius: 10)
     }
 
-    private var sculptedBevelHighlights: some View {
+    private func drawFeatheredEllipse(
+        in context: GraphicsContext,
+        center: CGPoint,
+        width: CGFloat,
+        height: CGFloat,
+        angle: CGFloat,
+        stops: [Gradient.Stop]
+    ) {
+        var ctx = context
+        ctx.translateBy(x: center.x, y: center.y)
+        ctx.rotate(by: Angle(radians: Double(angle)))
+        let scaleY = height / max(width, 1)
+        ctx.scaleBy(x: 1.0, y: scaleY)
+        let r = width * 0.5
+        let circleRect = CGRect(x: -r, y: -r, width: width, height: width)
+        ctx.fill(
+            Path(ellipseIn: circleRect),
+            with: .radialGradient(
+                Gradient(stops: stops),
+                center: .zero,
+                startRadius: 0.5,
+                endRadius: r
+            )
+        )
+    }
+
+    /// Draws a smooth, organically scalloped liquid watercolor puddle with optional subtle capillary edge.
+    private func drawOrganicWatercolorBlob(
+        in context: GraphicsContext,
+        center: CGPoint,
+        radiusX: CGFloat,
+        radiusY: CGFloat,
+        angle: CGFloat,
+        phase: Double,
+        fillStops: [Gradient.Stop],
+        capillaryStrokeColor: Color?
+    ) {
+        var ctx = context
+        ctx.translateBy(x: center.x, y: center.y)
+        ctx.rotate(by: Angle(radians: Double(angle)))
+
+        let path = organicPuddlePath(radiusX: radiusX, radiusY: radiusY, phase: phase)
+        let maxR = max(radiusX, radiusY) * 1.15
+        ctx.fill(
+            path,
+            with: .radialGradient(
+                Gradient(stops: fillStops),
+                center: CGPoint(x: -radiusX * 0.12, y: -radiusY * 0.08),
+                startRadius: 0.5,
+                endRadius: maxR
+            )
+        )
+
+        if let capillaryStrokeColor {
+            ctx.stroke(
+                path,
+                with: .color(capillaryStrokeColor),
+                style: StrokeStyle(lineWidth: 0.85, lineJoin: .round)
+            )
+        }
+    }
+
+    /// Generates a closed C1-smooth organic watercolor blob using deterministic low-frequency harmonics
+    /// (zero randomness, zero polygon facets).
+    private func organicPuddlePath(
+        radiusX: CGFloat,
+        radiusY: CGFloat,
+        phase: Double
+    ) -> Path {
+        let count = 14
+        var pts: [CGPoint] = []
+        pts.reserveCapacity(count)
+
+        for i in 0..<count {
+            let theta = (Double(i) / Double(count)) * (.pi * 2.0)
+            let wobble = 1.0
+                + 0.14 * sin(theta * 2.0 + phase)
+                + 0.09 * cos(theta * 3.0 - phase * 1.3)
+                + 0.05 * sin(theta * 5.0 + phase * 0.7)
+            let x = CGFloat(cos(theta) * wobble) * radiusX
+            let y = CGFloat(sin(theta) * wobble) * radiusY
+            pts.append(CGPoint(x: x, y: y))
+        }
+
+        var path = Path()
+        guard pts.count >= 3 else { return path }
+
+        let firstMid = CGPoint(
+            x: (pts[count - 1].x + pts[0].x) * 0.5,
+            y: (pts[count - 1].y + pts[0].y) * 0.5
+        )
+        path.move(to: firstMid)
+        for i in 0..<count {
+            let current = pts[i]
+            let next = pts[(i + 1) % count]
+            let mid = CGPoint(x: (current.x + next.x) * 0.5, y: (current.y + next.y) * 0.5)
+            path.addQuadCurve(to: mid, control: current)
+        }
+        path.closeSubpath()
+        return path
+    }
+
+    // MARK: - Thick Refractive Crystal Rim Bevels & Skylight Ribbon
+
+    private var sculptedCrystalBevels: some View {
         let shape = ArtistKidneyPaletteShape()
-        let innerShape = ArtistKidneyPaletteShape(insetAmount: 3.4)
+        let midWallShape = ArtistKidneyPaletteShape(insetAmount: 1.9)
+        let innerWallShape = ArtistKidneyPaletteShape(insetAmount: 4.9)
+        let dark = colorScheme == .dark
 
         return ZStack {
-            // Subtle upper-left overhead skylight crystal glaze across plate dome
+            // 1. Thick translucent optical glass rim body (Fresnel total internal reflection along curved edges)
             shape
-                .inset(by: 1.5)
-                .fill(
+                .inset(by: 0.9)
+                .strokeBorder(
                     LinearGradient(
-                        colors: colorScheme == .dark
+                        colors: dark
                             ? [
-                                Color.white.opacity(0.14),
-                                Color.white.opacity(0.03),
-                                Color.clear,
-                                Color(.displayP3, red: 0.56, green: 0.80, blue: 0.98, opacity: 0.06),
+                                Color.white.opacity(0.28),
+                                Color(.displayP3, red: 0.56, green: 0.82, blue: 0.99, opacity: 0.24),
+                                Color(.displayP3, red: 0.22, green: 0.34, blue: 0.46, opacity: 0.18),
+                                Color(.displayP3, red: 0.64, green: 0.88, blue: 1.0, opacity: 0.30),
                             ]
                             : [
-                                Color.white.opacity(0.58),
-                                Color.white.opacity(0.14),
-                                Color.clear,
-                                Color(.displayP3, red: 0.66, green: 0.84, blue: 0.96, opacity: 0.12),
+                                Color.white.opacity(0.72),
+                                Color(.displayP3, red: 0.64, green: 0.79, blue: 0.90, opacity: 0.36),
+                                Color(.displayP3, red: 0.38, green: 0.52, blue: 0.64, opacity: 0.24),
+                                Color(.displayP3, red: 0.72, green: 0.86, blue: 0.96, opacity: 0.50),
                             ],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
-                    )
+                    ),
+                    lineWidth: 4.8
                 )
 
-            // Outer thick crystal Fresnel refraction rim
-            shape
+            // 2. Sculpted inner crystal wall shoulder defining thick hand-blown slab depth
+            innerWallShape
                 .strokeBorder(
                     LinearGradient(
-                        colors: colorScheme == .dark
+                        colors: dark
                             ? [
-                                Color.white.opacity(increaseContrast ? 0.64 : 0.44),
-                                Color(.displayP3, red: 0.64, green: 0.84, blue: 0.98, opacity: 0.24),
-                                Color.white.opacity(0.09),
-                                Color(.displayP3, red: 0.72, green: 0.88, blue: 1.0, opacity: 0.30),
+                                Color.white.opacity(0.30),
+                                Color.white.opacity(0.06),
+                                Color.black.opacity(0.34),
+                                Color(.displayP3, red: 0.62, green: 0.88, blue: 1.0, opacity: 0.34),
+                            ]
+                            : [
+                                Color(.displayP3, red: 0.32, green: 0.45, blue: 0.58, opacity: 0.32),
+                                Color.white.opacity(0.56),
+                                Color(.displayP3, red: 0.30, green: 0.44, blue: 0.56, opacity: 0.22),
+                                Color.white.opacity(0.92),
+                            ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 1.05
+                )
+
+            // 3. Gleaming pure-white & cool sky-silver internal refraction rim
+            midWallShape
+                .strokeBorder(
+                    LinearGradient(
+                        colors: dark
+                            ? [
+                                Color.white.opacity(0.62),
+                                Color(.displayP3, red: 0.54, green: 0.82, blue: 1.0, opacity: 0.42),
+                                Color.white.opacity(0.12),
+                                Color(.displayP3, red: 0.66, green: 0.90, blue: 1.0, opacity: 0.48),
                             ]
                             : [
                                 Color.white.opacity(0.98),
-                                Color(.displayP3, red: 0.82, green: 0.91, blue: 0.98, opacity: 0.76),
-                                Color(.displayP3, red: 0.36, green: 0.46, blue: 0.56, opacity: increaseContrast ? 0.44 : 0.24),
-                                Color.white.opacity(0.86),
+                                Color(.displayP3, red: 0.62, green: 0.82, blue: 0.96, opacity: 0.52),
+                                Color(.displayP3, red: 0.34, green: 0.48, blue: 0.62, opacity: 0.28),
+                                Color.white.opacity(0.95),
                             ],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     ),
-                    lineWidth: increaseContrast ? 2.6 : 2.2
+                    lineWidth: 1.25
                 )
 
-            // Interior sculpted glass thickness contour catching caustic light
-            innerShape
+            // 4. Razor-sharp outer glass-refraction contour defining clear crystal cleanly against light & dark studio
+            shape
                 .strokeBorder(
                     LinearGradient(
-                        colors: colorScheme == .dark
+                        colors: dark
                             ? [
-                                Color.white.opacity(0.24),
-                                Color.clear,
-                                Color.black.opacity(0.28),
-                                Color.white.opacity(0.18),
+                                Color.white.opacity(increaseContrast ? 0.82 : 0.66),
+                                Color(.displayP3, red: 0.66, green: 0.86, blue: 1.0, opacity: 0.42),
+                                Color.white.opacity(0.22),
+                                Color(.displayP3, red: 0.72, green: 0.90, blue: 1.0, opacity: 0.52),
                             ]
                             : [
-                                Color(.displayP3, red: 0.46, green: 0.58, blue: 0.70, opacity: 0.22),
-                                Color.white.opacity(0.54),
-                                Color(.displayP3, red: 0.38, green: 0.50, blue: 0.62, opacity: 0.16),
-                                Color.white.opacity(0.68),
+                                Color(.displayP3, red: 0.46, green: 0.58, blue: 0.70, opacity: increaseContrast ? 0.64 : 0.42),
+                                Color(.displayP3, red: 0.28, green: 0.40, blue: 0.52, opacity: increaseContrast ? 0.68 : 0.46),
+                                Color(.displayP3, red: 0.30, green: 0.44, blue: 0.56, opacity: increaseContrast ? 0.62 : 0.42),
+                                Color(.displayP3, red: 0.52, green: 0.66, blue: 0.78, opacity: increaseContrast ? 0.64 : 0.44),
                             ],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     ),
-                    lineWidth: 1.0
+                    lineWidth: increaseContrast ? 2.0 : 1.5
                 )
+
+            // 5. Delicate curved top-left specular skylight ribbon, waist glint & lower crystal bounce
+            Canvas { context, size in
+                let w = size.width
+                let h = size.height
+                guard w > 1, h > 1 else { return }
+
+                // Upper-left sweeping glass skylight ribbon
+                var upperRibbon = Path()
+                upperRibbon.move(to: CGPoint(x: w * 0.080, y: h * 0.335))
+                upperRibbon.addCurve(
+                    to: CGPoint(x: w * 0.455, y: h * 0.048),
+                    control1: CGPoint(x: w * 0.068, y: h * 0.145),
+                    control2: CGPoint(x: w * 0.225, y: h * 0.050)
+                )
+
+                context.stroke(
+                    upperRibbon,
+                    with: .linearGradient(
+                        Gradient(colors: [
+                            Color.white.opacity(0.0),
+                            Color.white.opacity(dark ? 0.26 : 0.58),
+                            Color.white.opacity(dark ? 0.18 : 0.42),
+                            Color.white.opacity(0.0),
+                        ]),
+                        startPoint: CGPoint(x: w * 0.08, y: h * 0.34),
+                        endPoint: CGPoint(x: w * 0.46, y: h * 0.05)
+                    ),
+                    style: StrokeStyle(lineWidth: 4.4, lineCap: .round)
+                )
+
+                context.stroke(
+                    upperRibbon,
+                    with: .linearGradient(
+                        Gradient(colors: [
+                            Color.white.opacity(0.0),
+                            Color.white.opacity(dark ? 0.72 : 0.98),
+                            Color.white.opacity(dark ? 0.48 : 0.84),
+                            Color.white.opacity(0.0),
+                        ]),
+                        startPoint: CGPoint(x: w * 0.08, y: h * 0.34),
+                        endPoint: CGPoint(x: w * 0.46, y: h * 0.05)
+                    ),
+                    style: StrokeStyle(lineWidth: 1.45, lineCap: .round)
+                )
+
+                // Graceful lower-left concave waist crystal catchlight
+                var waistGlint = Path()
+                waistGlint.move(to: CGPoint(x: w * 0.190, y: h * 0.785))
+                waistGlint.addCurve(
+                    to: CGPoint(x: w * 0.242, y: h * 0.545),
+                    control1: CGPoint(x: w * 0.172, y: h * 0.695),
+                    control2: CGPoint(x: w * 0.240, y: h * 0.630)
+                )
+                context.stroke(
+                    waistGlint,
+                    with: .linearGradient(
+                        Gradient(colors: [
+                            Color.white.opacity(0.0),
+                            Color.white.opacity(dark ? 0.48 : 0.90),
+                            Color.white.opacity(0.0),
+                        ]),
+                        startPoint: CGPoint(x: w * 0.19, y: h * 0.79),
+                        endPoint: CGPoint(x: w * 0.24, y: h * 0.54)
+                    ),
+                    style: StrokeStyle(lineWidth: 1.55, lineCap: .round)
+                )
+
+                // Lower-right crystal rim caustic highlight
+                var lowerArc = Path()
+                lowerArc.move(to: CGPoint(x: w * 0.64, y: h * 0.922))
+                lowerArc.addQuadCurve(
+                    to: CGPoint(x: w * 0.922, y: h * 0.63),
+                    control: CGPoint(x: w * 0.855, y: h * 0.862)
+                )
+                context.stroke(
+                    lowerArc,
+                    with: .linearGradient(
+                        Gradient(colors: [
+                            Color.white.opacity(0.0),
+                            (dark ? LiquidGlassTokens.aquaCeruleanLight : Color.white).opacity(dark ? 0.42 : 0.86),
+                            Color.white.opacity(0.0),
+                        ]),
+                        startPoint: CGPoint(x: w * 0.64, y: h * 0.92),
+                        endPoint: CGPoint(x: w * 0.92, y: h * 0.63)
+                    ),
+                    style: StrokeStyle(lineWidth: 1.45, lineCap: .round)
+                )
+            }
+            .clipShape(shape.inset(by: 1.6))
         }
     }
+
+    // MARK: - Interactive Central Crystal Mixing Terrace
 
     private func centralMixingTerraceButton(at center: CGPoint) -> some View {
         Button {
@@ -445,7 +881,7 @@ struct AquaKidneyPaletteView: View {
                 .fill(
                     Color.white.opacity(
                         isHoveringCenterTerrace
-                            ? (colorScheme == .dark ? 0.08 : 0.18)
+                            ? (colorScheme == .dark ? 0.08 : 0.14)
                             : 0.001
                     )
                 )
@@ -453,9 +889,9 @@ struct AquaKidneyPaletteView: View {
                     Circle()
                         .strokeBorder(
                             colorScheme == .dark
-                                ? Color.white.opacity(isHoveringCenterTerrace ? 0.26 : 0.0)
-                                : Color.white.opacity(isHoveringCenterTerrace ? 0.72 : 0.0),
-                            lineWidth: 0.9
+                                ? Color.white.opacity(isHoveringCenterTerrace ? 0.28 : 0.0)
+                                : Color.white.opacity(isHoveringCenterTerrace ? 0.76 : 0.0),
+                            lineWidth: 0.85
                         )
                 )
                 .frame(width: 78, height: 78)
@@ -463,196 +899,263 @@ struct AquaKidneyPaletteView: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering in
-            if reduceMotion {
-                isHoveringCenterTerrace = hovering
-            } else {
-                withAnimation(.easeOut(duration: 0.16)) {
-                    isHoveringCenterTerrace = hovering
-                }
-            }
+            updateHoverState { isHoveringCenterTerrace = hovering }
         }
         .position(center)
         .help("Abrir paleta física de porcelana (P)")
         .accessibilityLabel("Abrir paleta física de porcelana")
     }
 
-    private var sculptedThumbhole: some View {
-        let thumbShape = Ellipse()
+    // MARK: - Concave Carved Clear-Glass Dish with Wet Display P3 Watercolor Pool
 
-        return ZStack {
-            // Concave recessed crystal interior (darker upper-left wall, luminous lower-right bounce)
-            thumbShape
-                .fill(
-                    LinearGradient(
-                        colors: colorScheme == .dark
-                            ? [
-                                Color.black.opacity(0.46),
-                                Color(.displayP3, red: 0.16, green: 0.20, blue: 0.25, opacity: 0.30),
-                                Color.white.opacity(0.14),
-                            ]
-                            : [
-                                Color(.displayP3, red: 0.50, green: 0.58, blue: 0.67, opacity: 0.30),
-                                Color(.displayP3, red: 0.86, green: 0.91, blue: 0.96, opacity: 0.28),
-                                Color.white.opacity(0.64),
-                            ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
-
-            // Recessed lip shadow + bright lower-right glass rim catchlight
-            thumbShape
-                .strokeBorder(
-                    LinearGradient(
-                        colors: colorScheme == .dark
-                            ? [
-                                Color.black.opacity(0.62),
-                                Color.white.opacity(0.10),
-                                Color.white.opacity(0.42),
-                            ]
-                            : [
-                                Color(.displayP3, red: 0.34, green: 0.44, blue: 0.55, opacity: 0.36),
-                                Color.white.opacity(0.30),
-                                Color.white.opacity(0.96),
-                            ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 1.25
-                )
-
-            // Delicate outer bevel sheen around the thumbhole shoulder
-            thumbShape
-                .inset(by: -1.6)
-                .strokeBorder(
-                    LinearGradient(
-                        colors: colorScheme == .dark
-                            ? [Color.white.opacity(0.18), Color.clear]
-                            : [Color.white.opacity(0.75), Color.clear],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 0.75
-                )
-        }
-        .frame(width: 28, height: 22)
-        .rotationEffect(.degrees(-22))
-    }
-
-    // MARK: - Concave Luminous Display P3 Pigment Well
-
-    /// Renders a single concave pigment well with 100% pure Display P3 pigment color
-    /// (`swatchHighlight / swatchColor / swatchDeep`), zero glass tint over the color,
-    /// concave crystal bezel rim, wet droplet catchlight, and luminous active selection halo.
-    private func concavePigmentWell(pigment: PigmentMetadata, isSelected: Bool) -> some View {
+    /// Deeply carved concave clear-glass cavity filled with wet liquid Display P3 watercolor:
+    /// translucent watery outer wash showing carved glass rim depth, rich organic scalloped inner
+    /// pigment heart flowing inward toward the center, crisp sculpted glass bowl bevel, and
+    /// delicate curved wet meniscus specular reflections (ZERO opaque candy-marble look, ZERO glass tint over pigment).
+    private func concavePigmentWell(well: PositionedWell, isSelected: Bool) -> some View {
+        let pigment = well.pigment
+        let recipe = Self.washRecipes[well.index % Self.washRecipes.count]
         let isHovered = hoveredPigmentID == pigment.id
         let wellSize = Self.wellDiameter
-        let accent = LiquidGlassTokens.accentForeground(for: colorScheme)
+        let bowlSize = Self.bowlDiameter
+        let dark = colorScheme == .dark
+        let inwardAngle = atan2(well.inwardUnit.dy, well.inwardUnit.dx)
 
         return Button {
             NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
             model.selectPigmentWell(slot: pigment.id)
         } label: {
             ZStack {
-                // Luminous ambient selection halo behind the active well
+                // 1. Refined glowing crystal-refraction halo behind the active carved dish
                 if isSelected {
                     Circle()
-                        .fill(pigment.swatchColor.opacity(colorScheme == .dark ? 0.56 : 0.36))
-                        .frame(width: wellSize + 10, height: wellSize + 10)
-                        .blur(radius: 3.5)
+                        .fill(pigment.swatchColor.opacity(dark ? 0.44 : 0.24))
+                        .frame(width: bowlSize + 10, height: bowlSize + 10)
+                        .blur(radius: 4.8)
+
+                    Circle()
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [
+                                    Color.white.opacity(dark ? 0.88 : 0.98),
+                                    pigment.swatchHighlight.opacity(dark ? 0.74 : 0.58),
+                                    Color.white.opacity(dark ? 0.66 : 0.92),
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 1.3
+                        )
+                        .frame(width: bowlSize + 3.5, height: bowlSize + 3.5)
+                        .shadow(
+                            color: pigment.swatchHighlight.opacity(dark ? 0.40 : 0.24),
+                            radius: 3.2,
+                            y: 0.4
+                        )
                 }
 
-                // Sculpted concave crystal well recess collar (outside the Display P3 swatch)
+                // 2. Deeply carved concave clear-glass cavity recess (transparent glass, zero gray sticker)
                 Circle()
                     .fill(
                         LinearGradient(
-                            colors: colorScheme == .dark
-                                ? [Color.black.opacity(0.45), Color.white.opacity(0.18)]
-                                : [Color(.displayP3, red: 0.48, green: 0.56, blue: 0.65, opacity: 0.24), Color.white.opacity(0.86)],
+                            colors: dark
+                                ? [
+                                    Color.black.opacity(0.36),
+                                    Color.clear,
+                                    Color.white.opacity(0.14),
+                                ]
+                                : [
+                                    Color(.displayP3, red: 0.28, green: 0.40, blue: 0.52, opacity: 0.16),
+                                    Color.clear,
+                                    Color.white.opacity(0.68),
+                                ],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
                         )
                     )
-                    .frame(width: wellSize + 4, height: wellSize + 4)
+                    .frame(width: bowlSize, height: bowlSize)
 
-                // PURE DISPLAY P3 pigment pool — never tinted or blurred by Liquid Glass
-                Circle()
-                    .fill(
-                        RadialGradient(
-                            colors: [
-                                pigment.swatchHighlight,
-                                pigment.swatchColor,
-                                pigment.swatchDeep,
-                            ],
-                            center: UnitPoint(x: 0.34, y: 0.28),
-                            startRadius: 1.5,
-                            endRadius: wellSize * 0.60
+                // 3. 100% PURE Display P3 wet liquid watercolor inside the concave glass dish
+                //    (translucent diluted outer water wash + rich organic scalloped inner pigment puddle)
+                Canvas { context, size in
+                    let rect = CGRect(origin: .zero, size: size)
+                    let center = CGPoint(x: rect.midX, y: rect.midY)
+                    let r = min(size.width, size.height) * 0.5
+                    let dishPath = Path(ellipseIn: rect)
+
+                    var clipped = context
+                    clipped.clip(to: dishPath)
+
+                    // A. Translucent luminous diluted watercolor wash filling the concave glass bowl
+                    //    (keeps the glass dish visibly wet & watery all the way to the carved rim)
+                    clipped.fill(
+                        dishPath,
+                        with: .radialGradient(
+                            Gradient(stops: [
+                                .init(color: pigment.swatchColor.opacity(dark ? 0.56 : 0.42), location: 0.0),
+                                .init(color: pigment.swatchHighlight.opacity(dark ? 0.44 : 0.34), location: 0.62),
+                                .init(color: pigment.swatchColor.opacity(dark ? 0.62 : 0.48), location: 0.90),
+                                .init(color: pigment.swatchDeep.opacity(dark ? 0.48 : 0.36), location: 1.0),
+                            ]),
+                            center: CGPoint(
+                                x: center.x + well.inwardUnit.dx * (r * 0.10),
+                                y: center.y + well.inwardUnit.dy * (r * 0.10)
+                            ),
+                            startRadius: 0.5,
+                            endRadius: r * 1.02
                         )
                     )
-                    .frame(width: wellSize - 1, height: wellSize - 1)
-                    .overlay(
-                        // Crisp concave inner meniscus border
-                        Circle()
-                            .strokeBorder(
-                                LinearGradient(
-                                    colors: [
-                                        Color.black.opacity(colorScheme == .dark ? 0.34 : 0.20),
-                                        Color.white.opacity(colorScheme == .dark ? 0.26 : 0.46),
-                                    ],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                ),
-                                lineWidth: 0.75
-                            )
+
+                    // B. Rich organic scalloped wet pigment pool settling deeply inside the dish
+                    //    and pulling organically toward the inward mixing neck
+                    let poolCenter = CGPoint(
+                        x: center.x + well.inwardUnit.dx * (r * 0.14),
+                        y: center.y + well.inwardUnit.dy * (r * 0.14)
                     )
-                    .shadow(
-                        color: pigment.swatchDeep.opacity(colorScheme == .dark ? 0.46 : 0.24),
-                        radius: 2.2,
-                        y: 1.2
+                    drawOrganicWatercolorBlob(
+                        in: clipped,
+                        center: poolCenter,
+                        radiusX: r * 0.72,
+                        radiusY: r * 0.62,
+                        angle: inwardAngle,
+                        phase: recipe.poolPhase,
+                        fillStops: [
+                            .init(color: pigment.swatchColor.opacity(0.90), location: 0.0),
+                            .init(color: pigment.swatchDeep.opacity(0.95), location: 0.68),
+                            .init(color: pigment.swatchDeep.opacity(0.84), location: 0.92),
+                            .init(color: pigment.swatchColor.opacity(0.35), location: 1.0),
+                        ],
+                        capillaryStrokeColor: pigment.swatchDeep.opacity(0.55)
                     )
 
-                // Glossy wet watercolor droplet specular pinpoint (upper-left catchlight)
-                Ellipse()
-                    .fill(Color.white.opacity(0.82))
-                    .frame(width: 6.0, height: 3.4)
-                    .rotationEffect(.degrees(-32))
-                    .offset(x: -5.8, y: -6.8)
-                    .allowsHitTesting(false)
+                    // C. Concentrated deeper pigment heart inside the organic pool
+                    let heartCenter = CGPoint(
+                        x: center.x + well.inwardUnit.dx * (r * 0.06) - well.inwardUnit.dy * (r * 0.06),
+                        y: center.y + well.inwardUnit.dy * (r * 0.06) + well.inwardUnit.dx * (r * 0.06)
+                    )
+                    drawOrganicWatercolorBlob(
+                        in: clipped,
+                        center: heartCenter,
+                        radiusX: r * 0.46,
+                        radiusY: r * 0.38,
+                        angle: inwardAngle + 0.55,
+                        phase: recipe.poolPhase + 2.1,
+                        fillStops: [
+                            .init(color: pigment.swatchDeep.opacity(0.94), location: 0.0),
+                            .init(color: pigment.swatchColor.opacity(0.72), location: 0.72),
+                            .init(color: Color.clear, location: 1.0),
+                        ],
+                        capillaryStrokeColor: nil
+                    )
 
-                Circle()
-                    .fill(Color.white.opacity(0.55))
-                    .frame(width: 2.0, height: 2.0)
-                    .offset(x: -1.6, y: -9.0)
-                    .allowsHitTesting(false)
+                    // D. Translucent internal light-through-watercolor glow (off lower-right concave glass floor)
+                    clipped.fill(
+                        dishPath,
+                        with: .radialGradient(
+                            Gradient(stops: [
+                                .init(color: pigment.swatchHighlight.opacity(dark ? 0.68 : 0.74), location: 0.0),
+                                .init(color: pigment.swatchHighlight.opacity(0.18), location: 0.52),
+                                .init(color: Color.clear, location: 1.0),
+                            ]),
+                            center: CGPoint(x: size.width * 0.66, y: size.height * 0.67),
+                            startRadius: 0.4,
+                            endRadius: r * 0.50
+                        )
+                    )
+                }
+                .frame(width: wellSize, height: wellSize)
+                .blur(radius: 0.45)
 
-                // Crisp concave outer crystal bezel rim OR luminous active selection halo ring
-                Circle()
-                    .strokeBorder(
-                        isSelected
-                            ? LinearGradient(
-                                colors: [
+                // 4. Sculpted concave clear-glass dish bevel rim & delicate wet liquid surface glints
+                Canvas { context, size in
+                    let rect = CGRect(origin: .zero, size: size)
+                    let outerInset = rect.insetBy(dx: 0.75, dy: 0.75)
+
+                    // Deeply carved concave glass bowl perimeter: shadowed upper-left recess -> gleaming white bottom-right lip
+                    context.stroke(
+                        Path(ellipseIn: outerInset),
+                        with: .linearGradient(
+                            Gradient(colors: dark
+                                ? [
+                                    Color.black.opacity(0.62),
+                                    Color(.displayP3, red: 0.54, green: 0.78, blue: 0.96, opacity: 0.28),
+                                    Color.white.opacity(0.56),
+                                ]
+                                : [
+                                    Color(.displayP3, red: 0.24, green: 0.35, blue: 0.47, opacity: 0.44),
+                                    Color(.displayP3, red: 0.56, green: 0.69, blue: 0.80, opacity: 0.28),
                                     Color.white.opacity(0.98),
-                                    accent.opacity(colorScheme == .dark ? 0.92 : 0.85),
-                                    Color.white.opacity(0.92),
-                                ],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                            : LinearGradient(
-                                colors: colorScheme == .dark
-                                    ? [Color.black.opacity(0.42), Color.white.opacity(0.32)]
-                                    : [Color.black.opacity(0.14), Color.white.opacity(0.95)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
+                                ]
                             ),
-                        lineWidth: isSelected ? 2.1 : 1.0
+                            startPoint: .zero,
+                            endPoint: CGPoint(x: size.width, y: size.height)
+                        ),
+                        style: StrokeStyle(lineWidth: 1.45)
                     )
-                    .frame(width: wellSize + (isSelected ? 5.5 : 3.5), height: wellSize + (isSelected ? 5.5 : 3.5))
+
+                    // Inner concave glass bowl specular catchlight rim
+                    context.stroke(
+                        Path(ellipseIn: rect.insetBy(dx: 2.3, dy: 2.3)),
+                        with: .linearGradient(
+                            Gradient(colors: dark
+                                ? [
+                                    Color.white.opacity(0.28),
+                                    Color.clear,
+                                    Color(.displayP3, red: 0.66, green: 0.88, blue: 1.0, opacity: 0.32),
+                                ]
+                                : [
+                                    Color.white.opacity(0.76),
+                                    Color.clear,
+                                    Color.white.opacity(0.84),
+                                ]
+                            ),
+                            startPoint: CGPoint(x: size.width * 0.15, y: size.height * 0.15),
+                            endPoint: CGPoint(x: size.width * 0.85, y: size.height * 0.85)
+                        ),
+                        style: StrokeStyle(lineWidth: 0.85)
+                    )
+
+                    // Delicate curved wet liquid meniscus specular reflection on upper-left surface
+                    var meniscusArc = Path()
+                    meniscusArc.move(to: CGPoint(x: size.width * 0.22, y: size.height * 0.48))
+                    meniscusArc.addQuadCurve(
+                        to: CGPoint(x: size.width * 0.50, y: size.height * 0.21),
+                        control: CGPoint(x: size.width * 0.24, y: size.height * 0.24)
+                    )
+                    context.stroke(
+                        meniscusArc,
+                        with: .color(Color.white.opacity(dark ? 0.72 : 0.84)),
+                        style: StrokeStyle(lineWidth: 1.25, lineCap: .round)
+                    )
+
+                    // Micro wet crystal sparkle beside the meniscus
+                    let sparkR: CGFloat = 0.9
+                    let sparkRect = CGRect(
+                        x: size.width * 0.59 - sparkR,
+                        y: size.height * 0.22 - sparkR,
+                        width: sparkR * 2,
+                        height: sparkR * 2
+                    )
+                    context.fill(Path(ellipseIn: sparkRect), with: .color(Color.white.opacity(dark ? 0.76 : 0.90)))
+                }
+                .frame(width: bowlSize, height: bowlSize)
+                .allowsHitTesting(false)
+
+                // 5. Subtle outer raised crystal shoulder highlight on pointer hover
+                if isHovered && !isSelected {
+                    Circle()
+                        .strokeBorder(
+                            Color.white.opacity(dark ? 0.38 : 0.86),
+                            lineWidth: 0.9
+                        )
+                        .frame(width: bowlSize + 2.2, height: bowlSize + 2.2)
+                        .allowsHitTesting(false)
+                }
             }
-            .frame(width: wellSize + 8, height: wellSize + 8)
+            .frame(width: bowlSize + 6, height: bowlSize + 6)
             .contentShape(Circle())
             .scaleEffect(
-                reduceMotion ? 1.0 : (isSelected ? 1.06 : (isHovered ? 1.05 : 1.0))
+                reduceMotion ? 1.0 : (isSelected ? 1.06 : (isHovered ? 1.045 : 1.0))
             )
             .animation(
                 reduceMotion ? nil : LiquidGlassMotion.pressSpring,
@@ -672,90 +1175,98 @@ struct AquaKidneyPaletteView: View {
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
-    // MARK: - Compact Active Pigment Caption & `Paleta · P` Pill
+    // MARK: - Delicate Floating Hover Capsule (`• <Active pigment> · Paleta (P)`)
 
-    private var paletteCaptionBar: some View {
+    private var floatingHoverCapsule: some View {
+        let visible = isShowingHoverCapsule
         let accent = LiquidGlassTokens.accentForeground(for: colorScheme)
         let isOpen = model.isPaletteOpen
+        let dark = colorScheme == .dark
 
-        return HStack(spacing: 6.5) {
-            // Pure untouched Display P3 active pigment color dot
-            Circle()
-                .fill(model.activeDisplayRecipeColor)
-                .frame(width: 10.5, height: 10.5)
-                .overlay(
-                    Circle()
-                        .strokeBorder(
-                            colorScheme == .dark
-                                ? Color.white.opacity(0.34)
-                                : Color.black.opacity(0.16),
-                            lineWidth: 0.75
-                        )
-                )
-                .shadow(
-                    color: Color.black.opacity(colorScheme == .dark ? 0.30 : 0.12),
-                    radius: 1.5,
-                    y: 0.7
-                )
-
-            Text(model.activeRecipeTitle)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-
-            Spacer(minLength: 4)
-
-            Button {
-                NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
-                model.togglePalette()
-            } label: {
-                HStack(spacing: 4) {
-                    Text("Paleta")
-                        .font(.system(size: 10, weight: isOpen ? .semibold : .medium))
-                        .foregroundStyle(isOpen ? accent : .primary)
-                    Text("·")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(isOpen ? accent.opacity(0.75) : .secondary)
-                    Text("P")
-                        .font(.system(size: 9.2, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(isOpen ? accent : .secondary)
-                }
-                .fixedSize()
-                .padding(.horizontal, 8.5)
-                .padding(.vertical, 3.5)
-                .background(
-                    Capsule(style: .continuous)
-                        .fill(
-                            LiquidGlassTokens.innerCardFill(
-                                for: colorScheme,
-                                isSelected: isOpen,
-                                accent: accent,
-                                reduceTransparency: reduceTransparency
+        return Button {
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+            model.togglePalette()
+        } label: {
+            HStack(spacing: 5.5) {
+                // Pure untouched Display P3 active pigment dot
+                Circle()
+                    .fill(model.activeDisplayRecipeColor)
+                    .frame(width: 8.5, height: 8.5)
+                    .overlay(
+                        Circle()
+                            .strokeBorder(
+                                dark ? Color.white.opacity(0.36) : Color.black.opacity(0.16),
+                                lineWidth: 0.7
                             )
-                        )
-                )
-                .overlay(
-                    Capsule(style: .continuous)
-                        .strokeBorder(
-                            LiquidGlassTokens.bezelRim(
-                                for: colorScheme,
-                                accent: accent,
-                                isSelected: isOpen,
-                                highContrast: increaseContrast
-                            ),
-                            lineWidth: isOpen ? 1.0 : 0.75
-                        )
-                )
-                .contentShape(Capsule(style: .continuous))
+                    )
+
+                Text(model.activeRecipeTitle)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                Text("·")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(isOpen ? accent.opacity(0.75) : .secondary)
+
+                Text("Paleta (P)")
+                    .font(.system(size: 9.5, weight: isOpen ? .semibold : .medium))
+                    .foregroundStyle(isOpen ? accent : .secondary)
+                    .fixedSize()
             }
-            .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.94))
-            .help("Abrir o cerrar la paleta física de porcelana (P)")
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4.5)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(
+                        dark
+                            ? Color(.displayP3, red: 0.12, green: 0.15, blue: 0.19, opacity: reduceTransparency ? 0.94 : 0.78)
+                            : Color.white.opacity(reduceTransparency ? 0.94 : 0.80)
+                    )
+            )
+            .overlay(
+                Capsule(style: .continuous)
+                    .strokeBorder(
+                        LiquidGlassTokens.bezelRim(
+                            for: colorScheme,
+                            accent: accent,
+                            isSelected: isOpen,
+                            highContrast: increaseContrast
+                        ),
+                        lineWidth: isOpen ? 1.05 : 0.85
+                    )
+            )
+            .shadow(
+                color: Color.black.opacity(dark ? 0.36 : 0.12),
+                radius: 7,
+                y: 2.5
+            )
+            .contentShape(Capsule(style: .continuous))
         }
-        .padding(.horizontal, 2)
+        .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.95))
+        .onHover { hovering in
+            updateHoverState { isHoveringCapsule = hovering }
+        }
+        .opacity(visible ? 1.0 : 0.0)
+        .scaleEffect(visible || reduceMotion ? 1.0 : 0.94)
+        .allowsHitTesting(visible)
+        .animation(reduceMotion ? .none : .easeOut(duration: 0.16), value: visible)
+        .help("Abrir o cerrar la paleta física de porcelana (P)")
+        .accessibilityLabel("Paleta física de porcelana — \(model.activeRecipeTitle)")
     }
 
-    // MARK: - Chromatic Ordering Helpers
+    // MARK: - Helpers
+
+    private func updateHoverState(_ update: () -> Void) {
+        if reduceMotion {
+            update()
+        } else {
+            withAnimation(.easeOut(duration: 0.16)) {
+                update()
+            }
+        }
+    }
 
     private func orderedForChromaticArc(_ pigments: [PigmentMetadata]) -> [PigmentMetadata] {
         let priorityOrder = Self.chromaticPriorityGroups.flatMap { $0 }
