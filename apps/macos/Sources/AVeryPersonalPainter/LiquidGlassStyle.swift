@@ -45,11 +45,11 @@ enum LiquidGlassTokens {
             : Color(.displayP3, red: 0.04, green: 0.42, blue: 0.88, opacity: 1.0)
     }
 
-    /// Subtle dark-mode adaptive charcoal tint so Liquid Glass panels overlapping bright white
-    /// cotton paper retain crystal refraction while guaranteeing crisp secondary-text legibility.
+    /// Smoked dark-mode adaptive obsidian tint so Liquid Glass panels overlapping bright white
+    /// cotton paper stay evenly legible and richly smoked while retaining genuine GPU refraction.
     static func darkAdaptiveGlassTint(for scheme: ColorScheme) -> Color? {
         scheme == .dark
-            ? Color(.displayP3, red: 0.075, green: 0.075, blue: 0.082, opacity: 0.30)
+            ? Color(.displayP3, red: 0.068, green: 0.072, blue: 0.082, opacity: 0.46)
             : nil
     }
 
@@ -515,11 +515,26 @@ private struct LiquidGlassShapeModifier<S: InsettableShape>: ViewModifier {
 
             content
                 .background(
-                    shape
-                        .inset(by: 1.2)
-                        .fill(LiquidGlassTokens.upperGlassCatchlight(for: colorScheme))
-                        .opacity(reduceTransparency ? 0.25 : 0.72)
-                        .allowsHitTesting(false)
+                    ZStack {
+                        if colorScheme == .dark && tone == .regular && shadowRadius >= 20 {
+                            shape
+                                .fill(
+                                    Color(
+                                        .displayP3,
+                                        red: 0.068,
+                                        green: 0.072,
+                                        blue: 0.082,
+                                        opacity: reduceTransparency ? 0.88 : 0.24
+                                    )
+                                )
+                        }
+
+                        shape
+                            .inset(by: 1.2)
+                            .fill(LiquidGlassTokens.upperGlassCatchlight(for: colorScheme))
+                            .opacity(reduceTransparency ? 0.25 : 0.72)
+                    }
+                    .allowsHitTesting(false)
                 )
                 .glassEffect(resolved, in: shape)
                 .overlay(
@@ -942,14 +957,10 @@ extension View {
     }
 
     /// Applies transparent Liquid Glass backdrop integration to popovers and sheets on macOS 26+
-    /// while preserving clean material readability on macOS 14–15.
-    @ViewBuilder
+    /// with smoked dark-mode legibility stabilization over bright cotton paper, while preserving
+    /// clean material readability on macOS 14–15.
     func liquidGlassPopoverSurface() -> some View {
-        if #available(macOS 26.0, *) {
-            self.presentationBackground(.clear)
-        } else {
-            self
-        }
+        modifier(LiquidGlassPopoverSurfaceModifier())
     }
 
     /// Full-height luminous frosted Liquid Glass studio sidebar pinned to the right (or left)
@@ -964,6 +975,48 @@ extension View {
     /// and graceful macOS 14–15 material fallback.
     func liquidGlassOrganicRibbon(interactive: Bool = false) -> some View {
         modifier(LiquidGlassOrganicRibbonModifier(interactive: interactive))
+    }
+}
+
+private struct LiquidGlassPopoverSurfaceModifier: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    func body(content: Content) -> some View {
+        if #available(macOS 26.0, *) {
+            content
+                .background(
+                    Group {
+                        if colorScheme == .dark {
+                            Color(
+                                .displayP3,
+                                red: 0.068,
+                                green: 0.072,
+                                blue: 0.082,
+                                opacity: reduceTransparency ? 0.90 : 0.42
+                            )
+                            .ignoresSafeArea()
+                        }
+                    }
+                )
+                .presentationBackground(.clear)
+        } else {
+            content
+                .background(
+                    Group {
+                        if colorScheme == .dark {
+                            Color(
+                                .displayP3,
+                                red: 0.068,
+                                green: 0.072,
+                                blue: 0.082,
+                                opacity: reduceTransparency ? 0.88 : 0.24
+                            )
+                            .ignoresSafeArea()
+                        }
+                    }
+                )
+        }
     }
 }
 

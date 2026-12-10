@@ -551,14 +551,14 @@ struct AtelierSlider: View {
     private var compactInlineBody: some View {
         let showFloatingPill = showValueReadoutOnHoverOnly && (isHovering || isDragging)
 
-        return HStack(alignment: .center, spacing: 8) {
+        return HStack(alignment: .center, spacing: 6) {
             Text(title)
                 .font(.system(size: 10.5, weight: .medium))
                 .foregroundStyle(isDisabled ? .tertiary : .primary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
 
-            Spacer(minLength: 4)
+            Spacer(minLength: 0)
 
             if !showValueReadoutOnHoverOnly {
                 Text(valueText)
@@ -588,6 +588,7 @@ struct AtelierSlider: View {
             }
             .animation(reduceMotion ? .none : LiquidGlassMotion.hoverEase, value: showFloatingPill)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
     }
 
@@ -607,9 +608,15 @@ struct AtelierSlider: View {
 
             // Anchor travel range to `restThumbWidth` so value never jumps on pointer-down,
             // while visually clamping the swollen crystal thumb cleanly inside bounds.
-            let travel = max(width - restThumbWidth, 1)
-            let rawCenterX = restThumbWidth * 0.5 + CGFloat(normalizedFraction) * travel
-            let visualCenterX = min(max(rawCenterX, thumbWidth * 0.5), width - thumbWidth * 0.5)
+            // Compact inline tracks inset thumb travel by 1pt so the droplet never overshoots its right edge.
+            let edgeInset: CGFloat = compactInline ? 1.0 : 0.0
+            let travel = max(width - restThumbWidth - edgeInset * 2, 1)
+            let thumbMinX = edgeInset + restThumbWidth * 0.5
+            let rawCenterX = thumbMinX + CGFloat(normalizedFraction) * travel
+            let visualCenterX = min(
+                max(rawCenterX, edgeInset + thumbWidth * 0.5),
+                width - edgeInset - thumbWidth * 0.5
+            )
             let fillWidth = normalizedFraction <= 0.001 ? 0 : max(rawCenterX, trackHeight)
 
             ZStack(alignment: .leading) {
@@ -707,7 +714,7 @@ struct AtelierSlider: View {
 
                 // Whisper-subtle 2×5pt vertical crystal landmark detent tick inside recessed track
                 if let detentFrac = detentFraction {
-                    let detentX = restThumbWidth * 0.5 + CGFloat(detentFrac) * travel
+                    let detentX = thumbMinX + CGFloat(detentFrac) * travel
                     let coveredByFill = normalizedFraction >= detentFrac
                     Capsule(style: .continuous)
                         .fill(
@@ -774,13 +781,13 @@ struct AtelierSlider: View {
                     }
                     .onChanged { drag in
                         guard !isDisabled else { return }
-                        let rawFraction = (drag.location.x - restThumbWidth * 0.5) / travel
+                        let rawFraction = (drag.location.x - thumbMinX) / travel
                         let clamped = min(max(Double(rawFraction), 0.0), 1.0)
                         applyDragFraction(clamped, fireHaptics: true)
                     }
                     .onEnded { drag in
                         guard !isDisabled else { return }
-                        let rawFraction = (drag.location.x - restThumbWidth * 0.5) / travel
+                        let rawFraction = (drag.location.x - thumbMinX) / travel
                         let clamped = min(max(Double(rawFraction), 0.0), 1.0)
                         applyDragFraction(clamped, fireHaptics: false)
                         _detentTracker.wrappedValue.reset()
@@ -1181,10 +1188,10 @@ struct AtelierRampSlider: View {
     private var compactInlineBody: some View {
         let showFloatingPill = showValueReadoutOnHoverOnly && (isHovering || isDragging)
 
-        return HStack(alignment: .center, spacing: 8) {
+        return HStack(alignment: .center, spacing: 6) {
             titleLabel(fontSize: 10.5)
 
-            Spacer(minLength: 4)
+            Spacer(minLength: 0)
 
             if !showValueReadoutOnHoverOnly {
                 Text(valueText)
@@ -1210,6 +1217,7 @@ struct AtelierRampSlider: View {
             }
             .animation(reduceMotion ? .none : LiquidGlassMotion.hoverEase, value: showFloatingPill)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
     }
 
