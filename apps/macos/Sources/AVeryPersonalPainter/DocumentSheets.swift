@@ -11,6 +11,14 @@ extension UTType {
 
 @MainActor
 enum StudioFilePanels {
+    static func resolveMainHostWindow() -> NSWindow? {
+        NSApplication.shared.windows.first { win in
+            guard !(win is NSPanel) else { return false }
+            let raw = win.identifier?.rawValue ?? ""
+            return !raw.hasPrefix("about") && !raw.hasPrefix("reference")
+        } ?? NSApplication.shared.mainWindow ?? NSApplication.shared.keyWindow
+    }
+
     /// Prompts the user to save or discard unsaved changes using a native macOS `NSAlert`.
     /// Returns `true` if the caller may proceed safely, or `false` if the user cancelled or saving failed.
     @discardableResult
@@ -22,7 +30,8 @@ enum StudioFilePanels {
         alert.messageText = "¿Quieres guardar los cambios en «\(model.documentDisplayTitle)»?"
         alert.informativeText = "Si continúas sin guardar, perderás los cambios realizados desde el último guardado."
         alert.addButton(withTitle: "Guardar")
-        alert.addButton(withTitle: "No guardar")
+        let discardButton = alert.addButton(withTitle: "No guardar")
+        discardButton.hasDestructiveAction = true
         alert.addButton(withTitle: "Cancelar")
 
         let response = alert.runModal()
@@ -33,6 +42,42 @@ enum StudioFilePanels {
             return true
         default:
             return false
+        }
+    }
+
+    /// Non-blocking document-sheet unsaved-changes confirmation attached cleanly to `hostWindow`.
+    /// Invokes `completion(true)` if the user saved cleanly or chose to discard, or `completion(false)` if cancelled.
+    static func confirmDiscardOrSaveSheet(
+        for hostWindow: NSWindow,
+        model: StudioModel,
+        completion: @escaping @MainActor (Bool) -> Void
+    ) {
+        guard model.hasUnsavedChanges else {
+            completion(true)
+            return
+        }
+
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "¿Quieres guardar los cambios en «\(model.documentDisplayTitle)»?"
+        alert.informativeText = "Si cierras sin guardar, perderás los cambios realizados desde el último guardado."
+        alert.addButton(withTitle: "Guardar")
+        let discardButton = alert.addButton(withTitle: "No guardar")
+        discardButton.hasDestructiveAction = true
+        alert.addButton(withTitle: "Cancelar")
+
+        alert.beginSheetModal(for: hostWindow) { response in
+            Task { @MainActor in
+                switch response {
+                case .alertFirstButtonReturn:
+                    let saved = saveAvppDocument(model: model, forceSaveAs: false)
+                    completion(saved)
+                case .alertSecondButtonReturn:
+                    completion(true)
+                default:
+                    completion(false)
+                }
+            }
         }
     }
 
@@ -63,10 +108,18 @@ enum StudioFilePanels {
         alert.alertStyle = .warning
         alert.messageText = "¿Quieres volver a la última versión guardada de «\(model.documentDisplayTitle)»?"
         alert.informativeText = "Se perderán todos los cambios realizados desde el último guardado."
-        alert.addButton(withTitle: "Volver a lo guardado")
+        let destructiveButton = alert.addButton(withTitle: "Volver a lo guardado")
+        destructiveButton.hasDestructiveAction = true
         alert.addButton(withTitle: "Cancelar")
 
-        if alert.runModal() == .alertFirstButtonReturn {
+        if let hostWindow = resolveMainHostWindow() {
+            alert.beginSheetModal(for: hostWindow) { response in
+                guard response == .alertFirstButtonReturn else { return }
+                Task { @MainActor in
+                    model.loadDocument(from: url)
+                }
+            }
+        } else if alert.runModal() == .alertFirstButtonReturn {
             model.loadDocument(from: url)
         }
     }

@@ -2,10 +2,90 @@ import AVeryPersonalPainterCore
 import AppKit
 import SwiftUI
 
+/// Safe `NSWindowDelegate` for the single main studio window: intercepts close requests ONCE
+/// cleanly via a non-blocking sheet modal when unsaved changes exist, forwards lifecycle events
+/// to SwiftUI's original delegate, and prevents fragile close-button target overrides or reentry.
+@MainActor
+final class MainStudioWindowDelegate: NSObject, NSWindowDelegate {
+    private weak var appDelegate: StudioAppDelegate?
+    private weak var forwardedDelegate: (any NSWindowDelegate)?
+    private var isHandlingClose: Bool = false
+    private var allowImmediateClose: Bool = false
+
+    init(appDelegate: StudioAppDelegate, forwarding original: (any NSWindowDelegate)?) {
+        self.appDelegate = appDelegate
+        if let original, !(original is MainStudioWindowDelegate) {
+            self.forwardedDelegate = original
+        }
+        super.init()
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        if allowImmediateClose {
+            return true
+        }
+        if isHandlingClose {
+            return false
+        }
+        guard let appDelegate, let model = appDelegate.studioModel else {
+            return forwardedDelegate?.windowShouldClose?(sender) ?? true
+        }
+
+        if !model.hasUnsavedChanges {
+            allowImmediateClose = true
+            appDelegate.finalizeCloseOfMainStudioWindow()
+            return true
+        }
+
+        isHandlingClose = true
+        StudioFilePanels.confirmDiscardOrSaveSheet(for: sender, model: model) { [weak self, weak sender, weak appDelegate] shouldClose in
+            guard let self, let sender else { return }
+            self.isHandlingClose = false
+            guard shouldClose else { return }
+            self.allowImmediateClose = true
+            appDelegate?.studioModel?.hasUnsavedChanges = false
+            appDelegate?.finalizeCloseOfMainStudioWindow()
+            sender.close()
+        }
+        return false
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        forwardedDelegate?.windowWillClose?(notification)
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        forwardedDelegate?.windowDidBecomeKey?(notification)
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        forwardedDelegate?.windowDidResignKey?(notification)
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        forwardedDelegate?.windowDidResize?(notification)
+    }
+
+    func windowDidMove(_ notification: Notification) {
+        forwardedDelegate?.windowDidMove?(notification)
+    }
+
+    func windowDidEnterFullScreen(_ notification: Notification) {
+        forwardedDelegate?.windowDidEnterFullScreen?(notification)
+    }
+
+    func windowDidExitFullScreen(_ notification: Notification) {
+        forwardedDelegate?.windowDidExitFullScreen?(notification)
+    }
+}
+
 @MainActor
 final class StudioAppDelegate: NSObject, NSApplicationDelegate {
     weak var studioModel: StudioModel? {
         didSet {
+            if let model = studioModel, referencePanelController == nil {
+                referencePanelController = ReferencePanelController(model: model)
+            }
             flushEarlyOpenURLsIntoModel()
         }
     }
@@ -14,18 +94,39 @@ final class StudioAppDelegate: NSObject, NSApplicationDelegate {
     /// can never hijack window styling, metadata, or close/save prompts.
     weak var mainStudioWindow: NSWindow?
 
+    /// Dedicated non-activating floating `NSPanel` controller for the Reference Image.
+    private var referencePanelController: ReferencePanelController?
+
+    /// Retained `NSWindowDelegate` installed once on the main studio window.
+    private var mainWindowDelegate: MainStudioWindowDelegate?
+
+    /// Notification observers tracking `NSText` editing focus for smart `⌘Z` / `⇧⌘Z` menu routing.
+    private var textBeginObserver: NSObjectProtocol?
+    private var textEndObserver: NSObjectProtocol?
+
     /// Holds `.avpp` URLs only if macOS delivers `application(_:open:)` before `studioModel` is attached.
     private var earlyOpenURLs: [URL] = []
 
     func isAuxiliaryWindow(_ window: NSWindow) -> Bool {
+        if window is NSPanel {
+            return true
+        }
         guard let raw = window.identifier?.rawValue else { return false }
         return raw.hasPrefix("about") || raw.hasPrefix("reference")
     }
 
     func registerMainStudioWindow(_ window: NSWindow) {
-        guard !isAuxiliaryWindow(window), !(window is NSPanel) else { return }
+        guard !isAuxiliaryWindow(window) else { return }
         mainStudioWindow = window
+        installMainWindowDelegateIfNeeded(on: window)
         configureMainWindow(theme: studioModel?.studioTheme ?? .lightStone)
+    }
+
+    private func installMainWindowDelegateIfNeeded(on window: NSWindow) {
+        guard !(window.delegate is MainStudioWindowDelegate) else { return }
+        let delegate = MainStudioWindowDelegate(appDelegate: self, forwarding: window.delegate)
+        mainWindowDelegate = delegate
+        window.delegate = delegate
     }
 
     private func resolvedMainStudioWindow() -> NSWindow? {
@@ -33,12 +134,29 @@ final class StudioAppDelegate: NSObject, NSApplicationDelegate {
             return mainStudioWindow
         }
         let discovered = NSApplication.shared.windows.first { win in
-            !isAuxiliaryWindow(win) && !(win is NSPanel)
+            !isAuxiliaryWindow(win)
         }
         if let discovered {
             mainStudioWindow = discovered
+            installMainWindowDelegateIfNeeded(on: discovered)
         }
         return discovered
+    }
+
+    func openReferencePanel() {
+        guard let model = studioModel else { return }
+        if referencePanelController == nil {
+            referencePanelController = ReferencePanelController(model: model)
+        }
+        referencePanelController?.showOrFront(relativeTo: resolvedMainStudioWindow())
+    }
+
+    func finalizeCloseOfMainStudioWindow() {
+        studioModel?.prepareForCleanTermination()
+        referencePanelController?.close()
+        for aux in NSApplication.shared.windows where isAuxiliaryWindow(aux) {
+            aux.close()
+        }
     }
 
     private func flushEarlyOpenURLsIntoModel() {
@@ -52,11 +170,34 @@ final class StudioAppDelegate: NSObject, NSApplicationDelegate {
         NSWindow.allowsAutomaticWindowTabbing = false
         NSApplication.shared.setActivationPolicy(.regular)
         NSApplication.shared.activate(ignoringOtherApps: true)
+        installTextFieldEditingObservers()
         flushEarlyOpenURLsIntoModel()
 
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.configureMainWindow(theme: self.studioModel?.studioTheme ?? .lightStone)
+        }
+    }
+
+    private func installTextFieldEditingObservers() {
+        guard textBeginObserver == nil else { return }
+        textBeginObserver = NotificationCenter.default.addObserver(
+            forName: NSText.didBeginEditingNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.studioModel?.isEditingTextField = true
+            }
+        }
+        textEndObserver = NotificationCenter.default.addObserver(
+            forName: NSText.didEndEditingNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.studioModel?.isEditingTextField = false
+            }
         }
     }
 
@@ -84,6 +225,7 @@ final class StudioAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func configureMainWindow(theme: StudioThemeChoice) {
+        referencePanelController?.updateTheme(theme)
         guard let window = resolvedMainStudioWindow() else { return }
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
@@ -91,10 +233,7 @@ final class StudioAppDelegate: NSObject, NSApplicationDelegate {
         window.tabbingMode = .disallowed
         window.backgroundColor = theme.windowBackgroundColor
         window.appearance = NSAppearance(named: theme == .lightStone ? .aqua : .darkAqua)
-        if let closeButton = window.standardWindowButton(.closeButton) {
-            closeButton.target = self
-            closeButton.action = #selector(handleMainWindowCloseButton(_:))
-        }
+        installMainWindowDelegateIfNeeded(on: window)
         if let model = studioModel {
             updateMainWindowMetadata(
                 title: model.documentDisplayTitle,
@@ -108,44 +247,13 @@ final class StudioAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Routes `⌘W` cleanly: closes an auxiliary key window directly ("Acerca de" / "Imagen de referencia"),
-    /// or performs the guarded close of the single main studio window.
+    /// or triggers `performClose(nil)` on the main studio window so `MainStudioWindowDelegate` guards it once.
     func performCloseActiveWindow() {
         if let keyWindow = NSApplication.shared.keyWindow, isAuxiliaryWindow(keyWindow) {
             keyWindow.performClose(nil)
             return
         }
-        closeMainStudioWindow(usePerformClose: true)
-    }
-
-    @objc private func handleMainWindowCloseButton(_ sender: Any?) {
-        if let senderWindow = (sender as? NSButton)?.window, isAuxiliaryWindow(senderWindow) {
-            senderWindow.close()
-            return
-        }
-        closeMainStudioWindow(usePerformClose: false)
-    }
-
-    private func closeMainStudioWindow(usePerformClose: Bool) {
-        guard let window = resolvedMainStudioWindow() else { return }
-
-        if let model = studioModel {
-            guard StudioFilePanels.confirmDiscardOrSaveIfNeeded(model: model) else {
-                return
-            }
-            model.hasUnsavedChanges = false
-            model.prepareForCleanTermination()
-        }
-
-        // Close auxiliary windows (Reference / About) so quitting via closing the studio window is clean.
-        for aux in NSApplication.shared.windows where isAuxiliaryWindow(aux) {
-            aux.close()
-        }
-
-        if usePerformClose {
-            window.performClose(nil)
-        } else {
-            window.close()
-        }
+        resolvedMainStudioWindow()?.performClose(nil)
     }
 
     func updateMainWindowMetadata(title: String, isEdited: Bool, representedURL: URL?) {
@@ -162,11 +270,19 @@ final class StudioAppDelegate: NSObject, NSApplicationDelegate {
         guard StudioFilePanels.confirmDiscardOrSaveIfNeeded(model: model) else {
             return .terminateCancel
         }
-        model.prepareForCleanTermination()
+        finalizeCloseOfMainStudioWindow()
         return .terminateNow
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        if let obs = textBeginObserver {
+            NotificationCenter.default.removeObserver(obs)
+            textBeginObserver = nil
+        }
+        if let obs = textEndObserver {
+            NotificationCenter.default.removeObserver(obs)
+            textEndObserver = nil
+        }
         studioModel?.prepareForCleanTermination()
     }
 
@@ -221,6 +337,9 @@ struct AVeryPersonalPainterApp: App {
                 isEdited: isEdited,
                 representedURL: model?.currentDocumentURL
             )
+        }
+        model.onOpenReferencePanelRequested = { [weak appDelegate] in
+            appDelegate?.openReferencePanel()
         }
     }
 
@@ -321,19 +440,33 @@ struct AVeryPersonalPainterApp: App {
             // MARK: Edición
             CommandGroup(replacing: .undoRedo) {
                 Button("Deshacer") {
-                    model.undo()
+                    if let textView = NSApplication.shared.keyWindow?.firstResponder as? NSText {
+                        if let um = textView.undoManager, um.canUndo {
+                            um.undo()
+                        } else {
+                            NSApplication.shared.sendAction(Selector(("undo:")), to: nil, from: nil)
+                        }
+                    } else {
+                        model.undo()
+                    }
                 }
                 .keyboardShortcut("z", modifiers: [.command])
-                .disabled(!model.telemetry.canUndo)
+                .disabled(!model.telemetry.canUndo && !model.isEditingTextField)
 
                 Button("Rehacer") {
-                    model.redo()
+                    if let textView = NSApplication.shared.keyWindow?.firstResponder as? NSText {
+                        if let um = textView.undoManager, um.canRedo {
+                            um.redo()
+                        } else {
+                            NSApplication.shared.sendAction(Selector(("redo:")), to: nil, from: nil)
+                        }
+                    } else {
+                        model.redo()
+                    }
                 }
                 .keyboardShortcut("z", modifiers: [.command, .shift])
-                .disabled(!model.telemetry.canRedo)
+                .disabled(!model.telemetry.canRedo && !model.isEditingTextField)
             }
-
-            CommandGroup(replacing: .pasteboard) {}
 
             CommandGroup(after: .undoRedo) {
                 Divider()
@@ -417,7 +550,7 @@ struct AVeryPersonalPainterApp: App {
                 Divider()
 
                 Button("Imagen de referencia…") {
-                    openWindow(id: "reference")
+                    model.openReferencePanel()
                 }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
 
@@ -637,11 +770,5 @@ struct AVeryPersonalPainterApp: App {
                 .preferredColorScheme(model.studioTheme.colorScheme)
         }
         .windowResizability(.contentSize)
-
-        Window("Imagen de referencia", id: "reference") {
-            ReferenceImageWindowView(model: model)
-                .preferredColorScheme(model.studioTheme.colorScheme)
-        }
-        .defaultSize(width: 360, height: 440)
     }
 }

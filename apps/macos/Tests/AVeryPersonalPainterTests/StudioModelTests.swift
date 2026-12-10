@@ -545,4 +545,287 @@ struct StudioModelTests {
         #expect(abs(model.camera.rotationRad) < 1e-4)
         #expect(model.camera.safeInsets == insets)
     }
+
+    @Test("Mixing tray FFI exposes 5 sculpted porcelain well centers and snaps divider coordinates cleanly")
+    func mixingTrayWellCentersAndDividerSnap() {
+        let (model, defaults, suiteName, tempDir) = makeIsolatedModel()
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        let centers = EngineBridge.mixingTrayWellCenters()
+        #expect(centers.count == 5)
+
+        let expected: [(Float, Float)] = [
+            (72.96, 128.0),
+            (190.72, 128.0),
+            (321.28, 128.0),
+            (439.04, 128.0),
+            (256.0, 373.76),
+        ]
+        for (actual, exp) in zip(centers, expected) {
+            #expect(abs(actual.0 - exp.0) < 0.05)
+            #expect(abs(actual.1 - exp.1) < 0.05)
+        }
+
+        // Legacy divider coordinates (132, 128) and (256, 128) must snap strictly inside valid wells (< 5)
+        let snap132 = EngineBridge.snapMixingTrayPoint(x: 132.0, y: 128.0)
+        #expect(snap132.wellID < 5)
+        #expect(snap132.x.isFinite && snap132.y.isFinite)
+        #expect(abs(snap132.x - 132.0) > 1.0)
+
+        let snap256 = EngineBridge.snapMixingTrayPoint(x: 256.0, y: 128.0)
+        #expect(snap256.wellID < 5)
+        #expect(snap256.x.isFinite && snap256.y.isFinite)
+        #expect(abs(snap256.x - 256.0) > 1.0)
+
+        // Deposit through StudioModel works both with auto-cycling wells and divider snap coordinates
+        model.createNewDocument(preset: .preset2K, support: .coldPress, warmth: 0.35)
+        #expect(!model.hasUnsavedChanges)
+        model.depositPigmentOnTray(slot: 0)
+        #expect(model.hasUnsavedChanges)
+        model.depositPigmentOnTray(slot: 2, x: 132.0, y: 128.0)
+        #expect(model.activeRecipe.dominantSlot == 2)
+    }
+
+    @Test("Saved mixtures persist by stable pigment key, decode legacy JSON, use safe LRU, and persist tool memories")
+    func savedMixturesStableKeyLRUAndToolMemoryPersistence() throws {
+        let (model, defaults, suiteName, tempDir) = makeIsolatedModel()
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        // Verify duplicate PBr7 codes have distinct stable keys (Burnt Umber slot 2 vs Burnt Sienna slot 10)
+        let umber = try #require(model.pigmentMetadata(forSlot: 2))
+        let sienna = try #require(model.pigmentMetadata(forSlot: 10))
+        #expect(umber.code == "PBr7")
+        #expect(sienna.code == "PBr7")
+        #expect(umber.stableKey != sienna.stableKey)
+
+        // Save mixture combining both PBr7 pigments and verify stableKey mapping survives roundtrip
+        var earthMix = PigmentRecipeModel(slots: Array(repeating: 0, count: 16), water: 0.60, load: 0.80)
+        earthMix.slots[2] = 0.70
+        earthMix.slots[10] = 0.30
+        model.applyRecipe(earthMix)
+        let savedIdx = try #require(model.saveActiveMixture(into: 0))
+        #expect(savedIdx == 0)
+        let savedEntry = try #require(model.savedMixtures[0])
+        #expect(abs((savedEntry.pigmentWeightsByKey?[umber.stableKey] ?? 0) - 0.70) < 1e-4)
+        #expect(abs((savedEntry.pigmentWeightsByKey?[sienna.stableKey] ?? 0) - 0.30) < 1e-4)
+
+        // Legacy SavedMixtureSlot JSON (without pigmentWeightsByKey or lastUsedTimestamp) must decode cleanly
+        let legacyJSON = """
+        {
+          "id": 3,
+          "name": "Veladura heredada",
+          "recipeSlots": [0.8, 0.2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+          "water": 0.7,
+          "load": 0.6,
+          "previewR": 0.2,
+          "previewG": 0.4,
+          "previewB": 0.6
+        }
+        """
+        let decodedLegacy = try JSONDecoder().decode(SavedMixtureSlot.self, from: Data(legacyJSON.utf8))
+        #expect(decodedLegacy.pigmentWeightsByKey == nil)
+        #expect(decodedLegacy.lastUsedTimestamp == 0.0)
+        let legacyResolved = decodedLegacy.resolvedRecipe(catalog: model.factoryPigments)
+        #expect(abs(legacyResolved.slots[0] - 0.8) < 1e-4)
+        #expect(abs(legacyResolved.slots[1] - 0.2) < 1e-4)
+
+        // Fill remaining 7 slots (slots 1..7)
+        for i in 1..<StudioModel.savedMixtureSlotCount {
+            model.selectPigmentWell(slot: i)
+            let idx = model.saveActiveMixture()
+            #expect(idx == i)
+        }
+        let slot1OldName = try #require(model.savedMixtures[1]?.name)
+
+        // Load slot 0 -> updates its LRU timestamp so slot 1 becomes the least-recently-used slot!
+        #expect(model.loadSavedMixture(at: 0))
+
+        // Saving a 9th mixture must replace slot 1 (LRU), NOT slot 0, and announce the replacement in toast
+        model.selectPigmentWell(slot: 12)
+        let replacedIdx = model.saveActiveMixture()
+        #expect(replacedIdx == 1)
+        #expect(model.savedMixtures[0]?.pigmentWeightsByKey?[umber.stableKey] != nil)
+        #expect(model.savedMixtures[1]?.recipe.dominantSlot == 12)
+        #expect(model.toast?.message == "Pocillo 2 reemplazado")
+        #expect(model.toast?.detail == "Reemplazó «\(slot1OldName)»")
+
+        // Per-tool memories & Limited Harmony persist across StudioModel relaunch
+        model.selectTool(.watercolorRound)
+        model.brushSize = 84.0
+        model.brushWater = 0.77
+        model.brushLoad = 0.55
+        model.brushDynamics = BrushDynamicsModel(opacity: 0.80, flow: 0.70, granulationBoost: 0.40, spacingScale: 1.20, jitter: 0.15)
+        model.selectTool(.graphite2B)
+        model.brushSize = 18.0
+        model.brushLoad = 0.64
+        model.setLimitedHarmonyEnabled(true)
+
+        let relaunched = StudioModel(
+            userDefaults: defaults,
+            recentDocumentsStore: RecentDocumentsStore(defaults: defaults, storageKey: "test.model.recents.w2", requireExistingFiles: false),
+            autosaveManager: AutosaveManager(recoveryDirectory: tempDir)
+        )
+        #expect(relaunched.isLimitedHarmonyEnabled == true)
+        #expect(abs(relaunched.brushSize - 84.0) < 1e-4)
+        #expect(abs(relaunched.brushWater - 0.77) < 1e-4)
+        #expect(abs(relaunched.brushLoad - 0.55) < 1e-4)
+        #expect(abs(relaunched.brushDynamics.opacity - 0.80) < 1e-4)
+        relaunched.selectTool(.graphite2B)
+        #expect(abs(relaunched.brushSize - 18.0) < 1e-4)
+        #expect(abs(relaunched.brushLoad - 0.64) < 1e-4)
+
+        // Resetting active tool persists immediately
+        relaunched.resetActiveToolToDefaults()
+        let relaunched2 = StudioModel(
+            userDefaults: defaults,
+            recentDocumentsStore: RecentDocumentsStore(defaults: defaults, storageKey: "test.model.recents.w2b", requireExistingFiles: false),
+            autosaveManager: AutosaveManager(recoveryDirectory: tempDir)
+        )
+        relaunched2.selectTool(.graphite2B)
+        #expect(abs(relaunched2.brushSize - ToolChoice.graphite2B.defaultSize) < 1e-4)
+        #expect(abs(relaunched2.brushLoad - ToolChoice.graphite2B.defaultLoad) < 1e-4)
+    }
+
+    @Test("Linear Beer-Lambert reference sampler recovers pure factory pigments, excludes Titanium White in watercolor, and averages 5x5")
+    func linearBeerLambertReferenceSamplerAnd5x5Averaging() throws {
+        let (model, defaults, suiteName, tempDir) = makeIsolatedModel()
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        model.selectTool(.watercolorRound)
+
+        // Every non-white factory pigment (slots 0..<13) must recover itself as dominant (>= 0.85) with ZERO Titanium White (slot 13)
+        for pigment in model.factoryPigments where pigment.id != 13 {
+            let detailed = model.matchPhysicalRecipeDetailed(
+                displayP3Red: pigment.previewR,
+                green: pigment.previewG,
+                blue: pigment.previewB
+            )
+            #expect(detailed.recipe.dominantSlot == pigment.id)
+            #expect(detailed.recipe.slots[pigment.id] >= 0.85)
+            #expect(detailed.recipe.slots[13] == 0.0)
+            #expect(detailed.deltaE < 6.0)
+        }
+
+        // Pale / pastel targets under watercolor must NEVER mix Titanium White (slot 13)
+        for (r, g, b) in [(Float(0.76), Float(0.86), Float(0.95)), (0.93, 0.81, 0.74), (0.85, 0.92, 0.84)] {
+            let recipe = model.matchPhysicalRecipe(displayP3Red: r, green: g, blue: b)
+            #expect(recipe.slots[13] == 0.0)
+        }
+
+        // Gouache Opaque DOES allow Titanium White (slot 13) for bright paper-white highlights
+        model.selectTool(.gouacheOpaque)
+        let whiteGouache = model.matchPhysicalRecipe(displayP3Red: 0.97, green: 0.97, blue: 0.96)
+        #expect(whiteGouache.dominantSlot == 13)
+
+        // Cached 5x5 sampler averages out single-pixel noise & sets target + achieved + ΔE
+        model.selectTool(.watercolorRound)
+        let pb29 = try #require(model.factoryPigments.first)
+        let w = 16
+        let h = 16
+        let rByte = UInt8((min(max(pb29.previewR, 0), 1) * 255.0).rounded())
+        let gByte = UInt8((min(max(pb29.previewG, 0), 1) * 255.0).rounded())
+        let bByte = UInt8((min(max(pb29.previewB, 0), 1) * 255.0).rounded())
+        var rgba = [UInt8](repeating: 255, count: w * h * 4)
+        for i in 0..<(w * h) {
+            rgba[i * 4] = rByte
+            rgba[i * 4 + 1] = gByte
+            rgba[i * 4 + 2] = bByte
+            rgba[i * 4 + 3] = 255
+        }
+        // Inject a bright white hot pixel right at center (8, 8) to test 5x5 noise suppression
+        let centerIdx = (8 * w + 8) * 4
+        rgba[centerIdx] = 255
+        rgba[centerIdx + 1] = 255
+        rgba[centerIdx + 2] = 255
+        let bitmap = try #require(ReferenceSamplingBitmap(width: w, height: h, rgba8: rgba))
+        model.setReferenceSamplingBitmapForTesting(bitmap)
+
+        let sampled = try #require(model.sampleReferenceColor(atNormalized: CGPoint(x: 0.53, y: 0.53)))
+        #expect(sampled.b > sampled.r + 0.25)
+        #expect(model.activeRecipe.dominantSlot == 0)
+        #expect(model.activeRecipe.slots[13] == 0.0)
+        #expect(model.lastReferenceSampledColor != nil)
+        #expect(model.lastReferenceAchievedColor != nil)
+        #expect(model.lastReferenceDeltaE != nil)
+
+        // Pan clamping always keeps >= 25% of reference image visible
+        let clampedPan = StudioModel.clampedReferencePanOffset(
+            CGSize(width: 9999, height: -9999),
+            fittedSize: CGSize(width: 300, height: 240),
+            zoom: 2.0,
+            viewportSize: CGSize(width: 340, height: 320)
+        )
+        #expect(clampedPan.width <= 320.0 + 1e-4)
+        #expect(clampedPan.height >= -280.0 - 1e-4)
+
+        // ReferenceToneMode stays synced with referenceGrayscale
+        model.referenceToneMode = .posterize3
+        #expect(model.referenceGrayscale == true)
+        model.referenceToneMode = .original
+        #expect(model.referenceGrayscale == false)
+    }
+
+    @Test("Radial menu clamps edge origins identically for display & hit-testing and resolves all 8 fixed sectors")
+    func radialMenuEdgeClampingAnd8Sectors() {
+        let (model, defaults, suiteName, tempDir) = makeIsolatedModel()
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        let container = CGSize(width: 1440, height: 900)
+        let pad = RadialMenuState.defaultRingRadius + RadialMenuState.defaultEdgeMargin
+
+        // Top-left corner (4, 4) -> clamped cleanly inside margins
+        model.openRadialMenu(at: CGPoint(x: 4, y: 4), in: container)
+        let expectedTL = RadialMenuState.clampedCenter(for: CGPoint(x: 4, y: 4), in: container)
+        #expect(model.radialMenu.isOpen)
+        #expect(model.radialMenu.center == expectedTL)
+        #expect(model.radialMenu.centerYDown == expectedTL)
+        #expect(abs(expectedTL.x - pad) < 1e-4)
+        #expect(abs(expectedTL.y - pad) < 1e-4)
+        // Idempotent when re-clamped by view
+        #expect(RadialMenuState.clampedCenter(for: model.radialMenu.center, in: container) == expectedTL)
+
+        // Bottom-right corner (1436, 896) -> clamped cleanly inside margins
+        model.openRadialMenu(at: CGPoint(x: 1436, y: 896), in: container)
+        let expectedBR = RadialMenuState.clampedCenter(for: CGPoint(x: 1436, y: 896), in: container)
+        #expect(model.radialMenu.center == expectedBR)
+        #expect(abs(expectedBR.x - (container.width - pad)) < 1e-4)
+        #expect(abs(expectedBR.y - (container.height - pad)) < 1e-4)
+
+        // All 8 fixed sectors resolve accurately around the clamped origin
+        let origin = model.radialMenu.center
+        for expectedSector in 0..<RadialMenuState.sectorCount {
+            let angle = RadialMenuState.angleRadians(forSector: expectedSector)
+            let ptr = CGPoint(
+                x: origin.x + CGFloat(cos(angle)) * RadialMenuState.defaultRingRadius,
+                y: origin.y + CGFloat(sin(angle)) * RadialMenuState.defaultRingRadius
+            )
+            let resolved = RadialMenuState.resolveSectorIndex(from: origin, pointer: ptr)
+            #expect(resolved == expectedSector)
+        }
+
+        // Center dead-zone and far-outside return nil
+        #expect(RadialMenuState.resolveSectorIndex(from: origin, pointer: CGPoint(x: origin.x + 10, y: origin.y)) == nil)
+        #expect(RadialMenuState.resolveSectorIndex(from: origin, pointer: CGPoint(x: origin.x + 240, y: origin.y)) == nil)
+
+        // 3 recent tools strictly exclude selectedTool and are always distinct across every instrument
+        for tool in ToolChoice.allCases {
+            model.selectTool(tool)
+            let recents = model.radialRecentTools
+            #expect(recents.count == 3)
+            #expect(Set(recents).count == 3)
+            #expect(!recents.contains(tool))
+        }
+    }
 }

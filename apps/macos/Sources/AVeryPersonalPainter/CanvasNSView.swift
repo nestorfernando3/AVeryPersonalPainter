@@ -27,6 +27,10 @@ final class CanvasNSView: NSView {
     private var metalLayerRef: CAMetalLayer?
     private let cursorShadowLayer = CAShapeLayer()
     private let cursorRingLayer = CAShapeLayer()
+    private let waterArcShadowLayer = CAShapeLayer()
+    private let waterArcLayer = CAShapeLayer()
+    private let pigmentArcShadowLayer = CAShapeLayer()
+    private let pigmentArcLayer = CAShapeLayer()
 
     private var displayLink: CADisplayLink?
     private var lastDisplayTimestamp: CFTimeInterval = 0
@@ -136,8 +140,42 @@ final class CanvasNSView: NSView {
         cursorRingLayer.isHidden = true
         cursorRingLayer.actions = disabledActions
 
+        let ceruleanCG = NSColor(displayP3Red: 0.220, green: 0.635, blue: 0.910, alpha: 0.94).cgColor
+
+        waterArcShadowLayer.fillColor = nil
+        waterArcShadowLayer.strokeColor = NSColor.black.withAlphaComponent(0.28).cgColor
+        waterArcShadowLayer.lineWidth = 3.0
+        waterArcShadowLayer.lineCap = .round
+        waterArcShadowLayer.isHidden = true
+        waterArcShadowLayer.actions = disabledActions
+
+        waterArcLayer.fillColor = nil
+        waterArcLayer.strokeColor = ceruleanCG
+        waterArcLayer.lineWidth = 1.75
+        waterArcLayer.lineCap = .round
+        waterArcLayer.isHidden = true
+        waterArcLayer.actions = disabledActions
+
+        pigmentArcShadowLayer.fillColor = nil
+        pigmentArcShadowLayer.strokeColor = NSColor.black.withAlphaComponent(0.28).cgColor
+        pigmentArcShadowLayer.lineWidth = 3.0
+        pigmentArcShadowLayer.lineCap = .round
+        pigmentArcShadowLayer.isHidden = true
+        pigmentArcShadowLayer.actions = disabledActions
+
+        pigmentArcLayer.fillColor = nil
+        pigmentArcLayer.strokeColor = NSColor.white.withAlphaComponent(0.92).cgColor
+        pigmentArcLayer.lineWidth = 1.75
+        pigmentArcLayer.lineCap = .round
+        pigmentArcLayer.isHidden = true
+        pigmentArcLayer.actions = disabledActions
+
         layer.addSublayer(cursorShadowLayer)
         layer.addSublayer(cursorRingLayer)
+        layer.addSublayer(waterArcShadowLayer)
+        layer.addSublayer(waterArcLayer)
+        layer.addSublayer(pigmentArcShadowLayer)
+        layer.addSublayer(pigmentArcLayer)
 
         metalLayerRef = layer
         return layer
@@ -252,7 +290,7 @@ final class CanvasNSView: NSView {
                   event.window === win,
                   win.isKeyWindow,
                   win.attachedSheet == nil,
-                  !(win.firstResponder is NSTextView) else {
+                  !(win.firstResponder is NSText) else {
                 return event
             }
             if event.type == .keyDown {
@@ -268,6 +306,10 @@ final class CanvasNSView: NSView {
         CATransaction.setDisableActions(true)
         cursorShadowLayer.frame = bounds
         cursorRingLayer.frame = bounds
+        waterArcShadowLayer.frame = bounds
+        waterArcLayer.frame = bounds
+        pigmentArcShadowLayer.frame = bounds
+        pigmentArcLayer.frame = bounds
         CATransaction.commit()
     }
 
@@ -371,10 +413,19 @@ final class CanvasNSView: NSView {
         }
 
         let now = CACurrentMediaTime()
-        if now - lastTelemetryPollTime >= (1.0 / 12.0) {
+        let pollInterval = model.isActivelyPainting ? (1.0 / 30.0) : (1.0 / 12.0)
+        if now - lastTelemetryPollTime >= pollInterval {
             lastTelemetryPollTime = now
+            let prevWater = model.telemetry.brushWaterRemaining
+            let prevPigment = model.telemetry.brushPigmentRemaining
             let snapshot = model.engineBridge.pollTelemetry()
             model.handlePolledTelemetry(snapshot)
+            if isPointerInside && (
+                abs(snapshot.brushWaterRemaining - prevWater) > 0.005
+                || abs(snapshot.brushPigmentRemaining - prevPigment) > 0.005
+            ) {
+                updateHoverCursorGeometry()
+            }
         }
     }
 
@@ -559,11 +610,12 @@ final class CanvasNSView: NSView {
         }
         interactionMode = .idle
         model.optionDragHUD = nil
+        model.liveStylusPressure = 0.0
         setMouseCoalescingDisabled(false)
         setActivelyPainting(false)
     }
 
-    // MARK: - Hover Brush Ring / Fine Dot Cursor Overlay
+    // MARK: - Hover Brush Ring, Reservoir Micro-Arcs & Fine Dot Cursor Overlay
 
     private func setHoverCursorVisible(_ visible: Bool) {
         let shouldShow = visible && !isSpaceHeld && !isRHeld && !model.radialMenu.isOpen
@@ -571,6 +623,12 @@ final class CanvasNSView: NSView {
         CATransaction.setDisableActions(true)
         cursorShadowLayer.isHidden = !shouldShow
         cursorRingLayer.isHidden = !shouldShow
+        if !shouldShow {
+            waterArcShadowLayer.isHidden = true
+            waterArcLayer.isHidden = true
+            pigmentArcShadowLayer.isHidden = true
+            pigmentArcLayer.isHidden = true
+        }
         CATransaction.commit()
     }
 
@@ -593,6 +651,7 @@ final class CanvasNSView: NSView {
         }
 
         let path: CGPath
+        var contourOuterRadiusPt: CGFloat = 0.0
         if model.cursorStyle == .fineDot {
             let dotRadius: CGFloat = 3.0
             let dotRect = CGRect(
@@ -612,6 +671,7 @@ final class CanvasNSView: NSView {
             let toolAspect = model.selectedTool.cursorBaseAspect
             let radiusMajor = baseRadiusPt * (1.0 + 0.45 * tiltFactor) * sqrt(toolAspect)
             let radiusMinor = max(baseRadiusPt * max(1.0 - 0.18 * tiltFactor, 0.4) / sqrt(toolAspect), 1.8)
+            contourOuterRadiusPt = CGFloat(max(radiusMajor, baseRadiusPt))
 
             let screenAngleAppKit = CGFloat(-lastStylusScreenAzimuth)
             var transform = CGAffineTransform(translationX: lastHoverPointView.x, y: lastHoverPointView.y)
@@ -624,6 +684,64 @@ final class CanvasNSView: NSView {
                 height: radiusMinor * 2.0
             )
             path = CGPath(ellipseIn: rect, transform: &transform)
+        }
+
+        // Live Water & Pigment Reservoir Micro-Arcs (wet watercolor/gouache/ink tools only;
+        // hidden cleanly for dry graphite/charcoal/eraser, absorbent sponge, and fineDot style).
+        let showWetReservoirArcs = model.cursorStyle != .fineDot
+            && !model.stylusEraserActive
+            && model.selectedTool.medium == .watercolor
+            && model.selectedTool != .absorbentSponge
+
+        var waterPath: CGPath? = nil
+        var waterOpacity: Float = 0.0
+        var pigmentPath: CGPath? = nil
+        var pigmentOpacity: Float = 0.0
+        var pigmentCGColor: CGColor? = nil
+
+        if showWetReservoirArcs {
+            let arcRadius = max(contourOuterRadiusPt, 5.5) + 3.5
+            let maxArcSpan: CGFloat = 130.0 * .pi / 180.0
+
+            // Left / Top-Left cerulean water reservoir micro-arc (Y-up AppKit coordinates: 102° -> 232° CCW)
+            let waterFrac = CGFloat(min(max(model.telemetry.brushWaterRemaining, 0.0), 1.0))
+            if waterFrac >= 0.02 {
+                let startAngle: CGFloat = 102.0 * .pi / 180.0
+                let endAngle = startAngle + maxArcSpan * waterFrac
+                let mutable = CGMutablePath()
+                mutable.addArc(
+                    center: lastHoverPointView,
+                    radius: arcRadius,
+                    startAngle: startAngle,
+                    endAngle: endAngle,
+                    clockwise: false
+                )
+                waterPath = mutable
+                waterOpacity = Float(0.28 + 0.72 * waterFrac)
+            }
+
+            // Right / Top-Right active-pigment reservoir micro-arc (78° -> -52° CW)
+            if model.selectedTool.usesPigmentLoad && !model.activeRecipe.isCleanWater {
+                let pigmentFrac = CGFloat(min(max(model.telemetry.brushPigmentRemaining, 0.0), 1.0))
+                if pigmentFrac >= 0.02 {
+                    let startAngle: CGFloat = 78.0 * .pi / 180.0
+                    let endAngle = startAngle - maxArcSpan * pigmentFrac
+                    let mutable = CGMutablePath()
+                    mutable.addArc(
+                        center: lastHoverPointView,
+                        radius: arcRadius,
+                        startAngle: startAngle,
+                        endAngle: endAngle,
+                        clockwise: true
+                    )
+                    pigmentPath = mutable
+                    pigmentOpacity = Float(0.28 + 0.72 * pigmentFrac)
+                    pigmentCGColor = (
+                        NSColor(model.activeSwatchColor).usingColorSpace(.displayP3)
+                            ?? NSColor(model.activeSwatchColor)
+                    ).cgColor
+                }
+            }
         }
 
         CATransaction.begin()
@@ -645,6 +763,31 @@ final class CanvasNSView: NSView {
         }
         cursorShadowLayer.isHidden = false
         cursorRingLayer.isHidden = false
+
+        if let waterPath {
+            waterArcShadowLayer.path = waterPath
+            waterArcShadowLayer.opacity = waterOpacity
+            waterArcShadowLayer.isHidden = false
+            waterArcLayer.path = waterPath
+            waterArcLayer.opacity = waterOpacity
+            waterArcLayer.isHidden = false
+        } else {
+            waterArcShadowLayer.isHidden = true
+            waterArcLayer.isHidden = true
+        }
+
+        if let pigmentPath, let pigmentCGColor {
+            pigmentArcShadowLayer.path = pigmentPath
+            pigmentArcShadowLayer.opacity = pigmentOpacity
+            pigmentArcShadowLayer.isHidden = false
+            pigmentArcLayer.path = pigmentPath
+            pigmentArcLayer.strokeColor = pigmentCGColor
+            pigmentArcLayer.opacity = pigmentOpacity
+            pigmentArcLayer.isHidden = false
+        } else {
+            pigmentArcShadowLayer.isHidden = true
+            pigmentArcLayer.isHidden = true
+        }
         CATransaction.commit()
     }
 
@@ -701,6 +844,7 @@ final class CanvasNSView: NSView {
 
         if case .painting(let pointerKind) = interactionMode {
             let sample = buildStrokeSample(from: event, phase: .move, pointerKind: pointerKind)
+            model.liveStylusPressure = sample.pressure
             enqueueIfNotDuplicate(sample)
         }
     }
@@ -768,7 +912,8 @@ final class CanvasNSView: NSView {
             return
         }
 
-        // Auto-collapse unpinned physical palette & radial menu when brush touches the sheet
+        // Auto-collapse unpinned physical palette, radial menu & transient top-bar popovers when brush touches paper
+        model.dismissTransientPopoversForStroke()
         model.handleCanvasTouchDown()
 
         let pointerKind = resolvePointerKind(for: event)
@@ -777,6 +922,7 @@ final class CanvasNSView: NSView {
         setActivelyPainting(true)
 
         let sample = buildStrokeSample(from: event, phase: .down, pointerKind: pointerKind)
+        model.liveStylusPressure = sample.pressure
         enqueueIfNotDuplicate(sample)
 
         let pt = convert(event.locationInWindow, from: nil)
@@ -834,6 +980,7 @@ final class CanvasNSView: NSView {
 
         case .painting(let pointerKind):
             let sample = buildStrokeSample(from: event, phase: .move, pointerKind: pointerKind)
+            model.liveStylusPressure = sample.pressure
             enqueueIfNotDuplicate(sample)
             let pt = convert(event.locationInWindow, from: nil)
             updateHoverCursor(viewPointAppKit: pt)
@@ -844,6 +991,7 @@ final class CanvasNSView: NSView {
         defer {
             interactionMode = .idle
             model.optionDragHUD = nil
+            model.liveStylusPressure = 0.0
             setMouseCoalescingDisabled(false)
             setActivelyPainting(false)
             if isSpaceHeld {
@@ -861,28 +1009,23 @@ final class CanvasNSView: NSView {
         }
     }
 
-    // MARK: - Stylus Barrel / Secondary Button -> Radial Quick Menu
+    // MARK: - Stylus Barrel / Secondary Button -> Fixed 8-Sector Radial Quick Menu
 
     private func openRadialMenu(at screenYDown: CGPoint) {
         window?.makeFirstResponder(self)
         withAnimation(.snappy(duration: 0.14)) {
-            model.radialMenu = RadialMenuState(
-                isOpen: true,
-                centerYDown: screenYDown,
-                hoveredIndex: nil
-            )
+            model.openRadialMenu(at: screenYDown, in: bounds.size)
         }
-        interactionMode = .radialGesture(originYDown: screenYDown)
+        // Store the exact same clamped center for drag/flick hit-testing.
+        interactionMode = .radialGesture(originYDown: model.radialMenu.centerYDown)
         setHoverCursorVisible(false)
     }
 
     private func trackRadialMenuDrag(to screenYDown: CGPoint) {
         guard case .radialGesture(let origin) = interactionMode else { return }
-        let count = 4 + min(model.recentTools.count, 3)
         let hovered = RadialMenuView.resolvePetalIndex(
             from: origin,
-            pointer: screenYDown,
-            itemCount: count
+            pointer: screenYDown
         )
         if model.radialMenu.hoveredIndex != hovered {
             model.radialMenu.hoveredIndex = hovered
@@ -895,11 +1038,9 @@ final class CanvasNSView: NSView {
     private func finishRadialMenuGesture(at screenYDown: CGPoint) {
         guard case .radialGesture(let origin) = interactionMode else { return }
         interactionMode = .idle
-        let count = 4 + min(model.recentTools.count, 3)
         if let picked = RadialMenuView.resolvePetalIndex(
             from: origin,
-            pointer: screenYDown,
-            itemCount: count
+            pointer: screenYDown
         ) {
             RadialMenuView.executeItem(at: picked, model: model)
             withAnimation(.easeOut(duration: 0.12)) {
