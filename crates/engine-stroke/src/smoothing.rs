@@ -1,0 +1,700 @@
+//! Circular sliding-window smoothing (`SmoothCircular`) and `kurbo` Centripetal
+//! Catmull-Rom spline reconstruction (`α = 0.5`) with strict arc-length resampling.
+
+use std::collections::VecDeque;
+
+use core::f32::consts::FRAC_PI_2;
+
+use glam::Vec2;
+use kurbo::{CubicBez, ParamCurve, ParamCurveArclen, ParamCurveDeriv, Point};
+
+use crate::one_euro::{wrap_angle_tau, wrap_signed_pi};
+use crate::{PointerKind, StrokePhase};
+
+/// Maximum physical velocity impulse clamped to protect GPU fluid stability (`px/s`).
+const MAX_VELOCITY_PX_PER_SEC: f32 = 8000.0;
+const ARCLEN_ACCURACY: f64 = 1e-3;
+const INV_ARCLEN_ACCURACY: f64 = 1e-4;
+
+/// Filtered stylus control point feeding the spline reconstructor.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct FilteredControlPoint {
+    pub pos: Vec2,
+    pub pressure: f32,
+    pub altitude: f32,
+    pub azimuth: f32,
+    pub barrel_rotation: f32,
+    pub time_sec: f64,
+    pub pointer_kind: PointerKind,
+}
+
+/// Resampled physical stroke state along a `kurbo::CubicBez` spline segment.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct ResampledPoint {
+    pub pos: Vec2,
+    pub vel: Vec2,
+    pub tangent: Vec2,
+    pub pressure: f32,
+    pub altitude: f32,
+    pub azimuth: f32,
+    pub barrel_rotation: f32,
+    pub pointer_kind: PointerKind,
+    pub is_start: bool,
+    pub is_end: bool,
+}
+
+/// True circular angular mean `atan2(sum(sin), sum(cos))` wrapped into `[0, 2π)`.
+///
+/// Immune to wrap-around jumps across `0` / `2π`.
+pub fn circular_mean(angles: &[f32]) -> f32 {
+    if angles.is_empty() {
+        return 0.0;
+    }
+    let mut sum_sin = 0.0f64;
+    let mut sum_cos = 0.0f64;
+    let mut last = 0.0f32;
+    for &a in angles {
+        if a.is_finite() {
+            let rad = a as f64;
+            sum_sin += rad.sin();
+            sum_cos += rad.cos();
+            last = a;
+        }
+    }
+    if sum_sin.hypot(sum_cos) < 1e-9 {
+        wrap_angle_tau(last)
+    } else {
+        wrap_angle_tau(sum_sin.atan2(sum_cos) as f32)
+    }
+}
+
+/// Weighted circular angular mean `atan2(sum(w * sin), sum(w * cos))` wrapped into `[0, 2π)`.
+pub fn weighted_circular_mean(samples: &[(f32, f32)]) -> f32 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    let mut sum_sin = 0.0f64;
+    let mut sum_cos = 0.0f64;
+    let mut last = 0.0f32;
+    for &(angle, weight) in samples {
+        if angle.is_finite() && weight.is_finite() && weight > 0.0 {
+            let rad = angle as f64;
+            let w = weight as f64;
+            sum_sin += w * rad.sin();
+            sum_cos += w * rad.cos();
+            last = angle;
+        }
+    }
+    if sum_sin.hypot(sum_cos) < 1e-9 {
+        wrap_angle_tau(last)
+    } else {
+        wrap_angle_tau(sum_sin.atan2(sum_cos) as f32)
+    }
+}
+
+/// Shortest-arc circular linear interpolation between angles `a` and `b` wrapped into `[0, 2π)`.
+#[inline]
+pub fn lerp_angle(a: f32, b: f32, t: f32) -> f32 {
+    let delta = wrap_signed_pi(b - a);
+    wrap_angle_tau(a + delta * t.clamp(0.0, 1.0))
+}
+
+/// Sliding-window smoother for `SmoothCircular` mode with weighted linear averaging
+/// for position/pressure/altitude and true circular angular mean for azimuth & barrel rotation.
+#[derive(Clone, Debug)]
+pub struct CircularWindowSmoother {
+    window_size: usize,
+    window: VecDeque<FilteredControlPoint>,
+}
+
+impl Default for CircularWindowSmoother {
+    fn default() -> Self {
+        Self::new(5)
+    }
+}
+
+impl CircularWindowSmoother {
+    pub fn new(window_size: usize) -> Self {
+        let cap = window_size.max(1);
+        Self {
+            window_size: cap,
+            window: VecDeque::with_capacity(cap + 1),
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.window.clear();
+    }
+
+    /// Push a raw sample into the sliding window and return the smoothed control point.
+    pub fn push(
+        &mut self,
+        point: FilteredControlPoint,
+        phase: StrokePhase,
+    ) -> FilteredControlPoint {
+        if phase == StrokePhase::Down {
+            self.window.clear();
+            self.window.push_back(point);
+            return point;
+        }
+
+        if self.window.len() >= self.window_size {
+            self.window.pop_front();
+        }
+        self.window.push_back(point);
+
+        let n = self.window.len();
+        if n == 1 {
+            return point;
+        }
+
+        // Smooth tent/recency weights (1, 2, ..., n) keep curves buttery while preserving
+        // crisp responsiveness around tight turns.
+        let mut w_sum = 0.0f32;
+        let mut pos_acc = Vec2::ZERO;
+        let mut pressure_acc = 0.0f32;
+        let mut altitude_acc = 0.0f32;
+        let mut az_sin = 0.0f64;
+        let mut az_cos = 0.0f64;
+        let mut rot_sin = 0.0f64;
+        let mut rot_cos = 0.0f64;
+
+        for (i, pt) in self.window.iter().enumerate() {
+            let w = (i + 1) as f32;
+            w_sum += w;
+            pos_acc += pt.pos * w;
+            pressure_acc += pt.pressure * w;
+            altitude_acc += pt.altitude * w;
+
+            let wf = w as f64;
+            let az = pt.azimuth as f64;
+            let rot = pt.barrel_rotation as f64;
+            az_sin += wf * az.sin();
+            az_cos += wf * az.cos();
+            rot_sin += wf * rot.sin();
+            rot_cos += wf * rot.cos();
+        }
+
+        let inv_w = 1.0 / w_sum;
+        let avg_pos = pos_acc * inv_w;
+        // On lift-off, converge cleanly to the final stylus position so strokes never stop short.
+        let out_pos = if phase == StrokePhase::Up {
+            point.pos
+        } else {
+            avg_pos
+        };
+
+        let out_azimuth = if az_sin.hypot(az_cos) < 1e-9 {
+            wrap_angle_tau(point.azimuth)
+        } else {
+            wrap_angle_tau(az_sin.atan2(az_cos) as f32)
+        };
+        let out_barrel = if rot_sin.hypot(rot_cos) < 1e-9 {
+            wrap_angle_tau(point.barrel_rotation)
+        } else {
+            wrap_angle_tau(rot_sin.atan2(rot_cos) as f32)
+        };
+
+        FilteredControlPoint {
+            pos: out_pos,
+            pressure: (pressure_acc * inv_w).clamp(0.0, 1.0),
+            altitude: (altitude_acc * inv_w).clamp(0.0, FRAC_PI_2),
+            azimuth: out_azimuth,
+            barrel_rotation: out_barrel,
+            time_sec: point.time_sec,
+            pointer_kind: point.pointer_kind,
+        }
+    }
+}
+
+/// Construct a `kurbo::CubicBez` for span `[p1, p2]` using exact Centripetal Catmull-Rom
+/// parameterization (`α = 0.5`, Barry-Goldman / Yuksel et al. 2011) from 4 control points.
+///
+/// Centripetal (`α = 0.5`) guarantees zero cusps and zero self-intersections even across
+/// abrupt speed changes or uneven stylus sample spacing.
+pub fn centripetal_catmull_rom_segment(p0: Vec2, p1: Vec2, p2: Vec2, p3: Vec2) -> CubicBez {
+    let to_pt = |v: Vec2| Point::new(v.x as f64, v.y as f64);
+
+    let dist12 = p1.distance(p2) as f64;
+    if dist12 < 1e-5 {
+        let a = to_pt(p1);
+        let b = to_pt(p2);
+        return CubicBez::new(a, a, b, b);
+    }
+
+    // Mirror degenerate neighbor control points so tangents stay smooth at stroke ends.
+    let eff_p0 = if p0.distance(p1) < 1e-4 {
+        p1 + (p1 - p2)
+    } else {
+        p0
+    };
+    let eff_p3 = if p2.distance(p3) < 1e-4 {
+        p2 + (p2 - p1)
+    } else {
+        p3
+    };
+
+    // Centripetal knot intervals (alpha = 0.5 => sqrt of Euclidean chord length).
+    let d01 = (eff_p0.distance(p1) as f64).sqrt().max(1e-4);
+    let d12 = dist12.sqrt().max(1e-4);
+    let d23 = (p2.distance(eff_p3) as f64).sqrt().max(1e-4);
+
+    let v0 = [eff_p0.x as f64, eff_p0.y as f64];
+    let v1 = [p1.x as f64, p1.y as f64];
+    let v2 = [p2.x as f64, p2.y as f64];
+    let v3 = [eff_p3.x as f64, eff_p3.y as f64];
+
+    // Exact normalized Hermite tangents m1, m2 at u=0 and u=1 on [p1, p2]:
+    let mut c1 = [0.0f64; 2];
+    let mut c2 = [0.0f64; 2];
+    for axis in 0..2 {
+        let m1 = d12
+            * ((v1[axis] - v0[axis]) / d01 - (v2[axis] - v0[axis]) / (d01 + d12)
+                + (v2[axis] - v1[axis]) / d12);
+        let m2 = d12
+            * ((v2[axis] - v1[axis]) / d12 - (v3[axis] - v1[axis]) / (d12 + d23)
+                + (v3[axis] - v2[axis]) / d23);
+        c1[axis] = v1[axis] + m1 / 3.0;
+        c2[axis] = v2[axis] - m2 / 3.0;
+    }
+
+    CubicBez::new(
+        Point::new(v1[0], v1[1]),
+        Point::new(c1[0], c1[1]),
+        Point::new(c2[0], c2[1]),
+        Point::new(v2[0], v2[1]),
+    )
+}
+
+/// Stateful streaming Centripetal Catmull-Rom reconstructor & strict arc-length resampler.
+///
+/// Uses a 1-sample lookahead so every emitted span `[p1, p2]` has exact `C^1` centripetal
+/// tangents from `[p0, p1, p2, p3]`, flushing cleanly on `StrokePhase::Up`.
+#[derive(Clone, Debug, Default)]
+pub struct CatmullRomArcResampler {
+    history: VecDeque<FilteredControlPoint>,
+    arc_carry: f64,
+    last_tangent: Vec2,
+    active: bool,
+}
+
+impl CatmullRomArcResampler {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn reset(&mut self) {
+        self.history.clear();
+        self.arc_carry = 0.0;
+        self.last_tangent = Vec2::X;
+        self.active = false;
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
+    /// Feed a filtered control point and emit strictly arc-length-spaced [`ResampledPoint`]s.
+    pub fn push_point<F>(
+        &mut self,
+        point: FilteredControlPoint,
+        phase: StrokePhase,
+        spacing_for_pressure: F,
+        out: &mut Vec<ResampledPoint>,
+    ) where
+        F: Fn(f32, PointerKind) -> f32,
+    {
+        if phase == StrokePhase::Down || !self.active {
+            self.reset();
+            self.active = true;
+            self.history.push_back(point);
+            out.push(ResampledPoint {
+                pos: point.pos,
+                vel: Vec2::ZERO,
+                tangent: self.last_tangent,
+                pressure: point.pressure,
+                altitude: point.altitude,
+                azimuth: point.azimuth,
+                barrel_rotation: point.barrel_rotation,
+                pointer_kind: point.pointer_kind,
+                is_start: true,
+                is_end: phase == StrokePhase::Up,
+            });
+            if phase == StrokePhase::Up {
+                self.reset();
+            }
+            return;
+        }
+
+        // Ignore duplicate zero-displacement Move samples unless lifting up.
+        if phase != StrokePhase::Up {
+            if let Some(prev) = self.history.back() {
+                if prev.pos.distance(point.pos) < 1e-3 {
+                    return;
+                }
+            }
+        }
+
+        self.history.push_back(point);
+
+        match self.history.len() {
+            2 => {
+                // Only have [p0, p1]. Wait 1 sample for p2 unless stroke is lifting up now.
+                if phase == StrokePhase::Up {
+                    let p0 = self.history[0];
+                    let p1 = self.history[1];
+                    let virtual_prev = mirror_point(p0, p1);
+                    let virtual_next = mirror_point(p1, p0);
+                    let last_dist = self.resample_span(
+                        virtual_prev,
+                        p0,
+                        p1,
+                        virtual_next,
+                        &spacing_for_pressure,
+                        out,
+                    );
+                    self.finalize_stroke_end(p0, p1, last_dist, &spacing_for_pressure, out);
+                    self.reset();
+                }
+            }
+            3 => {
+                // Have [p0, p1, p2]: emit first span [p0, p1] with mirrored p_{-1} and real p2.
+                let p0 = self.history[0];
+                let p1 = self.history[1];
+                let p2 = self.history[2];
+                let virtual_prev = mirror_point(p0, p1);
+                let _ = self.resample_span(virtual_prev, p0, p1, p2, &spacing_for_pressure, out);
+
+                if phase == StrokePhase::Up {
+                    let virtual_next = mirror_point(p2, p1);
+                    let last_dist =
+                        self.resample_span(p0, p1, p2, virtual_next, &spacing_for_pressure, out);
+                    self.finalize_stroke_end(p1, p2, last_dist, &spacing_for_pressure, out);
+                    self.reset();
+                }
+            }
+            _ => {
+                // Keep window at 4 points [p0, p1, p2, p3]: emit interior span [p1, p2].
+                while self.history.len() > 4 {
+                    self.history.pop_front();
+                }
+                let p0 = self.history[0];
+                let p1 = self.history[1];
+                let p2 = self.history[2];
+                let p3 = self.history[3];
+                let _ = self.resample_span(p0, p1, p2, p3, &spacing_for_pressure, out);
+
+                if phase == StrokePhase::Up {
+                    let virtual_next = mirror_point(p3, p2);
+                    let last_dist =
+                        self.resample_span(p1, p2, p3, virtual_next, &spacing_for_pressure, out);
+                    self.finalize_stroke_end(p2, p3, last_dist, &spacing_for_pressure, out);
+                    self.reset();
+                }
+            }
+        }
+    }
+
+    /// Resample span `[p1, p2]` strictly by arc length, returning `Some(dist_remaining_to_p2)`
+    /// if at least one dab was emitted in this span, or `None` if the span was shorter than
+    /// the remaining spacing.
+    fn resample_span<F>(
+        &mut self,
+        p0: FilteredControlPoint,
+        p1: FilteredControlPoint,
+        p2: FilteredControlPoint,
+        p3: FilteredControlPoint,
+        spacing_for_pressure: &F,
+        out: &mut Vec<ResampledPoint>,
+    ) -> Option<f64>
+    where
+        F: Fn(f32, PointerKind) -> f32,
+    {
+        let bez = centripetal_catmull_rom_segment(p0.pos, p1.pos, p2.pos, p3.pos);
+        let seg_len = bez.arclen(ARCLEN_ACCURACY);
+        if !seg_len.is_finite() || seg_len <= 1e-5 {
+            return None;
+        }
+
+        let dt = ((p2.time_sec - p1.time_sec) as f32).clamp(1e-4, 0.25);
+        let speed = ((seg_len as f32) / dt).min(MAX_VELOCITY_PX_PER_SEC);
+        let chord_dir = (p2.pos - p1.pos).normalize_or_zero();
+
+        let first_spacing = (spacing_for_pressure(p1.pressure, p1.pointer_kind) as f64).max(1.0);
+        let mut s = if self.arc_carry >= first_spacing {
+            1e-4
+        } else {
+            first_spacing - self.arc_carry
+        };
+
+        let mut last_emitted_s: Option<f64> = None;
+        while s <= seg_len + 1e-4 {
+            let clamped_s = s.min(seg_len);
+            let u = bez
+                .inv_arclen(clamped_s, INV_ARCLEN_ACCURACY)
+                .clamp(0.0, 1.0);
+            let u_f32 = u as f32;
+
+            let pt = bez.eval(u);
+            let deriv = bez.deriv().eval(u);
+            let deriv_vec = Vec2::new(deriv.x as f32, deriv.y as f32);
+            let tangent = if deriv_vec.length_squared() > 1e-8 {
+                deriv_vec.normalize()
+            } else if chord_dir.length_squared() > 1e-8 {
+                chord_dir
+            } else {
+                self.last_tangent
+            };
+            self.last_tangent = tangent;
+
+            let pressure = p1.pressure + (p2.pressure - p1.pressure) * u_f32;
+            let altitude = p1.altitude + (p2.altitude - p1.altitude) * u_f32;
+            let azimuth = lerp_angle(p1.azimuth, p2.azimuth, u_f32);
+            let barrel_rotation = lerp_angle(p1.barrel_rotation, p2.barrel_rotation, u_f32);
+
+            out.push(ResampledPoint {
+                pos: Vec2::new(pt.x as f32, pt.y as f32),
+                vel: tangent * speed,
+                tangent,
+                pressure,
+                altitude,
+                azimuth,
+                barrel_rotation,
+                pointer_kind: p2.pointer_kind,
+                is_start: false,
+                is_end: false,
+            });
+
+            last_emitted_s = Some(clamped_s);
+            let next_step = (spacing_for_pressure(pressure, p2.pointer_kind) as f64).max(1.0);
+            s = clamped_s + next_step;
+        }
+
+        match last_emitted_s {
+            Some(emitted) => {
+                let rem = (seg_len - emitted).max(0.0);
+                self.arc_carry = rem;
+                Some(rem)
+            }
+            None => {
+                self.arc_carry += seg_len;
+                None
+            }
+        }
+    }
+
+    /// Ensure the stroke terminates with an explicit `is_end` point without creating an
+    /// artificial lump right over a dab that already landed on the lift-off position.
+    fn finalize_stroke_end<F>(
+        &mut self,
+        prev: FilteredControlPoint,
+        end: FilteredControlPoint,
+        last_span_rem: Option<f64>,
+        spacing_for_pressure: &F,
+        out: &mut Vec<ResampledPoint>,
+    ) where
+        F: Fn(f32, PointerKind) -> f32,
+    {
+        let end_spacing = (spacing_for_pressure(end.pressure, end.pointer_kind) as f64).max(1.0);
+        if let Some(rem) = last_span_rem {
+            if rem <= 0.35 * end_spacing {
+                if let Some(last) = out.last_mut() {
+                    last.is_end = true;
+                    return;
+                }
+            }
+        }
+
+        let delta = end.pos - prev.pos;
+        let dist = delta.length();
+        let dt = ((end.time_sec - prev.time_sec) as f32).clamp(1e-4, 0.25);
+        let tangent = if dist > 1e-4 {
+            delta / dist
+        } else {
+            self.last_tangent
+        };
+        let vel = if dist > 1e-4 {
+            tangent * (dist / dt).min(MAX_VELOCITY_PX_PER_SEC)
+        } else {
+            Vec2::ZERO
+        };
+
+        out.push(ResampledPoint {
+            pos: end.pos,
+            vel,
+            tangent,
+            pressure: end.pressure,
+            altitude: end.altitude,
+            azimuth: end.azimuth,
+            barrel_rotation: end.barrel_rotation,
+            pointer_kind: end.pointer_kind,
+            is_start: false,
+            is_end: true,
+        });
+    }
+}
+
+#[inline]
+fn mirror_point(
+    anchor: FilteredControlPoint,
+    neighbor: FilteredControlPoint,
+) -> FilteredControlPoint {
+    FilteredControlPoint {
+        pos: anchor.pos + (anchor.pos - neighbor.pos),
+        ..anchor
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::f32::consts::TAU;
+
+    use super::*;
+
+    #[test]
+    fn circular_mean_has_zero_wrap_around_jump_across_zero_and_two_pi() {
+        let angles = [TAU - 0.05, 0.05];
+        let mean = circular_mean(&angles);
+        let err = wrap_signed_pi(mean - 0.0).abs();
+        assert!(
+            err < 1e-5,
+            "circular mean of (-0.05, +0.05) mod 2pi should be 0, got {mean}"
+        );
+
+        let weighted = weighted_circular_mean(&[(TAU - 0.1, 1.0), (0.1, 3.0)]);
+        assert!(
+            weighted > 0.0 && weighted < 0.1,
+            "weighted circular mean should pull gently toward +0.1 without jumping near pi, got {weighted}"
+        );
+    }
+
+    #[test]
+    fn smooth_circular_window_preserves_continuity_across_azimuth_wrap() {
+        let mut smoother = CircularWindowSmoother::new(5);
+        let az_seq = [
+            TAU - 0.10,
+            TAU - 0.05,
+            TAU - 0.01,
+            0.02,
+            0.06,
+            0.09,
+            0.04,
+            TAU - 0.02,
+        ];
+        let mut prev_az = None;
+        for (i, &az) in az_seq.iter().enumerate() {
+            let phase = if i == 0 {
+                StrokePhase::Down
+            } else {
+                StrokePhase::Move
+            };
+            let pt = smoother.push(
+                FilteredControlPoint {
+                    pos: Vec2::new(i as f32 * 8.0, 50.0),
+                    pressure: 0.6,
+                    altitude: 0.7,
+                    azimuth: az,
+                    barrel_rotation: az,
+                    time_sec: i as f64 * 0.008,
+                    pointer_kind: PointerKind::Pen,
+                },
+                phase,
+            );
+            if let Some(prev) = prev_az {
+                let d_az = wrap_signed_pi(pt.azimuth - prev).abs();
+                let d_rot = wrap_signed_pi(pt.barrel_rotation - prev).abs();
+                assert!(
+                    d_az < 0.12 && d_rot < 0.12,
+                    "circular smoother jumped across 0/2pi: prev={prev}, out={}",
+                    pt.azimuth
+                );
+            }
+            prev_az = Some(pt.azimuth);
+        }
+    }
+
+    #[test]
+    fn centripetal_catmull_rom_interpolates_endpoints_without_overshoot_cusps() {
+        // Severely uneven spacing (classic cusp test for uniform Catmull-Rom).
+        let p0 = Vec2::new(0.0, 0.0);
+        let p1 = Vec2::new(100.0, 0.0);
+        let p2 = Vec2::new(101.0, 2.0);
+        let p3 = Vec2::new(200.0, 80.0);
+        let bez = centripetal_catmull_rom_segment(p0, p1, p2, p3);
+
+        assert!((bez.eval(0.0).x - 100.0).abs() < 1e-6);
+        assert!((bez.eval(0.0).y - 0.0).abs() < 1e-6);
+        assert!((bez.eval(1.0).x - 101.0).abs() < 1e-6);
+        assert!((bez.eval(1.0).y - 2.0).abs() < 1e-6);
+
+        // Arc length stays tight to chord distance (~2.236 px) rather than looping massively.
+        let arclen = bez.arclen(1e-4);
+        let chord = p1.distance(p2) as f64;
+        assert!(
+            arclen >= chord - 1e-4 && arclen < chord * 1.35,
+            "centripetal Catmull-Rom must not loop/overshoot on uneven spacing (arclen={arclen}, chord={chord})"
+        );
+    }
+
+    #[test]
+    fn arc_length_resampling_keeps_uniform_spacing_regardless_of_stylus_velocity() {
+        let spacing = |_: f32, _: PointerKind| 8.0f32;
+
+        // Curve y(x) = 40 * sin(x / 80) for x in [0, 320].
+        // Trace A: slow (80 samples, 4 px apart); Trace B: fast (10 samples, 32 px apart).
+        let trace = |n: usize, dt: f64| {
+            let mut resampler = CatmullRomArcResampler::new();
+            let mut pts = Vec::new();
+            for i in 0..=n {
+                let x = 320.0 * (i as f32 / n as f32);
+                let y = 100.0 + 40.0 * (x / 80.0).sin();
+                let phase = if i == 0 {
+                    StrokePhase::Down
+                } else if i == n {
+                    StrokePhase::Up
+                } else {
+                    StrokePhase::Move
+                };
+                resampler.push_point(
+                    FilteredControlPoint {
+                        pos: Vec2::new(x, y),
+                        pressure: 0.7,
+                        altitude: 1.0,
+                        azimuth: 0.5,
+                        barrel_rotation: 0.0,
+                        time_sec: i as f64 * dt,
+                        pointer_kind: PointerKind::Pen,
+                    },
+                    phase,
+                    spacing,
+                    &mut pts,
+                );
+            }
+            pts
+        };
+
+        let slow = trace(80, 0.016);
+        let fast = trace(10, 0.004);
+
+        // Both slow and fast sweeps should emit nearly identical dab counts and uniform ~8 px step!
+        assert!(
+            (slow.len() as isize - fast.len() as isize).abs() <= 2,
+            "dab count should be invariant to stylus speed: slow={}, fast={}",
+            slow.len(),
+            fast.len()
+        );
+
+        for (label, seq) in [("slow", &slow), ("fast", &fast)] {
+            assert!(seq.first().unwrap().is_start);
+            assert!(seq.last().unwrap().is_end);
+            // Interior consecutive Euclidean chord distances on this gentle curve must closely match 8 px.
+            for win in seq[1..seq.len() - 1].windows(2) {
+                let d = win[0].pos.distance(win[1].pos);
+                assert!(
+                    (7.2..=8.2).contains(&d),
+                    "{label} trace interior dab spacing deviated from 8.0 px: got {d:.3}"
+                );
+            }
+        }
+    }
+}

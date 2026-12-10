@@ -1,11 +1,28 @@
 //! CPU stroke processing pipeline:
-//! - 1€ Filter adaptive smoothing (position, pressure, altitude, azimuth)
+//! - 1€ Filter adaptive smoothing (position, pressure, altitude, circular-safe azimuth/barrel)
 //! - Smooth mode with circular angular mean for azimuth / barrel_rotation
-//! - `kurbo` Centripetal Catmull-Rom resampled by arc length
-//! - `BrushTipEmitter` producing GPU-ready deformable footprint dabs
+//! - `kurbo` Centripetal Catmull-Rom spline reconstruction resampled strictly by arc length
+//! - `BrushTipEmitter` producing GPU-ready deformable 64-byte footprint dabs
+
+pub mod emitter;
+pub mod one_euro;
+pub mod smoothing;
+
+use core::f32::consts::FRAC_PI_2;
 
 use bytemuck::{Pod, Zeroable};
-use engine_core::{BrushConfig, ToolKind};
+use engine_core::BrushConfig;
+use glam::Vec2;
+
+pub use emitter::BrushTipEmitter;
+pub use one_euro::{
+    smoothing_factor, wrap_angle_tau, wrap_signed_pi, CircularOneEuroFilter, OneEuroFilter,
+    OneEuroFilter2D, StrokeOneEuroBank,
+};
+pub use smoothing::{
+    centripetal_catmull_rom_segment, circular_mean, lerp_angle, weighted_circular_mean,
+    CatmullRomArcResampler, CircularWindowSmoother, FilteredControlPoint, ResampledPoint,
+};
 
 /// Phase of an incoming stylus/mouse sample.
 #[repr(u8)]
@@ -133,11 +150,15 @@ impl PressureCurve {
     }
 
     pub fn eval(&self, raw: f32) -> f32 {
+        if !raw.is_finite() {
+            return 0.0;
+        }
         let p = raw.clamp(0.0, 1.0);
         if p <= self.deadzone {
             return 0.0;
         }
-        let norm = ((p - self.deadzone) / (1.0 - self.deadzone)).clamp(0.0, 1.0);
+        let denom = (1.0 - self.deadzone).max(1e-5);
+        let norm = ((p - self.deadzone) / denom).clamp(0.0, 1.0);
         match self.preset {
             PressureCurvePreset::Soft => norm.powf(0.72),
             PressureCurvePreset::Balanced => norm,
@@ -167,6 +188,8 @@ pub struct FootprintDab {
     pub _pad: f32,
 }
 
+const _: () = assert!(core::mem::size_of::<FootprintDab>() == 64);
+
 pub const DAB_FLAG_STROKE_START: u32 = 1 << 0;
 pub const DAB_FLAG_STROKE_END: u32 = 1 << 1;
 pub const DAB_FLAG_LIFTING: u32 = 1 << 2;
@@ -190,26 +213,28 @@ impl Default for StrokePipelineConfig {
     }
 }
 
-/// Stateful CPU stroke pipeline (Phase 1 baseline contract; Worker A implements
-/// full 1€ Filter, circular angular mean, `kurbo` Centripetal Catmull-Rom,
-/// and deformable `BrushTipEmitter`).
+/// Stateful CPU stroke pipeline implementing adaptive 1€ filtering (`DirectOneEuro`),
+/// circular sliding-window averaging (`SmoothCircular`), `kurbo` Centripetal Catmull-Rom
+/// arc-length resampling, and deformable [`BrushTipEmitter`].
 #[derive(Clone, Debug)]
 pub struct StrokePipeline {
     config: StrokePipelineConfig,
-    pressure_curve: PressureCurve,
-    last_pos: Option<[f32; 2]>,
-    last_time: f64,
-    dab_index: u32,
+    one_euro: StrokeOneEuroBank,
+    circular_window: CircularWindowSmoother,
+    resampler: CatmullRomArcResampler,
+    emitter: BrushTipEmitter,
+    resampled_scratch: Vec<ResampledPoint>,
 }
 
 impl StrokePipeline {
     pub fn new(config: StrokePipelineConfig) -> Self {
         Self {
-            pressure_curve: PressureCurve::new(config.pressure_preset),
+            emitter: BrushTipEmitter::new(PressureCurve::new(config.pressure_preset)),
             config,
-            last_pos: None,
-            last_time: 0.0,
-            dab_index: 0,
+            one_euro: StrokeOneEuroBank::default(),
+            circular_window: CircularWindowSmoother::default(),
+            resampler: CatmullRomArcResampler::new(),
+            resampled_scratch: Vec::with_capacity(64),
         }
     }
 
@@ -223,16 +248,25 @@ impl StrokePipeline {
 
     pub fn set_pressure_preset(&mut self, preset: PressureCurvePreset) {
         self.config.pressure_preset = preset;
-        self.pressure_curve = PressureCurve::new(preset);
+        self.emitter.set_pressure_preset(preset);
     }
 
     pub fn reset(&mut self) {
-        self.last_pos = None;
-        self.last_time = 0.0;
-        self.dab_index = 0;
+        self.one_euro.reset();
+        self.circular_window.reset();
+        self.resampler.reset();
+        self.emitter.reset();
+        self.resampled_scratch.clear();
     }
 
-    /// Process a batch of input samples into arc-length resampled brush dabs.
+    fn reset_active_stroke(&mut self) {
+        self.one_euro.reset();
+        self.circular_window.reset();
+        self.resampler.reset();
+        self.resampled_scratch.clear();
+    }
+
+    /// Process a batch of input samples into strictly arc-length resampled brush dabs.
     pub fn process_samples(
         &mut self,
         samples: &[StrokeSample],
@@ -240,105 +274,460 @@ impl StrokePipeline {
         out_dabs: &mut Vec<FootprintDab>,
     ) {
         for sample in samples {
-            if matches!(sample.phase, StrokePhase::Hover | StrokePhase::Cancel) {
-                if sample.phase == StrokePhase::Cancel {
-                    self.reset();
+            match sample.phase {
+                StrokePhase::Hover => continue,
+                StrokePhase::Cancel => {
+                    self.reset_active_stroke();
+                    continue;
                 }
-                continue;
+                StrokePhase::Down | StrokePhase::Move | StrokePhase::Up => {}
             }
 
-            let is_start = sample.phase == StrokePhase::Down;
-            let is_end = sample.phase == StrokePhase::Up;
-            let is_eraser = sample.pointer_kind == PointerKind::Eraser;
-            let effective_tool = if is_eraser {
-                ToolKind::AbsorbentSponge
-            } else {
-                brush.tool
-            };
-
-            let p = if matches!(
-                sample.pointer_kind,
-                PointerKind::Mouse | PointerKind::Trackpad
-            ) {
-                0.75
-            } else {
-                self.pressure_curve.eval(sample.pressure).max(0.05)
-            };
-
-            let base_radius = (brush.size_px * 0.5).max(2.0) * (0.35 + 0.65 * p);
-            let tilt_factor =
-                (1.0 - (sample.altitude / core::f32::consts::FRAC_PI_2)).clamp(0.0, 1.0);
-            let radius_major = base_radius * (1.0 + 0.45 * tilt_factor);
-            let radius_minor = base_radius * (1.0 - 0.18 * tilt_factor).max(0.4);
-            let spacing = (base_radius * self.config.dab_spacing_ratio).max(1.5);
-
-            let curr = [sample.x, sample.y];
-            let prev = if is_start {
-                self.last_pos = Some(curr);
-                self.last_time = sample.time_sec;
-                curr
-            } else {
-                self.last_pos.unwrap_or(curr)
-            };
-
-            let dx = curr[0] - prev[0];
-            let dy = curr[1] - prev[1];
-            let dist = (dx * dx + dy * dy).sqrt();
-            let dt = (sample.time_sec - self.last_time).max(1e-4) as f32;
-            let vel = [dx / dt, dy / dt];
-            let steps = ((dist / spacing).ceil() as u32).max(1);
-
-            for step in 0..steps {
-                let t = if steps == 1 {
-                    1.0
+            let effective_phase =
+                if sample.phase == StrokePhase::Move && !self.resampler.is_active() {
+                    StrokePhase::Down
                 } else {
-                    (step + 1) as f32 / steps as f32
-                };
-                let mut flags = 0u32;
-                if is_start && step == 0 {
-                    flags |= DAB_FLAG_STROKE_START;
-                }
-                if is_end && step + 1 == steps {
-                    flags |= DAB_FLAG_STROKE_END;
-                }
-                if effective_tool == ToolKind::AbsorbentSponge {
-                    flags |= DAB_FLAG_LIFTING;
-                }
-                let water_amount = match effective_tool {
-                    ToolKind::WatercolorRound => brush.water,
-                    ToolKind::WaterBrush => brush.water.max(0.45),
-                    ToolKind::AbsorbentSponge => 0.0,
-                };
-                let pigment_load = match effective_tool {
-                    ToolKind::WatercolorRound => brush.load,
-                    ToolKind::WaterBrush | ToolKind::AbsorbentSponge => 0.0,
+                    sample.phase
                 };
 
-                self.dab_index = self.dab_index.wrapping_add(1);
-                out_dabs.push(FootprintDab {
-                    pos: [prev[0] + dx * t, prev[1] + dy * t],
-                    vel,
-                    radius_major,
-                    radius_minor,
-                    angle_rad: sample.azimuth,
-                    pressure: p,
-                    water_amount,
-                    pigment_load,
-                    pigment_slot: brush.pigment.as_index() as u32,
-                    tool_kind: effective_tool as u32,
-                    flags,
-                    tilt_factor,
-                    bristle_seed: (self.dab_index as f32) * 0.618_034,
-                    _pad: 0.0,
-                });
+            if effective_phase == StrokePhase::Down {
+                self.reset_active_stroke();
             }
 
-            if is_end {
-                self.reset();
-            } else {
-                self.last_pos = Some(curr);
-                self.last_time = sample.time_sec;
+            let raw_pt = sanitize_sample(sample);
+            let filtered = match self.config.stabilization {
+                StabilizationMode::DirectOneEuro => {
+                    let pos = self.one_euro.pos.filter(raw_pt.pos, raw_pt.time_sec);
+                    let pressure = self
+                        .one_euro
+                        .pressure
+                        .filter(raw_pt.pressure, raw_pt.time_sec)
+                        .clamp(0.0, 1.0);
+                    let altitude = self
+                        .one_euro
+                        .altitude
+                        .filter(raw_pt.altitude, raw_pt.time_sec)
+                        .clamp(0.0, FRAC_PI_2);
+                    let azimuth = self
+                        .one_euro
+                        .azimuth
+                        .filter(raw_pt.azimuth, raw_pt.time_sec);
+                    let barrel_rotation = self
+                        .one_euro
+                        .barrel_rotation
+                        .filter(raw_pt.barrel_rotation, raw_pt.time_sec);
+
+                    FilteredControlPoint {
+                        pos,
+                        pressure,
+                        altitude,
+                        azimuth,
+                        barrel_rotation,
+                        time_sec: raw_pt.time_sec,
+                        pointer_kind: raw_pt.pointer_kind,
+                    }
+                }
+                StabilizationMode::SmoothCircular => {
+                    self.circular_window.push(raw_pt, effective_phase)
+                }
+            };
+
+            self.resampled_scratch.clear();
+            let spacing_ratio = self.config.dab_spacing_ratio;
+            let emitter_ref = &self.emitter;
+            self.resampler.push_point(
+                filtered,
+                effective_phase,
+                |p, kind| emitter_ref.dab_spacing(p, kind, brush, spacing_ratio),
+                &mut self.resampled_scratch,
+            );
+
+            for pt in &self.resampled_scratch {
+                out_dabs.push(self.emitter.emit(pt, brush));
+            }
+
+            if effective_phase == StrokePhase::Up {
+                self.reset_active_stroke();
             }
         }
+    }
+}
+
+#[inline]
+fn sanitize_sample(s: &StrokeSample) -> FilteredControlPoint {
+    FilteredControlPoint {
+        pos: Vec2::new(
+            if s.x.is_finite() { s.x } else { 0.0 },
+            if s.y.is_finite() { s.y } else { 0.0 },
+        ),
+        pressure: if s.pressure.is_finite() {
+            s.pressure.clamp(0.0, 1.0)
+        } else {
+            0.0
+        },
+        altitude: if s.altitude.is_finite() {
+            s.altitude.clamp(0.0, FRAC_PI_2)
+        } else {
+            FRAC_PI_2
+        },
+        azimuth: wrap_angle_tau(s.azimuth),
+        barrel_rotation: wrap_angle_tau(s.barrel_rotation),
+        time_sec: if s.time_sec.is_finite() {
+            s.time_sec
+        } else {
+            0.0
+        },
+        pointer_kind: s.pointer_kind,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::f32::consts::{FRAC_PI_4, TAU};
+
+    use engine_core::ToolKind;
+
+    use super::*;
+
+    #[allow(clippy::too_many_arguments)]
+    fn mk_sample(
+        x: f32,
+        y: f32,
+        pressure: f32,
+        altitude: f32,
+        azimuth: f32,
+        time_sec: f64,
+        phase: StrokePhase,
+        pointer_kind: PointerKind,
+    ) -> StrokeSample {
+        StrokeSample {
+            x,
+            y,
+            pressure,
+            altitude,
+            azimuth,
+            barrel_rotation: azimuth,
+            time_sec,
+            phase,
+            pointer_kind,
+            buttons_mask: 1,
+        }
+    }
+
+    #[test]
+    fn pipeline_direct_and_smooth_maintain_uniform_spacing_across_velocities() {
+        let brush = BrushConfig {
+            size_px: 48.0,
+            ..BrushConfig::default()
+        };
+
+        for mode in [
+            StabilizationMode::DirectOneEuro,
+            StabilizationMode::SmoothCircular,
+        ] {
+            let run_sweep = |steps: usize, dt: f64| {
+                let mut pipe = StrokePipeline::new(StrokePipelineConfig {
+                    stabilization: mode,
+                    pressure_preset: PressureCurvePreset::Balanced,
+                    dab_spacing_ratio: 0.20,
+                });
+                let mut samples = Vec::with_capacity(steps + 1);
+                for i in 0..=steps {
+                    let t = i as f32 / steps as f32;
+                    let x = 20.0 + 360.0 * t;
+                    let y = 120.0 + 25.0 * (t * TAU).sin();
+                    let phase = if i == 0 {
+                        StrokePhase::Down
+                    } else if i == steps {
+                        StrokePhase::Up
+                    } else {
+                        StrokePhase::Move
+                    };
+                    samples.push(mk_sample(
+                        x,
+                        y,
+                        0.75,
+                        FRAC_PI_4,
+                        0.3,
+                        i as f64 * dt,
+                        phase,
+                        PointerKind::Pen,
+                    ));
+                }
+                let mut dabs = Vec::new();
+                pipe.process_samples(&samples, &brush, &mut dabs);
+                dabs
+            };
+
+            let slow = run_sweep(90, 0.016);
+            let fast = run_sweep(12, 0.004);
+
+            assert!(slow.len() > 20 && fast.len() > 20);
+            assert_ne!(slow.first().unwrap().flags & DAB_FLAG_STROKE_START, 0);
+            assert_ne!(slow.last().unwrap().flags & DAB_FLAG_STROKE_END, 0);
+            assert_ne!(fast.first().unwrap().flags & DAB_FLAG_STROKE_START, 0);
+            assert_ne!(fast.last().unwrap().flags & DAB_FLAG_STROKE_END, 0);
+
+            // Count invariance between slow and fast sweeps along the same path.
+            let ratio = slow.len() as f32 / fast.len() as f32;
+            assert!(
+                (0.85..=1.15).contains(&ratio),
+                "{mode:?}: slow ({}) vs fast ({}) dab count ratio {ratio:.3} should stay ~1.0",
+                slow.len(),
+                fast.len()
+            );
+
+            // Verify fast sweep produces larger velocity impulse than slow sweep.
+            let avg_speed = |dabs: &[FootprintDab]| -> f32 {
+                let sum: f32 = dabs[1..dabs.len() - 1]
+                    .iter()
+                    .map(|d| d.vel[0].hypot(d.vel[1]))
+                    .sum();
+                sum / (dabs.len() - 2) as f32
+            };
+            assert!(
+                avg_speed(&fast) > avg_speed(&slow) * 4.0,
+                "{mode:?}: fast sweep should carry clearly larger velocity impulse"
+            );
+        }
+    }
+
+    #[test]
+    fn circular_azimuth_has_no_jump_across_zero_two_pi_in_both_modes() {
+        let brush = BrushConfig::default();
+        let az_values = [
+            TAU - 0.12,
+            TAU - 0.07,
+            TAU - 0.02,
+            0.03,
+            0.08,
+            0.12,
+            0.05,
+            TAU - 0.03,
+            TAU - 0.09,
+        ];
+
+        for mode in [
+            StabilizationMode::DirectOneEuro,
+            StabilizationMode::SmoothCircular,
+        ] {
+            let mut pipe = StrokePipeline::new(StrokePipelineConfig {
+                stabilization: mode,
+                ..StrokePipelineConfig::default()
+            });
+            let mut samples = Vec::new();
+            for (i, &az) in az_values.iter().enumerate() {
+                let phase = if i == 0 {
+                    StrokePhase::Down
+                } else if i + 1 == az_values.len() {
+                    StrokePhase::Up
+                } else {
+                    StrokePhase::Move
+                };
+                // Tilted pen (altitude = 0.5 rad) so angle_rad tracks stylus azimuth cleanly.
+                samples.push(mk_sample(
+                    50.0 + i as f32 * 18.0,
+                    100.0,
+                    0.7,
+                    0.5,
+                    az,
+                    i as f64 * 0.008,
+                    phase,
+                    PointerKind::Pen,
+                ));
+            }
+            let mut dabs = Vec::new();
+            pipe.process_samples(&samples, &brush, &mut dabs);
+            assert!(dabs.len() >= 10);
+
+            for win in dabs.windows(2) {
+                let d_ang = wrap_signed_pi(win[1].angle_rad - win[0].angle_rad).abs();
+                assert!(
+                    d_ang < 0.25,
+                    "{mode:?}: angular wrap jump between consecutive dabs: {} -> {} (delta={d_ang})",
+                    win[0].angle_rad,
+                    win[1].angle_rad
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn eraser_hover_cancel_and_pressure_presets_behave_cleanly() {
+        let brush = BrushConfig {
+            tool: ToolKind::WatercolorRound,
+            size_px: 40.0,
+            water: 0.7,
+            load: 0.8,
+            ..BrushConfig::default()
+        };
+
+        // Hover produces zero dabs; Cancel resets cleanly.
+        let mut pipe = StrokePipeline::new(StrokePipelineConfig::default());
+        let mut dabs = Vec::new();
+        pipe.process_samples(
+            &[
+                mk_sample(
+                    10.0,
+                    10.0,
+                    0.0,
+                    FRAC_PI_2,
+                    0.0,
+                    0.00,
+                    StrokePhase::Hover,
+                    PointerKind::Pen,
+                ),
+                mk_sample(
+                    20.0,
+                    10.0,
+                    0.6,
+                    FRAC_PI_2,
+                    0.0,
+                    0.01,
+                    StrokePhase::Down,
+                    PointerKind::Pen,
+                ),
+                mk_sample(
+                    40.0,
+                    10.0,
+                    0.6,
+                    FRAC_PI_2,
+                    0.0,
+                    0.02,
+                    StrokePhase::Cancel,
+                    PointerKind::Pen,
+                ),
+            ],
+            &brush,
+            &mut dabs,
+        );
+        // Only the initial Down dab was emitted before Cancel reset the stroke.
+        assert_eq!(dabs.len(), 1);
+
+        // Eraser tip switches to AbsorbentSponge + DAB_FLAG_LIFTING.
+        dabs.clear();
+        pipe.process_samples(
+            &[
+                mk_sample(
+                    0.0,
+                    0.0,
+                    0.6,
+                    FRAC_PI_4,
+                    0.2,
+                    0.10,
+                    StrokePhase::Down,
+                    PointerKind::Eraser,
+                ),
+                mk_sample(
+                    30.0,
+                    0.0,
+                    0.6,
+                    FRAC_PI_4,
+                    0.2,
+                    0.11,
+                    StrokePhase::Move,
+                    PointerKind::Eraser,
+                ),
+                mk_sample(
+                    60.0,
+                    0.0,
+                    0.6,
+                    FRAC_PI_4,
+                    0.2,
+                    0.12,
+                    StrokePhase::Up,
+                    PointerKind::Eraser,
+                ),
+            ],
+            &brush,
+            &mut dabs,
+        );
+        assert!(dabs.len() >= 3);
+        for d in &dabs {
+            assert_eq!(d.tool_kind, ToolKind::AbsorbentSponge as u32);
+            assert_ne!(d.flags & DAB_FLAG_LIFTING, 0);
+            assert_eq!(d.water_amount, 0.0);
+            assert_eq!(d.pigment_load, 0.0);
+        }
+
+        // Streaming 1 sample at a time produces identical output to batched submission.
+        let batch = vec![
+            mk_sample(
+                10.0,
+                20.0,
+                0.5,
+                FRAC_PI_4,
+                0.4,
+                0.00,
+                StrokePhase::Down,
+                PointerKind::Pen,
+            ),
+            mk_sample(
+                35.0,
+                28.0,
+                0.6,
+                FRAC_PI_4,
+                0.5,
+                0.01,
+                StrokePhase::Move,
+                PointerKind::Pen,
+            ),
+            mk_sample(
+                62.0,
+                22.0,
+                0.7,
+                FRAC_PI_4,
+                0.6,
+                0.02,
+                StrokePhase::Move,
+                PointerKind::Pen,
+            ),
+            mk_sample(
+                90.0,
+                35.0,
+                0.5,
+                FRAC_PI_4,
+                0.7,
+                0.03,
+                StrokePhase::Up,
+                PointerKind::Pen,
+            ),
+        ];
+        let mut p_batch = StrokePipeline::new(StrokePipelineConfig::default());
+        let mut d_batch = Vec::new();
+        p_batch.process_samples(&batch, &brush, &mut d_batch);
+
+        let mut p_stream = StrokePipeline::new(StrokePipelineConfig::default());
+        let mut d_stream = Vec::new();
+        for s in &batch {
+            p_stream.process_samples(&[*s], &brush, &mut d_stream);
+        }
+        assert_eq!(d_batch, d_stream);
+
+        // Soft > Balanced > Firm pressure presets change dab radius at mid pressure (0.45).
+        let mid_radius = |preset| {
+            let mut p = StrokePipeline::new(StrokePipelineConfig {
+                pressure_preset: preset,
+                ..StrokePipelineConfig::default()
+            });
+            let mut out = Vec::new();
+            p.process_samples(
+                &[mk_sample(
+                    0.0,
+                    0.0,
+                    0.45,
+                    FRAC_PI_2,
+                    0.0,
+                    0.0,
+                    StrokePhase::Down,
+                    PointerKind::Pen,
+                )],
+                &brush,
+                &mut out,
+            );
+            out[0].radius_major
+        };
+        assert!(mid_radius(PressureCurvePreset::Soft) > mid_radius(PressureCurvePreset::Balanced));
+        assert!(mid_radius(PressureCurvePreset::Balanced) > mid_radius(PressureCurvePreset::Firm));
     }
 }
