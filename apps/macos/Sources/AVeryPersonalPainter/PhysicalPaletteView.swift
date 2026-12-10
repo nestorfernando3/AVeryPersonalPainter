@@ -105,7 +105,7 @@ struct PhysicalPaletteView: View {
                             LiquidGlassTokens.innerCardFill(
                                 for: colorScheme,
                                 isSelected: model.isPalettePinned,
-                                accent: .accentColor
+                                accent: accentForeground
                             )
                         )
                 )
@@ -114,7 +114,7 @@ struct PhysicalPaletteView: View {
                         .strokeBorder(
                             LiquidGlassTokens.bezelRim(
                                 for: colorScheme,
-                                accent: model.isPalettePinned ? accentForeground : .accentColor,
+                                accent: accentForeground,
                                 isSelected: model.isPalettePinned
                             ),
                             lineWidth: model.isPalettePinned ? 0.95 : 0.7
@@ -511,60 +511,10 @@ struct PhysicalPaletteView: View {
     }
 
     private var waterJarCard: some View {
-        Button {
+        WaterJarCrystalCard {
             NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
             model.rinseBrush()
-        } label: {
-            HStack(spacing: 10) {
-                // Crystal liquid-glass Vaso de agua medallion
-                ZStack {
-                    Circle()
-                        .fill(
-                            RadialGradient(
-                                colors: [
-                                    Color(.displayP3, red: 0.92, green: 0.98, blue: 1.0, opacity: 0.94),
-                                    Color(.displayP3, red: 0.45, green: 0.78, blue: 0.97, opacity: 0.68),
-                                    Color(.displayP3, red: 0.16, green: 0.56, blue: 0.88, opacity: 0.48),
-                                ],
-                                center: UnitPoint(x: 0.34, y: 0.28),
-                                startRadius: 1.5,
-                                endRadius: 20
-                            )
-                        )
-                        .frame(width: 34, height: 34)
-                        .liquidGlassLens(
-                            in: Circle(),
-                            tint: AtelierPalette.ceruleanWet.opacity(0.20),
-                            interactive: false,
-                            isProminent: false
-                        )
-
-                    Image(systemName: "drop.fill")
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(AtelierPalette.ceruleanWet)
-                }
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Vaso de agua")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(.primary)
-                    Text("Enjuaga el útil con agua limpia (carga 0%)")
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(colorScheme == .dark ? Color.primary.opacity(0.76) : Color.secondary)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                Spacer(minLength: 2)
-
-                LiquidGlassKeycap(text: "W", isActive: false, accent: AtelierPalette.ceruleanWet)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8.5)
-            .liquidGlassCard(cornerRadius: 13, isSelected: true, accent: AtelierPalette.ceruleanWet)
         }
-        .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.97))
-        .help("Enjuagar el útil pictórico en el vaso de agua (W)")
     }
 
     // MARK: - Right Column (356 pt): Mesa de Mezcla de Porcelana + 8 Saved Ceramic Mini-Wells
@@ -692,7 +642,6 @@ struct PhysicalPaletteView: View {
                     NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
                     _ = model.saveActiveMixture()
                 } label: {
-                    let accentFg = LiquidGlassTokens.accentForeground(for: colorScheme)
                     HStack(spacing: 3.5) {
                         Image(systemName: "plus")
                             .font(.system(size: 9, weight: .bold))
@@ -703,13 +652,13 @@ struct PhysicalPaletteView: View {
                     .padding(.vertical, 3.5)
                     .background(
                         Capsule()
-                            .fill(Color.accentColor.opacity(colorScheme == .dark ? 0.28 : 0.14))
+                            .fill(accentForeground.opacity(colorScheme == .dark ? 0.24 : 0.14))
                     )
                     .overlay(
                         Capsule()
-                            .strokeBorder(accentFg.opacity(0.50), lineWidth: 0.75)
+                            .strokeBorder(accentForeground.opacity(0.50), lineWidth: 0.75)
                     )
-                    .foregroundStyle(accentFg)
+                    .foregroundStyle(accentForeground)
                 }
                 .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.94))
                 .disabled(model.activeRecipe.isCleanWater)
@@ -767,7 +716,7 @@ struct PhysicalPaletteView: View {
                     .font(.system(size: 9.5, weight: .semibold))
                     .foregroundStyle(accentForeground)
                     .frame(width: 20, height: 20)
-                    .background(Color.accentColor.opacity(colorScheme == .dark ? 0.28 : 0.18), in: Circle())
+                    .background(accentForeground.opacity(colorScheme == .dark ? 0.26 : 0.16), in: Circle())
             }
             .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.90))
             .help("Guardar nombre")
@@ -786,7 +735,7 @@ struct PhysicalPaletteView: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
-        .liquidGlassCard(cornerRadius: 10, isSelected: true, accent: .accentColor)
+        .liquidGlassCard(cornerRadius: 10, isSelected: true, accent: accentForeground)
     }
 
     private func beginRenamingSavedMixture(at index: Int, currentName: String) {
@@ -808,14 +757,266 @@ struct PhysicalPaletteView: View {
         let saved = index < model.savedMixtures.count ? model.savedMixtures[index] : nil
         let isRenaming = model.renamingSavedMixtureIndex == index
 
-        return ZStack {
+        return SavedMixtureMiniWellView(
+            index: index,
+            saved: saved,
+            isRenaming: isRenaming,
+            isCleanWater: model.activeRecipe.isCleanWater,
+            accentForeground: accentForeground,
+            onSingleTap: {
+                NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+                if let activeRename = model.renamingSavedMixtureIndex, activeRename != index {
+                    model.renamingSavedMixtureIndex = nil
+                }
+                if saved != nil {
+                    _ = model.loadSavedMixture(at: index)
+                } else {
+                    _ = model.saveActiveMixture(into: index)
+                }
+            },
+            onDoubleTap: {
+                if let saved {
+                    NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+                    beginRenamingSavedMixture(at: index, currentName: saved.name)
+                }
+            },
+            onLoad: {
+                _ = model.loadSavedMixture(at: index)
+            },
+            onRename: {
+                if let saved {
+                    beginRenamingSavedMixture(at: index, currentName: saved.name)
+                }
+            },
+            onSaveHere: {
+                _ = model.saveActiveMixture(into: index)
+            },
+            onClear: {
+                if model.renamingSavedMixtureIndex == index {
+                    model.renamingSavedMixtureIndex = nil
+                }
+                model.clearSavedMixture(at: index)
+            }
+        )
+    }
+
+    private func modeIconColor(_ mode: MixingTrayModeChoice, selected: Bool) -> Color {
+        guard selected else { return .secondary }
+        let cerulean: Color = colorScheme == .dark ? accentForeground : AtelierPalette.ceruleanWet
+        let warmAmber: Color = colorScheme == .dark
+            ? Color(.displayP3, red: 1.0, green: 0.80, blue: 0.34, opacity: 1.0)
+            : AtelierPalette.amberUnsaved
+        switch mode {
+        case .mixBrush: return model.activeRecipe.isCleanWater ? cerulean : model.activeDisplayRecipeColor
+        case .waterDropper: return cerulean
+        case .cleanWipe: return warmAmber
+        case .sampleOnly: return accentForeground
+        }
+    }
+
+    private func modeBorderColor(_ mode: MixingTrayModeChoice) -> Color {
+        let cerulean: Color = colorScheme == .dark ? accentForeground : AtelierPalette.ceruleanWet
+        let warmAmber: Color = colorScheme == .dark
+            ? Color(.displayP3, red: 1.0, green: 0.80, blue: 0.34, opacity: 1.0)
+            : AtelierPalette.amberUnsaved
+        switch mode {
+        case .mixBrush: return accentForeground
+        case .waterDropper: return cerulean
+        case .cleanWipe: return warmAmber
+        case .sampleOnly: return accentForeground
+        }
+    }
+}
+
+// MARK: - Crystal Vaso de Agua Card & Hover-Polished Ceramic Mini-Well
+
+private struct WaterJarCrystalCard: View {
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var _isHovered = SwiftUI.State<Bool>(initialValue: false)
+    private var isHovered: Bool {
+        get { _isHovered.wrappedValue }
+        nonmutating set { _isHovered.wrappedValue = newValue }
+    }
+
+    var body: some View {
+        let dark = colorScheme == .dark
+        let waterGlowTint: Color = dark
+            ? Color(.displayP3, red: 0.38, green: 0.80, blue: 1.0, opacity: 1.0)
+            : AtelierPalette.ceruleanWet
+        let cardShape = RoundedRectangle(cornerRadius: 13, style: .continuous)
+
+        Button(action: action) {
+            HStack(spacing: 10) {
+                // Sculpted crystal liquid-glass Vaso de agua medallion
+                ZStack {
+                    Circle()
+                        .fill(
+                            RadialGradient(
+                                colors: [
+                                    Color(.displayP3, red: 0.94, green: 0.99, blue: 1.0, opacity: 0.96),
+                                    Color(.displayP3, red: 0.46, green: 0.80, blue: 0.99, opacity: dark ? 0.78 : 0.70),
+                                    Color(.displayP3, red: 0.14, green: 0.56, blue: 0.89, opacity: dark ? 0.62 : 0.50),
+                                ],
+                                center: UnitPoint(x: 0.34, y: 0.28),
+                                startRadius: 1.2,
+                                endRadius: 20
+                            )
+                        )
+                        .frame(width: 34, height: 34)
+                        .liquidGlassLens(
+                            in: Circle(),
+                            tint: waterGlowTint.opacity(isHovered ? 0.30 : 0.20),
+                            interactive: false,
+                            isProminent: isHovered
+                        )
+                        .overlay(
+                            Circle()
+                                .strokeBorder(
+                                    LinearGradient(
+                                        colors: [
+                                            Color.white.opacity(dark ? 0.78 : 0.96),
+                                            waterGlowTint.opacity(dark ? 0.68 : 0.45),
+                                        ],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    ),
+                                    lineWidth: isHovered ? 1.15 : 0.85
+                                )
+                        )
+                        .shadow(
+                            color: waterGlowTint.opacity(isHovered ? (dark ? 0.55 : 0.36) : (dark ? 0.34 : 0.22)),
+                            radius: isHovered ? 7.5 : 4.5,
+                            y: 1.2
+                        )
+
+                    Image(systemName: "drop.fill")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(
+                            LinearGradient(
+                                colors: dark
+                                    ? [
+                                        Color(.displayP3, red: 0.86, green: 0.96, blue: 1.0, opacity: 1.0),
+                                        Color(.displayP3, red: 0.14, green: 0.58, blue: 0.92, opacity: 1.0),
+                                    ]
+                                    : [
+                                        Color(.displayP3, red: 0.26, green: 0.70, blue: 0.96, opacity: 1.0),
+                                        AtelierPalette.ceruleanWet,
+                                    ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        .shadow(color: Color.white.opacity(dark ? 0.32 : 0.55), radius: 1.2, y: -0.5)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Vaso de agua")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                    Text("Enjuaga el útil con agua limpia (carga 0%)")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(dark ? Color.primary.opacity(0.78) : Color.secondary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Spacer(minLength: 2)
+
+                LiquidGlassKeycap(text: "W", isActive: isHovered, accent: waterGlowTint)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8.5)
+            .liquidGlassCard(cornerRadius: 13, isSelected: true, accent: waterGlowTint)
+            .overlay(
+                ZStack {
+                    cardShape
+                        .inset(by: 0.8)
+                        .fill(
+                            LinearGradient(
+                                colors: [
+                                    Color.white.opacity(isHovered ? (dark ? 0.16 : 0.44) : (dark ? 0.10 : 0.28)),
+                                    waterGlowTint.opacity(isHovered ? (dark ? 0.14 : 0.08) : 0.02),
+                                    Color.clear,
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                    if isHovered {
+                        cardShape
+                            .strokeBorder(
+                                waterGlowTint.opacity(dark ? 0.68 : 0.52),
+                                lineWidth: 1.0
+                            )
+                    }
+                }
+                .allowsHitTesting(false)
+            )
+            .shadow(
+                color: waterGlowTint.opacity(isHovered ? (dark ? 0.34 : 0.24) : (dark ? 0.16 : 0.10)),
+                radius: isHovered ? 10 : 5,
+                y: isHovered ? 3 : 1.5
+            )
+        }
+        .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.97))
+        .onHover { hovering in
+            if reduceMotion {
+                isHovered = hovering
+            } else {
+                withAnimation(LiquidGlassMotion.hoverEase) {
+                    isHovered = hovering
+                }
+            }
+        }
+        .help("Enjuagar el útil pictórico en el vaso de agua (W)")
+    }
+}
+
+/// Single glazed-ceramic saved mixture mini-well with crisp outer rim hover highlight while
+/// keeping the inner Display P3 `saved.swatchColor` circle 100 % pure and untouched.
+private struct SavedMixtureMiniWellView: View {
+    let index: Int
+    let saved: SavedMixtureSlot?
+    let isRenaming: Bool
+    let isCleanWater: Bool
+    let accentForeground: Color
+    let onSingleTap: () -> Void
+    let onDoubleTap: () -> Void
+    let onLoad: () -> Void
+    let onRename: () -> Void
+    let onSaveHere: () -> Void
+    let onClear: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var _isHovered = SwiftUI.State<Bool>(initialValue: false)
+    private var isHovered: Bool {
+        get { _isHovered.wrappedValue }
+        nonmutating set { _isHovered.wrappedValue = newValue }
+    }
+
+    var body: some View {
+        let dark = colorScheme == .dark
+
+        ZStack {
             // Glazed ceramic circular rim (high-contrast porcelain bezel in Dark & Light Mode)
             Circle()
                 .fill(
                     LinearGradient(
-                        colors: colorScheme == .dark
-                            ? [Color.white.opacity(saved != nil ? 0.24 : 0.30), Color.white.opacity(saved != nil ? 0.08 : 0.12)]
-                            : [Color.white, Color(.displayP3, red: 0.86, green: 0.84, blue: 0.81, opacity: 1.0)],
+                        colors: dark
+                            ? [
+                                Color.white.opacity(saved != nil ? (isHovered ? 0.34 : 0.24) : (isHovered ? 0.38 : 0.30)),
+                                Color.white.opacity(saved != nil ? (isHovered ? 0.14 : 0.08) : (isHovered ? 0.18 : 0.12)),
+                            ]
+                            : [
+                                Color.white,
+                                Color(.displayP3, red: isHovered ? 0.90 : 0.86, green: isHovered ? 0.89 : 0.84, blue: isHovered ? 0.87 : 0.81, opacity: 1.0),
+                            ],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
@@ -823,14 +1024,15 @@ struct PhysicalPaletteView: View {
                 .overlay(
                     Circle()
                         .strokeBorder(
-                            colorScheme == .dark
-                                ? Color.white.opacity(saved != nil ? 0.24 : 0.28)
-                                : Color.black.opacity(0.12),
-                            lineWidth: colorScheme == .dark ? 0.9 : 0.75
+                            dark
+                                ? Color.white.opacity(saved != nil ? (isHovered ? 0.42 : 0.24) : (isHovered ? 0.46 : 0.28))
+                                : Color.black.opacity(isHovered ? 0.18 : 0.12),
+                            lineWidth: dark ? 0.9 : 0.75
                         )
                 )
 
             if let saved {
+                // 100 % pure Display P3 swatch circle — NEVER tinted or blurred by Liquid Glass
                 Circle()
                     .fill(saved.swatchColor)
                     .padding(3.5)
@@ -856,8 +1058,8 @@ struct PhysicalPaletteView: View {
                 Circle()
                     .fill(
                         RadialGradient(
-                            colors: colorScheme == .dark
-                                ? [Color.black.opacity(0.54), Color.white.opacity(0.12)]
+                            colors: dark
+                                ? [Color.black.opacity(0.54), Color.white.opacity(isHovered ? 0.18 : 0.12)]
                                 : [Color(.displayP3, red: 0.90, green: 0.89, blue: 0.87, opacity: 1.0), Color.white.opacity(0.85)],
                             center: UnitPoint(x: 0.36, y: 0.34),
                             startRadius: 1,
@@ -868,7 +1070,9 @@ struct PhysicalPaletteView: View {
                     .overlay(
                         Circle()
                             .strokeBorder(
-                                colorScheme == .dark ? Color.white.opacity(0.32) : Color.primary.opacity(0.14),
+                                dark
+                                    ? Color.white.opacity(isHovered ? 0.52 : 0.32)
+                                    : Color.primary.opacity(isHovered ? 0.28 : 0.14),
                                 style: StrokeStyle(lineWidth: 0.85, dash: [2.2, 2.2])
                             )
                             .padding(4.5)
@@ -876,93 +1080,82 @@ struct PhysicalPaletteView: View {
                     .overlay(
                         Image(systemName: "plus")
                             .font(.system(size: 7.5, weight: .semibold))
-                            .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.36) : Color.primary.opacity(0.22))
+                            .foregroundStyle(
+                                isHovered
+                                    ? accentForeground
+                                    : (dark ? Color.white.opacity(0.36) : Color.primary.opacity(0.22))
+                            )
                     )
             }
 
+            // Crisp outer-rim hover highlight ring (strictly around exterior ceramic bezel)
             if isRenaming {
                 Circle()
                     .strokeBorder(accentForeground, lineWidth: 1.8)
+            } else if isHovered {
+                Circle()
+                    .strokeBorder(
+                        accentForeground.opacity(dark ? 0.82 : 0.72),
+                        lineWidth: 1.25
+                    )
             }
         }
         .frame(width: 31, height: 31)
+        .scaleEffect(isHovered && !reduceMotion ? 1.06 : 1.0)
         .shadow(
-            color: .black.opacity(colorScheme == .dark ? (saved != nil ? 0.36 : 0.26) : (saved != nil ? 0.14 : 0.05)),
-            radius: colorScheme == .dark ? 3 : 2,
-            y: 0.9
+            color: (isHovered ? accentForeground : Color.black)
+                .opacity(
+                    isHovered
+                        ? (dark ? 0.42 : 0.24)
+                        : (dark ? (saved != nil ? 0.36 : 0.26) : (saved != nil ? 0.14 : 0.05))
+                ),
+            radius: isHovered ? 4.5 : (dark ? 3 : 2),
+            y: isHovered ? 1.4 : 0.9
         )
         .contentShape(Circle())
         .accessibilityAddTraits(.isButton)
-        .onTapGesture(count: 2) {
-            if let saved {
-                NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
-                beginRenamingSavedMixture(at: index, currentName: saved.name)
+        .onHover { hovering in
+            if reduceMotion {
+                isHovered = hovering
+            } else {
+                withAnimation(LiquidGlassMotion.hoverEase) {
+                    isHovered = hovering
+                }
             }
+        }
+        .onTapGesture(count: 2) {
+            onDoubleTap()
         }
         .onTapGesture(count: 1) {
-            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
-            if let activeRename = model.renamingSavedMixtureIndex, activeRename != index {
-                model.renamingSavedMixtureIndex = nil
-            }
-            if saved != nil {
-                _ = model.loadSavedMixture(at: index)
-            } else {
-                _ = model.saveActiveMixture(into: index)
-            }
+            onSingleTap()
         }
         .contextMenu {
-            if let saved {
+            if saved != nil {
                 Button("Cargar mezcla") {
-                    _ = model.loadSavedMixture(at: index)
+                    onLoad()
                 }
                 Button("Renombrar…") {
-                    beginRenamingSavedMixture(at: index, currentName: saved.name)
+                    onRename()
                 }
                 Button("Sobrescribir con mezcla activa") {
-                    _ = model.saveActiveMixture(into: index)
+                    onSaveHere()
                 }
-                .disabled(model.activeRecipe.isCleanWater)
+                .disabled(isCleanWater)
                 Divider()
                 Button("Vaciar pocillo", role: .destructive) {
-                    if model.renamingSavedMixtureIndex == index {
-                        model.renamingSavedMixtureIndex = nil
-                    }
-                    model.clearSavedMixture(at: index)
+                    onClear()
                 }
             } else {
                 Button("Guardar mezcla activa aquí") {
-                    _ = model.saveActiveMixture(into: index)
+                    onSaveHere()
                 }
-                .disabled(model.activeRecipe.isCleanWater)
+                .disabled(isCleanWater)
             }
         }
         .help(
             saved.map { "Pocillo \(index + 1): \($0.name) — Clic para cargar · doble clic para renombrar" }
                 ?? "Pocillo \(index + 1) vacío — Clic para guardar la mezcla activa"
         )
-    }
-
-    private func modeIconColor(_ mode: MixingTrayModeChoice, selected: Bool) -> Color {
-        guard selected else { return .secondary }
-        let cerulean: Color = colorScheme == .dark ? accentForeground : AtelierPalette.ceruleanWet
-        let warmAmber: Color = colorScheme == .dark
-            ? Color(.displayP3, red: 1.0, green: 0.80, blue: 0.34, opacity: 1.0)
-            : AtelierPalette.amberUnsaved
-        switch mode {
-        case .mixBrush: return model.activeRecipe.isCleanWater ? cerulean : model.activeDisplayRecipeColor
-        case .waterDropper: return cerulean
-        case .cleanWipe: return warmAmber
-        case .sampleOnly: return accentForeground
-        }
-    }
-
-    private func modeBorderColor(_ mode: MixingTrayModeChoice) -> Color {
-        switch mode {
-        case .mixBrush: return Color.accentColor
-        case .waterDropper: return AtelierPalette.ceruleanWet
-        case .cleanWipe: return AtelierPalette.amberUnsaved
-        case .sampleOnly: return Color.accentColor
-        }
     }
 }
 
@@ -980,6 +1173,11 @@ private struct CustomPigmentSlotChoice: Identifiable, Hashable {
 
 private struct CustomPigmentCreatorView: View {
     @Bindable var model: StudioModel
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var accentForeground: Color {
+        LiquidGlassTokens.accentForeground(for: colorScheme)
+    }
 
     private var slotSelectionBinding: Binding<CustomPigmentSlotChoice> {
         Binding(
@@ -993,8 +1191,13 @@ private struct CustomPigmentCreatorView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Tono personalizado")
-                .font(.system(size: 12.5, weight: .semibold))
+            HStack(spacing: 6) {
+                Image(systemName: "paintpalette.fill")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(accentForeground)
+                Text("Tono personalizado")
+                    .font(.system(size: 12.5, weight: .semibold))
+            }
 
             Text("Sintetiza un pigmento físico de 8 bandas Kubelka-Munk para veladuras o mezclas en el estuche.")
                 .font(.system(size: 10.5))
@@ -1068,7 +1271,7 @@ private struct CustomPigmentCreatorView: View {
                 Button("Añadir al estuche") {
                     commitCustomPigment()
                 }
-                .liquidGlassNativeButton(prominent: true)
+                .liquidGlassNativeButton(prominent: true, tint: accentForeground)
                 .controlSize(.small)
             }
         }

@@ -14,178 +14,193 @@ struct PreferencesPopoverView: View {
     @Bindable var model: StudioModel
     @Environment(\.colorScheme) private var colorScheme
 
+    private var accentForeground: Color {
+        LiquidGlassTokens.accentForeground(for: colorScheme)
+    }
+
     var body: some View {
-        ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("PREFERENCIAS DEL ESTUDIO")
-                    .font(.system(size: 10, weight: .semibold))
-                    .tracking(0.8)
-                    .foregroundStyle(.secondary)
+        ViewThatFits(in: .vertical) {
+            popoverContent
+                .fixedSize(horizontal: false, vertical: true)
 
-                // Neutral Studio Theme
-                VStack(alignment: .leading, spacing: 5.5) {
-                    Text("Tema neutro del escritorio")
-                        .font(.system(size: 11, weight: .medium))
-                    LiquidGlassSegmentedControl(
-                        options: Array(StudioThemeChoice.allCases),
-                        selection: $model.studioTheme,
-                        cornerRadius: 8,
-                        padding: 2.5,
-                        spacing: 3
-                    ) { theme, selected in
-                        Text(theme.label)
-                            .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
-                            .foregroundStyle(selected ? .primary : .secondary)
-                            .padding(.vertical, 4.5)
-                            .lineLimit(1)
-                    }
-                }
-
-                // Handedness (Studio Layout: Tool Dock & AQUA Sidebar)
-                VStack(alignment: .leading, spacing: 5.5) {
-                    Text("Disposición del estudio")
-                        .font(.system(size: 11, weight: .medium))
-                    LiquidGlassSegmentedControl(
-                        options: Array(HandednessChoice.allCases),
-                        selection: $model.handedness,
-                        cornerRadius: 8,
-                        padding: 2.5,
-                        spacing: 3
-                    ) { hand, selected in
-                        Text(hand.label)
-                            .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
-                            .foregroundStyle(selected ? .primary : .secondary)
-                            .padding(.vertical, 4.5)
-                            .lineLimit(1)
-                    }
-                }
-
-                LiquidGlassDivider(.horizontal)
-
-                // Interactive Pressure Curve Spline Editor
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("Curva de presión del lápiz")
-                            .font(.system(size: 11, weight: .semibold))
-                        Spacer()
-                        Text("Zona muerta \(Int((model.pressureSpline.deadzone * 100).rounded()))%")
-                            .font(.system(size: 9.5, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                    }
-
-                    // 3 Quick Presets
-                    HStack(spacing: 5) {
-                        ForEach(PressurePresetChoice.allCases) { preset in
-                            let isSelected = model.pressurePreset == preset
-                            Button {
-                                NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
-                                withAnimation(LiquidGlassMotion.lensSpring) {
-                                    model.applyPressurePreset(preset)
-                                }
-                            } label: {
-                                Text(preset.label)
-                                    .font(.system(size: 10.5, weight: isSelected ? .semibold : .medium))
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 5)
-                                    .liquidGlassCard(cornerRadius: 8, isSelected: isSelected, accent: .accentColor)
-                                    .foregroundStyle(isSelected ? LiquidGlassTokens.accentForeground(for: colorScheme) : .primary)
-                            }
-                            .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.95))
-                        }
-                    }
-
-                    PressureCurveEditorView(
-                        spline: Binding(
-                            get: { model.pressureSpline },
-                            set: { model.updatePressureSpline($0) }
-                        )
-                    )
-                    .frame(height: 112)
-
-                    // Live deadzone refractive Liquid Glass slider (0.00..0.10)
-                    AtelierSlider(
-                        title: "Zona muerta inicial",
-                        valueText: String(format: "%.2f", model.pressureSpline.deadzone),
-                        value: Binding(
-                            get: { Double(model.pressureSpline.deadzone) },
-                            set: { newValue in
-                                var updated = model.pressureSpline
-                                updated.deadzone = Float(newValue)
-                                model.updatePressureSpline(updated)
-                            }
-                        ),
-                        range: 0.0...0.10,
-                        style: .ink
-                    )
-                }
-
-                LiquidGlassDivider(.horizontal)
-
-                // Stabilization
-                VStack(alignment: .leading, spacing: 5.5) {
-                    Text("Estabilización del trazo")
-                        .font(.system(size: 11, weight: .medium))
-                    LiquidGlassSegmentedControl(
-                        options: Array(StabilizationChoice.allCases),
-                        selection: $model.stabilization,
-                        cornerRadius: 8,
-                        padding: 2.5,
-                        spacing: 3
-                    ) { mode, selected in
-                        Text(mode.label)
-                            .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
-                            .foregroundStyle(selected ? .primary : .secondary)
-                            .padding(.vertical, 4.5)
-                            .lineLimit(1)
-                    }
-                }
-
-                // Drying speed (0.4x .. 2.5x) via refractive Liquid Glass slider
-                AtelierSlider(
-                    title: "Ritmo de secado",
-                    valueText: String(format: "%.1f×", model.dryingSpeed),
-                    value: Binding(
-                        get: { Double(model.dryingSpeed) },
-                        set: { model.dryingSpeed = Float($0) }
-                    ),
-                    range: 0.4...2.5,
-                    style: .water
-                )
-
-                // Cursor Style
-                VStack(alignment: .leading, spacing: 5.5) {
-                    Text("Cursor sobre el soporte")
-                        .font(.system(size: 11, weight: .medium))
-                    LiquidGlassSegmentedControl(
-                        options: Array(CursorStyleChoice.allCases),
-                        selection: $model.cursorStyle,
-                        cornerRadius: 8,
-                        padding: 2.5,
-                        spacing: 3
-                    ) { style, selected in
-                        Text(style.label)
-                            .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
-                            .foregroundStyle(selected ? .primary : .secondary)
-                            .padding(.vertical, 4.5)
-                            .lineLimit(1)
-                    }
-                }
-
-                LiquidGlassDivider(.horizontal)
-
-                // Telemetry HUD visibility
-                Toggle(isOn: $model.showTelemetryHUD) {
-                    Label("Mostrar HUD de telemetría", systemImage: "gauge.with.dots.needle.33percent")
-                        .font(.system(size: 11, weight: .medium))
-                }
-                .toggleStyle(.switch)
-                .controlSize(.mini)
+            ScrollView(.vertical, showsIndicators: false) {
+                popoverContent
             }
-            .padding(13)
+            .frame(maxHeight: 640)
         }
         .frame(width: 294)
         .frame(maxHeight: 640)
         .liquidGlassPopoverSurface()
+    }
+
+    private var popoverContent: some View {
+        VStack(alignment: .leading, spacing: 9.5) {
+            Text("PREFERENCIAS DEL ESTUDIO")
+                .font(.system(size: 10, weight: .semibold))
+                .tracking(0.8)
+                .foregroundStyle(.secondary)
+
+            // Neutral Studio Theme
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Tema neutro del escritorio")
+                    .font(.system(size: 11, weight: .medium))
+                LiquidGlassSegmentedControl(
+                    options: Array(StudioThemeChoice.allCases),
+                    selection: $model.studioTheme,
+                    cornerRadius: 8,
+                    padding: 2.5,
+                    spacing: 3
+                ) { theme, selected in
+                    Text(theme.label)
+                        .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
+                        .foregroundStyle(selected ? .primary : .secondary)
+                        .padding(.vertical, 4.5)
+                        .lineLimit(1)
+                }
+            }
+
+            // Handedness (Studio Layout: Tool Dock & AQUA Sidebar)
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Disposición del estudio")
+                    .font(.system(size: 11, weight: .medium))
+                LiquidGlassSegmentedControl(
+                    options: Array(HandednessChoice.allCases),
+                    selection: $model.handedness,
+                    cornerRadius: 8,
+                    padding: 2.5,
+                    spacing: 3
+                ) { hand, selected in
+                    Text(hand.label)
+                        .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
+                        .foregroundStyle(selected ? .primary : .secondary)
+                        .padding(.vertical, 4.5)
+                        .lineLimit(1)
+                }
+            }
+
+            LiquidGlassDivider(.horizontal)
+
+            // Interactive Pressure Curve Spline Editor
+            VStack(alignment: .leading, spacing: 7) {
+                HStack {
+                    Text("Curva de presión del lápiz")
+                        .font(.system(size: 11, weight: .semibold))
+                    Spacer()
+                    Text("Zona muerta \(Int((model.pressureSpline.deadzone * 100).rounded()))%")
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+
+                // 3 Quick Presets
+                HStack(spacing: 5) {
+                    ForEach(PressurePresetChoice.allCases) { preset in
+                        let isSelected = model.pressurePreset == preset
+                        Button {
+                            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+                            withAnimation(LiquidGlassMotion.lensSpring) {
+                                model.applyPressurePreset(preset)
+                            }
+                        } label: {
+                            Text(preset.label)
+                                .font(.system(size: 10.5, weight: isSelected ? .semibold : .medium))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 4.5)
+                                .liquidGlassCard(cornerRadius: 8, isSelected: isSelected, accent: accentForeground)
+                                .foregroundStyle(isSelected ? accentForeground : .primary)
+                        }
+                        .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.95))
+                    }
+                }
+
+                PressureCurveEditorView(
+                    spline: Binding(
+                        get: { model.pressureSpline },
+                        set: { model.updatePressureSpline($0) }
+                    )
+                )
+                .frame(height: 104)
+
+                // Live deadzone refractive Liquid Glass slider (0.00..0.10)
+                AtelierSlider(
+                    title: "Zona muerta inicial",
+                    valueText: String(format: "%.2f", model.pressureSpline.deadzone),
+                    value: Binding(
+                        get: { Double(model.pressureSpline.deadzone) },
+                        set: { newValue in
+                            var updated = model.pressureSpline
+                            updated.deadzone = Float(newValue)
+                            model.updatePressureSpline(updated)
+                        }
+                    ),
+                    range: 0.0...0.10,
+                    style: .ink
+                )
+            }
+
+            LiquidGlassDivider(.horizontal)
+
+            // Stabilization
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Estabilización del trazo")
+                    .font(.system(size: 11, weight: .medium))
+                LiquidGlassSegmentedControl(
+                    options: Array(StabilizationChoice.allCases),
+                    selection: $model.stabilization,
+                    cornerRadius: 8,
+                    padding: 2.5,
+                    spacing: 3
+                ) { mode, selected in
+                    Text(mode.label)
+                        .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
+                        .foregroundStyle(selected ? .primary : .secondary)
+                        .padding(.vertical, 4.5)
+                        .lineLimit(1)
+                }
+            }
+
+            // Drying speed (0.4x .. 2.5x) via refractive Liquid Glass slider with 1.0x haptic detent
+            AtelierSlider(
+                title: "Ritmo de secado",
+                valueText: String(format: "%.1f×", model.dryingSpeed),
+                value: Binding(
+                    get: { Double(model.dryingSpeed) },
+                    set: { model.dryingSpeed = Float($0) }
+                ),
+                range: 0.4...2.5,
+                style: .water,
+                detentValue: 1.0
+            )
+
+            // Cursor Style
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Cursor sobre el soporte")
+                    .font(.system(size: 11, weight: .medium))
+                LiquidGlassSegmentedControl(
+                    options: Array(CursorStyleChoice.allCases),
+                    selection: $model.cursorStyle,
+                    cornerRadius: 8,
+                    padding: 2.5,
+                    spacing: 3
+                ) { style, selected in
+                    Text(style.label)
+                        .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
+                        .foregroundStyle(selected ? .primary : .secondary)
+                        .padding(.vertical, 4.5)
+                        .lineLimit(1)
+                }
+            }
+
+            LiquidGlassDivider(.horizontal)
+
+            // Sculpted crystal AquaGlass telemetry HUD visibility toggle
+            AquaGlassToggle(
+                "Mostrar HUD de telemetría",
+                systemImage: "gauge.with.dots.needle.33percent",
+                isOn: $model.showTelemetryHUD,
+                help: "Muestra el panel técnico de telemetría sobre el borde del lienzo"
+            )
+        }
+        .padding(13)
     }
 }
 
@@ -220,7 +235,7 @@ private struct PressureCurveEditorView: View {
                 if spline.deadzone > 0.002 {
                     let dzWidth = CGFloat(spline.deadzone) * w
                     Rectangle()
-                        .fill(Color.orange.opacity(0.14))
+                        .fill(AtelierPalette.amberUnsaved.opacity(0.14))
                         .frame(width: dzWidth, height: h)
                         .position(x: inset + dzWidth * 0.5, y: inset + h * 0.5)
                 }
@@ -260,8 +275,10 @@ private struct PressureCurveEditorView: View {
                         lineWidth: 1.0
                     )
 
-                    // Evaluated monotone pressure response curve
+                    // Evaluated monotone pressure response curve + soft area fill
                     var curve = Path()
+                    var areaFill = Path()
+                    areaFill.move(to: CGPoint(x: inset, y: inset + h))
                     let samples = 48
                     for i in 0...samples {
                         let raw = Float(i) / Float(samples)
@@ -269,10 +286,26 @@ private struct PressureCurveEditorView: View {
                         let pt = viewPoint(normX: CGFloat(raw), normY: CGFloat(out), w: w, h: h)
                         if i == 0 {
                             curve.move(to: pt)
+                            areaFill.addLine(to: pt)
                         } else {
                             curve.addLine(to: pt)
+                            areaFill.addLine(to: pt)
                         }
                     }
+                    areaFill.addLine(to: CGPoint(x: inset + w, y: inset + h))
+                    areaFill.closeSubpath()
+
+                    ctx.fill(
+                        areaFill,
+                        with: .linearGradient(
+                            Gradient(colors: [
+                                curveAccent.opacity(colorScheme == .dark ? 0.24 : 0.18),
+                                curveAccent.opacity(0.015),
+                            ]),
+                            startPoint: CGPoint(x: inset, y: inset),
+                            endPoint: CGPoint(x: inset, y: inset + h)
+                        )
+                    )
                     ctx.stroke(
                         curve,
                         with: .color(curveAccent),

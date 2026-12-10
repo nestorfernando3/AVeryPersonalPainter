@@ -165,18 +165,22 @@ struct BrushGalleryView: View {
         GridItem(.flexible(), spacing: 10),
     ]
 
+    private var accentForeground: Color {
+        LiquidGlassTokens.accentForeground(for: colorScheme)
+    }
+
     private var gridMaxScrollHeight: CGFloat {
-        // Reserve clean headroom for header + category tabs + padding (~134 pt)
-        max(maxAvailableHeight - 134, 240)
+        // Reserve clean headroom for header + category tabs + padding (~118 pt)
+        max(maxAvailableHeight - 118, 240)
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
             headerBar
             categoryTabBar
             adaptiveGalleryGrid
         }
-        .padding(16)
+        .padding(14)
         .frame(width: 484)
         .liquidGlassPanel(cornerRadius: 22, tone: .regular, interactive: false, shadowRadius: 26, shadowY: 12)
         .onAppear {
@@ -196,10 +200,10 @@ struct BrushGalleryView: View {
             ToolGlyph(
                 tool: model.selectedTool,
                 size: 18,
-                tint: LiquidGlassTokens.accentForeground(for: colorScheme)
+                tint: accentForeground
             )
                 .frame(width: 30, height: 30)
-                .liquidGlassCard(cornerRadius: 9.5, isSelected: true, accent: .accentColor)
+                .liquidGlassCard(cornerRadius: 9.5, isSelected: true, accent: accentForeground)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text("GALERÍA DE ÚTILES")
@@ -279,9 +283,9 @@ struct BrushGalleryView: View {
                     .padding(.vertical, 1)
                     .background(
                         Capsule()
-                            .fill(isSelected ? Color.accentColor.opacity(colorScheme == .dark ? 0.30 : 0.18) : Color.primary.opacity(0.09))
+                            .fill(isSelected ? accentForeground.opacity(colorScheme == .dark ? 0.28 : 0.16) : Color.primary.opacity(0.09))
                     )
-                    .foregroundStyle(isSelected ? LiquidGlassTokens.accentForeground(for: colorScheme) : .secondary)
+                    .foregroundStyle(isSelected ? accentForeground : .secondary)
             }
             .padding(.vertical, 6.5)
             .padding(.horizontal, 6)
@@ -290,7 +294,7 @@ struct BrushGalleryView: View {
     }
 
     private var gridContent: some View {
-        LazyVGrid(columns: columns, spacing: 10) {
+        LazyVGrid(columns: columns, spacing: 8) {
             ForEach(model.selectedGalleryCategory.tools) { tool in
                 brushCard(tool)
             }
@@ -337,25 +341,24 @@ struct BrushGalleryView: View {
                 NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
                 model.selectTool(tool)
             } label: {
-                VStack(alignment: .leading, spacing: 7) {
+                VStack(alignment: .leading, spacing: 5.5) {
                     // Untouched pure Display P3 GPU stroke strip on cotton paper
                     BrushStrokePreviewStrip(
                         tool: tool,
                         previewImage: model.brushPreviews[tool],
                         accentColor: strokeAccent,
-                        height: 46,
+                        height: 42,
                         cornerRadius: 8.5
                     )
 
-                    VStack(alignment: .leading, spacing: 2.5) {
+                    VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 5.5) {
-                            let accentFg = LiquidGlassTokens.accentForeground(for: colorScheme)
                             ToolGlyph(
                                 tool: tool,
                                 size: 15,
-                                tint: isSelected ? accentFg : nil
+                                tint: isSelected ? accentForeground : nil
                             )
-                            .foregroundStyle(isSelected ? accentFg : Color.primary.opacity(0.84))
+                            .foregroundStyle(isSelected ? accentForeground : Color.primary.opacity(0.84))
                             Text(tool.name)
                                 .font(.system(size: 11.5, weight: .semibold))
                                 .foregroundStyle(.primary)
@@ -365,7 +368,7 @@ struct BrushGalleryView: View {
                             if isSelected {
                                 Image(systemName: "checkmark.circle.fill")
                                     .font(.system(size: 11.5))
-                                    .foregroundStyle(accentFg)
+                                    .foregroundStyle(accentForeground)
                             }
                         }
 
@@ -376,9 +379,9 @@ struct BrushGalleryView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .padding(9)
+                .padding(7.5)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .liquidGlassCard(cornerRadius: 14, isSelected: isSelected, accent: .accentColor)
+                .liquidGlassCard(cornerRadius: 14, isSelected: isSelected, accent: accentForeground)
             }
             .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.975))
             .help("\(tool.name) — \(tool.subtitle)")
@@ -433,7 +436,7 @@ struct BrushGalleryView: View {
                 .shadow(color: .black.opacity(colorScheme == .dark ? 0.34 : 0.12), radius: 2.5, y: 1)
             }
             .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.90))
-            .padding(13)
+            .padding(11.5)
             .help(
                 isPinned
                     ? "Quitar \(tool.name) de favoritos"
