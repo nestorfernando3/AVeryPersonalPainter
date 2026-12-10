@@ -48,6 +48,7 @@ fn splitmix_unit_f32(mut x: u64) -> f32 {
 pub struct BrushTipEmitter {
     pressure_curve: PressureCurve,
     dab_index: u64,
+    fan_smoothed_angle: Option<f32>,
 }
 
 impl Default for BrushTipEmitter {
@@ -61,6 +62,7 @@ impl BrushTipEmitter {
         Self {
             pressure_curve,
             dab_index: 0,
+            fan_smoothed_angle: None,
         }
     }
 
@@ -76,8 +78,14 @@ impl BrushTipEmitter {
         self.pressure_curve = PressureCurve::from_spline(spline);
     }
 
+    /// Reset per-stroke orientation inertia without resetting `dab_index` bristle progression.
+    pub fn reset_stroke_state(&mut self) {
+        self.fan_smoothed_angle = None;
+    }
+
     pub fn reset(&mut self) {
         self.dab_index = 0;
+        self.fan_smoothed_angle = None;
     }
 
     /// Resolve effective pressure in `[0.0, 1.0]` for a pointer device.
@@ -139,8 +147,9 @@ impl BrushTipEmitter {
                 nominal * (0.34 + 0.66 * p)
             }
             ToolKind::WatercolorFan => {
+                // Light touch stays narrow; pressing down splays the fan bristles organically.
                 let nominal = (size_px * 0.5).max(4.0);
-                nominal * (0.52 + 0.48 * p)
+                nominal * (0.38 + 0.68 * p)
             }
             ToolKind::WatercolorDryBristle => {
                 let nominal = (size_px * 0.5).max(3.0);
@@ -204,7 +213,9 @@ impl BrushTipEmitter {
         let size_px = sanitize_size_px(brush.size_px, profile.default_size_px);
         let r = Self::base_radius_for_tool(p, size_px, effective_tool);
         let ratio = sanitize_finite(spacing_ratio, 0.18);
-        let tool_ratio = (ratio * (profile.spacing_ratio / 0.18)).clamp(0.05, 1.0);
+        let dynamics = brush.dynamics.sanitized();
+        let tool_ratio =
+            (ratio * (profile.spacing_ratio / 0.18) * dynamics.spacing_scale).clamp(0.04, 2.5);
         let min_step = match effective_tool {
             ToolKind::DipPenInk => 0.65,
             ToolKind::WatercolorLiner | ToolKind::Graphite2H | ToolKind::Graphite2B => 0.75,
@@ -218,6 +229,7 @@ impl BrushTipEmitter {
     pub fn emit(&mut self, pt: &ResampledPoint, brush: &BrushConfig) -> FootprintDab {
         let effective_tool = Self::resolve_effective_tool(brush.tool, pt.pointer_kind);
         let profile = effective_tool.profile();
+        let dynamics = brush.dynamics.sanitized();
 
         let pressure = self.effective_pressure(pt.pressure, pt.pointer_kind);
         let size_px = sanitize_size_px(brush.size_px, profile.default_size_px);
@@ -227,7 +239,7 @@ impl BrushTipEmitter {
         let altitude = sanitize_finite(pt.altitude, FRAC_PI_2).clamp(0.0, FRAC_PI_2);
         let tilt_factor = (1.0 - (altitude / FRAC_PI_2)).clamp(0.0, 1.0);
 
-        let (radius_major, radius_minor) = match effective_tool {
+        let (mut radius_major, mut radius_minor) = match effective_tool {
             ToolKind::WatercolorMop => {
                 // Wide generous soft wash footprint with plush rounded belly.
                 let major = base_r * (1.14 + 0.42 * tilt_factor);
@@ -337,7 +349,21 @@ impl BrushTipEmitter {
         };
         let stylus_angle = wrap_angle_tau(azimuth + barrel_rotation);
         let tilt_blend = ((tilt_factor - 0.05) / 0.15).clamp(0.0, 1.0);
-        let angle_rad = lerp_angle(upright_angle, stylus_angle, tilt_blend);
+        let raw_angle = lerp_angle(upright_angle, stylus_angle, tilt_blend);
+        let mut angle_rad = if effective_tool == ToolKind::WatercolorFan {
+            let smoothed = if pt.is_start {
+                raw_angle
+            } else if let Some(prev) = self.fan_smoothed_angle {
+                lerp_angle(prev, raw_angle, 0.36)
+            } else {
+                raw_angle
+            };
+            self.fan_smoothed_angle = Some(smoothed);
+            smoothed
+        } else {
+            self.fan_smoothed_angle = None;
+            raw_angle
+        };
 
         let mut flags = 0u32;
         if pt.is_start {
@@ -385,7 +411,7 @@ impl BrushTipEmitter {
 
         let clean_water = sanitize_finite(brush.water, profile.default_water).clamp(0.0, 1.0);
         let clean_load = sanitize_finite(brush.load, profile.default_load).clamp(0.0, 1.0);
-        let water_amount = match effective_tool {
+        let mut water_amount = match effective_tool {
             ToolKind::WatercolorRound
             | ToolKind::WatercolorMop
             | ToolKind::WatercolorFlat
@@ -405,7 +431,7 @@ impl BrushTipEmitter {
             | ToolKind::WillowCharcoal
             | ToolKind::KneadedEraser => 0.0,
         };
-        let pigment_load = match effective_tool {
+        let mut pigment_load = match effective_tool {
             ToolKind::WatercolorRound
             | ToolKind::WatercolorMop
             | ToolKind::WatercolorFlat
@@ -423,6 +449,10 @@ impl BrushTipEmitter {
             | ToolKind::WillowCharcoal => profile.default_load,
             ToolKind::WaterBrush | ToolKind::AbsorbentSponge | ToolKind::KneadedEraser => 0.0,
         };
+        if dynamics.flow < 0.999 {
+            water_amount = (water_amount * dynamics.flow).clamp(0.0, 1.0);
+            pigment_load = (pigment_load * dynamics.flow).clamp(0.0, 1.0);
+        }
 
         self.dab_index = self.dab_index.wrapping_add(1);
         let bristle_seed = ((self.dab_index as f64) * GOLDEN_RATIO_CONJUGATE).fract() as f32;
@@ -440,7 +470,7 @@ impl BrushTipEmitter {
                 brush.pigment.as_index() as u32
             };
 
-        let pos = [
+        let mut pos = [
             sanitize_finite(pt.pos.x, 0.0),
             sanitize_finite(pt.pos.y, 0.0),
         ];
@@ -448,6 +478,24 @@ impl BrushTipEmitter {
             sanitize_finite(pt.vel.x, 0.0),
             sanitize_finite(pt.vel.y, 0.0),
         ];
+
+        if dynamics.jitter > 1e-4 {
+            let j = dynamics.jitter;
+            let jitter_seed = self.dab_index.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            let scatter_angle = bristle_seed * TAU;
+            let scatter_mag =
+                0.24 * base_r * j * splitmix_unit_f32(jitter_seed ^ 0x243f_6a88_85a3_08d3).sqrt();
+            pos[0] = sanitize_finite(pos[0] + scatter_angle.cos() * scatter_mag, pos[0]);
+            pos[1] = sanitize_finite(pos[1] + scatter_angle.sin() * scatter_mag, pos[1]);
+
+            let radius_u = splitmix_unit_f32(jitter_seed ^ 0x1319_8a2e_0370_7344) * 2.0 - 1.0;
+            let radius_scale = 1.0 + 0.16 * j * radius_u;
+            radius_major = (radius_major * radius_scale).max(0.65);
+            radius_minor = (radius_minor * radius_scale).max(0.50).min(radius_major);
+
+            let angle_u = splitmix_unit_f32(jitter_seed ^ 0xa409_3822_299f_31d0) * 2.0 - 1.0;
+            angle_rad = wrap_angle_tau(angle_rad + 0.42 * j * angle_u);
+        }
 
         FootprintDab {
             pos,
@@ -963,6 +1011,7 @@ mod tests {
             let mut pt = sample_pt(0.7, FRAC_PI_2, 0.3, PointerKind::Pen);
             pt.tangent = tangent;
             pt.barrel_rotation = 0.9; // ignored when upright so bristles stay perpendicular to drag
+            pt.is_start = true; // independent start-direction probes
             let upright = emitter.emit(&pt, &fan_brush);
             assert_ne!(upright.flags & DAB_FLAG_FAN_BRISTLES, 0);
             let want_perp = wrap_angle_tau(tangent.y.atan2(tangent.x) + FRAC_PI_2);
@@ -972,8 +1021,8 @@ mod tests {
                 upright.angle_rad
             );
             assert!(
-                upright.radius_major / upright.radius_minor >= 3.0,
-                "Fan aspect must be >= 3.0: major={}, minor={}",
+                upright.radius_major / upright.radius_minor >= 3.5,
+                "Fan aspect must be >= 3.5: major={}, minor={}",
                 upright.radius_major,
                 upright.radius_minor
             );
@@ -983,6 +1032,7 @@ mod tests {
         let mut fan_mid = sample_pt(0.7, FRAC_PI_2 * (1.0 - 0.125), 0.4, PointerKind::Pen);
         fan_mid.tangent = Vec2::X;
         fan_mid.barrel_rotation = 0.25;
+        fan_mid.is_start = true;
         let d_up = emitter.emit(
             &ResampledPoint {
                 altitude: FRAC_PI_2,
@@ -1008,7 +1058,7 @@ mod tests {
             d_mid.angle_rad
         );
 
-        // Fan aspect stays >= 3.0 even at min size and zero pressure.
+        // Fan aspect stays >= 3.5 even at min size and zero pressure.
         for size_px in [8.0, 22.0, 92.0, 300.0] {
             let b = BrushConfig {
                 size_px,
@@ -1017,8 +1067,8 @@ mod tests {
             for p in [0.0, 0.5, 1.0] {
                 let d = emitter.emit(&sample_pt(p, FRAC_PI_2, 0.0, PointerKind::Pen), &b);
                 assert!(
-                    d.radius_major / d.radius_minor >= 3.0,
-                    "Fan aspect < 3.0 at size={size_px}, p={p}: {}/{}",
+                    d.radius_major / d.radius_minor >= 3.5,
+                    "Fan aspect < 3.5 at size={size_px}, p={p}: {}/{}",
                     d.radius_major,
                     d.radius_minor
                 );
@@ -1344,6 +1394,13 @@ mod tests {
                     water: f32::NAN,
                     load: f32::INFINITY,
                     recipe: bad_recipe,
+                    dynamics: engine_core::BrushDynamics {
+                        opacity: f32::NAN,
+                        flow: f32::NEG_INFINITY,
+                        granulation_boost: f32::INFINITY,
+                        spacing_scale: f32::NAN,
+                        jitter: f32::INFINITY,
+                    },
                     ..BrushConfig::default()
                 },
                 BrushConfig {
@@ -1352,6 +1409,12 @@ mod tests {
                     water: f32::NEG_INFINITY,
                     load: f32::NAN,
                     recipe: bad_recipe,
+                    dynamics: engine_core::BrushDynamics {
+                        flow: 0.35,
+                        spacing_scale: 0.40,
+                        jitter: 1.0,
+                        ..engine_core::BrushDynamics::default()
+                    },
                     ..BrushConfig::default()
                 },
                 BrushConfig {
@@ -1380,5 +1443,306 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn brush_dynamics_spacing_scale_flow_and_deterministic_jitter_behave_cleanly() {
+        use crate::one_euro::wrap_signed_pi;
+        use engine_core::BrushDynamics;
+
+        // 1. spacing_scale scales dab_spacing strictly monotonically and handles NaN/Inf safely.
+        let emitter_ro = BrushTipEmitter::default();
+        let mut prev_spacing = 0.0f32;
+        for scale in [0.40f32, 0.65, 1.0, 1.6, 2.5] {
+            let b = BrushConfig {
+                tool: ToolKind::WatercolorRound,
+                size_px: 64.0,
+                dynamics: BrushDynamics {
+                    spacing_scale: scale,
+                    ..BrushDynamics::default()
+                },
+                ..BrushConfig::default()
+            };
+            let sp = emitter_ro.dab_spacing(0.75, PointerKind::Pen, &b, 0.18);
+            assert!(
+                sp > prev_spacing,
+                "spacing_scale={scale} should monotonically increase dab_spacing ({sp} vs {prev_spacing})"
+            );
+            prev_spacing = sp;
+        }
+        let nan_dyn_brush = BrushConfig {
+            tool: ToolKind::WatercolorRound,
+            size_px: 64.0,
+            dynamics: BrushDynamics {
+                opacity: f32::NAN,
+                flow: f32::INFINITY,
+                granulation_boost: f32::NEG_INFINITY,
+                spacing_scale: f32::NAN,
+                jitter: f32::INFINITY,
+            },
+            ..BrushConfig::default()
+        };
+        let default_brush = BrushConfig {
+            tool: ToolKind::WatercolorRound,
+            size_px: 64.0,
+            ..BrushConfig::default()
+        };
+        assert_eq!(
+            emitter_ro.dab_spacing(0.75, PointerKind::Pen, &nan_dyn_brush, 0.18),
+            emitter_ro.dab_spacing(0.75, PointerKind::Pen, &default_brush, 0.18)
+        );
+
+        // 2. flow scales water_amount and pigment_load cleanly (preserving default flow = 1.0 identically).
+        let mut emitter = BrushTipEmitter::default();
+        let pt = sample_pt(0.7, FRAC_PI_2, 0.3, PointerKind::Pen);
+        let base_wet = BrushConfig {
+            tool: ToolKind::WatercolorRound,
+            size_px: 48.0,
+            water: 0.80,
+            load: 0.60,
+            ..BrushConfig::default()
+        };
+        let dab_full = emitter.emit(&pt, &base_wet);
+        assert_eq!(dab_full.water_amount, 0.80);
+        assert_eq!(dab_full.pigment_load, 0.60);
+
+        let low_flow_wet = BrushConfig {
+            dynamics: BrushDynamics {
+                flow: 0.40,
+                ..BrushDynamics::default()
+            },
+            ..base_wet
+        };
+        let dab_low = emitter.emit(&pt, &low_flow_wet);
+        assert!((dab_low.water_amount - 0.32).abs() < 1e-6);
+        assert!((dab_low.pigment_load - 0.24).abs() < 1e-6);
+
+        let dry_low_flow = BrushConfig {
+            tool: ToolKind::Graphite6B,
+            dynamics: BrushDynamics {
+                flow: 0.50,
+                ..BrushDynamics::default()
+            },
+            ..BrushConfig::default()
+        };
+        let dab_dry = emitter.emit(&pt, &dry_low_flow);
+        assert_eq!(dab_dry.water_amount, 0.0);
+        assert!(
+            (dab_dry.pigment_load - ToolKind::Graphite6B.profile().default_load * 0.50).abs()
+                < 1e-6
+        );
+
+        let eraser_low_flow = BrushConfig {
+            tool: ToolKind::KneadedEraser,
+            dynamics: BrushDynamics {
+                flow: 0.30,
+                ..BrushDynamics::default()
+            },
+            ..BrushConfig::default()
+        };
+        let dab_eraser = emitter.emit(&pt, &eraser_low_flow);
+        assert_eq!(dab_eraser.water_amount, 0.0);
+        assert_eq!(dab_eraser.pigment_load, 0.0);
+
+        // 3. Deterministic golden-ratio organic jitter stays within exact bounds & radius floors.
+        for jitter in [0.45f32, 1.0] {
+            let jitter_brush = BrushConfig {
+                tool: ToolKind::WatercolorFilbert,
+                size_px: 56.0,
+                dynamics: BrushDynamics {
+                    jitter,
+                    ..BrushDynamics::default()
+                },
+                ..BrushConfig::default()
+            };
+            let clean_brush = BrushConfig {
+                dynamics: BrushDynamics::default(),
+                ..jitter_brush
+            };
+
+            let mut e_clean = BrushTipEmitter::default();
+            let mut e_a = BrushTipEmitter::default();
+            let mut e_b = BrushTipEmitter::default();
+
+            let base_r = e_clean.base_radius(
+                e_clean.effective_pressure(0.7, PointerKind::Pen),
+                &clean_brush,
+            );
+            let max_pos_offset = 0.24 * base_r * jitter;
+            let mut saw_pos_diff = false;
+            let mut saw_rad_diff = false;
+            let mut saw_ang_diff = false;
+
+            for _ in 0..64 {
+                let d_base = e_clean.emit(&pt, &clean_brush);
+                let d_a = e_a.emit(&pt, &jitter_brush);
+                let d_b = e_b.emit(&pt, &jitter_brush);
+                assert_eq!(d_a, d_b, "jitter must be strictly deterministic");
+                assert_dab_strictly_finite(&d_a, "jitter bounds");
+
+                let pos_err = (d_a.pos[0] - d_base.pos[0]).hypot(d_a.pos[1] - d_base.pos[1]);
+                assert!(
+                    pos_err <= max_pos_offset + 1e-4,
+                    "jitter pos offset {pos_err} exceeded bound {max_pos_offset}"
+                );
+                if pos_err > 1e-3 {
+                    saw_pos_diff = true;
+                }
+
+                assert!(d_a.radius_major >= 0.65);
+                assert!(d_a.radius_minor >= 0.50);
+                assert!(d_a.radius_minor <= d_a.radius_major);
+                let rel_maj = (d_a.radius_major / d_base.radius_major - 1.0).abs();
+                let rel_min = (d_a.radius_minor / d_base.radius_minor - 1.0).abs();
+                assert!(
+                    rel_maj <= 0.16 * jitter + 1e-4 && rel_min <= 0.16 * jitter + 1e-4,
+                    "jitter radius scale exceeded ±16%*jitter: maj={rel_maj}, min={rel_min}"
+                );
+                if rel_maj > 1e-3 {
+                    saw_rad_diff = true;
+                }
+
+                let ang_err = wrap_signed_pi(d_a.angle_rad - d_base.angle_rad).abs();
+                assert!(
+                    ang_err <= 0.42 * jitter + 1e-4,
+                    "jitter angle offset {ang_err} exceeded ±0.42*jitter"
+                );
+                if ang_err > 1e-3 {
+                    saw_ang_diff = true;
+                }
+            }
+            assert!(saw_pos_diff && saw_rad_diff && saw_ang_diff);
+
+            // Reset reproduces the exact same first jittered dab.
+            let mut e_reset = BrushTipEmitter::default();
+            let first = e_reset.emit(&pt, &jitter_brush);
+            e_reset.emit(&pt, &jitter_brush);
+            e_reset.reset();
+            let after_reset = e_reset.emit(&pt, &jitter_brush);
+            assert_eq!(first, after_reset);
+        }
+
+        // Tiny brushes with max jitter still strictly respect radius floors (>= 0.65 / >= 0.50).
+        let mut floor_emitter = BrushTipEmitter::default();
+        for tool in [
+            ToolKind::DipPenInk,
+            ToolKind::SumiCalligraphy,
+            ToolKind::WatercolorLiner,
+        ] {
+            let tiny = BrushConfig {
+                tool,
+                size_px: 1.0,
+                dynamics: BrushDynamics {
+                    jitter: 1.0,
+                    ..BrushDynamics::default()
+                },
+                ..BrushConfig::default()
+            };
+            let zero_p = sample_pt(0.0, FRAC_PI_2, 0.0, PointerKind::Pen);
+            for _ in 0..32 {
+                let d = floor_emitter.emit(&zero_p, &tiny);
+                assert_dab_strictly_finite(&d, "tiny jitter floor");
+                assert!(d.radius_major >= 0.65, "{tool:?} major={}", d.radius_major);
+                assert!(d.radius_minor >= 0.50, "{tool:?} minor={}", d.radius_minor);
+            }
+        }
+    }
+
+    #[test]
+    fn watercolor_fan_exhibits_angular_inertia_reset_and_pressure_splay() {
+        use crate::one_euro::wrap_signed_pi;
+        use core::f32::consts::PI;
+        use engine_core::BrushDynamics;
+
+        let mut emitter = BrushTipEmitter::default();
+        let fan_brush = BrushConfig {
+            tool: ToolKind::WatercolorFan,
+            size_px: 100.0,
+            water: 0.48,
+            load: 0.78,
+            ..BrushConfig::default()
+        };
+
+        // 1. Pressure splay: 0.38 at zero pressure -> 1.06 at full pressure, aspect >= 3.5 always.
+        let r0 = emitter.base_radius(0.0, &fan_brush);
+        let r1 = emitter.base_radius(1.0, &fan_brush);
+        assert!((r0 - 50.0 * 0.38).abs() < 1e-4);
+        assert!((r1 - 50.0 * 1.06).abs() < 1e-4);
+        assert!(
+            r1 > r0 * 2.7,
+            "pressing down should splay fan bristles organically"
+        );
+
+        for size_px in [4.0f32, 22.0, 92.0, 300.0] {
+            let b = BrushConfig {
+                size_px,
+                dynamics: BrushDynamics {
+                    jitter: 1.0,
+                    ..BrushDynamics::default()
+                },
+                ..fan_brush
+            };
+            for p in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
+                for alt in [0.0f32, FRAC_PI_4, FRAC_PI_2] {
+                    let d = emitter.emit(&sample_pt(p, alt, 0.2, PointerKind::Pen), &b);
+                    assert_dab_strictly_finite(&d, "fan pressure splay");
+                    assert!(
+                        d.radius_major / d.radius_minor >= 3.5,
+                        "Fan aspect < 3.5 at size={size_px}, p={p}, alt={alt}: {}/{}",
+                        d.radius_major,
+                        d.radius_minor
+                    );
+                }
+            }
+        }
+
+        // 2. Angular inertia through a sharp 90° curve: lerp_angle(prev, target, 0.36).
+        emitter.reset();
+        let mut p_start = sample_pt(0.7, FRAC_PI_2, 0.0, PointerKind::Pen);
+        p_start.tangent = Vec2::X; // upright perp = PI/2
+        p_start.is_start = true;
+        let d0 = emitter.emit(&p_start, &fan_brush);
+        assert!(wrap_signed_pi(d0.angle_rad - FRAC_PI_2).abs() < 1e-4);
+
+        let mut p_turn = sample_pt(0.7, FRAC_PI_2, 0.0, PointerKind::Pen);
+        p_turn.tangent = Vec2::Y; // upright perp = PI
+        p_turn.is_start = false;
+        let d1 = emitter.emit(&p_turn, &fan_brush);
+        let expected_d1 = lerp_angle(FRAC_PI_2, PI, 0.36);
+        assert!(
+            wrap_signed_pi(d1.angle_rad - expected_d1).abs() < 1e-4,
+            "Fan inertia step 1 expected {expected_d1}, got {}",
+            d1.angle_rad
+        );
+        let d2 = emitter.emit(&p_turn, &fan_brush);
+        let expected_d2 = lerp_angle(expected_d1, PI, 0.36);
+        assert!(
+            wrap_signed_pi(d2.angle_rad - expected_d2).abs() < 1e-4,
+            "Fan inertia step 2 expected {expected_d2}, got {}",
+            d2.angle_rad
+        );
+
+        let mut last_ang = d2.angle_rad;
+        for _ in 0..12 {
+            last_ang = emitter.emit(&p_turn, &fan_brush).angle_rad;
+        }
+        assert!(
+            wrap_signed_pi(last_ang - PI).abs() < 0.01,
+            "Fan should converge smoothly to PI after curve, got {last_ang}"
+        );
+
+        // 3. Reset on pt.is_start AND on emitter.reset() eliminates inertia carry-over.
+        let mut fresh_start = sample_pt(0.7, FRAC_PI_2, 0.0, PointerKind::Pen);
+        fresh_start.tangent = Vec2::X;
+        fresh_start.is_start = true;
+        let d_fresh = emitter.emit(&fresh_start, &fan_brush);
+        assert!(wrap_signed_pi(d_fresh.angle_rad - FRAC_PI_2).abs() < 1e-4);
+
+        emitter.reset();
+        let mut after_reset = sample_pt(0.7, FRAC_PI_2, 0.0, PointerKind::Pen);
+        after_reset.tangent = Vec2::Y;
+        after_reset.is_start = false;
+        let d_after_reset = emitter.emit(&after_reset, &fan_brush);
+        assert!(wrap_signed_pi(d_after_reset.angle_rad - PI).abs() < 1e-4);
     }
 }

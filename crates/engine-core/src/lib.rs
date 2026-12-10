@@ -1044,4 +1044,111 @@ mod tests {
             MixingTrayToolMode::MixBrush
         );
     }
+
+    #[test]
+    fn brush_dynamics_sanitized_clamps_bounds_and_recovers_non_finite_values() {
+        let def = BrushDynamics::default();
+        assert_eq!(def.opacity, 1.0);
+        assert_eq!(def.flow, 1.0);
+        assert_eq!(def.granulation_boost, 0.0);
+        assert_eq!(def.spacing_scale, 1.0);
+        assert_eq!(def.jitter, 0.0);
+        assert_eq!(BrushConfig::default().dynamics, def);
+        assert_eq!(def.sanitized(), def);
+
+        // In-range values pass through untouched.
+        let mid = BrushDynamics {
+            opacity: 0.62,
+            flow: 0.45,
+            granulation_boost: 0.75,
+            spacing_scale: 1.85,
+            jitter: 0.35,
+        };
+        assert_eq!(mid.sanitized(), mid);
+
+        // Below-minimum clamping.
+        let low = BrushDynamics {
+            opacity: -0.5,
+            flow: 0.0,
+            granulation_boost: -1.0,
+            spacing_scale: 0.05,
+            jitter: -0.25,
+        }
+        .sanitized();
+        assert_eq!(low.opacity, 0.05);
+        assert_eq!(low.flow, 0.10);
+        assert_eq!(low.granulation_boost, 0.0);
+        assert_eq!(low.spacing_scale, 0.40);
+        assert_eq!(low.jitter, 0.0);
+
+        // Above-maximum clamping.
+        let high = BrushDynamics {
+            opacity: 4.0,
+            flow: 1.8,
+            granulation_boost: 2.5,
+            spacing_scale: 9.0,
+            jitter: 3.0,
+        }
+        .sanitized();
+        assert_eq!(high.opacity, 1.0);
+        assert_eq!(high.flow, 1.0);
+        assert_eq!(high.granulation_boost, 1.0);
+        assert_eq!(high.spacing_scale, 2.50);
+        assert_eq!(high.jitter, 1.0);
+
+        // Non-finite values (NaN / +Inf / -Inf) fall back cleanly to defaults.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let clean = BrushDynamics {
+                opacity: bad,
+                flow: bad,
+                granulation_boost: bad,
+                spacing_scale: bad,
+                jitter: bad,
+            }
+            .sanitized();
+            assert_eq!(clean, def);
+        }
+    }
+
+    #[test]
+    fn viewport_safe_insets_sanitized_clamps_bounds_and_recovers_non_finite_values() {
+        let def = ViewportSafeInsets::default();
+        assert_eq!(def.top, 0.0);
+        assert_eq!(def.left, 0.0);
+        assert_eq!(def.bottom, 0.0);
+        assert_eq!(def.right, 0.0);
+        assert_eq!(def.sanitized(), def);
+
+        let valid = ViewportSafeInsets {
+            top: 56.0,
+            left: 280.0,
+            bottom: 16.0,
+            right: 320.0,
+        };
+        assert_eq!(valid.sanitized(), valid);
+
+        let clamped = ViewportSafeInsets {
+            top: -12.0,
+            left: 2500.0,
+            bottom: f32::NAN,
+            right: f32::INFINITY,
+        }
+        .sanitized();
+        assert_eq!(clamped.top, 0.0);
+        assert_eq!(clamped.left, 2000.0);
+        assert_eq!(clamped.bottom, 0.0);
+        assert_eq!(clamped.right, 0.0);
+
+        let neg_inf = ViewportSafeInsets {
+            top: f32::NEG_INFINITY,
+            left: f32::NAN,
+            bottom: -0.0,
+            right: 2000.0,
+        }
+        .sanitized();
+        assert_eq!(neg_inf.top, 0.0);
+        assert_eq!(neg_inf.left, 0.0);
+        assert_eq!(neg_inf.bottom, 0.0);
+        assert_eq!(neg_inf.right, 2000.0);
+    }
 }
