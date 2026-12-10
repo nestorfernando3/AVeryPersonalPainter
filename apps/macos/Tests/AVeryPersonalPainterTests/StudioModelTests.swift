@@ -828,4 +828,323 @@ struct StudioModelTests {
             #expect(!recents.contains(tool))
         }
     }
+
+    @Test("Paper humidity clamps during drag without dirtying and commits wet/dry physics with two-way sync")
+    func paperHumidityCommitAndTwoWaySync() {
+        let (model, defaults, suiteName, tempDir) = makeIsolatedModel()
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        // Default ambient humidity
+        #expect(abs(model.paperHumidity - 0.35) < 1e-5)
+        #expect(!model.hasUnsavedChanges)
+
+        // Smooth drag clamping does not dirty document or flood undo
+        model.paperHumidity = 0.72
+        #expect(abs(model.paperHumidity - 0.72) < 1e-5)
+        #expect(!model.hasUnsavedChanges)
+
+        model.paperHumidity = 1.65
+        #expect(abs(model.paperHumidity - 1.0) < 1e-5)
+        model.paperHumidity = -0.40
+        #expect(abs(model.paperHumidity - 0.0) < 1e-5)
+        model.paperHumidity = 0.55
+        model.paperHumidity = Float.nan
+        #expect(abs(model.paperHumidity - 0.55) < 1e-5)
+        #expect(!model.hasUnsavedChanges)
+
+        // Committing >= 0.05 applies wetEntireSupport and marks dirty
+        model.commitPaperHumidity(0.78)
+        #expect(abs(model.paperHumidity - 0.78) < 1e-5)
+        #expect(model.hasUnsavedChanges)
+        #expect(model.toast?.message != "Secado físico completado")
+
+        // Boundary 0.05 still wets rather than drying
+        model.createNewDocument(preset: .preset2K, support: .coldPress, warmth: 0.35)
+        model.toast = nil
+        model.commitPaperHumidity(0.05)
+        #expect(abs(model.paperHumidity - 0.05) < 1e-5)
+        #expect(model.hasUnsavedChanges)
+        #expect(model.toast?.message != "Secado físico completado")
+
+        // Committing > 1.0 clamps to 1.0 and wets
+        model.commitPaperHumidity(1.9)
+        #expect(abs(model.paperHumidity - 1.0) < 1e-5)
+
+        // Committing < 0.05 triggers dryInstantly and syncs humidity to 0.0
+        model.createNewDocument(preset: .preset2K, support: .coldPress, warmth: 0.35)
+        model.paperHumidity = 0.60
+        model.commitPaperHumidity(0.04)
+        #expect(abs(model.paperHumidity - 0.0) < 1e-5)
+        #expect(model.hasUnsavedChanges)
+        #expect(model.toast?.message == "Secado físico completado")
+
+        // Negative and NaN commit values clamp safely to dry path
+        model.paperHumidity = 0.80
+        model.commitPaperHumidity(-0.25)
+        #expect(abs(model.paperHumidity - 0.0) < 1e-5)
+        model.paperHumidity = 0.80
+        model.commitPaperHumidity(Float.nan)
+        #expect(abs(model.paperHumidity - 0.0) < 1e-5)
+
+        // Direct wetEntireSupport and dryInstantly keep paperHumidity synced
+        model.wetEntireSupport()
+        #expect(abs(model.paperHumidity - 0.65) < 1e-5)
+        model.wetEntireSupport(amount: 0.92)
+        #expect(abs(model.paperHumidity - 0.92) < 1e-5)
+        model.wetEntireSupport(amount: 2.0)
+        #expect(abs(model.paperHumidity - 1.0) < 1e-5)
+        model.dryInstantly()
+        #expect(abs(model.paperHumidity - 0.0) < 1e-5)
+    }
+
+    @Test("Gravity tilt fraction ramps 0..45° downward from flat, preserves azimuth, and resets below deadzone")
+    func gravityTiltFractionRampAndAzimuthPreservation() {
+        let (model, defaults, suiteName, tempDir) = makeIsolatedModel()
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        // Starts flat
+        #expect(abs(model.gravityTiltFraction - 0.0) < 1e-5)
+        #expect(abs(model.gravityAngleDegrees - 0.0) < 1e-5)
+
+        // From flat, tilting defaults straight downward (0, 1)
+        model.setGravityTiltFraction(0.5)
+        #expect(abs(model.gravityX - 0.0) < 1e-5)
+        #expect(abs(model.gravityY - 0.5) < 1e-5)
+        #expect(abs(model.gravityTiltFraction - 0.5) < 1e-4)
+        #expect(abs(model.gravityAngleDegrees - 22.5) < 1e-3)
+
+        // Values > 1.0 clamp to 45° full tilt
+        model.setGravityTiltFraction(1.4)
+        #expect(abs(model.gravityX - 0.0) < 1e-5)
+        #expect(abs(model.gravityY - 1.0) < 1e-5)
+        #expect(abs(model.gravityTiltFraction - 1.0) < 1e-4)
+        #expect(abs(model.gravityAngleDegrees - 45.0) < 1e-3)
+
+        // Preserve existing non-vertical unit azimuth when ramping magnitude
+        model.setGravity(x: 0.3, y: 0.4) // mag = 0.5, unit = (0.6, 0.8)
+        model.setGravityTiltFraction(0.8)
+        #expect(abs(model.gravityX - 0.48) < 1e-4)
+        #expect(abs(model.gravityY - 0.64) < 1e-4)
+        #expect(abs(model.gravityTiltFraction - 0.8) < 1e-4)
+        #expect(abs(model.gravityAngleDegrees - 36.0) < 1e-2)
+
+        // Preserve negative-quadrant azimuth
+        model.setGravity(x: -0.4, y: -0.3) // mag = 0.5, unit = (-0.8, -0.6)
+        model.setGravityTiltFraction(0.25)
+        #expect(abs(model.gravityX - (-0.2)) < 1e-4)
+        #expect(abs(model.gravityY - (-0.15)) < 1e-4)
+        #expect(abs(model.gravityTiltFraction - 0.25) < 1e-4)
+
+        // Deadzone (< 0.04), negative, and NaN reset cleanly to 0° flat
+        model.setGravityTiltFraction(0.039)
+        #expect(abs(model.gravityX) < 1e-5)
+        #expect(abs(model.gravityY) < 1e-5)
+        #expect(abs(model.gravityTiltFraction) < 1e-5)
+        #expect(abs(model.gravityAngleDegrees) < 1e-5)
+
+        model.setGravityTiltFraction(0.6)
+        model.setGravityTiltFraction(-0.5)
+        #expect(abs(model.gravityTiltFraction) < 1e-5)
+
+        model.setGravityTiltFraction(0.6)
+        model.setGravityTiltFraction(Float.nan)
+        #expect(abs(model.gravityTiltFraction) < 1e-5)
+    }
+
+    @Test("Wet-on-wet flow toggle mirrors dryingPaused bidirectionally")
+    func wetOnWetFlowMirrorsDryingPaused() {
+        let (model, defaults, suiteName, tempDir) = makeIsolatedModel()
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        #expect(!model.dryingPaused)
+        #expect(!model.wetOnWetFlowEnabled)
+
+        model.wetOnWetFlowEnabled = true
+        #expect(model.dryingPaused)
+        #expect(model.wetOnWetFlowEnabled)
+
+        model.dryingPaused = false
+        #expect(!model.wetOnWetFlowEnabled)
+
+        model.dryingPaused = true
+        #expect(model.wetOnWetFlowEnabled)
+
+        model.wetOnWetFlowEnabled = false
+        #expect(!model.dryingPaused)
+        #expect(!model.wetOnWetFlowEnabled)
+    }
+
+    @Test("Dry brush friction applies dry-tooth dynamics, restores pre-friction state, and tracks tool switches/resets")
+    func dryBrushFrictionToggleRestoreAndToolConsistency() {
+        let (model, defaults, suiteName, tempDir) = makeIsolatedModel()
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        model.selectTool(.watercolorRound)
+        #expect(!model.dryBrushFrictionEnabled)
+
+        // Customize non-friction and pre-friction dynamics before toggling ON
+        let preCustom = BrushDynamicsModel(
+            opacity: 0.78,
+            flow: 0.66,
+            granulationBoost: 0.45,
+            spacingScale: 1.12,
+            jitter: 0.08
+        )
+        model.brushDynamics = preCustom
+        #expect(!model.dryBrushFrictionEnabled)
+
+        // Toggle ON applies minimum dry-tooth spacing & jitter while keeping other fields intact
+        model.dryBrushFrictionEnabled = true
+        #expect(model.dryBrushFrictionEnabled)
+        #expect(abs(model.brushDynamics.spacingScale - 1.38) < 1e-4)
+        #expect(abs(model.brushDynamics.jitter - 0.24) < 1e-4)
+        #expect(abs(model.brushDynamics.opacity - 0.78) < 1e-4)
+        #expect(abs(model.brushDynamics.flow - 0.66) < 1e-4)
+        #expect(abs(model.brushDynamics.granulationBoost - 0.45) < 1e-4)
+
+        // Idempotent re-enabling does not overwrite remembered pre-friction values
+        model.dryBrushFrictionEnabled = true
+        #expect(model.dryBrushFrictionEnabled)
+
+        // Switching tools reflects each tool's own state independently
+        model.selectTool(.gouacheOpaque)
+        #expect(!model.dryBrushFrictionEnabled)
+        #expect(model.brushDynamics.isDefault)
+
+        // Returning to Watercolor Round preserves active friction and remembered baseline
+        model.selectTool(.watercolorRound)
+        #expect(model.dryBrushFrictionEnabled)
+        #expect(abs(model.brushDynamics.spacingScale - 1.38) < 1e-4)
+        #expect(abs(model.brushDynamics.jitter - 0.24) < 1e-4)
+
+        // Toggle OFF restores exact pre-friction (spacingScale, jitter) while keeping opacity/flow/granulation
+        model.dryBrushFrictionEnabled = false
+        #expect(!model.dryBrushFrictionEnabled)
+        #expect(abs(model.brushDynamics.spacingScale - 1.12) < 1e-4)
+        #expect(abs(model.brushDynamics.jitter - 0.08) < 1e-4)
+        #expect(abs(model.brushDynamics.opacity - 0.78) < 1e-4)
+        #expect(abs(model.brushDynamics.flow - 0.66) < 1e-4)
+        #expect(abs(model.brushDynamics.granulationBoost - 0.45) < 1e-4)
+
+        // Higher pre-existing spacingScale is preserved via max(..., 1.38) and restored on OFF
+        model.brushDynamics = BrushDynamicsModel(spacingScale: 1.85, jitter: 0.05)
+        #expect(!model.dryBrushFrictionEnabled)
+        model.dryBrushFrictionEnabled = true
+        #expect(model.dryBrushFrictionEnabled)
+        #expect(abs(model.brushDynamics.spacingScale - 1.85) < 1e-4)
+        #expect(abs(model.brushDynamics.jitter - 0.24) < 1e-4)
+        model.dryBrushFrictionEnabled = false
+        #expect(!model.dryBrushFrictionEnabled)
+        #expect(abs(model.brushDynamics.spacingScale - 1.85) < 1e-4)
+        #expect(abs(model.brushDynamics.jitter - 0.05) < 1e-4)
+
+        // Manual dynamics >= threshold with no saved baseline fall back to (1.0, 0.0) when toggled OFF
+        model.selectTool(.watercolorFlat)
+        model.brushDynamics = BrushDynamicsModel(spacingScale: 1.60, jitter: 0.40)
+        #expect(model.dryBrushFrictionEnabled)
+        model.dryBrushFrictionEnabled = false
+        #expect(!model.dryBrushFrictionEnabled)
+        #expect(abs(model.brushDynamics.spacingScale - 1.0) < 1e-4)
+        #expect(abs(model.brushDynamics.jitter - 0.0) < 1e-4)
+
+        // resetActiveToolToDefaults clears friction and saved pre-friction baseline
+        model.selectTool(.watercolorRound)
+        model.dryBrushFrictionEnabled = true
+        #expect(model.dryBrushFrictionEnabled)
+        model.resetActiveToolToDefaults()
+        #expect(!model.dryBrushFrictionEnabled)
+        #expect(model.brushDynamics.isDefault)
+    }
+
+    @Test("Brush size tiers compute closest tier and map 0/1/2 cleanly across all 18 instruments")
+    func brushSizeTiersAcrossAllTools() {
+        let (model, defaults, suiteName, tempDir) = makeIsolatedModel()
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        let expectedFractions: [(tier: Int, fraction: Float)] = [
+            (0, 0.18),
+            (1, 0.48),
+            (2, 0.82),
+        ]
+
+        for tool in ToolChoice.allCases {
+            model.selectTool(tool)
+            let span = tool.maxSize - tool.minSize
+            for (tier, fraction) in expectedFractions {
+                model.selectBrushSizeTier(tier)
+                let expectedSize = tool.minSize + span * fraction
+                #expect(abs(model.brushSize - expectedSize) < 1e-3)
+                #expect(model.activeBrushSizeTier == tier)
+            }
+        }
+
+        // Verify exact threshold boundaries (< 0.33 -> 0, < 0.65 -> 1, else 2) and tier clamping
+        model.selectTool(.watercolorRound)
+        let lo = ToolChoice.watercolorRound.minSize
+        let span = ToolChoice.watercolorRound.maxSize - lo
+
+        model.brushSize = lo + span * 0.32
+        #expect(model.activeBrushSizeTier == 0)
+        model.brushSize = lo + span * 0.34
+        #expect(model.activeBrushSizeTier == 1)
+        model.brushSize = lo + span * 0.64
+        #expect(model.activeBrushSizeTier == 1)
+        model.brushSize = lo + span * 0.66
+        #expect(model.activeBrushSizeTier == 2)
+
+        model.selectBrushSizeTier(-3)
+        #expect(model.activeBrushSizeTier == 0)
+        model.selectBrushSizeTier(9)
+        #expect(model.activeBrushSizeTier == 2)
+    }
+
+    @Test("Quick stroke styles toggle fluid wash, dry texture/graphite, and Brush Gallery")
+    func quickStrokeStyleSelection() {
+        let (model, defaults, suiteName, tempDir) = makeIsolatedModel()
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        // Style 0: Lavado fluido toggles Mop <-> Round
+        model.selectTool(.watercolorRound)
+        model.selectQuickStrokeStyle(0)
+        #expect(model.selectedTool == .watercolorMop)
+        model.selectQuickStrokeStyle(0)
+        #expect(model.selectedTool == .watercolorRound)
+
+        // Style 1: Textura seca / grafito enters Graphite 2B, then toggles with Dry Bristle
+        model.selectQuickStrokeStyle(1)
+        #expect(model.selectedTool == .graphite2B)
+        model.selectQuickStrokeStyle(1)
+        #expect(model.selectedTool == .watercolorDryBristle)
+        model.selectQuickStrokeStyle(1)
+        #expect(model.selectedTool == .graphite2B)
+
+        // Returning to Style 0 from dry media selects Mop
+        model.selectQuickStrokeStyle(0)
+        #expect(model.selectedTool == .watercolorMop)
+
+        // Style 2: Galería de 18 útiles toggles Brush Gallery
+        #expect(!model.isBrushGalleryOpen)
+        model.selectQuickStrokeStyle(2)
+        #expect(model.isBrushGalleryOpen)
+        model.selectQuickStrokeStyle(2)
+        #expect(!model.isBrushGalleryOpen)
+    }
 }

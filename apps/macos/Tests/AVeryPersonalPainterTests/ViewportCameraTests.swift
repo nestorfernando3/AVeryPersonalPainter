@@ -229,4 +229,117 @@ struct ViewportCameraTests {
             }
         }
     }
+
+    @Test("AQUA Atelier 4-zone safeInsets and left-handed mirror frame canvas unobstructed across all 5 presets", arguments: CanvasPresetChoice.allCases)
+    func aquaAtelier4ZoneSafeInsetsBothHandedness(preset: CanvasPresetChoice) {
+        let canvasSize = preset.pixelSize
+        let rightHandedAqua = ViewportSafeInsetsModel(top: 74, left: 78, bottom: 78, right: 286)
+        let leftHandedAqua = ViewportSafeInsetsModel(top: 74, left: 286, bottom: 78, right: 78)
+
+        let aquaViewSizes: [CGSize] = [
+            CGSize(width: 1440, height: 900),
+            CGSize(width: 1920, height: 1080),
+            CGSize(width: 1200, height: 760),
+        ]
+
+        let cornersAndSamples: [CGPoint] = [
+            CGPoint(x: 0, y: 0),
+            CGPoint(x: canvasSize.width, y: 0),
+            CGPoint(x: 0, y: canvasSize.height),
+            CGPoint(x: canvasSize.width, y: canvasSize.height),
+            CGPoint(x: canvasSize.width * 0.5, y: canvasSize.height * 0.5),
+            CGPoint(x: canvasSize.width * 0.27, y: canvasSize.height * 0.73),
+        ]
+
+        for viewSize in aquaViewSizes {
+            let rightDefaultCam = ViewportCamera(safeInsets: rightHandedAqua)
+            let leftDefaultCam = ViewportCamera(safeInsets: leftHandedAqua)
+            let rightCenter = rightDefaultCam.safeCenter(in: viewSize)
+            let leftCenter = leftDefaultCam.safeCenter(in: viewSize)
+
+            // Left-handed AQUA safeCenter mirrors right-handed horizontally around view center
+            #expect(abs((rightCenter.x + leftCenter.x) - viewSize.width) < 1e-3)
+            #expect(abs(rightCenter.y - leftCenter.y) < 1e-3)
+
+            for insets in [rightHandedAqua, leftHandedAqua] {
+                let defaultCam = ViewportCamera(safeInsets: insets)
+                let expectedCenter = defaultCam.safeCenter(in: viewSize)
+                let canvasCenter = CGPoint(x: canvasSize.width * 0.5, y: canvasSize.height * 0.5)
+                let projectedCenter = defaultCam.canvasToScreen(
+                    canvasPoint: canvasCenter,
+                    viewSize: viewSize,
+                    canvasSize: canvasSize
+                )
+                #expect(abs(projectedCenter.x - expectedCenter.x) < 1e-3)
+                #expect(abs(projectedCenter.y - expectedCenter.y) < 1e-3)
+
+                // Every sheet corner fits strictly inside the unobstructed 4-zone AQUA safe rect at default zoom
+                for corner in cornersAndSamples.prefix(4) {
+                    let pt = defaultCam.canvasToScreen(
+                        canvasPoint: corner,
+                        viewSize: viewSize,
+                        canvasSize: canvasSize
+                    )
+                    #expect(pt.x >= insets.left - 1e-3)
+                    #expect(pt.x <= viewSize.width - insets.right + 1e-3)
+                    #expect(pt.y >= insets.top - 1e-3)
+                    #expect(pt.y <= viewSize.height - insets.bottom + 1e-3)
+                }
+
+                // Round-trip, anchor invariance, pan delta, and reset under full camera transforms
+                for cfg in Self.configs {
+                    var camera = ViewportCamera(
+                        panX: cfg.panX,
+                        panY: cfg.panY,
+                        zoom: cfg.zoom,
+                        rotationRad: cfg.rotationRad,
+                        flipX: cfg.flipX,
+                        safeInsets: insets
+                    )
+
+                    for canvasPt in cornersAndSamples {
+                        let screenPt = camera.canvasToScreen(
+                            canvasPoint: canvasPt,
+                            viewSize: viewSize,
+                            canvasSize: canvasSize
+                        )
+                        let recovered = camera.screenToCanvas(
+                            screenPointYDown: screenPt,
+                            viewSize: viewSize,
+                            canvasSize: canvasSize
+                        )
+                        #expect(abs(recovered.x - canvasPt.x) < 1e-3)
+                        #expect(abs(recovered.y - canvasPt.y) < 1e-3)
+                    }
+
+                    let cursorScreen = CGPoint(x: expectedCenter.x - 64.0, y: expectedCenter.y + 52.0)
+                    let beforeAnchor = camera.screenToCanvas(
+                        screenPointYDown: cursorScreen,
+                        viewSize: viewSize,
+                        canvasSize: canvasSize
+                    )
+                    camera.zoom = 2.6
+                    camera.rotationRad = -0.45
+                    camera.flipX.toggle()
+                    camera.anchorCanvasPoint(
+                        beforeAnchor,
+                        at: cursorScreen,
+                        viewSize: viewSize,
+                        canvasSize: canvasSize
+                    )
+                    let afterAnchor = camera.screenToCanvas(
+                        screenPointYDown: cursorScreen,
+                        viewSize: viewSize,
+                        canvasSize: canvasSize
+                    )
+                    #expect(abs(afterAnchor.x - beforeAnchor.x) < 1e-2)
+                    #expect(abs(afterAnchor.y - beforeAnchor.y) < 1e-2)
+
+                    camera.reset()
+                    #expect(camera.isDefault)
+                    #expect(camera.safeInsets == insets)
+                }
+            }
+        }
+    }
 }

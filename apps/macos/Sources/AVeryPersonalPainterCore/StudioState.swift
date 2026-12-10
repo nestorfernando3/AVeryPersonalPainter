@@ -2042,6 +2042,9 @@ public final class StudioModel {
     public static let brushPreviewWidth: Int = 420
     public static let brushPreviewHeight: Int = 96
 
+    private static let dryBrushFrictionMinSpacing: Float = 1.38
+    private static let dryBrushFrictionMinJitter: Float = 0.24
+
     private static let favoriteToolsDefaultsKey = "avpp.favoriteTools"
     private static let savedMixturesDefaultsKey = "avpp.savedMixtures"
     private static let toolMemoriesDefaultsKey = "avpp.toolMemoriesV2"
@@ -2093,6 +2096,9 @@ public final class StudioModel {
 
     @ObservationIgnored
     public private(set) var referenceSamplingBitmap: ReferenceSamplingBitmap?
+
+    @ObservationIgnored
+    private var preFrictionDynamicsByTool: [ToolChoice: (spacingScale: Float, jitter: Float)] = [:]
 
     public var customPigments: [Int: PigmentMetadata] = [:]
     public var selectedPigmentSet: PigmentSetChoice = .classic14
@@ -2188,6 +2194,17 @@ public final class StudioModel {
 
     public var supportKind: SupportKindChoice = .coldPress
     public var supportWarmth: Float = 0.35
+
+    public var paperHumidity: Float = 0.35 {
+        didSet {
+            let clamped: Float = paperHumidity.isFinite
+                ? min(max(paperHumidity, 0.0), 1.0)
+                : (oldValue.isFinite ? min(max(oldValue, 0.0), 1.0) : 0.35)
+            if clamped != paperHumidity {
+                paperHumidity = clamped
+            }
+        }
+    }
 
     public var renderMoistureMap: Bool = false {
         didSet { engineBridge.setRenderMode(moistureMap: renderMoistureMap) }
@@ -2552,6 +2569,63 @@ public final class StudioModel {
         return mag * 45.0
     }
 
+    public var gravityTiltFraction: Float {
+        min(max(Float(gravityAngleDegrees / 45.0), 0.0), 1.0)
+    }
+
+    public var wetOnWetFlowEnabled: Bool {
+        get { dryingPaused }
+        set { dryingPaused = newValue }
+    }
+
+    public var dryBrushFrictionEnabled: Bool {
+        get {
+            brushDynamics.spacingScale >= Self.dryBrushFrictionMinSpacing - 1e-4
+                && brushDynamics.jitter >= Self.dryBrushFrictionMinJitter - 1e-4
+        }
+        set {
+            let currentlyActive = dryBrushFrictionEnabled
+            if newValue {
+                guard !currentlyActive else { return }
+                preFrictionDynamicsByTool[selectedTool] = (
+                    spacingScale: brushDynamics.spacingScale,
+                    jitter: brushDynamics.jitter
+                )
+                var next = brushDynamics
+                next.spacingScale = max(next.spacingScale, Self.dryBrushFrictionMinSpacing)
+                next.jitter = max(next.jitter, Self.dryBrushFrictionMinJitter)
+                brushDynamics = next
+            } else {
+                guard currentlyActive else {
+                    preFrictionDynamicsByTool.removeValue(forKey: selectedTool)
+                    return
+                }
+                let restored = preFrictionDynamicsByTool.removeValue(forKey: selectedTool)
+                    ?? (
+                        spacingScale: BrushDynamicsModel.default.spacingScale,
+                        jitter: BrushDynamicsModel.default.jitter
+                    )
+                var next = brushDynamics
+                next.spacingScale = restored.spacingScale
+                next.jitter = restored.jitter
+                brushDynamics = next
+            }
+        }
+    }
+
+    public var activeBrushSizeTier: Int {
+        let minSize = selectedTool.minSize
+        let maxSize = selectedTool.maxSize
+        let normalized = (brushSize - minSize) / max(maxSize - minSize, 1e-4)
+        if normalized < 0.33 {
+            return 0
+        } else if normalized < 0.65 {
+            return 1
+        } else {
+            return 2
+        }
+    }
+
     public var currentMedium: MediumFamily {
         selectedTool.medium
     }
@@ -2896,6 +2970,7 @@ public final class StudioModel {
     }
 
     public func resetBrushDynamics() {
+        preFrictionDynamicsByTool.removeValue(forKey: selectedTool)
         brushDynamics = .default
         persistToolMemories()
         showToast(message: "Dinámica restablecida", detail: selectedTool.name)
@@ -3016,6 +3091,33 @@ public final class StudioModel {
             nudged = next
         }
         brushSize = min(max(nudged, selectedTool.minSize), selectedTool.maxSize)
+    }
+
+    public func selectBrushSizeTier(_ tier: Int) {
+        let clampedTier = min(max(tier, 0), 2)
+        let fraction: Float = switch clampedTier {
+        case 0: 0.18
+        case 1: 0.48
+        default: 0.82
+        }
+        let minSize = selectedTool.minSize
+        let maxSize = selectedTool.maxSize
+        brushSize = minSize + (maxSize - minSize) * fraction
+    }
+
+    public func selectQuickStrokeStyle(_ style: Int) {
+        switch style {
+        case 0:
+            let next: ToolChoice = (selectedTool == .watercolorMop) ? .watercolorRound : .watercolorMop
+            selectTool(next)
+        case 1:
+            let next: ToolChoice = (selectedTool == .graphite2B) ? .watercolorDryBristle : .graphite2B
+            selectTool(next)
+        case 2:
+            toggleBrushGallery()
+        default:
+            break
+        }
     }
 
     // MARK: - Pigments, Recipes, Custom Pigments & Mixing Tray
@@ -3305,6 +3407,7 @@ public final class StudioModel {
     }
 
     public func resetActiveToolToDefaults() {
+        preFrictionDynamicsByTool.removeValue(forKey: selectedTool)
         let def = ToolMemory(
             size: selectedTool.defaultSize,
             water: selectedTool.defaultWater,
@@ -4103,13 +4206,45 @@ public final class StudioModel {
         setGravity(x: 0.0, y: 0.0)
     }
 
+    public func setGravityTiltFraction(_ fraction: Float) {
+        let clamped = fraction.isFinite ? min(max(fraction, 0.0), 1.0) : 0.0
+        if clamped < 0.04 {
+            resetGravity()
+            return
+        }
+        let currentMag = hypot(gravityX, gravityY)
+        let dirX: Float
+        let dirY: Float
+        if currentMag >= 0.04 {
+            dirX = gravityX / currentMag
+            dirY = gravityY / currentMag
+        } else {
+            dirX = 0.0
+            dirY = 1.0
+        }
+        setGravity(x: dirX * clamped, y: dirY * clamped)
+    }
+
+    public func commitPaperHumidity(_ amount: Float) {
+        let clamped = amount.isFinite ? min(max(amount, 0.0), 1.0) : 0.0
+        paperHumidity = clamped
+        if clamped >= 0.05 {
+            wetEntireSupport(amount: clamped)
+        } else {
+            dryInstantly()
+        }
+    }
+
     public func wetEntireSupport(amount: Float = 0.65) {
-        engineBridge.wetEntireSupport(amount: amount)
+        let clamped = amount.isFinite ? min(max(amount, 0.0), 1.0) : 0.65
+        paperHumidity = clamped
+        engineBridge.wetEntireSupport(amount: clamped)
         markDocumentDirty()
         refreshLayersFromEngine()
     }
 
     public func dryInstantly() {
+        paperHumidity = 0.0
         engineBridge.dryInstantly()
         markDocumentDirty()
         refreshLayersFromEngine()
