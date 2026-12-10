@@ -1,4 +1,4 @@
-//! Curated physical pigment catalog (3 contrasting traditional watercolor pigments)
+//! Curated physical pigment catalog (14 traditional v1 watercolor pigments)
 //! with calibrated 8-band Kubelka-Munk (K, S) spectra and physical behavior metadata.
 
 use bytemuck::{Pod, Zeroable};
@@ -320,7 +320,7 @@ impl PigmentCatalog {
         Self::v1_full()
     }
 
-    /// Full 14-pigment v1 traditional studio catalog (Worker 1 refines & verifies all 14 spectra).
+    /// Full 14-pigment v1 traditional studio catalog with calibrated 8-band K-M spectra.
     pub fn v1_full() -> Self {
         let paper_pair = SpectralPair::opaque(PREVIEW_PAPER_REFLECTANCE);
         let dry_k2 = saunderson_k2_for_water(0.0);
@@ -419,7 +419,7 @@ impl PigmentCatalog {
             PigmentId::PyrrolRed,
             "Rojo Pirrol",
             "PR254",
-            [3.65, 3.90, 3.80, 3.25, 1.55, 0.14, 0.05, 0.04],
+            [3.65, 3.90, 3.80, 3.10, 1.12, 0.12, 0.05, 0.04],
             [0.04, 0.04, 0.05, 0.07, 0.12, 0.18, 0.20, 0.18],
             0.18,
             0.72,
@@ -431,7 +431,7 @@ impl PigmentCatalog {
             PigmentId::AlizarinCrimson,
             "Carmín de Alizarina",
             "PR177",
-            [1.65, 2.70, 3.65, 3.85, 2.65, 0.38, 0.07, 0.05],
+            [1.25, 2.25, 3.65, 3.90, 2.85, 0.52, 0.07, 0.05],
             [0.025, 0.025, 0.022, 0.022, 0.028, 0.038, 0.042, 0.038],
             0.14,
             0.88,
@@ -479,8 +479,8 @@ impl PigmentCatalog {
             PigmentId::BurntSienna,
             "Siena Tostada",
             "PBr7",
-            [3.95, 3.60, 2.95, 1.95, 0.82, 0.24, 0.14, 0.12],
-            [0.06, 0.07, 0.09, 0.12, 0.17, 0.21, 0.22, 0.20],
+            [3.55, 2.95, 2.48, 1.88, 0.88, 0.44, 0.30, 0.26],
+            [0.06, 0.07, 0.09, 0.12, 0.17, 0.20, 0.21, 0.19],
             0.64,
             0.42,
             0.72,
@@ -515,8 +515,8 @@ impl PigmentCatalog {
             PigmentId::TitaniumWhite,
             "Blanco de Titanio",
             "PW6",
-            [0.03, 0.02, 0.015, 0.012, 0.012, 0.012, 0.014, 0.018],
-            [1.65, 1.85, 1.95, 2.00, 1.98, 1.94, 1.88, 1.80],
+            [0.020, 0.015, 0.012, 0.010, 0.010, 0.010, 0.012, 0.015],
+            [2.25, 2.55, 2.75, 2.85, 2.82, 2.74, 2.62, 2.48],
             0.28,
             0.24,
             0.08,
@@ -783,5 +783,284 @@ mod tests {
                 "{id:?} total wet->dry lightness shift should be subtle and clearly positive, got {total_dl}"
             );
         }
+    }
+
+    #[test]
+    fn all_14_v1_pigments_have_valid_codes_metadata_and_smooth_drying() {
+        let catalog = PigmentCatalog::v1_full();
+        assert_eq!(catalog.all_pigments().len(), 14);
+
+        let expected: [(PigmentId, &str); 14] = [
+            (PigmentId::UltramarineBlue, "PB29"),
+            (PigmentId::IndianYellow, "PY110"),
+            (PigmentId::BurntUmber, "PBr7"),
+            (PigmentId::LemonYellow, "PY3"),
+            (PigmentId::YellowOchre, "PY43"),
+            (PigmentId::PyrrolRed, "PR254"),
+            (PigmentId::AlizarinCrimson, "PR177"),
+            (PigmentId::CobaltBlue, "PB28"),
+            (PigmentId::PhthaloBlue, "PB15:3"),
+            (PigmentId::ViridianGreen, "PG18"),
+            (PigmentId::BurntSienna, "PBr7"),
+            (PigmentId::PaynesGrey, "PB29+PBk9"),
+            (PigmentId::DioxazineViolet, "PV23"),
+            (PigmentId::TitaniumWhite, "PW6"),
+        ];
+
+        for (idx, (id, code)) in expected.into_iter().enumerate() {
+            assert_eq!(id.as_index(), idx);
+            assert_eq!(PigmentId::from_u32(idx as u32), id);
+            let p = catalog.get(id);
+            assert_eq!(p.id, id);
+            assert_eq!(p.code, code);
+            assert!(!p.name.is_empty());
+            assert!((0.0..=1.0).contains(&p.granulation));
+            assert!((0.0..=1.0).contains(&p.staining));
+            assert!((0.0..=1.0).contains(&p.transparency));
+            assert!(
+                p.preview_p3.r.is_finite()
+                    && p.preview_p3.g.is_finite()
+                    && p.preview_p3.b.is_finite()
+            );
+
+            // All K and S bands are strictly finite and positive.
+            for b in 0..8 {
+                assert!(p.k.bands[b].is_finite() && p.k.bands[b] > 0.0);
+                assert!(p.s.bands[b].is_finite() && p.s.bands[b] > 0.0);
+            }
+
+            // Smooth monotonic drying across every v1 pigment.
+            let layer = kubelka_munk_layer(&p.k, &p.s, 1.0);
+            let wet_l = linear_p3_to_oklch(render_over_paper(&layer, 1.0)).l;
+            let dry_l = linear_p3_to_oklch(render_over_paper(&layer, 0.0)).l;
+            assert!(
+                dry_l > wet_l,
+                "{id:?} must lighten subtly when drying ({wet_l} -> {dry_l})"
+            );
+        }
+
+        // Cool vs warm pairs: LemonYellow cooler than IndianYellow; Alizarin cooler than PyrrolRed;
+        // PhthaloBlue more cyan & higher-staining than granulating UltramarineBlue.
+        let ly = linear_p3_to_oklch(catalog.get(PigmentId::LemonYellow).preview_p3);
+        let iy = linear_p3_to_oklch(catalog.get(PigmentId::IndianYellow).preview_p3);
+        assert!(ly.h.to_degrees().rem_euclid(360.0) > iy.h.to_degrees().rem_euclid(360.0) + 5.0);
+
+        let pr = linear_p3_to_oklch(catalog.get(PigmentId::PyrrolRed).preview_p3);
+        let ac = linear_p3_to_oklch(catalog.get(PigmentId::AlizarinCrimson).preview_p3);
+        assert!(pr.h.to_degrees().rem_euclid(360.0) > ac.h.to_degrees().rem_euclid(360.0) + 8.0);
+
+        assert!(
+            catalog.get(PigmentId::PhthaloBlue).staining
+                > catalog.get(PigmentId::UltramarineBlue).staining + 0.5
+        );
+        assert!(
+            catalog.get(PigmentId::UltramarineBlue).granulation
+                > catalog.get(PigmentId::PhthaloBlue).granulation + 0.5
+        );
+    }
+
+    #[test]
+    fn classic_watercolor_mixtures_match_traditional_subtractive_physics() {
+        let catalog = PigmentCatalog::v1_full();
+
+        // 1. Phthalo Blue + Lemon Yellow -> bright vivid spring/emerald green.
+        let spring_green = render_over_paper(
+            &catalog.mix_wet_layer(
+                &[(PigmentId::PhthaloBlue, 0.5), (PigmentId::LemonYellow, 0.5)],
+                1.0,
+            ),
+            0.0,
+        );
+        let sg_lch = linear_p3_to_oklch(spring_green);
+        let sg_hue = sg_lch.h.to_degrees().rem_euclid(360.0);
+        assert!(
+            spring_green.g > spring_green.r * 3.0 && spring_green.g > spring_green.b * 2.0,
+            "PB15:3 + PY3 must produce vivid green, got {spring_green:?}"
+        );
+        assert!(
+            sg_lch.c > 0.16 && sg_lch.l > 0.52 && (140.0..=175.0).contains(&sg_hue),
+            "PB15:3 + PY3 should be bright vivid spring/emerald green: {sg_lch:?} (hue={sg_hue:.1})"
+        );
+
+        // 2. Alizarin Crimson + Ultramarine -> deep luminous purple.
+        let purple = render_over_paper(
+            &catalog.mix_wet_layer(
+                &[
+                    (PigmentId::AlizarinCrimson, 0.5),
+                    (PigmentId::UltramarineBlue, 0.5),
+                ],
+                1.0,
+            ),
+            0.0,
+        );
+        let purp_lch = linear_p3_to_oklch(purple);
+        let purp_hue = purp_lch.h.to_degrees().rem_euclid(360.0);
+        assert!(
+            purple.r > purple.g * 1.8 && purple.b > purple.g * 2.5,
+            "PR177 + PB29 must suppress green to form purple, got {purple:?}"
+        );
+        assert!(
+            purp_lch.c > 0.08 && (285.0..=335.0).contains(&purp_hue),
+            "PR177 + PB29 should be deep luminous purple: {purp_lch:?} (hue={purp_hue:.1})"
+        );
+
+        // 3. Pyrrol Red + Indian Yellow -> warm vermilion orange.
+        let orange = render_over_paper(
+            &catalog.mix_wet_layer(
+                &[(PigmentId::PyrrolRed, 0.5), (PigmentId::IndianYellow, 0.5)],
+                1.0,
+            ),
+            0.0,
+        );
+        let org_lch = linear_p3_to_oklch(orange);
+        let org_hue = org_lch.h.to_degrees().rem_euclid(360.0);
+        assert!(
+            orange.r > 0.70 && orange.g > 0.14 && orange.r > orange.g * 2.5 && orange.b < 0.06,
+            "PR254 + PY110 must produce warm vermilion orange, got {orange:?}"
+        );
+        assert!(
+            org_lch.c > 0.16 && (38.0..=62.0).contains(&org_hue),
+            "PR254 + PY110 should be warm vermilion orange: {org_lch:?} (hue={org_hue:.1})"
+        );
+
+        // 4. Burnt Sienna + Ultramarine -> classic balanced neutral grey!
+        let grey = render_over_paper(
+            &catalog.mix_wet_layer(
+                &[
+                    (PigmentId::BurntSienna, 0.5),
+                    (PigmentId::UltramarineBlue, 0.5),
+                ],
+                1.0,
+            ),
+            0.0,
+        );
+        let grey_lch = linear_p3_to_oklch(grey);
+        assert!(
+            grey_lch.c < 0.025 && grey_lch.l > 0.35 && grey_lch.l < 0.55,
+            "PBr7 Burnt Sienna + PB29 Ultramarine must neutralize into balanced grey, got {grey:?} ({grey_lch:?})"
+        );
+    }
+
+    #[test]
+    fn titanium_white_is_genuinely_opaque_and_covers_dark_washes() {
+        let catalog = PigmentCatalog::v1_full();
+        let pw6 = catalog.get(PigmentId::TitaniumWhite);
+        assert_eq!(pw6.code, "PW6");
+        assert!(pw6.transparency < 0.15);
+        for (band, &s_val) in pw6.s.bands.iter().enumerate() {
+            assert!(
+                s_val > 1.5,
+                "PW6 scattering S[{band}]={s_val} must exceed 1.5"
+            );
+        }
+
+        let pw6_layer = kubelka_munk_layer(&pw6.k, &pw6.s, 1.0);
+        assert!(
+            pw6_layer.t.mean() < 0.32,
+            "PW6 must have low transmittance T, got {}",
+            pw6_layer.t.mean()
+        );
+
+        // Paint PW6 over a dark Payne's Grey wash: must recover bright opaque coverage.
+        let paynes = catalog.get(PigmentId::PaynesGrey);
+        let dark_wash = kubelka_munk_layer(&paynes.k, &paynes.s, 1.5);
+        let paper = SpectralPair::opaque(PREVIEW_PAPER_REFLECTANCE);
+        let dark_base = kubelka_compose_layers(&paper, &dark_wash);
+        let dark_p3 = spectral_to_linear_p3(&saunderson_apply(
+            &dark_base.r,
+            0.03,
+            saunderson_k2_for_water(0.0),
+        ));
+        let white_over_dark = kubelka_compose_layers(&dark_base, &pw6_layer);
+        let covered_p3 = spectral_to_linear_p3(&saunderson_apply(
+            &white_over_dark.r,
+            0.03,
+            saunderson_k2_for_water(0.0),
+        ));
+
+        assert!(dark_p3.r < 0.08 && dark_p3.g < 0.08 && dark_p3.b < 0.12);
+        assert!(
+            covered_p3.r > 0.65 && covered_p3.g > 0.65 && covered_p3.b > 0.62,
+            "PW6 must cover dark washes brightly and opaquely, got {covered_p3:?}"
+        );
+    }
+
+    #[test]
+    fn curated_pigment_sets_and_16_slot_gpu_table_with_custom_pigments() {
+        let catalog = PigmentCatalog::v1_full();
+
+        let classic = catalog.set_profiles(PigmentSetKind::Classic14);
+        assert_eq!(classic.len(), 14);
+        assert_eq!(PigmentSetKind::Classic14.pigment_ids(), &PigmentId::ALL_V1);
+
+        let triad = catalog.set_profiles(PigmentSetKind::LimitedTriad);
+        assert_eq!(
+            triad.iter().map(|p| p.id).collect::<Vec<_>>(),
+            vec![
+                PigmentId::UltramarineBlue,
+                PigmentId::IndianYellow,
+                PigmentId::AlizarinCrimson,
+                PigmentId::BurntUmber,
+            ]
+        );
+
+        let earth = catalog.set_profiles(PigmentSetKind::EarthBotanical);
+        assert_eq!(
+            earth.iter().map(|p| p.id).collect::<Vec<_>>(),
+            vec![
+                PigmentId::YellowOchre,
+                PigmentId::BurntSienna,
+                PigmentId::BurntUmber,
+                PigmentId::ViridianGreen,
+                PigmentId::IndianYellow,
+                PigmentId::UltramarineBlue,
+                PigmentId::AlizarinCrimson,
+                PigmentId::PaynesGrey,
+            ]
+        );
+
+        // GPU slot table populates slots 0..14 from catalog and up to 2 custom pigments in 14..16.
+        let c14 = CustomPigmentEntry {
+            slot: 14,
+            name: "Magenta".to_string(),
+            k: Spectral8::new([0.4, 1.2, 2.5, 3.8, 3.1, 0.8, 0.2, 0.1]),
+            s: Spectral8::new([0.03; 8]),
+            opacity: CustomOpacityLevel::Transparent,
+            preview_p3: ColorP3 {
+                r: 0.72,
+                g: 0.08,
+                b: 0.55,
+            },
+        }
+        .to_gpu_data();
+        let c15 = CustomPigmentEntry {
+            slot: 15,
+            name: "Gouache Mint".to_string(),
+            k: Spectral8::new([1.2, 0.6, 0.2, 0.15, 0.4, 1.5, 2.1, 2.0]),
+            s: Spectral8::new([1.8; 8]),
+            opacity: CustomOpacityLevel::Opaque,
+            preview_p3: ColorP3 {
+                r: 0.25,
+                g: 0.78,
+                b: 0.62,
+            },
+        }
+        .to_gpu_data();
+        let extra_ignored = PigmentGpuData {
+            k: [9.0; 8],
+            ..PigmentGpuData::default()
+        };
+
+        let table = catalog.to_gpu_slot_table_with_custom(&[c14, c15, extra_ignored]);
+        assert_eq!(table.len(), MAX_PIGMENT_SLOTS);
+        for (i, id) in PigmentId::ALL_V1.iter().enumerate() {
+            assert_eq!(table[i], PigmentGpuData::from(catalog.get(*id)));
+        }
+        assert_eq!(table[14], c14);
+        assert_eq!(table[15], c15);
+
+        let table_default = catalog.to_gpu_slot_table();
+        assert_eq!(table_default[14], PigmentGpuData::default());
+        assert_eq!(table_default[15], PigmentGpuData::default());
     }
 }
