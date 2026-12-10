@@ -211,7 +211,7 @@ struct NewDocumentSheet: View {
                                     .foregroundStyle(.primary)
                                 Text(preset.detailLabel)
                                     .font(.system(size: 9.5, design: .monospaced))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle((selected && colorScheme == .dark) ? Color.primary.opacity(0.78) : Color.secondary)
                             }
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 9)
@@ -256,7 +256,7 @@ struct NewDocumentSheet: View {
                                         .foregroundStyle(.primary)
                                     Text(kind.caption)
                                         .font(.system(size: 9.5))
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle((selected && colorScheme == .dark) ? Color.primary.opacity(0.78) : Color.secondary)
                                         .lineLimit(1)
                                 }
                                 Spacer(minLength: 0)
@@ -425,7 +425,7 @@ struct ExportImageSheet: View {
                         HStack(spacing: 10) {
                             Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                                 .font(.system(size: 14))
-                                .foregroundStyle(selected ? Color.accentColor : .secondary)
+                                .foregroundStyle(selected ? LiquidGlassTokens.accentForeground(for: colorScheme) : .secondary)
 
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(format.label)
@@ -433,12 +433,12 @@ struct ExportImageSheet: View {
                                     .foregroundStyle(.primary)
                                 Text(format.caption)
                                     .font(.system(size: 10))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle((selected && colorScheme == .dark) ? Color.primary.opacity(0.78) : Color.secondary)
                             }
                             Spacer()
                             Text(".\(format.fileExtension)")
                                 .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle((selected && colorScheme == .dark) ? Color.primary.opacity(0.82) : Color.secondary)
                                 .padding(.horizontal, 6.5)
                                 .padding(.vertical, 2)
                                 .background(

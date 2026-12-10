@@ -63,12 +63,22 @@ struct PhysicalPaletteView: View {
 
     // MARK: - Top Header
 
+    private var terracottaForeground: Color {
+        colorScheme == .dark
+            ? Color(.displayP3, red: 1.0, green: 0.64, blue: 0.48, opacity: 1.0)
+            : AtelierPalette.warmTerracotta
+    }
+
+    private var accentForeground: Color {
+        LiquidGlassTokens.accentForeground(for: colorScheme)
+    }
+
     private var headerBar: some View {
         HStack(spacing: 8) {
             HStack(spacing: 6) {
                 Image(systemName: "paintpalette.fill")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(AtelierPalette.warmTerracotta)
+                    .foregroundStyle(terracottaForeground)
                 Text("PALETA FÍSICA · GODETE DE PORCELANA")
                     .font(.system(size: 10, weight: .semibold))
                     .tracking(0.85)
@@ -104,13 +114,13 @@ struct PhysicalPaletteView: View {
                         .strokeBorder(
                             LiquidGlassTokens.bezelRim(
                                 for: colorScheme,
-                                accent: .accentColor,
+                                accent: model.isPalettePinned ? accentForeground : .accentColor,
                                 isSelected: model.isPalettePinned
                             ),
                             lineWidth: model.isPalettePinned ? 0.95 : 0.7
                         )
                 )
-                .foregroundStyle(model.isPalettePinned ? Color.accentColor : .secondary)
+                .foregroundStyle(model.isPalettePinned ? accentForeground : .secondary)
             }
             .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.94))
             .help("Mantener la paleta abierta al tocar el soporte")
@@ -349,7 +359,7 @@ struct PhysicalPaletteView: View {
 
                     if isSelected {
                         RoundedRectangle(cornerRadius: 9.5, style: .continuous)
-                            .strokeBorder(Color.accentColor, lineWidth: 2.0)
+                            .strokeBorder(accentForeground, lineWidth: 2.0)
                     }
                 }
                 .frame(height: 38)
@@ -482,7 +492,7 @@ struct PhysicalPaletteView: View {
                     HStack(spacing: 5) {
                         Image(systemName: "arrow.down.right.circle.fill")
                             .font(.system(size: 10.5))
-                            .foregroundStyle(Color.accentColor)
+                            .foregroundStyle(accentForeground)
                         Text("Depositar en pocillo")
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(.primary)
@@ -540,7 +550,7 @@ struct PhysicalPaletteView: View {
                         .foregroundStyle(.primary)
                     Text("Enjuaga el útil con agua limpia (carga 0%)")
                         .font(.system(size: 9.5))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(colorScheme == .dark ? Color.primary.opacity(0.76) : Color.secondary)
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -755,9 +765,9 @@ struct PhysicalPaletteView: View {
             } label: {
                 Image(systemName: "checkmark")
                     .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(accentForeground)
                     .frame(width: 20, height: 20)
-                    .background(Color.accentColor.opacity(0.18), in: Circle())
+                    .background(Color.accentColor.opacity(colorScheme == .dark ? 0.28 : 0.18), in: Circle())
             }
             .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.90))
             .help("Guardar nombre")
@@ -872,7 +882,7 @@ struct PhysicalPaletteView: View {
 
             if isRenaming {
                 Circle()
-                    .strokeBorder(Color.accentColor, lineWidth: 1.8)
+                    .strokeBorder(accentForeground, lineWidth: 1.8)
             }
         }
         .frame(width: 31, height: 31)
@@ -934,11 +944,15 @@ struct PhysicalPaletteView: View {
 
     private func modeIconColor(_ mode: MixingTrayModeChoice, selected: Bool) -> Color {
         guard selected else { return .secondary }
+        let cerulean: Color = colorScheme == .dark ? accentForeground : AtelierPalette.ceruleanWet
+        let warmAmber: Color = colorScheme == .dark
+            ? Color(.displayP3, red: 1.0, green: 0.80, blue: 0.34, opacity: 1.0)
+            : AtelierPalette.amberUnsaved
         switch mode {
-        case .mixBrush: return model.activeRecipe.isCleanWater ? AtelierPalette.ceruleanWet : model.activeDisplayRecipeColor
-        case .waterDropper: return AtelierPalette.ceruleanWet
-        case .cleanWipe: return AtelierPalette.amberUnsaved
-        case .sampleOnly: return .accentColor
+        case .mixBrush: return model.activeRecipe.isCleanWater ? cerulean : model.activeDisplayRecipeColor
+        case .waterDropper: return cerulean
+        case .cleanWipe: return warmAmber
+        case .sampleOnly: return accentForeground
         }
     }
 

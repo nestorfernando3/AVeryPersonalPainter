@@ -100,17 +100,41 @@ final class ReferencePanelController: NSObject, NSWindowDelegate {
     private func initialPanelFrame(relativeTo mainWindow: NSWindow?) -> NSRect {
         let width: CGFloat = 372
         let height: CGFloat = 486
+        // Right-handed default (`!handedness.isRailOnRight`) places the 274 pt AQUA sidebar on
+        // the right; left-handed mirrors it to the left. Reserve 292 pt (274 pt + 18 pt breathing
+        // gap) so the floating Reference Panel never covers the kidney palette or sliders.
+        let sidebarOnRight = !model.handedness.isRailOnRight
+        let sidebarClearance: CGFloat = 292
+        let screenMargin: CGFloat = 12
+        let visible = mainWindow?.screen?.visibleFrame ?? NSScreen.main?.visibleFrame
+
+        var x: CGFloat
+        var y: CGFloat
         if let mainFrame = mainWindow?.frame {
-            let x = mainFrame.maxX - width - 24
-            let y = mainFrame.maxY - height - 76
-            return NSRect(x: x, y: y, width: width, height: height)
+            x = sidebarOnRight
+                ? mainFrame.maxX - width - sidebarClearance
+                : mainFrame.minX + sidebarClearance
+            y = mainFrame.maxY - height - 76
+        } else if let visible {
+            x = sidebarOnRight
+                ? visible.maxX - width - sidebarClearance
+                : visible.minX + sidebarClearance
+            y = visible.maxY - height - 76
+        } else {
+            return NSRect(x: 780, y: 260, width: width, height: height)
         }
-        if let visible = NSScreen.main?.visibleFrame {
-            let x = visible.maxX - width - 32
-            let y = visible.maxY - height - 64
-            return NSRect(x: x, y: y, width: width, height: height)
+
+        if let visible {
+            let minX = visible.minX + screenMargin
+            let maxX = max(minX, visible.maxX - width - screenMargin)
+            x = min(max(x, minX), maxX)
+
+            let minY = visible.minY + screenMargin
+            let maxY = max(minY, visible.maxY - height - screenMargin)
+            y = min(max(y, minY), maxY)
         }
-        return NSRect(x: 960, y: 260, width: width, height: height)
+
+        return NSRect(x: x, y: y, width: width, height: height)
     }
 }
 
@@ -313,7 +337,7 @@ struct ReferenceImageWindowView: View {
                 .font(.system(size: 11, weight: .semibold))
                 .frame(width: 27, height: 25)
                 .liquidGlassCard(cornerRadius: 8, isSelected: isActive, accent: .accentColor)
-                .foregroundStyle(isActive ? Color.accentColor : .primary)
+                .foregroundStyle(isActive ? LiquidGlassTokens.accentForeground(for: colorScheme) : .primary)
         }
         .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.92))
         .help(help)
@@ -442,7 +466,7 @@ struct ReferenceImageWindowView: View {
                             HStack(spacing: 5) {
                                 Image(systemName: "eyedropper.halffull")
                                     .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(Color.accentColor)
+                                    .foregroundStyle(LiquidGlassTokens.accentForeground(for: colorScheme))
                                 Text("Haz clic para tomar receta física del pigmento")
                                     .font(.system(size: 10, weight: .medium))
                             }
@@ -465,7 +489,10 @@ struct ReferenceImageWindowView: View {
 
                 if model.isReferenceDropTargeted {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                        .strokeBorder(
+                            LiquidGlassTokens.accentForeground(for: colorScheme),
+                            style: StrokeStyle(lineWidth: 2, dash: [6, 4])
+                        )
                         .padding(6)
                         .allowsHitTesting(false)
                 }

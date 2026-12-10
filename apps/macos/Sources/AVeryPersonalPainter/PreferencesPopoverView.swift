@@ -41,9 +41,9 @@ struct PreferencesPopoverView: View {
                     }
                 }
 
-                // Handedness (Left / Right Studio Rail)
+                // Handedness (Studio Layout: Tool Dock & AQUA Sidebar)
                 VStack(alignment: .leading, spacing: 5.5) {
-                    Text("Disposición de la barra flotante")
+                    Text("Disposición del estudio")
                         .font(.system(size: 11, weight: .medium))
                     LiquidGlassSegmentedControl(
                         options: Array(HandednessChoice.allCases),
@@ -88,7 +88,7 @@ struct PreferencesPopoverView: View {
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 5)
                                     .liquidGlassCard(cornerRadius: 8, isSelected: isSelected, accent: .accentColor)
-                                    .foregroundStyle(isSelected ? Color.accentColor : .primary)
+                                    .foregroundStyle(isSelected ? LiquidGlassTokens.accentForeground(for: colorScheme) : .primary)
                             }
                             .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.95))
                         }
@@ -197,6 +197,10 @@ private struct PressureCurveEditorView: View {
 
     private let inset: CGFloat = 12
 
+    private var curveAccent: Color {
+        LiquidGlassTokens.accentForeground(for: colorScheme)
+    }
+
     var body: some View {
         GeometryReader { proxy in
             let w = max(proxy.size.width - inset * 2, 10)
@@ -250,7 +254,11 @@ private struct PressureCurveEditorView: View {
                     arms.addLine(to: p1)
                     arms.move(to: endPt)
                     arms.addLine(to: p2)
-                    ctx.stroke(arms, with: .color(Color.accentColor.opacity(0.42)), lineWidth: 1.0)
+                    ctx.stroke(
+                        arms,
+                        with: .color(curveAccent.opacity(colorScheme == .dark ? 0.48 : 0.42)),
+                        lineWidth: 1.0
+                    )
 
                     // Evaluated monotone pressure response curve
                     var curve = Path()
@@ -267,7 +275,7 @@ private struct PressureCurveEditorView: View {
                     }
                     ctx.stroke(
                         curve,
-                        with: .color(Color.accentColor),
+                        with: .color(curveAccent),
                         style: StrokeStyle(lineWidth: 2.0, lineCap: .round, lineJoin: .round)
                     )
                 }
@@ -311,20 +319,23 @@ private struct PressureCurveEditorView: View {
     }
 
     private func controlHandle(position: CGPoint) -> some View {
-        Circle()
-            .fill(Color.white.opacity(colorScheme == .dark ? 0.92 : 0.98))
-            .frame(width: 13, height: 13)
-            .liquidGlassLens(
-                in: Circle(),
-                tint: Color.accentColor.opacity(0.18),
-                interactive: false,
-                isProminent: false
-            )
-            .overlay(
-                Circle()
-                    .strokeBorder(Color.accentColor, lineWidth: 1.8)
-            )
-            .position(position)
-            .contentShape(Circle().size(width: 24, height: 24))
+        ZStack {
+            Circle()
+                .fill(Color.white.opacity(colorScheme == .dark ? 0.92 : 0.98))
+                .frame(width: 13, height: 13)
+                .liquidGlassLens(
+                    in: Circle(),
+                    tint: curveAccent.opacity(0.20),
+                    interactive: false,
+                    isProminent: false
+                )
+                .overlay(
+                    Circle()
+                        .strokeBorder(curveAccent, lineWidth: 1.8)
+                )
+        }
+        .frame(width: 24, height: 24)
+        .contentShape(Circle())
+        .position(position)
     }
 }

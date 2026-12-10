@@ -28,7 +28,7 @@ struct LayersPopoverView: View {
                         .foregroundStyle(.secondary)
                     Text("\(model.layers.count) \(model.layers.count == 1 ? "capa" : "capas") sobre soporte compartido")
                         .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(colorScheme == .dark ? Color.primary.opacity(0.76) : Color.secondary)
                 }
 
                 Spacer()
@@ -57,13 +57,16 @@ struct LayersPopoverView: View {
 
             // Subtle VRAM/budget advisory per Issue #12
             if model.showsLayerMemoryAdvisory {
+                let advisoryAmber: Color = colorScheme == .dark
+                    ? Color(.displayP3, red: 1.0, green: 0.80, blue: 0.34, opacity: 1.0)
+                    : .orange
                 HStack(alignment: .top, spacing: 7) {
                     Image(systemName: "info.circle")
                         .font(.system(size: 11))
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(advisoryAmber)
                     Text("Tienes \(model.layers.count) capas (\(model.pausedWetLayerCount) húmedas en pausa). Secar capas inactivas libera memoria de fluidos.")
                         .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(colorScheme == .dark ? Color.primary.opacity(0.78) : Color.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(8.5)
@@ -214,6 +217,17 @@ struct LayersPopoverView: View {
 
     private func layerRow(_ layer: LayerItem) -> some View {
         let isActive = layer.index == model.activeLayerIndex
+        let rowSecondary: Color = (isActive && colorScheme == .dark)
+            ? Color.primary.opacity(0.76)
+            : Color.secondary
+        let lockedTint: Color = colorScheme == .dark
+            ? Color(.displayP3, red: 1.0, green: 0.80, blue: 0.34, opacity: 1.0)
+            : Color.orange
+        let unlockedTint: Color = (isActive && colorScheme == .dark)
+            ? Color.primary.opacity(0.76)
+            : Color.secondary.opacity(0.65)
+        let accentFg = LiquidGlassTokens.accentForeground(for: colorScheme)
+
         return HStack(spacing: 7) {
             // Visibility eye
             Button {
@@ -221,7 +235,11 @@ struct LayersPopoverView: View {
             } label: {
                 Image(systemName: layer.visible ? "eye" : "eye.slash")
                     .font(.system(size: 11))
-                    .foregroundStyle(layer.visible ? .primary : .tertiary)
+                    .foregroundStyle(
+                        layer.visible
+                            ? Color.primary
+                            : ((isActive && colorScheme == .dark) ? Color.primary.opacity(0.55) : Color.secondary.opacity(0.55))
+                    )
                     .frame(width: 20, height: 20)
             }
             .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.90))
@@ -245,7 +263,7 @@ struct LayersPopoverView: View {
                     HStack(spacing: 5) {
                         Text(layer.name)
                             .font(.system(size: 11.5, weight: isActive ? .semibold : .regular))
-                            .foregroundStyle(layer.visible ? .primary : .secondary)
+                            .foregroundStyle(layer.visible ? Color.primary : rowSecondary)
                             .lineLimit(1)
                             .onTapGesture(count: 2) {
                                 model.layerRenameDraft = layer.name
@@ -255,20 +273,20 @@ struct LayersPopoverView: View {
                         if layer.hasGraphite {
                             Image(systemName: "pencil")
                                 .font(.system(size: 8.5))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(rowSecondary)
                                 .help("Contiene grafito seco")
                         }
                     }
                 }
 
                 HStack(spacing: 5) {
-                    wetStateBadge(layer.wetStatus)
+                    wetStateBadge(layer.wetStatus, isActiveRow: isActive)
                     if layer.blendMode != .normal {
                         blendModeRowBadge(layer)
                     }
                     Text("\(Int((layer.opacity * 100).rounded()))%")
-                        .font(.system(size: 9, design: .monospaced))
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 9, weight: (isActive && colorScheme == .dark) ? .medium : .regular, design: .monospaced))
+                        .foregroundStyle(rowSecondary)
                 }
             }
 
@@ -286,7 +304,7 @@ struct LayersPopoverView: View {
             } label: {
                 Image(systemName: model.renamingLayerID == layer.id ? "checkmark" : "pencil")
                     .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(model.renamingLayerID == layer.id ? accentFg : rowSecondary)
                     .frame(width: 18, height: 18)
             }
             .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.90))
@@ -298,7 +316,7 @@ struct LayersPopoverView: View {
             } label: {
                 Image(systemName: layer.locked ? "lock.fill" : "lock.open")
                     .font(.system(size: 10.5))
-                    .foregroundStyle(layer.locked ? Color.orange : Color.secondary.opacity(0.65))
+                    .foregroundStyle(layer.locked ? lockedTint : unlockedTint)
                     .frame(width: 20, height: 20)
             }
             .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.90))
@@ -392,26 +410,40 @@ struct LayersPopoverView: View {
         }
     }
 
-    private func wetStateBadge(_ status: WetStatus) -> some View {
+    private func wetStateBadge(_ status: WetStatus, isActiveRow: Bool = false) -> some View {
+        let dryTint: Color = (isActiveRow && colorScheme == .dark)
+            ? Color.primary.opacity(0.76)
+            : Color.secondary
         let tint: Color = switch status {
         case .dry:
-            Color.secondary
+            dryTint
         case .wetActive:
-            Color(.displayP3, red: 0.16, green: 0.58, blue: 0.88, opacity: 1.0)
+            colorScheme == .dark
+                ? Color(.displayP3, red: 0.44, green: 0.78, blue: 1.0, opacity: 1.0)
+                : Color(.displayP3, red: 0.16, green: 0.58, blue: 0.88, opacity: 1.0)
         case .wetPaused:
-            Color(.displayP3, red: 0.85, green: 0.56, blue: 0.14, opacity: 1.0)
+            colorScheme == .dark
+                ? Color(.displayP3, red: 1.0, green: 0.80, blue: 0.34, opacity: 1.0)
+                : Color(.displayP3, red: 0.85, green: 0.56, blue: 0.14, opacity: 1.0)
         }
         return HStack(spacing: 3.5) {
             Circle()
                 .fill(tint)
                 .frame(width: 5.5, height: 5.5)
             Text(status.layerBadgeLabel)
-                .font(.system(size: 9, weight: .medium))
-                .foregroundStyle(status == .dry ? .secondary : tint)
+                .font(.system(size: 9, weight: colorScheme == .dark ? .semibold : .medium))
+                .foregroundStyle(status == .dry ? dryTint : tint)
         }
         .padding(.horizontal, 5.5)
         .padding(.vertical, 1.5)
-        .background(tint.opacity(colorScheme == .dark ? 0.18 : 0.12), in: Capsule())
+        .background(tint.opacity(colorScheme == .dark ? 0.22 : 0.12), in: Capsule())
+        .overlay(
+            Capsule()
+                .strokeBorder(
+                    tint.opacity(colorScheme == .dark && status != .dry ? 0.38 : 0.0),
+                    lineWidth: 0.6
+                )
+        )
     }
 
     private func compactIconButton(
@@ -421,12 +453,19 @@ struct LayersPopoverView: View {
         destructive: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
-        Button(action: action) {
+        let destructiveTint: Color = colorScheme == .dark
+            ? Color(.displayP3, red: 1.0, green: 0.46, blue: 0.44, opacity: 0.96)
+            : Color.red.opacity(0.88)
+        return Button(action: action) {
             Image(systemName: systemImage)
                 .font(.system(size: 11, weight: .medium))
                 .frame(width: 28, height: 25)
                 .liquidGlassCard(cornerRadius: 8)
-                .foregroundStyle(disabled ? Color.secondary.opacity(0.35) : (destructive ? Color.red.opacity(0.88) : Color.primary))
+                .foregroundStyle(
+                    disabled
+                        ? Color.secondary.opacity(colorScheme == .dark ? 0.45 : 0.35)
+                        : (destructive ? destructiveTint : Color.primary)
+                )
         }
         .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.92))
         .disabled(disabled)

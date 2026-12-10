@@ -7,6 +7,11 @@ import SwiftUI
 /// crystal gravity/tilt spirit level, drying pause, moisture map, and sheet formats.
 struct SupportPopoverView: View {
     @Bindable var model: StudioModel
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var accentForeground: Color {
+        LiquidGlassTokens.accentForeground(for: colorScheme)
+    }
 
     var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
@@ -54,7 +59,7 @@ struct SupportPopoverView: View {
                     HStack(spacing: 6.5) {
                         Image(systemName: "humidity.fill")
                             .font(.system(size: 11))
-                            .foregroundStyle(AtelierPalette.ceruleanWet)
+                            .foregroundStyle(colorScheme == .dark ? accentForeground : AtelierPalette.ceruleanWet)
                         Text("Humedecer todo el soporte")
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(.primary)
@@ -86,7 +91,7 @@ struct SupportPopoverView: View {
                             Text("\(Int(model.gravityAngleDegrees.rounded()))°")
                                 .font(.system(size: 10, weight: .semibold, design: .monospaced))
                                 .monospacedDigit()
-                                .foregroundStyle(model.gravityAngleDegrees > 1.0 ? Color.accentColor : .secondary)
+                                .foregroundStyle(model.gravityAngleDegrees > 1.0 ? accentForeground : .secondary)
                             Image(systemName: model.isGravityExpanded ? "chevron.up" : "chevron.down")
                                 .font(.system(size: 9, weight: .semibold))
                                 .foregroundStyle(.secondary)
@@ -169,8 +174,16 @@ struct SupportPopoverView: View {
                     if selected {
                         Image(systemName: "checkmark.circle.fill")
                             .font(.system(size: 12))
-                            .foregroundStyle(Color.accentColor)
-                            .background(Circle().fill(Color.white.opacity(0.92)).padding(1.5))
+                            .foregroundStyle(accentForeground)
+                            .background(
+                                Circle()
+                                    .fill(
+                                        colorScheme == .dark
+                                            ? Color(.displayP3, red: 0.10, green: 0.10, blue: 0.11, opacity: 0.88)
+                                            : Color.white.opacity(0.92)
+                                    )
+                                    .padding(1.5)
+                            )
                             .padding(5)
                     }
                 }
@@ -182,7 +195,7 @@ struct SupportPopoverView: View {
 
                 Text(kind.caption)
                     .font(.system(size: 8.5))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle((selected && colorScheme == .dark) ? Color.primary.opacity(0.78) : Color.secondary)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
             }
