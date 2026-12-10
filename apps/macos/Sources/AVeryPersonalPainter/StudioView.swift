@@ -444,14 +444,18 @@ struct StudioView: View {
         let strokeAccent = model.selectedTool.isDryMedia
             ? Color(.displayP3, red: 0.22, green: 0.22, blue: 0.24, opacity: 1.0)
             : (model.activeRecipe.isCleanWater ? AtelierPalette.ceruleanWet : model.activeDisplayRecipeColor)
+        let isToolModified = model.isToolModifiedFromDefault(model.selectedTool)
 
         return VStack(alignment: .leading, spacing: 9) {
             // Active Brush Showcase Card with Header Icon Pills (Dinámica & Galería B)
             VStack(alignment: .leading, spacing: 7) {
-                HStack(spacing: 5) {
-                    Image(systemName: model.selectedTool.symbolName)
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(model.isBrushGalleryOpen ? Color.accentColor : .primary)
+                HStack(spacing: 5.5) {
+                    ToolGlyph(
+                        tool: model.selectedTool,
+                        size: 16,
+                        tint: model.isBrushGalleryOpen ? Color.accentColor : nil
+                    )
+                    .foregroundStyle(model.isBrushGalleryOpen ? Color.accentColor : .primary)
 
                     Text(model.selectedTool.name)
                         .font(.system(size: 11.5, weight: .semibold))
@@ -461,7 +465,7 @@ struct StudioView: View {
 
                     Spacer(minLength: 2)
 
-                    // Dinámica popover trigger anchored directly on this pill
+                    // Dinámica popover trigger anchored directly on this pill (5 pt dot when tool modified)
                     Button {
                         model.isBrushDynamicsPopoverOpen.toggle()
                     } label: {
@@ -472,26 +476,37 @@ struct StudioView: View {
                                 .background(
                                     Capsule()
                                         .fill(
-                                            model.isBrushDynamicsPopoverOpen || !model.brushDynamics.isDefault
+                                            model.isBrushDynamicsPopoverOpen || isToolModified
                                                 ? Color.accentColor.opacity(0.18)
                                                 : Color.primary.opacity(0.06)
                                         )
                                 )
                                 .foregroundStyle(
-                                    model.isBrushDynamicsPopoverOpen || !model.brushDynamics.isDefault
+                                    model.isBrushDynamicsPopoverOpen || isToolModified
                                         ? Color.accentColor
                                         : .secondary
                                 )
-                            if !model.brushDynamics.isDefault {
+                            if isToolModified {
                                 Circle()
                                     .fill(Color.accentColor)
-                                    .frame(width: 4.5, height: 4.5)
-                                    .offset(x: -1, y: 1)
+                                    .frame(width: 5, height: 5)
+                                    .overlay(
+                                        Circle()
+                                            .strokeBorder(
+                                                colorScheme == .dark ? Color.black.opacity(0.55) : Color.white.opacity(0.85),
+                                                lineWidth: 0.75
+                                            )
+                                    )
+                                    .offset(x: -0.5, y: 0.5)
                             }
                         }
                     }
                     .buttonStyle(.plain)
-                    .help("Dinámica del útil (cuerpo, flujo, granulación, espaciado, dispersión)")
+                    .help(
+                        isToolModified
+                            ? "Dinámica y curva de presión (útil ajustado · clic para afinar o restablecer)"
+                            : "Dinámica del útil y curva de presión"
+                    )
                     .popover(isPresented: $model.isBrushDynamicsPopoverOpen, arrowEdge: popoverEdge) {
                         BrushDynamicsPopoverView(model: model)
                     }
@@ -588,8 +603,11 @@ struct StudioView: View {
 
             if model.stylusEraserActive {
                 HStack(spacing: 6) {
-                    Image(systemName: "eraser.fill")
-                        .font(.system(size: 10))
+                    ToolGlyph(
+                        tool: model.currentMedium == .graphite ? .kneadedEraser : .absorbentSponge,
+                        size: 14,
+                        tint: .orange
+                    )
                     Text(model.currentMedium == .graphite ? "Borrador moldeable" : "Esponja porosa")
                         .font(.system(size: 10, weight: .medium))
                     Spacer()
@@ -611,8 +629,7 @@ struct StudioView: View {
             VStack(spacing: 3) {
                 HStack(spacing: 2) {
                     Spacer(minLength: 0)
-                    Image(systemName: tool.symbolName)
-                        .font(.system(size: 11, weight: .semibold))
+                    ToolGlyph(tool: tool, size: 16)
                     Spacer(minLength: 0)
                 }
                 .overlay(alignment: .topTrailing) {
@@ -724,23 +741,28 @@ struct StudioView: View {
         return Button {
             model.selectTool(tool)
         } label: {
-            Text(tool.compactChipLabel)
-                .font(.system(size: 9.5, weight: active ? .semibold : .medium))
-                .lineLimit(1)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 5.5)
-                .background(
-                    RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                        .fill(active ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.05))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                        .strokeBorder(
-                            active ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.07),
-                            lineWidth: 0.75
-                        )
-                )
-                .foregroundStyle(active ? Color.accentColor : .primary)
+            HStack(spacing: 3.5) {
+                ToolGlyph(tool: tool, size: 12.5)
+                Text(tool.compactChipLabel)
+                    .font(.system(size: 9.5, weight: active ? .semibold : .medium))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.82)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 3)
+            .padding(.vertical, 5.5)
+            .background(
+                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                    .fill(active ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.05))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                    .strokeBorder(
+                        active ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.07),
+                        lineWidth: 0.75
+                    )
+            )
+            .foregroundStyle(active ? Color.accentColor : .primary)
         }
         .buttonStyle(.plain)
         .help(tool.name)

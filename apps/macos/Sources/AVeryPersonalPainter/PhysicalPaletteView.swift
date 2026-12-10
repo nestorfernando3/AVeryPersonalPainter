@@ -14,6 +14,7 @@ struct PhysicalPaletteView: View {
     @Bindable var model: StudioModel
     var maxAvailableHeight: CGFloat = 760
     @Environment(\.colorScheme) private var colorScheme
+    @FocusState private var isRenameFieldFocused: Bool
 
     private var panColumns: [GridItem] {
         Array(repeating: GridItem(.flexible(), spacing: 6), count: 5)
@@ -48,6 +49,9 @@ struct PhysicalPaletteView: View {
         .shadow(color: .black.opacity(colorScheme == .dark ? 0.40 : 0.18), radius: 28, y: 12)
         .onAppear {
             model.refreshMixingTrayImage()
+        }
+        .onChange(of: model.renamingSavedMixtureIndex) { _, nextIndex in
+            isRenameFieldFocused = (nextIndex != nil)
         }
     }
 
@@ -130,16 +134,14 @@ struct PhysicalPaletteView: View {
 
     private var leftPigmentColumn: some View {
         VStack(alignment: .leading, spacing: 11) {
-            // Estuche header + 3 warm set-selector pills
+            // Estuche header + discreet "Armonía limitada" toggle + 3 warm set-selector pills
             VStack(alignment: .leading, spacing: 7) {
-                HStack {
+                HStack(spacing: 6) {
                     Text("Estuche de pigmentos")
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(.primary)
-                    Spacer()
-                    Text("\(model.visibleFactoryPigments().count + model.customPigments.count) pastillas")
-                        .font(.system(size: 9.5, design: .monospaced))
-                        .foregroundStyle(.tertiary)
+                    Spacer(minLength: 4)
+                    limitedHarmonyTogglePill
                 }
 
                 HStack(spacing: 4) {
@@ -239,8 +241,54 @@ struct PhysicalPaletteView: View {
         }
     }
 
+    private var limitedHarmonyTogglePill: some View {
+        let enabled = model.isLimitedHarmonyEnabled
+        let activeTint: Color = colorScheme == .dark
+            ? Color(.displayP3, red: 0.96, green: 0.72, blue: 0.30, opacity: 1.0)
+            : AtelierPalette.warmTerracotta
+
+        return Button {
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+            withAnimation(.easeInOut(duration: 0.20)) {
+                model.setLimitedHarmonyEnabled(!enabled)
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: enabled ? "circle.hexagongrid.fill" : "circle.hexagongrid")
+                    .font(.system(size: 9.0, weight: .semibold))
+                Text("Armonía")
+                    .font(.system(size: 9.5, weight: enabled ? .semibold : .medium))
+            }
+            .foregroundStyle(enabled ? activeTint : .secondary)
+            .padding(.horizontal, 7.5)
+            .padding(.vertical, 3)
+            .background(
+                Capsule()
+                    .fill(enabled ? activeTint.opacity(colorScheme == .dark ? 0.18 : 0.12) : Color.primary.opacity(0.055))
+            )
+            .overlay(
+                Capsule()
+                    .strokeBorder(
+                        enabled ? activeTint.opacity(colorScheme == .dark ? 0.52 : 0.38) : Color.primary.opacity(0.09),
+                        lineWidth: 0.75
+                    )
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .help("Armonía limitada: resalta la tríada armónica del estuche sin bloquear ningún pigmento")
+    }
+
     private func porcelainPanWell(pigment: PigmentMetadata, isSelected: Bool) -> some View {
-        Button {
+        let harmonyEnabled = model.isLimitedHarmonyEnabled
+        let inHarmony = model.isPigmentInActiveHarmony(slot: pigment.id)
+        let isDimmedByHarmony = harmonyEnabled && !inHarmony
+        let showsHarmonyRing = harmonyEnabled && inHarmony && !isSelected
+        let harmonyRingColor: Color = colorScheme == .dark
+            ? Color(.displayP3, red: 0.96, green: 0.74, blue: 0.34, opacity: 0.68)
+            : AtelierPalette.amberUnsaved.opacity(0.68)
+
+        return Button {
             NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
             model.selectPigmentWell(slot: pigment.id)
         } label: {
@@ -295,6 +343,11 @@ struct PhysicalPaletteView: View {
                     }
                     .padding(4.5)
 
+                    if showsHarmonyRing {
+                        RoundedRectangle(cornerRadius: 9.5, style: .continuous)
+                            .strokeBorder(harmonyRingColor, lineWidth: 1.25)
+                    }
+
                     if isSelected {
                         RoundedRectangle(cornerRadius: 9.5, style: .continuous)
                             .strokeBorder(Color.accentColor, lineWidth: 2.0)
@@ -302,12 +355,15 @@ struct PhysicalPaletteView: View {
                 }
                 .frame(height: 38)
 
-                Text(pigment.code)
-                    .font(.system(size: 8.5, weight: isSelected ? .bold : .medium, design: .monospaced))
+                Text(pigment.shortDisplayName)
+                    .font(.system(size: 8.4, weight: isSelected ? .semibold : .medium))
                     .foregroundStyle(isSelected ? .primary : .secondary)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+                    .minimumScaleFactor(0.72)
             }
+            .saturation(isDimmedByHarmony ? 0.45 : 1.0)
+            .opacity(isDimmedByHarmony ? 0.36 : 1.0)
+            .animation(.easeInOut(duration: 0.20), value: isDimmedByHarmony)
         }
         .buttonStyle(.plain)
         .draggable("avpp-pigment:\(pigment.id)") {
@@ -687,93 +743,214 @@ struct PhysicalPaletteView: View {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .fill(
                         colorScheme == .dark
-                            ? Color.white.opacity(0.045)
+                            ? Color(.displayP3, red: 0.105, green: 0.102, blue: 0.098, opacity: 0.76)
                             : Color(.displayP3, red: 0.94, green: 0.93, blue: 0.91, opacity: 0.72)
                     )
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
+                    .strokeBorder(
+                        colorScheme == .dark ? Color.white.opacity(0.14) : Color.primary.opacity(0.08),
+                        lineWidth: 0.75
+                    )
             )
+
+            if let renameIndex = model.renamingSavedMixtureIndex,
+               renameIndex >= 0,
+               renameIndex < model.savedMixtures.count,
+               let target = model.savedMixtures[renameIndex] {
+                savedMixtureInlineRenameBar(index: renameIndex, mixture: target)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
         }
+        .animation(.snappy(duration: 0.18), value: model.renamingSavedMixtureIndex)
+    }
+
+    private func savedMixtureInlineRenameBar(index: Int, mixture: SavedMixtureSlot) -> some View {
+        HStack(spacing: 6) {
+            Circle()
+                .fill(mixture.swatchColor)
+                .frame(width: 11, height: 11)
+                .overlay(Circle().strokeBorder(Color.white.opacity(0.55), lineWidth: 0.7))
+
+            Text("Pocillo \(index + 1)")
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(.secondary)
+
+            TextField("Nombre de la mezcla", text: $model.savedMixtureRenameDraft)
+                .textFieldStyle(.roundedBorder)
+                .controlSize(.mini)
+                .focused($isRenameFieldFocused)
+                .onSubmit {
+                    commitSavedMixtureRename(at: index)
+                }
+                .onExitCommand {
+                    cancelSavedMixtureRename()
+                }
+
+            Button {
+                commitSavedMixtureRename(at: index)
+            } label: {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 20, height: 20)
+                    .background(Color.accentColor.opacity(0.16), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .help("Guardar nombre")
+
+            Button {
+                cancelSavedMixtureRename()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 20, height: 20)
+                    .background(Color.primary.opacity(0.07), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .help("Cancelar renombrado")
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.045))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.accentColor.opacity(0.40), lineWidth: 0.8)
+        )
+    }
+
+    private func beginRenamingSavedMixture(at index: Int, currentName: String) {
+        model.savedMixtureRenameDraft = currentName
+        model.renamingSavedMixtureIndex = index
+    }
+
+    private func commitSavedMixtureRename(at index: Int) {
+        model.renameSavedMixture(at: index, name: model.savedMixtureRenameDraft)
+        model.renamingSavedMixtureIndex = nil
+    }
+
+    private func cancelSavedMixtureRename() {
+        model.renamingSavedMixtureIndex = nil
     }
 
     private func savedMixtureMiniWell(index: Int) -> some View {
         let saved = index < model.savedMixtures.count ? model.savedMixtures[index] : nil
-        return Button {
+        let isRenaming = model.renamingSavedMixtureIndex == index
+
+        return ZStack {
+            // Glazed ceramic circular rim (high-contrast porcelain bezel in Dark & Light Mode)
+            Circle()
+                .fill(
+                    LinearGradient(
+                        colors: colorScheme == .dark
+                            ? [Color.white.opacity(saved != nil ? 0.24 : 0.30), Color.white.opacity(saved != nil ? 0.08 : 0.12)]
+                            : [Color.white, Color(.displayP3, red: 0.86, green: 0.84, blue: 0.81, opacity: 1.0)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+                .overlay(
+                    Circle()
+                        .strokeBorder(
+                            colorScheme == .dark
+                                ? Color.white.opacity(saved != nil ? 0.24 : 0.28)
+                                : Color.black.opacity(0.12),
+                            lineWidth: colorScheme == .dark ? 0.9 : 0.75
+                        )
+                )
+
+            if let saved {
+                Circle()
+                    .fill(saved.swatchColor)
+                    .padding(3.5)
+                    .overlay(
+                        Circle()
+                            .fill(
+                                RadialGradient(
+                                    colors: [Color.white.opacity(0.36), Color.clear],
+                                    center: UnitPoint(x: 0.30, y: 0.25),
+                                    startRadius: 0.5,
+                                    endRadius: 11
+                                )
+                            )
+                            .padding(3.5)
+                    )
+                    .overlay(
+                        Circle()
+                            .strokeBorder(Color.black.opacity(0.14), lineWidth: 0.5)
+                            .padding(3.5)
+                    )
+            } else {
+                // Soft recessed empty ceramic basin with crisp rim legibility in Dark Mode
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            colors: colorScheme == .dark
+                                ? [Color.black.opacity(0.54), Color.white.opacity(0.12)]
+                                : [Color(.displayP3, red: 0.90, green: 0.89, blue: 0.87, opacity: 1.0), Color.white.opacity(0.85)],
+                            center: UnitPoint(x: 0.36, y: 0.34),
+                            startRadius: 1,
+                            endRadius: 13.5
+                        )
+                    )
+                    .padding(3.5)
+                    .overlay(
+                        Circle()
+                            .strokeBorder(
+                                colorScheme == .dark ? Color.white.opacity(0.32) : Color.primary.opacity(0.14),
+                                style: StrokeStyle(lineWidth: 0.85, dash: [2.2, 2.2])
+                            )
+                            .padding(4.5)
+                    )
+                    .overlay(
+                        Image(systemName: "plus")
+                            .font(.system(size: 7.5, weight: .semibold))
+                            .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.36) : Color.primary.opacity(0.22))
+                    )
+            }
+
+            if isRenaming {
+                Circle()
+                    .strokeBorder(Color.accentColor, lineWidth: 1.8)
+            }
+        }
+        .frame(width: 31, height: 31)
+        .shadow(
+            color: .black.opacity(colorScheme == .dark ? (saved != nil ? 0.36 : 0.26) : (saved != nil ? 0.14 : 0.05)),
+            radius: colorScheme == .dark ? 3 : 2,
+            y: 0.9
+        )
+        .contentShape(Circle())
+        .accessibilityAddTraits(.isButton)
+        .onTapGesture(count: 2) {
+            if let saved {
+                NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+                beginRenamingSavedMixture(at: index, currentName: saved.name)
+            }
+        }
+        .onTapGesture(count: 1) {
             NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+            if let activeRename = model.renamingSavedMixtureIndex, activeRename != index {
+                model.renamingSavedMixtureIndex = nil
+            }
             if saved != nil {
                 _ = model.loadSavedMixture(at: index)
             } else {
                 _ = model.saveActiveMixture(into: index)
             }
-        } label: {
-            ZStack {
-                // Glazed ceramic circular rim
-                Circle()
-                    .fill(
-                        LinearGradient(
-                            colors: colorScheme == .dark
-                                ? [Color.white.opacity(0.14), Color.black.opacity(0.32)]
-                                : [Color.white, Color(.displayP3, red: 0.86, green: 0.84, blue: 0.81, opacity: 1.0)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                    .overlay(
-                        Circle()
-                            .strokeBorder(Color.black.opacity(colorScheme == .dark ? 0.36 : 0.12), lineWidth: 0.75)
-                    )
-
-                if let saved {
-                    Circle()
-                        .fill(saved.swatchColor)
-                        .padding(3.5)
-                        .overlay(
-                            Circle()
-                                .fill(
-                                    RadialGradient(
-                                        colors: [Color.white.opacity(0.36), Color.clear],
-                                        center: UnitPoint(x: 0.30, y: 0.25),
-                                        startRadius: 0.5,
-                                        endRadius: 11
-                                    )
-                                )
-                                .padding(3.5)
-                        )
-                        .overlay(
-                            Circle()
-                                .strokeBorder(Color.black.opacity(0.14), lineWidth: 0.5)
-                                .padding(3.5)
-                        )
-                } else {
-                    Circle()
-                        .fill(
-                            RadialGradient(
-                                colors: colorScheme == .dark
-                                    ? [Color.black.opacity(0.28), Color.white.opacity(0.06)]
-                                    : [Color(.displayP3, red: 0.90, green: 0.89, blue: 0.87, opacity: 1.0), Color.white.opacity(0.85)],
-                                center: UnitPoint(x: 0.35, y: 0.35),
-                                startRadius: 1,
-                                endRadius: 14
-                            )
-                        )
-                        .padding(3.5)
-                        .overlay(
-                            Circle()
-                                .strokeBorder(Color.primary.opacity(0.10), style: StrokeStyle(lineWidth: 0.7, dash: [2, 2]))
-                                .padding(4.5)
-                        )
-                }
-            }
-            .frame(width: 31, height: 31)
-            .shadow(color: .black.opacity(saved != nil ? 0.14 : 0.05), radius: 2, y: 0.8)
         }
-        .buttonStyle(.plain)
         .contextMenu {
-            if saved != nil {
+            if let saved {
                 Button("Cargar mezcla") {
                     _ = model.loadSavedMixture(at: index)
+                }
+                Button("Renombrar…") {
+                    beginRenamingSavedMixture(at: index, currentName: saved.name)
                 }
                 Button("Sobrescribir con mezcla activa") {
                     _ = model.saveActiveMixture(into: index)
@@ -781,6 +958,9 @@ struct PhysicalPaletteView: View {
                 .disabled(model.activeRecipe.isCleanWater)
                 Divider()
                 Button("Vaciar pocillo", role: .destructive) {
+                    if model.renamingSavedMixtureIndex == index {
+                        model.renamingSavedMixtureIndex = nil
+                    }
                     model.clearSavedMixture(at: index)
                 }
             } else {
@@ -791,7 +971,7 @@ struct PhysicalPaletteView: View {
             }
         }
         .help(
-            saved.map { "Pocillo \(index + 1): \($0.name) — Clic para cargar · clic derecho para vaciar" }
+            saved.map { "Pocillo \(index + 1): \($0.name) — Clic para cargar · doble clic para renombrar" }
                 ?? "Pocillo \(index + 1) vacío — Clic para guardar la mezcla activa"
         )
     }
