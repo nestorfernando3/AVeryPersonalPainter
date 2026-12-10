@@ -2335,6 +2335,7 @@ mod tests {
         assert_eq!(offset_of!(AvppLayerInfoC, has_graphite), 18);
         assert_eq!(offset_of!(AvppLayerInfoC, has_paint), 19);
         assert_eq!(offset_of!(AvppLayerInfoC, valid), 20);
+        assert_eq!(offset_of!(AvppLayerInfoC, blend_mode), 21);
         assert_eq!(offset_of!(AvppLayerInfoC, name), 24);
 
         assert_eq!(size_of::<AvppRecipeC>(), 72);
@@ -2595,6 +2596,18 @@ mod tests {
             assert_eq!(PigmentSetKind::from(c_val), r_val);
             assert_eq!(AvppPigmentSetKind::from(r_val), c_val);
         }
+
+        for (c_val, r_val) in [
+            (AvppLayerBlendMode::Normal, LayerBlendMode::Normal),
+            (
+                AvppLayerBlendMode::MultiplyGlaze,
+                LayerBlendMode::MultiplyGlaze,
+            ),
+            (AvppLayerBlendMode::ScreenLight, LayerBlendMode::ScreenLight),
+        ] {
+            assert_eq!(LayerBlendMode::from(c_val), r_val);
+            assert_eq!(AvppLayerBlendMode::from(r_val), c_val);
+        }
     }
 
     #[test]
@@ -2806,8 +2819,23 @@ mod tests {
             engine_set_layer_visibility(null_eng, 0, false);
             engine_set_layer_opacity(null_eng, 0, 0.5);
             engine_set_layer_locked(null_eng, 0, true);
+            assert!(!engine_set_layer_blend_mode(
+                null_eng,
+                0,
+                AvppLayerBlendMode::MultiplyGlaze
+            ));
             engine_rename_layer(null_eng, 0, core::ptr::null());
             assert!(!engine_merge_layer_down(null_eng, 1));
+
+            assert_eq!(engine_mixing_tray_well_centers(core::ptr::null_mut(), 0), 5);
+            let snapped_well = engine_mixing_tray_snap_point(
+                132.0,
+                128.0,
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+            );
+            assert!(snapped_well < 5);
+            engine_commit_mixing_tray_stroke(null_eng);
 
             engine_stroke_mixing_tray(null_eng, 0.5, 0.5, 0.4, 0.4, 0.6, true);
             engine_stroke_mixing_tray_mode(
@@ -3229,6 +3257,144 @@ mod tests {
 
             engine_clear_canvas(eng);
             let _ = engine_tick_and_render(eng, 1.0 / 60.0);
+            engine_destroy(eng);
+        }
+    }
+
+    #[test]
+    fn mixing_tray_well_centers_and_snap_point_ffi() {
+        unsafe {
+            // Query total well count with null output buffer.
+            assert_eq!(engine_mixing_tray_well_centers(core::ptr::null_mut(), 0), 5);
+
+            // Query partial buffer respects max_wells.
+            let mut partial = [0.0f32; 4];
+            assert_eq!(engine_mixing_tray_well_centers(partial.as_mut_ptr(), 2), 2);
+            assert!((partial[0] - 72.96).abs() < 1e-2);
+            assert!((partial[1] - 128.0).abs() < 1e-2);
+            assert!((partial[2] - 190.72).abs() < 1e-2);
+            assert!((partial[3] - 128.0).abs() < 1e-2);
+
+            // Query all 5 sculpted porcelain well centers.
+            let mut coords = [0.0f32; 16];
+            let written = engine_mixing_tray_well_centers(coords.as_mut_ptr(), 8);
+            assert_eq!(written, 5);
+            let expected = [
+                (72.96f32, 128.0f32),
+                (190.72, 128.0),
+                (321.28, 128.0),
+                (439.04, 128.0),
+                (256.0, 373.76),
+            ];
+            for (i, (ex, ey)) in expected.iter().enumerate() {
+                let cx = coords[i * 2];
+                let cy = coords[i * 2 + 1];
+                assert!(
+                    (cx - ex).abs() < 1e-2 && (cy - ey).abs() < 1e-2,
+                    "well {i} center ({cx}, {cy}) != expected ({ex}, {ey})"
+                );
+                // Center itself snaps cleanly to its own well id.
+                let mut sx = 0.0f32;
+                let mut sy = 0.0f32;
+                let well_id = engine_mixing_tray_snap_point(cx, cy, &mut sx, &mut sy);
+                assert_eq!(well_id, i as u32);
+                assert!((sx - cx).abs() < 1e-2 && (sy - cy).abs() < 1e-2);
+            }
+
+            // Legacy divider coordinates must snap strictly off dividers into valid wells (< 5).
+            for (dx, dy) in [
+                (132.0f32, 128.0f32),
+                (256.0, 128.0),
+                (380.0, 128.0),
+                (256.0, 250.0),
+                (0.0, 0.0),
+                (512.0, 512.0),
+                (f32::NAN, f32::INFINITY),
+            ] {
+                let mut sx = -1.0f32;
+                let mut sy = -1.0f32;
+                let well_id = engine_mixing_tray_snap_point(dx, dy, &mut sx, &mut sy);
+                assert!(
+                    well_id < 5,
+                    "({dx}, {dy}) snapped to invalid well {well_id}"
+                );
+                assert!(sx.is_finite() && (0.0..=512.0).contains(&sx));
+                assert!(sy.is_finite() && (0.0..=512.0).contains(&sy));
+            }
+        }
+    }
+
+    #[test]
+    fn layer_blend_mode_and_commit_mixing_tray_stroke_ffi() {
+        let inner =
+            WatercolorEngine::new_headless(EngineConfig::default()).expect("headless engine");
+        let eng = Box::into_raw(Box::new(AvppEngine {
+            inner,
+            scratch_samples: Vec::with_capacity(INITIAL_SCRATCH_SAMPLES_CAPACITY),
+        }));
+
+        unsafe {
+            // Default layer 0 blend mode is Normal (0).
+            let info0 = engine_get_layer_info(eng, 0);
+            assert!(info0.valid);
+            assert_eq!(info0.blend_mode, AvppLayerBlendMode::Normal as u8);
+
+            // Roundtrip MultiplyGlaze -> ScreenLight -> Normal via C ABI.
+            assert!(engine_set_layer_blend_mode(
+                eng,
+                0,
+                AvppLayerBlendMode::MultiplyGlaze
+            ));
+            assert_eq!(
+                engine_get_layer_info(eng, 0).blend_mode,
+                AvppLayerBlendMode::MultiplyGlaze as u8
+            );
+
+            assert!(engine_set_layer_blend_mode(
+                eng,
+                0,
+                AvppLayerBlendMode::ScreenLight
+            ));
+            assert_eq!(
+                engine_get_layer_info(eng, 0).blend_mode,
+                AvppLayerBlendMode::ScreenLight as u8
+            );
+
+            assert!(engine_set_layer_blend_mode(
+                eng,
+                0,
+                AvppLayerBlendMode::Normal
+            ));
+            assert_eq!(
+                engine_get_layer_info(eng, 0).blend_mode,
+                AvppLayerBlendMode::Normal as u8
+            );
+
+            // Out-of-bounds layer index returns false cleanly.
+            assert!(!engine_set_layer_blend_mode(
+                eng,
+                99,
+                AvppLayerBlendMode::MultiplyGlaze
+            ));
+
+            // Mixing tray stroke + commit C ABI executes cleanly on snapped well coordinates.
+            let mut sx = 0.0f32;
+            let mut sy = 0.0f32;
+            let well_id = engine_mixing_tray_snap_point(132.0, 128.0, &mut sx, &mut sy);
+            assert!(well_id < 5);
+            engine_deposit_pigment_on_tray(eng, 0, sx, sy, 0.72, 0.85);
+            engine_stroke_mixing_tray_mode(
+                eng,
+                sx + 6.0,
+                sy + 4.0,
+                sx,
+                sy,
+                0.70,
+                true,
+                AvppMixingTrayMode::MixBrush,
+            );
+            engine_commit_mixing_tray_stroke(eng);
+
             engine_destroy(eng);
         }
     }

@@ -12,53 +12,37 @@ struct RadialMenuItem: Identifiable {
     let action: @MainActor () -> Void
 }
 
-/// Lightweight radial quick menu triggered around the cursor by stylus barrel / secondary click:
-/// Paleta (P), Últimos 3 útiles, Vaso de agua (W), Secar (D), and Deshacer (⌘Z).
+/// Fixed 8-sector (45°) muscle-memory radial quick menu triggered by stylus barrel / secondary click:
+/// 0 (N, -90°): Deshacer · 1 (NE, -45°): Útil reciente 1 · 2 (E, 0°): Vaso / Agua limpia ·
+/// 3 (SE, +45°): Útil reciente 2 · 4 (S, +90°): Secar · 5 (SW, +135°): Útil reciente 3 ·
+/// 6 (W, 180°): Paleta física · 7 (NW, -135°): Dinámica del útil.
 struct RadialMenuView: View {
     let model: StudioModel
     let center: CGPoint
     let containerSize: CGSize
 
-    private let ringRadius: CGFloat = 94
+    private let ringRadius: CGFloat = RadialMenuState.defaultRingRadius
 
-    private var clampedCenter: CGPoint {
-        let margin: CGFloat = 136
-        let cx = min(max(center.x, margin), max(containerSize.width - margin, margin))
-        let cy = min(max(center.y, margin), max(containerSize.height - margin, margin))
-        return CGPoint(x: cx, y: cy)
+    /// Uses the single clamped origin stored by `model.openRadialMenu(at:in:)` (idempotent guard).
+    private var resolvedOrigin: CGPoint {
+        RadialMenuState.clampedCenter(
+            for: center,
+            in: containerSize,
+            outerRadius: ringRadius,
+            margin: RadialMenuState.defaultEdgeMargin
+        )
     }
 
     private var items: [RadialMenuItem] {
-        var result: [RadialMenuItem] = [
+        let recents = model.radialRecentTools
+        let tool1 = recents[0]
+        let tool2 = recents[1]
+        let tool3 = recents[2]
+
+        return [
+            // 0 (N, -90°): Deshacer
             RadialMenuItem(
                 id: 0,
-                title: "Paleta",
-                subtitle: "P",
-                symbolName: "paintpalette.fill",
-                isHighlighted: model.isPaletteOpen,
-                isDisabled: false,
-                action: { model.togglePalette() }
-            ),
-            RadialMenuItem(
-                id: 1,
-                title: "Vaso de agua",
-                subtitle: "W",
-                symbolName: "drop.fill",
-                isHighlighted: false,
-                isDisabled: false,
-                action: { model.rinseBrush() }
-            ),
-            RadialMenuItem(
-                id: 2,
-                title: "Secar",
-                subtitle: "D",
-                symbolName: "wind",
-                isHighlighted: false,
-                isDisabled: false,
-                action: { model.dryInstantly() }
-            ),
-            RadialMenuItem(
-                id: 3,
                 title: "Deshacer",
                 subtitle: "⌘Z",
                 symbolName: "arrow.uturn.backward",
@@ -66,27 +50,86 @@ struct RadialMenuView: View {
                 isDisabled: !model.telemetry.canUndo,
                 action: { model.undo() }
             ),
+            // 1 (NE, -45°): Recent tool #1 (strictly distinct from active tool)
+            RadialMenuItem(
+                id: 1,
+                title: tool1.compactChipLabel,
+                subtitle: tool1.category.shortLabel,
+                symbolName: tool1.symbolName,
+                isHighlighted: false,
+                isDisabled: false,
+                action: { model.selectTool(tool1) }
+            ),
+            // 2 (E, 0°): Vaso / Agua limpia
+            RadialMenuItem(
+                id: 2,
+                title: "Vaso",
+                subtitle: "W",
+                symbolName: "drop.fill",
+                isHighlighted: false,
+                isDisabled: false,
+                action: { model.rinseBrush() }
+            ),
+            // 3 (SE, +45°): Recent tool #2 (strictly distinct from active tool)
+            RadialMenuItem(
+                id: 3,
+                title: tool2.compactChipLabel,
+                subtitle: tool2.category.shortLabel,
+                symbolName: tool2.symbolName,
+                isHighlighted: false,
+                isDisabled: false,
+                action: { model.selectTool(tool2) }
+            ),
+            // 4 (S, +90°): Secar al instante
+            RadialMenuItem(
+                id: 4,
+                title: "Secar",
+                subtitle: "D",
+                symbolName: "sun.max.fill",
+                isHighlighted: false,
+                isDisabled: false,
+                action: { model.dryInstantly() }
+            ),
+            // 5 (SW, +135°): Recent tool #3 (strictly distinct from active tool)
+            RadialMenuItem(
+                id: 5,
+                title: tool3.compactChipLabel,
+                subtitle: tool3.category.shortLabel,
+                symbolName: tool3.symbolName,
+                isHighlighted: false,
+                isDisabled: false,
+                action: { model.selectTool(tool3) }
+            ),
+            // 6 (W, 180°): Paleta física
+            RadialMenuItem(
+                id: 6,
+                title: "Paleta",
+                subtitle: "P",
+                symbolName: "paintpalette.fill",
+                isHighlighted: model.isPaletteOpen,
+                isDisabled: false,
+                action: { model.togglePalette() }
+            ),
+            // 7 (NW, -135°): Dinámica del útil
+            RadialMenuItem(
+                id: 7,
+                title: "Dinámica",
+                subtitle: "Útil",
+                symbolName: "slider.horizontal.3",
+                isHighlighted: model.isBrushDynamicsPopoverOpen,
+                isDisabled: false,
+                action: {
+                    if model.isFocusMode {
+                        model.isFocusMode = false
+                    }
+                    model.isBrushDynamicsPopoverOpen.toggle()
+                }
+            ),
         ]
-
-        let recents = Array(model.recentTools.prefix(3))
-        for (offset, tool) in recents.enumerated() {
-            result.append(
-                RadialMenuItem(
-                    id: 4 + offset,
-                    title: tool.shortName,
-                    subtitle: tool.category.shortLabel,
-                    symbolName: tool.symbolName,
-                    isHighlighted: model.selectedTool == tool,
-                    isDisabled: false,
-                    action: { model.selectTool(tool) }
-                )
-            )
-        }
-        return result
     }
 
     var body: some View {
-        let origin = clampedCenter
+        let origin = resolvedOrigin
         let menuItems = items
 
         ZStack {
@@ -101,7 +144,7 @@ struct RadialMenuView: View {
             Circle()
                 .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
                 .background(Circle().fill(.ultraThinMaterial.opacity(0.45)))
-                .frame(width: ringRadius * 2 + 52, height: ringRadius * 2 + 52)
+                .frame(width: ringRadius * 2 + 56, height: ringRadius * 2 + 56)
                 .position(origin)
                 .allowsHitTesting(false)
 
@@ -130,12 +173,12 @@ struct RadialMenuView: View {
             .position(origin)
             .help("Cerrar menú rápido (Esc)")
 
-            // Radial petals
-            ForEach(Array(menuItems.enumerated()), id: \.element.id) { idx, item in
-                let angle = -Double.pi * 0.5 + (Double(idx) / Double(menuItems.count)) * (Double.pi * 2.0)
+            // Fixed 8-sector muscle-memory petals
+            ForEach(menuItems) { item in
+                let angle = RadialMenuState.angleRadians(forSector: item.id)
                 let px = origin.x + cos(angle) * ringRadius
                 let py = origin.y + sin(angle) * ringRadius
-                let isHovered = model.radialMenu.hoveredIndex == idx
+                let isHovered = model.radialMenu.hoveredIndex == item.id
 
                 Button {
                     guard !item.isDisabled else { return }
@@ -153,9 +196,10 @@ struct RadialMenuView: View {
                             Text(sub)
                                 .font(.system(size: 8, weight: .medium, design: .monospaced))
                                 .foregroundStyle(.secondary)
+                                .lineLimit(1)
                         }
                     }
-                    .frame(width: 68, height: 52)
+                    .frame(width: 68, height: 50)
                     .background(
                         RoundedRectangle(cornerRadius: 13, style: .continuous)
                             .fill(
@@ -186,8 +230,8 @@ struct RadialMenuView: View {
                 .position(x: px, y: py)
                 .onHover { inside in
                     if inside {
-                        model.radialMenu.hoveredIndex = idx
-                    } else if model.radialMenu.hoveredIndex == idx {
+                        model.radialMenu.hoveredIndex = item.id
+                    } else if model.radialMenu.hoveredIndex == item.id {
                         model.radialMenu.hoveredIndex = nil
                     }
                 }
@@ -203,42 +247,47 @@ struct RadialMenuView: View {
         }
     }
 
-    /// Resolves which radial petal a drag-release point landed on (used for 1-gesture barrel flicks).
+    /// Resolves which of the 8 fixed sectors a drag-release point landed on relative to the clamped center.
     static func resolvePetalIndex(
         from origin: CGPoint,
-        pointer: CGPoint,
-        itemCount: Int
+        pointer: CGPoint
     ) -> Int? {
-        let dx = pointer.x - origin.x
-        let dy = pointer.y - origin.y
-        let dist = hypot(dx, dy)
-        guard dist >= 34, dist <= 165, itemCount > 0 else { return nil }
-        var angle = atan2(dy, dx) + Double.pi * 0.5
-        while angle < 0 { angle += Double.pi * 2.0 }
-        let sector = (Double.pi * 2.0) / Double(itemCount)
-        let idx = Int(((angle + sector * 0.5).truncatingRemainder(dividingBy: Double.pi * 2.0)) / sector)
-        return max(0, min(itemCount - 1, idx))
+        RadialMenuState.resolveSectorIndex(from: origin, pointer: pointer)
     }
 
     @MainActor
     static func executeItem(at index: Int, model: StudioModel) {
-        let recents = Array(model.recentTools.prefix(3))
+        let recents = model.radialRecentTools
         switch index {
         case 0:
-            model.togglePalette()
-        case 1:
-            model.rinseBrush()
-        case 2:
-            model.dryInstantly()
-        case 3:
             if model.telemetry.canUndo {
                 model.undo()
             }
-        default:
-            let toolIdx = index - 4
-            if toolIdx >= 0 && toolIdx < recents.count {
-                model.selectTool(recents[toolIdx])
+        case 1:
+            if recents.indices.contains(0) {
+                model.selectTool(recents[0])
             }
+        case 2:
+            model.rinseBrush()
+        case 3:
+            if recents.indices.contains(1) {
+                model.selectTool(recents[1])
+            }
+        case 4:
+            model.dryInstantly()
+        case 5:
+            if recents.indices.contains(2) {
+                model.selectTool(recents[2])
+            }
+        case 6:
+            model.togglePalette()
+        case 7:
+            if model.isFocusMode {
+                model.isFocusMode = false
+            }
+            model.isBrushDynamicsPopoverOpen.toggle()
+        default:
+            break
         }
     }
 }

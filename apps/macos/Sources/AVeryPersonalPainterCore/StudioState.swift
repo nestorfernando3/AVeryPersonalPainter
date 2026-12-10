@@ -1,6 +1,7 @@
 import AppKit
 import CAvppEngine
 import CoreGraphics
+import CoreImage
 import Foundation
 import Observation
 import SwiftUI
@@ -613,7 +614,7 @@ public struct BrushDynamicsModel: Equatable, Codable, Sendable {
     }
 }
 
-public struct ToolMemory: Equatable, Sendable {
+public struct ToolMemory: Equatable, Codable, Sendable {
     public var size: Float
     public var water: Float
     public var load: Float
@@ -633,6 +634,8 @@ public struct ToolMemory: Equatable, Sendable {
 }
 
 /// One saved 16-slot physical pigment mixture stored in the 8 glazed-ceramic mini-wells below the tray.
+/// Persists weights keyed by `PigmentMetadata.stableKey` (immune to pigment-set switches and duplicate CI codes)
+/// alongside legacy `recipeSlots` and LRU `lastUsedTimestamp` for safe replacement.
 public struct SavedMixtureSlot: Identifiable, Equatable, Codable, Sendable {
     public let id: Int
     public var name: String
@@ -642,6 +645,21 @@ public struct SavedMixtureSlot: Identifiable, Equatable, Codable, Sendable {
     public var previewR: Float
     public var previewG: Float
     public var previewB: Float
+    public var pigmentWeightsByKey: [String: Float]?
+    public var lastUsedTimestamp: Double
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case recipeSlots
+        case water
+        case load
+        case previewR
+        case previewG
+        case previewB
+        case pigmentWeightsByKey
+        case lastUsedTimestamp
+    }
 
     public init(
         id: Int,
@@ -649,7 +667,9 @@ public struct SavedMixtureSlot: Identifiable, Equatable, Codable, Sendable {
         recipe: PigmentRecipeModel,
         previewR: Float,
         previewG: Float,
-        previewB: Float
+        previewB: Float,
+        pigmentWeightsByKey: [String: Float]? = nil,
+        lastUsedTimestamp: Double = Date().timeIntervalSinceReferenceDate
     ) {
         self.id = id
         self.name = name
@@ -659,10 +679,69 @@ public struct SavedMixtureSlot: Identifiable, Equatable, Codable, Sendable {
         self.previewR = previewR.isFinite ? min(max(previewR, 0.0), 1.0) : 0.25
         self.previewG = previewG.isFinite ? min(max(previewG, 0.0), 1.0) : 0.35
         self.previewB = previewB.isFinite ? min(max(previewB, 0.0), 1.0) : 0.65
+        self.pigmentWeightsByKey = pigmentWeightsByKey
+        self.lastUsedTimestamp = lastUsedTimestamp.isFinite ? lastUsedTimestamp : 0.0
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decode(Int.self, forKey: .id)
+        self.name = try container.decode(String.self, forKey: .name)
+        self.recipeSlots = try container.decode([Float].self, forKey: .recipeSlots)
+        self.water = try container.decode(Float.self, forKey: .water)
+        self.load = try container.decode(Float.self, forKey: .load)
+        self.previewR = try container.decode(Float.self, forKey: .previewR)
+        self.previewG = try container.decode(Float.self, forKey: .previewG)
+        self.previewB = try container.decode(Float.self, forKey: .previewB)
+        self.pigmentWeightsByKey = try container.decodeIfPresent([String: Float].self, forKey: .pigmentWeightsByKey)
+        self.lastUsedTimestamp = try container.decodeIfPresent(Double.self, forKey: .lastUsedTimestamp) ?? 0.0
     }
 
     public var recipe: PigmentRecipeModel {
         PigmentRecipeModel(slots: recipeSlots, water: water, load: load)
+    }
+
+    /// Resolves this saved mixture's 16-slot physical recipe using stable pigment keys first,
+    /// falling back transparently to legacy `recipeSlots` JSON when keys are absent.
+    public func resolvedRecipe(
+        catalog: [PigmentMetadata],
+        customPigments: [Int: PigmentMetadata] = [:]
+    ) -> PigmentRecipeModel {
+        guard let weights = pigmentWeightsByKey, !weights.isEmpty else {
+            return recipe
+        }
+        var keyToSlot: [String: Int] = [
+            "custom:14": 14,
+            "custom:15": 15,
+        ]
+        for pigment in catalog {
+            keyToSlot[pigment.stableKey] = pigment.id
+        }
+        for (slot, pigment) in customPigments {
+            keyToSlot[pigment.stableKey] = slot
+        }
+
+        var resolvedSlots = Array(repeating: Float(0.0), count: PigmentRecipeModel.slotCount)
+        var total: Float = 0.0
+        for (key, rawWeight) in weights {
+            guard rawWeight.isFinite, rawWeight > 1e-4 else { continue }
+            let slotIndex: Int?
+            if let mapped = keyToSlot[key] {
+                slotIndex = mapped
+            } else if key.hasPrefix("slot:"), let parsed = Int(key.dropFirst(5)) {
+                slotIndex = parsed
+            } else {
+                slotIndex = nil
+            }
+            if let idx = slotIndex, idx >= 0, idx < PigmentRecipeModel.slotCount {
+                resolvedSlots[idx] += rawWeight
+                total += rawWeight
+            }
+        }
+        guard total > 1e-4 else {
+            return recipe
+        }
+        return PigmentRecipeModel(slots: resolvedSlots, water: water, load: load)
     }
 
     public var swatchColor: Color {
@@ -1829,14 +1908,124 @@ public struct OptionDragHUDState: Equatable, Sendable {
 }
 
 public struct RadialMenuState: Equatable, Sendable {
+    public static let sectorCount: Int = 8
+    public static let defaultRingRadius: CGFloat = 96
+    public static let defaultEdgeMargin: CGFloat = 46
+
     public var isOpen: Bool
     public var centerYDown: CGPoint
     public var hoveredIndex: Int?
+
+    public var center: CGPoint {
+        get { centerYDown }
+        set { centerYDown = newValue }
+    }
 
     public init(isOpen: Bool = false, centerYDown: CGPoint = .zero, hoveredIndex: Int? = nil) {
         self.isOpen = isOpen
         self.centerYDown = centerYDown
         self.hoveredIndex = hoveredIndex
+    }
+
+    /// Computes the exact single clamped radial origin used by BOTH `RadialMenuView` rendering
+    /// and `CanvasNSView` angle/sector hit-testing.
+    public static func clampedCenter(
+        for point: CGPoint,
+        in containerSize: CGSize,
+        outerRadius: CGFloat = defaultRingRadius,
+        margin: CGFloat = defaultEdgeMargin
+    ) -> CGPoint {
+        let pad = max(outerRadius + margin, 0)
+        let w = max(containerSize.width, 0)
+        let h = max(containerSize.height, 0)
+        let px = point.x.isFinite ? point.x : w * 0.5
+        let py = point.y.isFinite ? point.y : h * 0.5
+        let cx = w <= pad * 2 ? w * 0.5 : min(max(px, pad), w - pad)
+        let cy = h <= pad * 2 ? h * 0.5 : min(max(py, pad), h - pad)
+        return CGPoint(x: cx, y: cy)
+    }
+
+    /// Fixed 8-sector muscle-memory petal angles (45° per sector):
+    /// 0 (N, -90°), 1 (NE, -45°), 2 (E, 0°), 3 (SE, +45°),
+    /// 4 (S, +90°), 5 (SW, +135°), 6 (W, 180°), 7 (NW, -135°).
+    public static func angleRadians(forSector index: Int) -> Double {
+        -Double.pi * 0.5 + (Double(index) / Double(sectorCount)) * (Double.pi * 2.0)
+    }
+
+    /// Resolves which of the 8 fixed sectors a pointer point lands on relative to the clamped center.
+    public static func resolveSectorIndex(
+        from origin: CGPoint,
+        pointer: CGPoint,
+        minRadius: CGFloat = 34,
+        maxRadius: CGFloat = 175
+    ) -> Int? {
+        let dx = Double(pointer.x - origin.x)
+        let dy = Double(pointer.y - origin.y)
+        let dist = hypot(dx, dy)
+        guard dist >= Double(minRadius), dist <= Double(maxRadius) else { return nil }
+        var angle = atan2(dy, dx) + Double.pi * 0.5
+        while angle < 0 { angle += Double.pi * 2.0 }
+        let sector = (Double.pi * 2.0) / Double(sectorCount)
+        let shifted = (angle + sector * 0.5).truncatingRemainder(dividingBy: Double.pi * 2.0)
+        let idx = Int(shifted / sector) % sectorCount
+        return max(0, min(sectorCount - 1, idx))
+    }
+}
+
+/// Pre-decoded, resized (max edge 2048 px) Display P3 RGBA8 bitmap for zero-latency 5×5 eyedropper sampling.
+public struct ReferenceSamplingBitmap: Equatable, Sendable {
+    public static let maxEdge: Int = 2048
+
+    public let width: Int
+    public let height: Int
+    public let rgba8: [UInt8]
+
+    public init?(width: Int, height: Int, rgba8: [UInt8]) {
+        guard width > 0, height > 0, rgba8.count == width * height * 4 else { return nil }
+        self.width = width
+        self.height = height
+        self.rgba8 = rgba8
+    }
+
+    /// Averages a 5×5 pixel neighborhood in linear Display P3 light around normalized `(u, v) in [0, 1]²`.
+    public func sampleAverage5x5DisplayP3(
+        normalizedX u: Double,
+        normalizedY v: Double
+    ) -> (r: Float, g: Float, b: Float)? {
+        guard width > 0, height > 0, u.isFinite, v.isFinite,
+              u >= 0.0, u <= 1.0, v >= 0.0, v <= 1.0 else {
+            return nil
+        }
+        let cx = min(max(Int((u * Double(width)).rounded(.down)), 0), width - 1)
+        let cy = min(max(Int((v * Double(height)).rounded(.down)), 0), height - 1)
+
+        var sumR = 0.0
+        var sumG = 0.0
+        var sumB = 0.0
+        var count = 0
+
+        for dy in -2...2 {
+            let py = min(max(cy + dy, 0), height - 1)
+            let rowOffset = py * width * 4
+            for dx in -2...2 {
+                let px = min(max(cx + dx, 0), width - 1)
+                let idx = rowOffset + px * 4
+                let r = Double(rgba8[idx]) / 255.0
+                let g = Double(rgba8[idx + 1]) / 255.0
+                let b = Double(rgba8[idx + 2]) / 255.0
+                sumR += StudioModel.displayP3ToLinear(r)
+                sumG += StudioModel.displayP3ToLinear(g)
+                sumB += StudioModel.displayP3ToLinear(b)
+                count += 1
+            }
+        }
+        guard count > 0 else { return nil }
+        let inv = 1.0 / Double(count)
+        return (
+            Float(StudioModel.linearToDisplayP3(sumR * inv)),
+            Float(StudioModel.linearToDisplayP3(sumG * inv)),
+            Float(StudioModel.linearToDisplayP3(sumB * inv))
+        )
     }
 }
 
@@ -1855,6 +2044,17 @@ public final class StudioModel {
 
     private static let favoriteToolsDefaultsKey = "avpp.favoriteTools"
     private static let savedMixturesDefaultsKey = "avpp.savedMixtures"
+    private static let toolMemoriesDefaultsKey = "avpp.toolMemoriesV2"
+    private static let limitedHarmonyDefaultsKey = "avpp.limitedHarmony"
+    private static let referenceBookmarkDefaultsKey = "avpp.referenceImageBookmark"
+
+    private static let referenceCIContext: CIContext = {
+        let p3 = CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
+        return CIContext(options: [
+            .workingColorSpace: p3,
+            .outputColorSpace: p3,
+        ])
+    }()
 
     public let engineBridge = EngineBridge()
     public let factoryPigments: [PigmentMetadata]
@@ -1868,6 +2068,9 @@ public final class StudioModel {
     private var suppressCanvasPresetSideEffects: Bool = false
 
     @ObservationIgnored
+    private var suppressToolMemoryPersistence: Bool = false
+
+    @ObservationIgnored
     private var nextTrayWellIndex: Int = 0
 
     @ObservationIgnored
@@ -1878,6 +2081,18 @@ public final class StudioModel {
 
     @ObservationIgnored
     private var brushPreviewTask: Task<Void, Never>?
+
+    @ObservationIgnored
+    private var activeSecurityScopedReferenceURL: URL?
+
+    @ObservationIgnored
+    private var referenceDisplayCGImage: CGImage?
+
+    @ObservationIgnored
+    private var referenceToneCache: [ReferenceToneMode: CGImage] = [:]
+
+    @ObservationIgnored
+    public private(set) var referenceSamplingBitmap: ReferenceSamplingBitmap?
 
     public var customPigments: [Int: PigmentMetadata] = [:]
     public var selectedPigmentSet: PigmentSetChoice = .classic14
@@ -1903,6 +2118,9 @@ public final class StudioModel {
                 return
             }
             toolMemories[selectedTool]?.dynamics = clean
+            if !suppressToolMemoryPersistence {
+                persistToolMemories()
+            }
             engineBridge.setBrushDynamics(clean)
         }
     }
@@ -1917,6 +2135,9 @@ public final class StudioModel {
                 return
             }
             toolMemories[selectedTool]?.size = clamped
+            if !suppressToolMemoryPersistence {
+                persistToolMemories()
+            }
             engineBridge.setBrushSize(clamped)
             onBrushVisualChanged?()
         }
@@ -1930,6 +2151,9 @@ public final class StudioModel {
                 return
             }
             toolMemories[selectedTool]?.water = clamped
+            if !suppressToolMemoryPersistence {
+                persistToolMemories()
+            }
             activeRecipe.water = clamped
             engineBridge.setBrushWater(clamped)
         }
@@ -1943,6 +2167,9 @@ public final class StudioModel {
                 return
             }
             toolMemories[selectedTool]?.load = clamped
+            if !suppressToolMemoryPersistence {
+                persistToolMemories()
+            }
             activeRecipe.load = clamped
             engineBridge.setBrushLoad(clamped)
         }
@@ -2050,8 +2277,25 @@ public final class StudioModel {
     public var referenceImage: NSImage? = nil
     public var referenceImageURL: URL? = nil
     public var referenceOpacity: Double = 1.0
-    public var referenceGrayscale: Bool = false
-    public var referenceToneMode: ReferenceToneMode = .original
+    public var referenceGrayscale: Bool = false {
+        didSet {
+            guard oldValue != referenceGrayscale else { return }
+            if referenceGrayscale && referenceToneMode == .original {
+                referenceToneMode = .grayscale
+            } else if !referenceGrayscale && referenceToneMode != .original {
+                referenceToneMode = .original
+            }
+        }
+    }
+    public var referenceToneMode: ReferenceToneMode = .original {
+        didSet {
+            guard oldValue != referenceToneMode else { return }
+            let shouldBeGrayscale = referenceToneMode != .original
+            if referenceGrayscale != shouldBeGrayscale {
+                referenceGrayscale = shouldBeGrayscale
+            }
+        }
+    }
     public var referenceFlipHorizontal: Bool = false
     public var referenceZoom: Double = 1.0
     public var referencePanOffset: CGSize = .zero
@@ -2061,12 +2305,22 @@ public final class StudioModel {
     public var lastReferenceAchievedColor: Color? = nil
     public var lastReferenceDeltaE: Double? = nil
     public var referenceDragStartOffset: CGSize? = nil
+    public var referenceZoomAtGestureStart: Double? = nil
+    public var referenceLastViewportSize: CGSize = .zero
+    public var referenceLastFittedSize: CGSize = .zero
     public var isReferenceDropTargeted: Bool = false
     public var onOpenReferencePanelRequested: (() -> Void)? = nil
 
-    // Wave 2 Atelier studio delights (limited harmony, live stylus pressure, saved mix rename)
+    // Wave 2 Atelier studio delights (limited harmony, live stylus pressure, saved mix rename, text-field undo guard)
     public var liveStylusPressure: Float = 0.0
-    public var isLimitedHarmonyEnabled: Bool = false
+    public var isLimitedHarmonyEnabled: Bool {
+        didSet {
+            if oldValue != isLimitedHarmonyEnabled {
+                userDefaults.set(isLimitedHarmonyEnabled, forKey: Self.limitedHarmonyDefaultsKey)
+            }
+        }
+    }
+    public var isEditingTextField: Bool = false
     public var renamingSavedMixtureIndex: Int? = nil
     public var savedMixtureRenameDraft: String = ""
 
@@ -2153,15 +2407,8 @@ public final class StudioModel {
         let catalog = PigmentMetadata.loadFactoryCatalog()
         self.factoryPigments = catalog
 
-        var memories: [ToolChoice: ToolMemory] = [:]
-        for tool in ToolChoice.allCases {
-            memories[tool] = ToolMemory(
-                size: tool.defaultSize,
-                water: tool.defaultWater,
-                load: tool.defaultLoad
-            )
-        }
-        self.toolMemories = memories
+        let loadedMemories = Self.loadToolMemories(from: userDefaults)
+        self.toolMemories = loadedMemories
 
         let savedTheme = userDefaults.object(forKey: "avpp.studioTheme") as? Int
         self.studioTheme = savedTheme.flatMap { StudioThemeChoice(rawValue: UInt32($0)) } ?? .lightStone
@@ -2178,12 +2425,76 @@ public final class StudioModel {
             self.showTelemetryHUD = false
         }
 
+        self.isLimitedHarmonyEnabled = userDefaults.bool(forKey: Self.limitedHarmonyDefaultsKey)
+
         self.favoriteTools = Self.loadFavoriteTools(from: userDefaults)
         self.savedMixtures = Self.loadSavedMixtures(from: userDefaults)
         self.recentDocumentURLs = resolvedRecents.recentURLs()
 
+        self.suppressToolMemoryPersistence = true
+        if let initialMemory = loadedMemories[self.selectedTool] {
+            self.brushSize = initialMemory.size
+            self.brushWater = initialMemory.water
+            self.brushLoad = initialMemory.load
+            self.brushDynamics = initialMemory.dynamics
+            self.activeRecipe.water = initialMemory.water
+            self.activeRecipe.load = initialMemory.load
+        }
+        self.suppressToolMemoryPersistence = false
+
         if let pb29 = catalog.first {
             self.activeRecipeSwatchColor = pb29.swatchColor
+        }
+    }
+
+    private static func defaultToolMemories() -> [ToolChoice: ToolMemory] {
+        var memories: [ToolChoice: ToolMemory] = [:]
+        for tool in ToolChoice.allCases {
+            memories[tool] = ToolMemory(
+                size: tool.defaultSize,
+                water: tool.defaultWater,
+                load: tool.defaultLoad,
+                dynamics: .default
+            )
+        }
+        return memories
+    }
+
+    private static func loadToolMemories(from defaults: UserDefaults) -> [ToolChoice: ToolMemory] {
+        var memories = defaultToolMemories()
+        guard let data = defaults.data(forKey: toolMemoriesDefaultsKey),
+              let decoded = try? JSONDecoder().decode([String: ToolMemory].self, from: data) else {
+            return memories
+        }
+        for (rawKey, stored) in decoded {
+            guard let rawInt = UInt32(rawKey), let tool = ToolChoice(rawValue: rawInt) else { continue }
+            let cleanSize = stored.size.isFinite
+                ? min(max(stored.size, tool.minSize), tool.maxSize)
+                : tool.defaultSize
+            let cleanWater = stored.water.isFinite
+                ? min(max(stored.water, 0.0), 1.0)
+                : tool.defaultWater
+            let cleanLoad = stored.load.isFinite
+                ? min(max(stored.load, 0.0), 1.0)
+                : tool.defaultLoad
+            memories[tool] = ToolMemory(
+                size: cleanSize,
+                water: cleanWater,
+                load: cleanLoad,
+                dynamics: stored.dynamics.sanitized
+            )
+        }
+        return memories
+    }
+
+    private func persistToolMemories() {
+        var encoded: [String: ToolMemory] = [:]
+        encoded.reserveCapacity(toolMemories.count)
+        for (tool, memory) in toolMemories {
+            encoded[String(tool.rawValue)] = memory
+        }
+        if let data = try? JSONEncoder().encode(encoded) {
+            userDefaults.set(data, forKey: Self.toolMemoriesDefaultsKey)
         }
     }
 
@@ -2253,6 +2564,10 @@ public final class StudioModel {
             return activeRecipeSwatchColor
         }
         return telemetry.activeRecipeColor
+    }
+
+    public var activeSwatchColor: Color {
+        activeDisplayRecipeColor
     }
 
     public var activeRecipeTitle: String {
@@ -2441,6 +2756,9 @@ public final class StudioModel {
     public func handleEngineAttached() {
         startAutosaveLoop()
         ensureBrushPreviewsLoaded(for: [selectedTool] + favoriteTools)
+        if referenceImage == nil {
+            restoreSavedReferenceImageIfAvailable()
+        }
 
         if !pendingOpenDocumentURLs.isEmpty {
             let queued = pendingOpenDocumentURLs
@@ -2532,6 +2850,10 @@ public final class StudioModel {
         brushPreviewTask = nil
         autosaveTask?.cancel()
         autosaveTask = nil
+        if let scopedURL = activeSecurityScopedReferenceURL {
+            scopedURL.stopAccessingSecurityScopedResource()
+            activeSecurityScopedReferenceURL = nil
+        }
         autosaveManager.clearRecovery()
         isRecoveryBannerVisible = false
         recoveryTimestamp = nil
@@ -2575,7 +2897,37 @@ public final class StudioModel {
 
     public func resetBrushDynamics() {
         brushDynamics = .default
+        persistToolMemories()
         showToast(message: "Dinámica restablecida", detail: selectedTool.name)
+    }
+
+    /// Exactly 3 distinct recent tools strictly excluding `selectedTool`, falling back
+    /// deterministically to favorite tools and the studio catalog so all 3 radial slots
+    /// are always distinct, valid instruments.
+    public var radialRecentTools: [ToolChoice] {
+        var result: [ToolChoice] = []
+        result.reserveCapacity(3)
+        let candidates = recentTools + favoriteTools + ToolChoice.favoriteStudioTools + ToolChoice.allCases
+        for candidate in candidates {
+            if candidate != selectedTool && !result.contains(candidate) {
+                result.append(candidate)
+                if result.count == 3 {
+                    break
+                }
+            }
+        }
+        return result
+    }
+
+    /// Opens the fixed 8-sector radial quick menu, computing the clamped center ONCE so
+    /// both `RadialMenuView` rendering and `CanvasNSView` angle hit-testing share the exact origin.
+    public func openRadialMenu(at point: CGPoint, in containerSize: CGSize) {
+        let clamped = RadialMenuState.clampedCenter(for: point, in: containerSize)
+        radialMenu = RadialMenuState(
+            isOpen: true,
+            centerYDown: clamped,
+            hoveredIndex: nil
+        )
     }
 
     public func selectTool(_ tool: ToolChoice) {
@@ -2586,6 +2938,7 @@ public final class StudioModel {
                 load: brushLoad,
                 dynamics: brushDynamics
             )
+            persistToolMemories()
         }
 
         selectedTool = tool
@@ -2596,8 +2949,8 @@ public final class StudioModel {
 
         recentTools.removeAll { $0 == tool }
         recentTools.insert(tool, at: 0)
-        if recentTools.count > 3 {
-            recentTools.removeLast(recentTools.count - 3)
+        if recentTools.count > 6 {
+            recentTools.removeLast(recentTools.count - 6)
         }
 
         let memory = toolMemories[tool] ?? ToolMemory(
@@ -2607,10 +2960,12 @@ public final class StudioModel {
             dynamics: .default
         )
         engineBridge.setTool(tool)
+        suppressToolMemoryPersistence = true
         brushSize = memory.size
         brushWater = memory.water
         brushLoad = memory.load
         brushDynamics = memory.dynamics
+        suppressToolMemoryPersistence = false
         ensureBrushPreviewsLoaded(for: [tool])
         onBrushVisualChanged?()
     }
@@ -2734,6 +3089,21 @@ public final class StudioModel {
         return (r, g, b)
     }
 
+    private func nextMonotonicMixtureTimestamp() -> Double {
+        let now = Date().timeIntervalSinceReferenceDate
+        let currentMax = savedMixtures.compactMap { $0?.lastUsedTimestamp }.max() ?? 0.0
+        return max(now, currentMax + 0.001)
+    }
+
+    private func pigmentWeightsByStableKey(for recipe: PigmentRecipeModel) -> [String: Float] {
+        var keyed: [String: Float] = [:]
+        for (slot, weight) in recipe.slots.enumerated() where weight.isFinite && weight > 1e-4 {
+            let key = pigmentMetadata(forSlot: slot)?.stableKey ?? "slot:\(slot)"
+            keyed[key, default: 0.0] += weight
+        }
+        return keyed
+    }
+
     @discardableResult
     public func saveActiveMixture(into slotIndex: Int? = nil) -> Int? {
         guard !activeRecipe.isCleanWater else {
@@ -2747,9 +3117,20 @@ public final class StudioModel {
         } else if let firstEmpty = savedMixtures.firstIndex(where: { $0 == nil }) {
             target = firstEmpty
         } else {
-            target = 0
+            // All 8 slots full: replace the least-recently-used slot cleanly (never blindly slot 1).
+            var lruIndex = 0
+            var lruTimestamp = Double.greatestFiniteMagnitude
+            for idx in 0..<Self.savedMixtureSlotCount {
+                let ts = savedMixtures[idx]?.lastUsedTimestamp ?? -Double.greatestFiniteMagnitude
+                if ts < lruTimestamp {
+                    lruTimestamp = ts
+                    lruIndex = idx
+                }
+            }
+            target = lruIndex
         }
 
+        let replacedName = savedMixtures[target]?.name
         let (r, g, b) = resolvedPreviewRGB(for: activeRecipe)
         let entry = SavedMixtureSlot(
             id: target,
@@ -2757,28 +3138,44 @@ public final class StudioModel {
             recipe: activeRecipe,
             previewR: r,
             previewG: g,
-            previewB: b
+            previewB: b,
+            pigmentWeightsByKey: pigmentWeightsByStableKey(for: activeRecipe),
+            lastUsedTimestamp: nextMonotonicMixtureTimestamp()
         )
         savedMixtures[target] = entry
         persistSavedMixtures()
-        showToast(
-            message: "Mezcla guardada · pocillo \(target + 1)",
-            detail: entry.name,
-            swatch: (r, g, b)
-        )
+
+        if let oldName = replacedName {
+            showToast(
+                message: "Pocillo \(target + 1) reemplazado",
+                detail: "Reemplazó «\(oldName)»",
+                swatch: (r, g, b)
+            )
+        } else {
+            showToast(
+                message: "Mezcla guardada · pocillo \(target + 1)",
+                detail: entry.name,
+                swatch: (r, g, b)
+            )
+        }
         return target
     }
 
     @discardableResult
     public func loadSavedMixture(at index: Int) -> Bool {
         guard index >= 0 && index < Self.savedMixtureSlotCount,
-              let saved = savedMixtures[index] else {
+              var saved = savedMixtures[index] else {
             return false
         }
+        saved.lastUsedTimestamp = nextMonotonicMixtureTimestamp()
+        savedMixtures[index] = saved
+        persistSavedMixtures()
+
         if !selectedTool.usesPigmentLoad {
             selectTool(lastWatercolorPaintTool)
         }
-        applyRecipe(saved.recipe, customSwatch: saved.swatchColor)
+        let resolved = saved.resolvedRecipe(catalog: factoryPigments, customPigments: customPigments)
+        applyRecipe(resolved, customSwatch: saved.swatchColor)
         showToast(
             message: "Mezcla cargada · pocillo \(index + 1)",
             detail: saved.name,
@@ -2797,16 +3194,20 @@ public final class StudioModel {
 
     public func depositPigmentOnTray(slot: Int, x: Float? = nil, y: Float? = nil) {
         guard slot >= 0 && slot < PigmentRecipeModel.slotCount else { return }
-        let wellCenters: [(Float, Float)] = [
-            (132.0, 128.0),
-            (256.0, 128.0),
-            (380.0, 128.0),
-            (168.0, 344.0),
-            (344.0, 344.0),
+        let fallbackCenters: [(Float, Float)] = [
+            (72.96, 128.0),
+            (190.72, 128.0),
+            (321.28, 128.0),
+            (439.04, 128.0),
+            (256.0, 373.76),
         ]
+        let fetchedCenters = EngineBridge.mixingTrayWellCenters()
+        let wellCenters = fetchedCenters.isEmpty ? fallbackCenters : fetchedCenters
+
         let chosen: (Float, Float)
         if let x, let y, x.isFinite, y.isFinite {
-            chosen = (min(max(x, 0.0), 512.0), min(max(y, 0.0), 512.0))
+            let snapped = EngineBridge.snapMixingTrayPoint(x: x, y: y)
+            chosen = (snapped.x, snapped.y)
         } else {
             chosen = wellCenters[nextTrayWellIndex % wellCenters.count]
             nextTrayWellIndex += 1
@@ -2831,6 +3232,7 @@ public final class StudioModel {
         }
         markDocumentDirty()
         refreshMixingTrayImage()
+        refreshTelemetrySoon()
 
         if let meta = pigmentMetadata(forSlot: slot) {
             showToast(
@@ -2910,10 +3312,13 @@ public final class StudioModel {
             dynamics: .default
         )
         toolMemories[selectedTool] = def
+        suppressToolMemoryPersistence = true
         brushSize = def.size
         brushWater = def.water
         brushLoad = def.load
         brushDynamics = def.dynamics
+        suppressToolMemoryPersistence = false
+        persistToolMemories()
         showToast(message: "Útil restablecido", detail: selectedTool.name)
     }
 
@@ -2946,54 +3351,368 @@ public final class StudioModel {
         }
     }
 
-    // MARK: - Reference Image Physical Pigment Matcher (Beer-Lambert Optical NNLS)
+    // MARK: - Reference Image Caching, Tone Study, Security Bookmark & Linear Beer-Lambert Matcher
 
     public func resetReferenceView() {
         referenceZoom = 1.0
         referencePanOffset = .zero
     }
 
-    /// Computes a physically grounded 1- or 2-pigment watercolor recipe from `factoryPigments`
-    /// approximating a Display P3 reference pixel via Beer-Lambert optical-density NNLS.
-    public func matchPhysicalRecipe(
+    /// Clamps reference image pan offset so at least 25% of the image (or 100% of the viewport when
+    /// zoomed >= 4x) ALWAYS remains visible inside the viewport.
+    public static func clampedReferencePanOffset(
+        _ offset: CGSize,
+        fittedSize: CGSize,
+        zoom: Double,
+        viewportSize: CGSize
+    ) -> CGSize {
+        guard fittedSize.width > 0, fittedSize.height > 0,
+              viewportSize.width > 0, viewportSize.height > 0 else {
+            return .zero
+        }
+        let z = CGFloat(min(max(zoom.isFinite ? zoom : 1.0, 1.0), 4.0))
+        let scaledW = fittedSize.width * z
+        let scaledH = fittedSize.height * z
+        let minVisibleW = min(scaledW * 0.25, viewportSize.width)
+        let minVisibleH = min(scaledH * 0.25, viewportSize.height)
+        let maxOffsetX = max((viewportSize.width + scaledW) * 0.5 - minVisibleW, 0.0)
+        let maxOffsetY = max((viewportSize.height + scaledH) * 0.5 - minVisibleH, 0.0)
+        let ox = offset.width.isFinite ? min(max(offset.width, -maxOffsetX), maxOffsetX) : 0.0
+        let oy = offset.height.isFinite ? min(max(offset.height, -maxOffsetY), maxOffsetY) : 0.0
+        return CGSize(width: ox, height: oy)
+    }
+
+    @discardableResult
+    public func loadReferenceImage(from url: URL, persistBookmark: Bool = true) -> Bool {
+        guard let img = NSImage(contentsOf: url) else {
+            showToast(message: "No se pudo cargar la imagen", detail: url.lastPathComponent)
+            return false
+        }
+        loadReferenceImage(img, sourceURL: url, persistBookmark: persistBookmark)
+        return true
+    }
+
+    public func loadReferenceImage(
+        _ image: NSImage,
+        sourceURL: URL? = nil,
+        persistBookmark: Bool = false
+    ) {
+        referenceImage = image
+        referenceImageURL = sourceURL
+        referenceToneCache.removeAll()
+        referenceDisplayCGImage = nil
+        referenceSamplingBitmap = nil
+
+        if let decoded = Self.buildCachedDisplayP3SamplingBitmap(from: image) {
+            referenceSamplingBitmap = decoded.bitmap
+            referenceDisplayCGImage = decoded.cgImage
+            referenceToneCache[.original] = decoded.cgImage
+        }
+
+        if persistBookmark, let url = sourceURL {
+            saveReferenceImageBookmark(for: url)
+        }
+        resetReferenceView()
+    }
+
+    public func setReferenceSamplingBitmapForTesting(_ bitmap: ReferenceSamplingBitmap) {
+        referenceSamplingBitmap = bitmap
+        referenceToneCache.removeAll()
+        referenceDisplayCGImage = nil
+    }
+
+    private func saveReferenceImageBookmark(for url: URL) {
+        let bookmark = (try? url.bookmarkData(
+            options: .withSecurityScope,
+            includingResourceValuesForKeys: nil,
+            relativeTo: nil
+        )) ?? (try? url.bookmarkData(
+            options: [],
+            includingResourceValuesForKeys: nil,
+            relativeTo: nil
+        ))
+        if let bookmark {
+            userDefaults.set(bookmark, forKey: Self.referenceBookmarkDefaultsKey)
+        }
+    }
+
+    public func restoreSavedReferenceImageIfAvailable() {
+        guard let bookmark = userDefaults.data(forKey: Self.referenceBookmarkDefaultsKey) else {
+            return
+        }
+        var isStale = false
+        var resolvedURL: URL?
+        var isSecurityScoped = false
+
+        if let scoped = try? URL(
+            resolvingBookmarkData: bookmark,
+            options: [.withSecurityScope],
+            relativeTo: nil,
+            bookmarkDataIsStale: &isStale
+        ) {
+            resolvedURL = scoped
+            isSecurityScoped = true
+        } else if let plain = try? URL(
+            resolvingBookmarkData: bookmark,
+            options: [],
+            relativeTo: nil,
+            bookmarkDataIsStale: &isStale
+        ) {
+            resolvedURL = plain
+        }
+
+        guard let url = resolvedURL else {
+            userDefaults.removeObject(forKey: Self.referenceBookmarkDefaultsKey)
+            return
+        }
+
+        var didStartAccess = false
+        if isSecurityScoped {
+            didStartAccess = url.startAccessingSecurityScopedResource()
+        }
+
+        guard FileManager.default.fileExists(atPath: url.path),
+              let img = NSImage(contentsOf: url) else {
+            if didStartAccess {
+                url.stopAccessingSecurityScopedResource()
+            }
+            userDefaults.removeObject(forKey: Self.referenceBookmarkDefaultsKey)
+            return
+        }
+
+        if let prev = activeSecurityScopedReferenceURL, prev != url {
+            prev.stopAccessingSecurityScopedResource()
+        }
+        activeSecurityScopedReferenceURL = didStartAccess ? url : nil
+        loadReferenceImage(img, sourceURL: url, persistBookmark: isStale)
+    }
+
+    private static func buildCachedDisplayP3SamplingBitmap(
+        from image: NSImage
+    ) -> (bitmap: ReferenceSamplingBitmap, cgImage: CGImage)? {
+        guard let sourceCG = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+            return nil
+        }
+        let srcW = sourceCG.width
+        let srcH = sourceCG.height
+        guard srcW > 0, srcH > 0 else { return nil }
+
+        let maxDim = max(srcW, srcH)
+        let scale = maxDim > ReferenceSamplingBitmap.maxEdge
+            ? Double(ReferenceSamplingBitmap.maxEdge) / Double(maxDim)
+            : 1.0
+        let dstW = max(Int((Double(srcW) * scale).rounded()), 1)
+        let dstH = max(Int((Double(srcH) * scale).rounded()), 1)
+
+        let bytesPerRow = dstW * 4
+        var rgba = [UInt8](repeating: 255, count: bytesPerRow * dstH)
+        let p3 = CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)
+
+        let renderedCG: CGImage? = rgba.withUnsafeMutableBytes { rawBuf in
+            guard let base = rawBuf.baseAddress,
+                  let ctx = CGContext(
+                    data: base,
+                    width: dstW,
+                    height: dstH,
+                    bitsPerComponent: 8,
+                    bytesPerRow: bytesPerRow,
+                    space: p3,
+                    bitmapInfo: bitmapInfo.rawValue
+                  ) else {
+                return nil
+            }
+            ctx.interpolationQuality = .high
+            // Composite over clean white backing so transparent PNGs sample predictably.
+            ctx.setFillColor(CGColor(colorSpace: p3, components: [1.0, 1.0, 1.0, 1.0])!)
+            ctx.fill(CGRect(x: 0, y: 0, width: dstW, height: dstH))
+            ctx.draw(sourceCG, in: CGRect(x: 0, y: 0, width: dstW, height: dstH))
+            return ctx.makeImage()
+        }
+
+        guard let cgImage = renderedCG,
+              let bitmap = ReferenceSamplingBitmap(width: dstW, height: dstH, rgba8: rgba) else {
+            return nil
+        }
+        return (bitmap, cgImage)
+    }
+
+    /// Returns a cached Display P3 `CGImage` for the requested value-study mode
+    /// (`Color`, `Grises`, `3 tonos`, `5 tonos`) so switching modes is instantaneous.
+    public func displayReferenceCGImage(for mode: ReferenceToneMode) -> CGImage? {
+        if let cached = referenceToneCache[mode] {
+            return cached
+        }
+        guard let baseCG = referenceDisplayCGImage else {
+            return nil
+        }
+        if mode == .original {
+            referenceToneCache[.original] = baseCG
+            return baseCG
+        }
+
+        let inputCI = CIImage(cgImage: baseCG)
+        guard let desatFilter = CIFilter(name: "CIColorControls") else {
+            return baseCG
+        }
+        desatFilter.setValue(inputCI, forKey: kCIInputImageKey)
+        desatFilter.setValue(0.0, forKey: kCIInputSaturationKey)
+        guard var outputCI = desatFilter.outputImage else {
+            return baseCG
+        }
+
+        if mode == .posterize3 || mode == .posterize5 {
+            let levels: Double = mode == .posterize3 ? 3.0 : 5.0
+            if let posterize = CIFilter(name: "CIColorPosterize") {
+                posterize.setValue(outputCI, forKey: kCIInputImageKey)
+                posterize.setValue(levels, forKey: "inputLevels")
+                if let posterized = posterize.outputImage {
+                    outputCI = posterized
+                }
+            }
+        }
+
+        let extent = inputCI.extent
+        guard let rendered = Self.referenceCIContext.createCGImage(outputCI, from: extent) else {
+            return baseCG
+        }
+        referenceToneCache[mode] = rendered
+        return rendered
+    }
+
+    /// Exact Display P3 / sRGB electro-optical transfer function (gamma-encoded -> linear light).
+    public nonisolated static func displayP3ToLinear(_ c: Double) -> Double {
+        let x = min(max(c.isFinite ? c : 0.0, 0.0), 1.0)
+        if x <= 0.04045 {
+            return x / 12.92
+        }
+        return pow((x + 0.055) / 1.055, 2.4)
+    }
+
+    /// Exact Display P3 / sRGB opto-electronic transfer function (linear light -> gamma-encoded).
+    public nonisolated static func linearToDisplayP3(_ c: Double) -> Double {
+        let x = min(max(c.isFinite ? c : 0.0, 0.0), 1.0)
+        if x <= 0.0031308 {
+            return x * 12.92
+        }
+        return 1.055 * pow(x, 1.0 / 2.4) - 0.055
+    }
+
+    /// CIE76 perceptual `ΔE` computed between two Display P3 colors via D65 CIE XYZ -> CIE L*a*b*.
+    public nonisolated static func deltaECIE76DisplayP3(
+        r1: Float,
+        g1: Float,
+        b1: Float,
+        r2: Float,
+        g2: Float,
+        b2: Float
+    ) -> Double {
+        func p3ToLab(_ r: Float, _ g: Float, _ b: Float) -> (Double, Double, Double) {
+            let lr = displayP3ToLinear(Double(r))
+            let lg = displayP3ToLinear(Double(g))
+            let lb = displayP3ToLinear(Double(b))
+
+            let x = 0.4865709486482162 * lr + 0.26566769316909306 * lg + 0.1982172852343625 * lb
+            let y = 0.2289745640697488 * lr + 0.6917385218365064 * lg + 0.079286914093745 * lb
+            let z = 0.04511338185890264 * lg + 1.043944368900976 * lb
+
+            func f(_ t: Double) -> Double {
+                t > 0.008856 ? cbrt(t) : (7.787 * t + 16.0 / 116.0)
+            }
+            let fx = f(x / 0.95047)
+            let fy = f(y / 1.00000)
+            let fz = f(z / 1.08883)
+            return (116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz))
+        }
+
+        let lab1 = p3ToLab(r1, g1, b1)
+        let lab2 = p3ToLab(r2, g2, b2)
+        let dL = lab1.0 - lab2.0
+        let da = lab1.1 - lab2.1
+        let db = lab1.2 - lab2.2
+        return sqrt(dL * dL + da * da + db * db)
+    }
+
+    /// Active cotton paper reflectance in gamma-encoded Display P3 matching `SupportKindChoice`.
+    public func activePaperDisplayP3() -> (r: Double, g: Double, b: Double) {
+        let base: (Double, Double, Double) = switch supportKind {
+        case .coldPress: (0.960, 0.955, 0.935)
+        case .rough: (0.950, 0.942, 0.920)
+        case .hotPress: (0.975, 0.974, 0.965)
+        case .warmCream: (0.955, 0.925, 0.855)
+        }
+        let warmthDelta = Double(supportWarmth - supportKind.defaultWarmth)
+        let r = min(max(base.0 + warmthDelta * 0.012, 0.82), 0.995)
+        let g = min(max(base.1 - warmthDelta * 0.018, 0.78), 0.995)
+        let b = min(max(base.2 - warmthDelta * 0.060, 0.70), 0.995)
+        return (r, g, b)
+    }
+
+    /// Computes a physically grounded 1- or 2-pigment recipe plus achieved Display P3 color and ΔE
+    /// using linearized Beer-Lambert optical absorbance over the active cotton paper reflectance.
+    /// Excludes Titanium White (slot 13) for all watercolor/ink glazes; includes slot 13 ONLY for `.gouacheOpaque`.
+    public func matchPhysicalRecipeDetailed(
         displayP3Red r: Float,
         green g: Float,
         blue b: Float
-    ) -> PigmentRecipeModel {
-        let cr = Double(min(max(r.isFinite ? r : 0.5, 0.02), 0.99))
-        let cg = Double(min(max(g.isFinite ? g : 0.5, 0.02), 0.99))
-        let cb = Double(min(max(b.isFinite ? b : 0.5, 0.02), 0.99))
+    ) -> (recipe: PigmentRecipeModel, achievedP3: (Float, Float, Float), deltaE: Double) {
+        let cr = Double(min(max(r.isFinite ? r : 0.5, 0.0), 1.0))
+        let cg = Double(min(max(g.isFinite ? g : 0.5, 0.0), 1.0))
+        let cb = Double(min(max(b.isFinite ? b : 0.5, 0.0), 1.0))
 
-        // White cotton sheet reflectance baseline
-        let paperR = 0.96
-        let paperG = 0.95
-        let paperB = 0.93
-
+        let paperP3 = activePaperDisplayP3()
+        let paperLin = (
+            max(Self.displayP3ToLinear(paperP3.r), 1e-4),
+            max(Self.displayP3ToLinear(paperP3.g), 1e-4),
+            max(Self.displayP3ToLinear(paperP3.b), 1e-4)
+        )
+        let targetLin = (
+            max(Self.displayP3ToLinear(cr), 1e-4),
+            max(Self.displayP3ToLinear(cg), 1e-4),
+            max(Self.displayP3ToLinear(cb), 1e-4)
+        )
         let targetD = (
-            max(-log(min(cr / paperR, 1.0)), 0.0),
-            max(-log(min(cg / paperG, 1.0)), 0.0),
-            max(-log(min(cb / paperB, 1.0)), 0.0)
+            max(-log(targetLin.0 / paperLin.0), 0.0),
+            max(-log(targetLin.1 / paperLin.1), 0.0),
+            max(-log(targetLin.2 / paperLin.2), 0.0)
         )
         let targetNormSq = targetD.0 * targetD.0 + targetD.1 * targetD.1 + targetD.2 * targetD.2
-        if targetNormSq < 0.0025 {
-            // Very close to bare white paper -> clean dilute water
-            return .cleanWater(water: 0.85)
+
+        let allowOpaqueWhite = (selectedTool == .gouacheOpaque)
+        if targetNormSq < 0.0015 {
+            if allowOpaqueWhite, let pw6 = factoryPigments.first(where: { $0.id == 13 }) {
+                let recipe = PigmentRecipeModel.single(slot: 13, water: 0.32, load: 0.90)
+                let ach = (pw6.previewR, pw6.previewG, pw6.previewB)
+                let dE = Self.deltaECIE76DisplayP3(
+                    r1: Float(cr), g1: Float(cg), b1: Float(cb),
+                    r2: ach.0, g2: ach.1, b2: ach.2
+                )
+                return (recipe, ach, dE)
+            }
+            let clean = PigmentRecipeModel.cleanWater(water: 0.85)
+            let ach = (Float(paperP3.r), Float(paperP3.g), Float(paperP3.b))
+            let dE = Self.deltaECIE76DisplayP3(
+                r1: Float(cr), g1: Float(cg), b1: Float(cb),
+                r2: ach.0, g2: ach.1, b2: ach.2
+            )
+            return (clean, ach, dE)
         }
 
-        // Precompute optical density vectors for all factory pigments (excluding Titanium White index 13 for glazing basis)
-        let pigments = factoryPigments
-        guard !pigments.isEmpty else {
-            return .single(slot: 0, water: 0.65, load: 0.72)
+        // Truly exclude Titanium White (slot 13) for all watercolor/ink glazes.
+        let candidates = factoryPigments.filter { allowOpaqueWhite || $0.id != 13 }
+        guard !candidates.isEmpty else {
+            let fallback = PigmentRecipeModel.single(slot: 0, water: 0.65, load: 0.72)
+            return (fallback, (Float(cr), Float(cg), Float(cb)), 0.0)
         }
 
-        let densities: [(Double, Double, Double)] = pigments.map { p in
-            let pr = min(max(Double(p.previewR), 0.02), 0.98)
-            let pg = min(max(Double(p.previewG), 0.02), 0.98)
-            let pb = min(max(Double(p.previewB), 0.02), 0.98)
+        let densities: [(Double, Double, Double)] = candidates.map { p in
+            let pr = max(Self.displayP3ToLinear(Double(p.previewR)), 1e-4)
+            let pg = max(Self.displayP3ToLinear(Double(p.previewG)), 1e-4)
+            let pb = max(Self.displayP3ToLinear(Double(p.previewB)), 1e-4)
             return (
-                max(-log(min(pr / paperR, 1.0)), 0.001),
-                max(-log(min(pg / paperG, 1.0)), 0.001),
-                max(-log(min(pb / paperB, 1.0)), 0.001)
+                max(-log(pr / paperLin.0), 0.0),
+                max(-log(pg / paperLin.1), 0.0),
+                max(-log(pb / paperLin.2), 0.0)
             )
         }
 
@@ -3001,39 +3720,61 @@ public final class StudioModel {
             a.0 * b.0 + a.1 * b.1 + a.2 * b.2
         }
 
-        var bestError = Double.greatestFiniteMagnitude
-        var bestSlotA = 0
+        func forwardP3(absorbance d: (Double, Double, Double)) -> (Float, Float, Float) {
+            let rLin = paperLin.0 * exp(-max(d.0, 0.0))
+            let gLin = paperLin.1 * exp(-max(d.1, 0.0))
+            let bLin = paperLin.2 * exp(-max(d.2, 0.0))
+            return (
+                Float(Self.linearToDisplayP3(rLin)),
+                Float(Self.linearToDisplayP3(gLin)),
+                Float(Self.linearToDisplayP3(bLin))
+            )
+        }
+
+        var bestScore = Double.greatestFiniteMagnitude
+        var bestSlotA = candidates[0].id
         var bestSlotB: Int? = nil
         var bestCoeffA = 1.0
         var bestCoeffB = 0.0
+        var bestAchieved: (Float, Float, Float) = (
+            candidates[0].previewR,
+            candidates[0].previewG,
+            candidates[0].previewB
+        )
+        var bestDeltaE = Double.greatestFiniteMagnitude
 
-        // 1-pigment optimal non-negative scaling
-        for i in 0..<pigments.count {
+        // 1-pigment optimal non-negative Beer-Lambert fit
+        for i in 0..<candidates.count {
             let di = densities[i]
             let aii = dot3(di, di)
             guard aii > 1e-6 else { continue }
-            let ci = min(max(dot3(di, targetD) / aii, 0.0), 2.5)
-            let errR = ci * di.0 - targetD.0
-            let errG = ci * di.1 - targetD.1
-            let errB = ci * di.2 - targetD.2
-            let err = errR * errR + errG * errG + errB * errB
-            if err < bestError {
-                bestError = err
-                bestSlotA = pigments[i].id
+            let ci = min(max(dot3(di, targetD) / aii, 0.02), 2.5)
+            let ach = forwardP3(absorbance: (ci * di.0, ci * di.1, ci * di.2))
+            let dE = Self.deltaECIE76DisplayP3(
+                r1: Float(cr), g1: Float(cg), b1: Float(cb),
+                r2: ach.0, g2: ach.1, b2: ach.2
+            )
+            if dE < bestScore {
+                bestScore = dE
+                bestDeltaE = dE
+                bestSlotA = candidates[i].id
                 bestSlotB = nil
-                bestCoeffA = max(ci, 0.05)
+                bestCoeffA = ci
                 bestCoeffB = 0.0
+                bestAchieved = ach
             }
         }
 
-        // 2-pigment exact 2x2 NNLS across all pairs
-        for i in 0..<pigments.count {
+        // 2-pigment exact 2x2 Beer-Lambert NNLS across all candidate pairs
+        for i in 0..<candidates.count {
             let di = densities[i]
             let a11 = dot3(di, di)
+            guard a11 > 1e-6 else { continue }
             let b1 = dot3(di, targetD)
-            for j in (i + 1)..<pigments.count {
+            for j in (i + 1)..<candidates.count {
                 let dj = densities[j]
                 let a22 = dot3(dj, dj)
+                guard a22 > 1e-6 else { continue }
                 let a12 = dot3(di, dj)
                 let b2 = dot3(dj, targetD)
                 let det = a11 * a22 - a12 * a12
@@ -3041,17 +3782,28 @@ public final class StudioModel {
                 let ci = (b1 * a22 - b2 * a12) / det
                 let cj = (a11 * b2 - a12 * b1) / det
                 guard ci > 0.03 && cj > 0.03 && (ci + cj) <= 3.0 else { continue }
-                let errR = ci * di.0 + cj * dj.0 - targetD.0
-                let errG = ci * di.1 + cj * dj.1 - targetD.1
-                let errB = ci * di.2 + cj * dj.2 - targetD.2
-                // Tiny parsimony preference so pure single pigments aren't split needlessly
-                let err = errR * errR + errG * errG + errB * errB + 0.002
-                if err < bestError {
-                    bestError = err
-                    bestSlotA = pigments[i].id
-                    bestSlotB = pigments[j].id
+
+                let ach = forwardP3(
+                    absorbance: (
+                        ci * di.0 + cj * dj.0,
+                        ci * di.1 + cj * dj.1,
+                        ci * di.2 + cj * dj.2
+                    )
+                )
+                let dE = Self.deltaECIE76DisplayP3(
+                    r1: Float(cr), g1: Float(cg), b1: Float(cb),
+                    r2: ach.0, g2: ach.1, b2: ach.2
+                )
+                // Gentle parsimony preference (0.45 ΔE) so pure single pigments aren't split needlessly.
+                let score = dE + 0.45
+                if score < bestScore {
+                    bestScore = score
+                    bestDeltaE = dE
+                    bestSlotA = candidates[i].id
+                    bestSlotB = candidates[j].id
                     bestCoeffA = ci
                     bestCoeffB = cj
+                    bestAchieved = ach
                 }
             }
         }
@@ -3067,7 +3819,33 @@ public final class StudioModel {
 
         let resolvedWater = Float(min(max(0.88 - totalConc * 0.28, 0.22), 0.92))
         let resolvedLoad = Float(min(max(0.28 + totalConc * 0.48, 0.20), 0.96))
-        return PigmentRecipeModel(slots: slots, water: resolvedWater, load: resolvedLoad)
+        let recipe = PigmentRecipeModel(slots: slots, water: resolvedWater, load: resolvedLoad)
+        return (recipe, bestAchieved, bestDeltaE)
+    }
+
+    /// Computes a physically grounded 1- or 2-pigment watercolor recipe from `factoryPigments`
+    /// approximating a Display P3 reference pixel via linearized Beer-Lambert optical-density NNLS.
+    public func matchPhysicalRecipe(
+        displayP3Red r: Float,
+        green g: Float,
+        blue b: Float
+    ) -> PigmentRecipeModel {
+        matchPhysicalRecipeDetailed(displayP3Red: r, green: g, blue: b).recipe
+    }
+
+    /// Samples a 5×5 linear-averaged Display P3 neighborhood from the cached reference bitmap
+    /// (zero per-click HEIC/TIFF decode) and applies the matched physical pigment recipe.
+    @discardableResult
+    public func sampleReferenceColor(atNormalized point: CGPoint) -> (r: Float, g: Float, b: Float)? {
+        guard let bitmap = referenceSamplingBitmap,
+              let avg = bitmap.sampleAverage5x5DisplayP3(
+                normalizedX: Double(point.x),
+                normalizedY: Double(point.y)
+              ) else {
+            return nil
+        }
+        applyReferenceSampledColor(displayP3Red: avg.r, green: avg.g, blue: avg.b)
+        return avg
     }
 
     public func applyReferenceSampledColor(
@@ -3090,12 +3868,40 @@ public final class StudioModel {
         if !selectedTool.usesPigmentLoad {
             selectTool(lastWatercolorPaintTool)
         }
-        let recipe = matchPhysicalRecipe(displayP3Red: clampedR, green: clampedG, blue: clampedB)
-        applyRecipe(recipe, customSwatch: sampledColor)
+        let matched = matchPhysicalRecipeDetailed(
+            displayP3Red: clampedR,
+            green: clampedG,
+            blue: clampedB
+        )
+
+        var achievedRGB = matched.achievedP3
+        if engineBridge.isAttached {
+            engineBridge.setPigmentRecipe(matched.recipe)
+            let snap = engineBridge.pollTelemetry()
+            achievedRGB = (snap.activeRecipeR, snap.activeRecipeG, snap.activeRecipeB)
+        }
+
+        let achievedColor = Color(
+            .displayP3,
+            red: Double(achievedRGB.0),
+            green: Double(achievedRGB.1),
+            blue: Double(achievedRGB.2),
+            opacity: 1.0
+        )
+        let deltaE = Self.deltaECIE76DisplayP3(
+            r1: clampedR, g1: clampedG, b1: clampedB,
+            r2: achievedRGB.0, g2: achievedRGB.1, b2: achievedRGB.2
+        )
+
+        lastReferenceAchievedColor = achievedColor
+        lastReferenceDeltaE = deltaE
+
+        // Honest artist feedback: apply the ACTUAL achieved physical mix color as the active swatch.
+        applyRecipe(matched.recipe, customSwatch: achievedColor)
         showToast(
-            message: "Muestreo desde referencia",
+            message: String(format: "Receta física (ΔE %.1f)", deltaE),
             detail: activeRecipeSubtitle,
-            swatch: (clampedR, clampedG, clampedB)
+            swatch: achievedRGB
         )
     }
 
@@ -3410,6 +4216,7 @@ public final class StudioModel {
     }
 
     public func handleCanvasTouchDown() {
+        dismissTransientPopoversForStroke()
         if radialMenu.isOpen {
             radialMenu.isOpen = false
         }

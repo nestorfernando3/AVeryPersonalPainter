@@ -3,15 +3,121 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Configures the dedicated floating Reference Image `NSWindow` (`id: "reference"`):
-/// floating level, non-tabbable utility ergonomics, and live window translucency.
-private struct ReferenceWindowConfigurator: NSViewRepresentable {
+// MARK: - Non-Activating Floating NSPanel Controller for Reference Image
+
+/// Dedicated controller owning a true floating, non-activating `NSPanel` for the Reference Image.
+/// Opening, dragging, or sampling the reference image NEVER steals keyboard focus from the main
+/// painting canvas (`orderFront(nil)`, `.nonactivatingPanel`, `becomesKeyOnlyIfNeeded = true`).
+@MainActor
+final class ReferencePanelController: NSObject, NSWindowDelegate {
+    private let model: StudioModel
+    private var panel: NSPanel?
+
+    init(model: StudioModel) {
+        self.model = model
+        super.init()
+    }
+
+    var window: NSPanel? { panel }
+
+    func showOrFront(relativeTo mainWindow: NSWindow? = nil) {
+        let targetPanel = ensurePanel(relativeTo: mainWindow)
+        syncAppearanceAndLevel(on: targetPanel)
+        if model.referenceImage == nil {
+            model.restoreSavedReferenceImageIfAvailable()
+        }
+        // CRITICAL: `orderFront(nil)` — never `makeKeyAndOrderFront` — so keyboard shortcuts
+        // and stylus focus stay anchored on the main studio canvas.
+        targetPanel.orderFront(nil)
+        model.isReferenceWindowOpen = true
+    }
+
+    func close() {
+        panel?.close()
+        model.isReferenceWindowOpen = false
+    }
+
+    func updateTheme(_ theme: StudioThemeChoice) {
+        panel?.appearance = NSAppearance(named: theme == .lightStone ? .aqua : .darkAqua)
+    }
+
+    func updateLevel(alwaysOnTop: Bool) {
+        panel?.level = alwaysOnTop ? .floating : .normal
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        model.isReferenceWindowOpen = false
+    }
+
+    private func ensurePanel(relativeTo mainWindow: NSWindow?) -> NSPanel {
+        if let existing = panel {
+            return existing
+        }
+
+        let styleMask: NSWindow.StyleMask = [
+            .titled,
+            .closable,
+            .resizable,
+            .utilityWindow,
+            .nonactivatingPanel,
+        ]
+        let created = NSPanel(
+            contentRect: initialPanelFrame(relativeTo: mainWindow),
+            styleMask: styleMask,
+            backing: .buffered,
+            defer: false
+        )
+        created.title = "Imagen de referencia"
+        created.identifier = NSUserInterfaceItemIdentifier("reference-panel")
+        created.isFloatingPanel = true
+        created.hidesOnDeactivate = false
+        created.becomesKeyOnlyIfNeeded = true
+        created.tabbingMode = .disallowed
+        created.isReleasedWhenClosed = false
+        created.minSize = NSSize(width: 320, height: 390)
+        created.alphaValue = 1.0
+        created.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        created.delegate = self
+
+        let hosting = NSHostingController(rootView: ReferenceImageWindowView(model: model))
+        created.contentViewController = hosting
+        syncAppearanceAndLevel(on: created)
+        panel = created
+        return created
+    }
+
+    private func syncAppearanceAndLevel(on targetPanel: NSPanel) {
+        targetPanel.level = model.referenceAlwaysOnTop ? .floating : .normal
+        targetPanel.alphaValue = 1.0
+        targetPanel.appearance = NSAppearance(
+            named: model.studioTheme == .lightStone ? .aqua : .darkAqua
+        )
+    }
+
+    private func initialPanelFrame(relativeTo mainWindow: NSWindow?) -> NSRect {
+        let width: CGFloat = 368
+        let height: CGFloat = 476
+        if let mainFrame = mainWindow?.frame {
+            let x = mainFrame.maxX - width - 24
+            let y = mainFrame.maxY - height - 76
+            return NSRect(x: x, y: y, width: width, height: height)
+        }
+        if let visible = NSScreen.main?.visibleFrame {
+            let x = visible.maxX - width - 32
+            let y = visible.maxY - height - 64
+            return NSRect(x: x, y: y, width: width, height: height)
+        }
+        return NSRect(x: 960, y: 260, width: width, height: height)
+    }
+}
+
+/// Keeps the hosting `NSPanel` floating level synced and guarantees `alphaValue = 1.0`
+/// so panel titlebar and controls remain crisp regardless of image opacity.
+private struct ReferencePanelConfigurator: NSViewRepresentable {
     let alwaysOnTop: Bool
-    let windowOpacity: Double
 
     final class ConfigNSView: NSView {
         var alwaysOnTop: Bool = true
-        var windowOpacity: Double = 1.0
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
@@ -22,30 +128,30 @@ private struct ReferenceWindowConfigurator: NSViewRepresentable {
             guard let window else { return }
             window.tabbingMode = .disallowed
             window.level = alwaysOnTop ? .floating : .normal
+            window.alphaValue = 1.0
             window.collectionBehavior.insert(.moveToActiveSpace)
-            window.alphaValue = CGFloat(min(max(windowOpacity, 0.25), 1.0))
         }
     }
 
     func makeNSView(context: Context) -> ConfigNSView {
         let view = ConfigNSView(frame: .zero)
         view.alwaysOnTop = alwaysOnTop
-        view.windowOpacity = windowOpacity
         return view
     }
 
     func updateNSView(_ nsView: ConfigNSView, context: Context) {
         nsView.alwaysOnTop = alwaysOnTop
-        nsView.windowOpacity = windowOpacity
         nsView.applyConfiguration()
     }
 }
 
-/// Dedicated floating Reference Image window (`Visualización → Imagen de referencia…`, `⇧⌘R`):
-/// supports PNG/JPEG/HEIC/WebP/TIFF loading & Finder drag-drop, live Opacity (`25%..100%`),
-/// Grayscale value-study mode, Horizontal Flip, Zoom (`100%..400%`) + Pan + Reset, and a
-/// Physical Eyedropper (`Cuentagotas físico`) that reads exact Display P3 pixels and maps them
-/// into a real watercolor pigment recipe in the studio.
+// MARK: - Reference Image Window View
+
+/// Floating Reference Image panel (`Visualización → Imagen de referencia…`, `⇧⌘R`):
+/// supports PNG/JPEG/HEIC/WebP/TIFF loading (sheet modal + bookmark persistence) & Finder drag-drop,
+/// image-only Opacity (`25%..100%`), cached Value Study modes (`Color`, `Grises`, `3 tonos`, `5 tonos`),
+/// Horizontal Flip, smooth non-exponential Pinch Zoom (`100%..400%`) + clamped Pan + Double-Click toggle,
+/// and a cached 5×5 Linear Beer-Lambert Physical Eyedropper with honest Split Swatch + `ΔE`.
 struct ReferenceImageWindowView: View {
     @Bindable var model: StudioModel
     @Environment(\.colorScheme) private var colorScheme
@@ -71,16 +177,17 @@ struct ReferenceImageWindowView: View {
 
             bottomControls
         }
-        .frame(minWidth: 300, minHeight: 340)
+        .frame(minWidth: 320, minHeight: 390)
+        .preferredColorScheme(model.studioTheme.colorScheme)
         .background(
-            ReferenceWindowConfigurator(
-                alwaysOnTop: model.referenceAlwaysOnTop,
-                windowOpacity: model.referenceOpacity
-            )
-            .frame(width: 0, height: 0)
+            ReferencePanelConfigurator(alwaysOnTop: model.referenceAlwaysOnTop)
+                .frame(width: 0, height: 0)
         )
         .onAppear {
             model.isReferenceWindowOpen = true
+            if model.referenceImage == nil {
+                model.restoreSavedReferenceImageIfAvailable()
+            }
         }
         .onDisappear {
             model.isReferenceWindowOpen = false
@@ -90,72 +197,87 @@ struct ReferenceImageWindowView: View {
     // MARK: - Top Compact Toolbar
 
     private var topToolbar: some View {
-        HStack(spacing: 6) {
-            Button {
-                openReferenceImagePanel()
-            } label: {
-                Label(
-                    model.referenceImage == nil ? "Cargar imagen…" : "Cambiar…",
-                    systemImage: "photo.badge.plus"
-                )
-                .font(.system(size: 10.5, weight: .semibold))
-                .padding(.horizontal, 8.5)
-                .padding(.vertical, 4.5)
-                .background(Color.primary.opacity(0.06), in: Capsule())
-            }
-            .buttonStyle(.plain)
-            .help("Abrir imagen de referencia (PNG, JPEG, HEIC, WebP, TIFF)")
+        VStack(spacing: 6) {
+            HStack(spacing: 6) {
+                Button {
+                    openReferenceImageSheet()
+                } label: {
+                    Label(
+                        model.referenceImage == nil ? "Cargar imagen…" : "Cambiar…",
+                        systemImage: "photo.badge.plus"
+                    )
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .padding(.horizontal, 8.5)
+                    .padding(.vertical, 4.5)
+                    .background(Color.primary.opacity(0.06), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Abrir imagen de referencia (PNG, JPEG, HEIC, WebP, TIFF)")
 
-            Spacer(minLength: 4)
+                Spacer(minLength: 4)
 
-            toolbarToggleButton(
-                symbol: "circle.lefthalf.filled",
-                isActive: model.referenceGrayscale,
-                help: "Escala de grises (estudio de valores)"
-            ) {
-                model.referenceGrayscale.toggle()
-            }
+                toolbarToggleButton(
+                    symbol: "arrow.left.and.right.righttriangle.left.righttriangle.right",
+                    isActive: model.referenceFlipHorizontal,
+                    help: "Volteo horizontal"
+                ) {
+                    model.referenceFlipHorizontal.toggle()
+                }
 
-            toolbarToggleButton(
-                symbol: "arrow.left.and.right.righttriangle.left.righttriangle.right",
-                isActive: model.referenceFlipHorizontal,
-                help: "Volteo horizontal"
-            ) {
-                model.referenceFlipHorizontal.toggle()
-            }
+                toolbarToggleButton(
+                    symbol: "eyedropper.halffull",
+                    isActive: model.isReferenceEyedropperActive,
+                    help: "Cuentagotas físico (haz clic sobre la imagen o ⌥+clic para tomar una receta física)"
+                ) {
+                    model.isReferenceEyedropperActive.toggle()
+                }
 
-            toolbarToggleButton(
-                symbol: "eyedropper.halffull",
-                isActive: model.isReferenceEyedropperActive,
-                help: "Cuentagotas físico (haz clic sobre la imagen para tomar una receta de pigmentos)"
-            ) {
-                model.isReferenceEyedropperActive.toggle()
-            }
+                toolbarToggleButton(
+                    symbol: model.referenceAlwaysOnTop ? "pin.fill" : "pin",
+                    isActive: model.referenceAlwaysOnTop,
+                    help: model.referenceAlwaysOnTop ? "Panel flotante siempre visible" : "Panel en nivel normal"
+                ) {
+                    model.referenceAlwaysOnTop.toggle()
+                }
 
-            if let sampled = model.lastReferenceSampledColor {
-                Circle()
-                    .fill(sampled)
-                    .frame(width: 14, height: 14)
-                    .overlay(Circle().strokeBorder(Color.white.opacity(0.65), lineWidth: 0.9))
-                    .shadow(color: .black.opacity(0.20), radius: 2)
-                    .help("Último tono muestreado desde la referencia")
-            }
-
-            toolbarToggleButton(
-                symbol: model.referenceAlwaysOnTop ? "pin.fill" : "pin",
-                isActive: model.referenceAlwaysOnTop,
-                help: model.referenceAlwaysOnTop ? "Ventana flotante siempre visible" : "Ventana en nivel normal"
-            ) {
-                model.referenceAlwaysOnTop.toggle()
+                toolbarToggleButton(
+                    symbol: "arrow.counterclockwise",
+                    isActive: false,
+                    help: "Restablecer zoom y encuadre (100 %)"
+                ) {
+                    model.resetReferenceView()
+                }
             }
 
-            toolbarToggleButton(
-                symbol: "arrow.counterclockwise",
-                isActive: false,
-                help: "Restablecer zoom y encuadre (100 %)"
-            ) {
-                model.resetReferenceView()
+            // Instant Value-Study Tone Mode Selector (Color / Grises / 3 tonos / 5 tonos)
+            HStack(spacing: 3) {
+                ForEach(ReferenceToneMode.allCases) { mode in
+                    let selected = model.referenceToneMode == mode
+                    Button {
+                        model.referenceToneMode = mode
+                    } label: {
+                        Text(mode.label)
+                            .font(.system(size: 9.5, weight: selected ? .semibold : .medium))
+                            .foregroundStyle(selected ? Color.accentColor : .secondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 3.5)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(selected ? Color.accentColor.opacity(0.16) : Color.clear)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .strokeBorder(
+                                        selected ? Color.accentColor.opacity(0.42) : Color.clear,
+                                        lineWidth: 0.7
+                                    )
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
             }
+            .padding(2.5)
+            .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
@@ -194,20 +316,20 @@ struct ReferenceImageWindowView: View {
     private var imageViewport: some View {
         GeometryReader { proxy in
             ZStack {
-                // Neutral gallery backing
+                // Neutral gallery backing (always opaque so only the image itself adjusts translucency)
                 (colorScheme == .dark
                     ? Color(.displayP3, red: 0.13, green: 0.126, blue: 0.120, opacity: 1.0)
                     : Color(.displayP3, red: 0.91, green: 0.90, blue: 0.88, opacity: 1.0))
 
                 if let nsImage = model.referenceImage {
-                    let fittedRect = aspectFitRect(imageSize: nsImage.size, in: proxy.size)
+                    let cachedCG = model.displayReferenceCGImage(for: model.referenceToneMode)
+                    let displaySize = cachedCG.map { CGSize(width: $0.width, height: $0.height) } ?? nsImage.size
+                    let fittedRect = aspectFitRect(imageSize: displaySize, in: proxy.size)
 
-                    Image(nsImage: nsImage)
-                        .resizable()
-                        .interpolation(.high)
-                        .aspectRatio(contentMode: .fit)
+                    renderedReferenceImage(cachedCG: cachedCG, fallback: nsImage)
                         .frame(width: fittedRect.width, height: fittedRect.height)
-                        .saturation(model.referenceGrayscale ? 0.0 : 1.0)
+                        // Opacity applies ONLY to the reference image, never the window chrome.
+                        .opacity(model.referenceOpacity)
                         .scaleEffect(
                             x: (model.referenceFlipHorizontal ? -1.0 : 1.0) * model.referenceZoom,
                             y: model.referenceZoom
@@ -216,10 +338,24 @@ struct ReferenceImageWindowView: View {
                         .position(x: proxy.size.width * 0.5, y: proxy.size.height * 0.5)
                         .allowsHitTesting(false)
 
-                    // Full-viewport interaction overlay so DragGesture.location is guaranteed
-                    // to be in exact `proxy.size` viewport coordinates.
+                    // Full-viewport interaction layer in exact `proxy.size` coordinates.
                     Color.clear
                         .contentShape(Rectangle())
+                        .onAppear {
+                            model.referenceLastViewportSize = proxy.size
+                            model.referenceLastFittedSize = fittedRect.size
+                        }
+                        .onChange(of: proxy.size) { _, newSize in
+                            let nextFit = aspectFitRect(imageSize: displaySize, in: newSize)
+                            model.referenceLastViewportSize = newSize
+                            model.referenceLastFittedSize = nextFit.size
+                            model.referencePanOffset = StudioModel.clampedReferencePanOffset(
+                                model.referencePanOffset,
+                                fittedSize: nextFit.size,
+                                zoom: model.referenceZoom,
+                                viewportSize: newSize
+                            )
+                        }
                         .gesture(
                             DragGesture(minimumDistance: 0)
                                 .onChanged { value in
@@ -231,9 +367,15 @@ struct ReferenceImageWindowView: View {
                                         model.referenceDragStartOffset = model.referencePanOffset
                                     }
                                     let start = model.referenceDragStartOffset ?? .zero
-                                    model.referencePanOffset = CGSize(
+                                    let candidate = CGSize(
                                         width: start.width + value.translation.width,
                                         height: start.height + value.translation.height
+                                    )
+                                    model.referencePanOffset = StudioModel.clampedReferencePanOffset(
+                                        candidate,
+                                        fittedSize: fittedRect.size,
+                                        zoom: model.referenceZoom,
+                                        viewportSize: proxy.size
                                     )
                                 }
                                 .onEnded { value in
@@ -243,18 +385,49 @@ struct ReferenceImageWindowView: View {
                                         sampleReferencePixel(
                                             at: value.location,
                                             viewSize: proxy.size,
-                                            fittedRect: fittedRect,
-                                            image: nsImage
+                                            fittedRect: fittedRect
                                         )
                                     }
                                     model.referenceDragStartOffset = nil
                                 }
                         )
-                        .gesture(
+                        .simultaneousGesture(
+                            TapGesture(count: 2)
+                                .onEnded {
+                                    guard !model.isReferenceEyedropperActive else { return }
+                                    withAnimation(.snappy(duration: 0.18)) {
+                                        if abs(model.referenceZoom - 1.0) < 0.08 {
+                                            model.referenceZoom = 2.0
+                                            model.referencePanOffset = StudioModel.clampedReferencePanOffset(
+                                                model.referencePanOffset,
+                                                fittedSize: fittedRect.size,
+                                                zoom: 2.0,
+                                                viewportSize: proxy.size
+                                            )
+                                        } else {
+                                            model.resetReferenceView()
+                                        }
+                                    }
+                                }
+                        )
+                        .simultaneousGesture(
                             MagnifyGesture()
                                 .onChanged { value in
-                                    let next = min(max(model.referenceZoom * value.magnification, 1.0), 4.0)
-                                    model.referenceZoom = next
+                                    if model.referenceZoomAtGestureStart == nil {
+                                        model.referenceZoomAtGestureStart = model.referenceZoom
+                                    }
+                                    let base = model.referenceZoomAtGestureStart ?? model.referenceZoom
+                                    let nextZoom = min(max(base * value.magnification, 1.0), 4.0)
+                                    model.referenceZoom = nextZoom
+                                    model.referencePanOffset = StudioModel.clampedReferencePanOffset(
+                                        model.referencePanOffset,
+                                        fittedSize: fittedRect.size,
+                                        zoom: nextZoom,
+                                        viewportSize: proxy.size
+                                    )
+                                }
+                                .onEnded { _ in
+                                    model.referenceZoomAtGestureStart = nil
                                 }
                         )
 
@@ -296,6 +469,22 @@ struct ReferenceImageWindowView: View {
         }
     }
 
+    @ViewBuilder
+    private func renderedReferenceImage(cachedCG: CGImage?, fallback: NSImage) -> some View {
+        if let cg = cachedCG {
+            Image(decorative: cg, scale: 1.0, orientation: .up)
+                .resizable()
+                .interpolation(.high)
+                .aspectRatio(contentMode: .fit)
+        } else {
+            Image(nsImage: fallback)
+                .resizable()
+                .interpolation(.high)
+                .aspectRatio(contentMode: .fit)
+                .saturation(model.referenceToneMode == .original ? 1.0 : 0.0)
+        }
+    }
+
     private var emptyDropPlaceholder: some View {
         VStack(spacing: 12) {
             Image(systemName: "photo.on.rectangle.angled")
@@ -315,7 +504,7 @@ struct ReferenceImageWindowView: View {
             }
 
             Button {
-                openReferenceImagePanel()
+                openReferenceImageSheet()
             } label: {
                 Label("Cargar imagen…", systemImage: "folder")
                     .font(.system(size: 11, weight: .semibold))
@@ -328,12 +517,22 @@ struct ReferenceImageWindowView: View {
         .padding(20)
     }
 
-    // MARK: - Bottom Opacity & Zoom Controls
+    // MARK: - Bottom Footer: Honest Split Swatch + ΔE, Opacity & Zoom Controls
 
     private var bottomControls: some View {
         VStack(spacing: 8) {
+            if let sampledTarget = model.lastReferenceSampledColor,
+               let achievedPhysical = model.lastReferenceAchievedColor,
+               let deltaE = model.lastReferenceDeltaE {
+                sampledComparisonBar(
+                    target: sampledTarget,
+                    achieved: achievedPhysical,
+                    deltaE: deltaE
+                )
+            }
+
             AtelierSlider(
-                title: "Opacidad",
+                title: "Opacidad imagen",
                 valueText: "\(Int((model.referenceOpacity * 100.0).rounded()))%",
                 value: Binding(
                     get: { model.referenceOpacity },
@@ -349,7 +548,18 @@ struct ReferenceImageWindowView: View {
                     valueText: "\(Int((model.referenceZoom * 100.0).rounded()))%",
                     value: Binding(
                         get: { model.referenceZoom },
-                        set: { model.referenceZoom = min(max($0, 1.0), 4.0) }
+                        set: { next in
+                            let clampedZoom = min(max(next, 1.0), 4.0)
+                            model.referenceZoom = clampedZoom
+                            if model.referenceLastViewportSize.width > 0 && model.referenceLastFittedSize.width > 0 {
+                                model.referencePanOffset = StudioModel.clampedReferencePanOffset(
+                                    model.referencePanOffset,
+                                    fittedSize: model.referenceLastFittedSize,
+                                    zoom: clampedZoom,
+                                    viewportSize: model.referenceLastViewportSize
+                                )
+                            }
+                        }
                     ),
                     range: 1.0...4.0,
                     style: .water
@@ -371,9 +581,62 @@ struct ReferenceImageWindowView: View {
         .background(.ultraThinMaterial)
     }
 
-    // MARK: - File Open, Drop & Exact Display P3 Pixel Sampling
+    private func sampledComparisonBar(target: Color, achieved: Color, deltaE: Double) -> some View {
+        let badgeTint: Color = deltaE <= 3.0 ? .green : (deltaE <= 7.0 ? .orange : .red)
+        return HStack(spacing: 8) {
+            // Split swatch dot: left half = sampled target, right half = achieved physical pigment mix
+            HStack(spacing: 0) {
+                target
+                achieved
+            }
+            .frame(width: 18, height: 18)
+            .clipShape(Circle())
+            .overlay(
+                Rectangle()
+                    .fill(Color.white.opacity(0.70))
+                    .frame(width: 0.75)
+            )
+            .overlay(
+                Circle()
+                    .strokeBorder(Color.white.opacity(0.75), lineWidth: 0.9)
+            )
+            .shadow(color: .black.opacity(0.22), radius: 2)
+            .help("Izquierda: color muestreado de la imagen · Derecha: mezcla física real de pigmentos")
 
-    private func openReferenceImagePanel() {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(model.activeRecipeTitle)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                Text(model.activeRecipeSubtitle)
+                    .font(.system(size: 8.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 4)
+
+            Text(String(format: "ΔE %.1f", deltaE))
+                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(badgeTint)
+                .padding(.horizontal, 6.5)
+                .padding(.vertical, 2.5)
+                .background(badgeTint.opacity(0.14), in: Capsule())
+                .overlay(
+                    Capsule()
+                        .strokeBorder(badgeTint.opacity(0.42), lineWidth: 0.7)
+                )
+                .help("Error perceptual CIE76 entre el objetivo muestreado y la mezcla física conseguida")
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
+    // MARK: - Non-Blocking Sheet File Picker, Drop & Cached 5×5 Display P3 Sampling
+
+    private func openReferenceImageSheet() {
         let panel = NSOpenPanel()
         panel.title = "Elegir imagen de referencia"
         panel.prompt = "Abrir"
@@ -381,19 +644,26 @@ struct ReferenceImageWindowView: View {
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
 
-        if panel.runModal() == .OK, let url = panel.url {
-            loadReferenceImage(from: url)
-        }
-    }
+        let targetModel = model
+        let sheetWindow = NSApplication.shared.windows.first(where: { $0.identifier?.rawValue == "reference-panel" })
+            ?? NSApplication.shared.windows.first(where: { $0.identifier?.rawValue.hasPrefix("reference") == true })
+            ?? NSApplication.shared.mainWindow
 
-    private func loadReferenceImage(from url: URL) {
-        guard let img = NSImage(contentsOf: url) else {
-            model.showToast(message: "No se pudo cargar la imagen", detail: url.lastPathComponent)
-            return
+        if let sheetWindow {
+            panel.beginSheetModal(for: sheetWindow) { response in
+                guard response == .OK, let url = panel.url else { return }
+                Task { @MainActor in
+                    _ = targetModel.loadReferenceImage(from: url, persistBookmark: true)
+                }
+            }
+        } else {
+            panel.begin { response in
+                guard response == .OK, let url = panel.url else { return }
+                Task { @MainActor in
+                    _ = targetModel.loadReferenceImage(from: url, persistBookmark: true)
+                }
+            }
         }
-        model.referenceImage = img
-        model.referenceImageURL = url
-        model.resetReferenceView()
     }
 
     private func handleDroppedFileProviders(_ providers: [NSItemProvider]) -> Bool {
@@ -412,13 +682,7 @@ struct ReferenceImageWindowView: View {
             }
             guard let url = resolvedURL else { return }
             Task { @MainActor in
-                guard let img = NSImage(contentsOf: url) else {
-                    targetModel.showToast(message: "No se pudo cargar la imagen", detail: url.lastPathComponent)
-                    return
-                }
-                targetModel.referenceImage = img
-                targetModel.referenceImageURL = url
-                targetModel.resetReferenceView()
+                _ = targetModel.loadReferenceImage(from: url, persistBookmark: true)
             }
         }
         return true
@@ -443,14 +707,13 @@ struct ReferenceImageWindowView: View {
     private func sampleReferencePixel(
         at location: CGPoint,
         viewSize: CGSize,
-        fittedRect: CGRect,
-        image: NSImage
+        fittedRect: CGRect
     ) {
         guard fittedRect.width > 1, fittedRect.height > 1 else { return }
         let centerX = viewSize.width * 0.5
         let centerY = viewSize.height * 0.5
 
-        // Invert pan, zoom, and horizontal flip around viewport center
+        // Invert pan, zoom, and horizontal flip around viewport center.
         var localX = (location.x - centerX - model.referencePanOffset.width) / max(model.referenceZoom, 0.1)
         let localY = (location.y - centerY - model.referencePanOffset.height) / max(model.referenceZoom, 0.1)
         if model.referenceFlipHorizontal {
@@ -461,23 +724,8 @@ struct ReferenceImageWindowView: View {
         let normY = (localY + fittedRect.height * 0.5) / fittedRect.height
         guard normX >= 0.0, normX <= 1.0, normY >= 0.0, normY <= 1.0 else { return }
 
-        guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
-        let rep = NSBitmapImageRep(cgImage: cgImage)
-        guard rep.pixelsWide > 0, rep.pixelsHigh > 0 else { return }
-
-        let px = min(max(Int((normX * Double(rep.pixelsWide)).rounded(.down)), 0), rep.pixelsWide - 1)
-        let py = min(max(Int((normY * Double(rep.pixelsHigh)).rounded(.down)), 0), rep.pixelsHigh - 1)
-
-        guard let rawColor = rep.colorAt(x: px, y: py),
-              let p3 = rawColor.usingColorSpace(.displayP3) else {
-            return
+        if model.sampleReferenceColor(atNormalized: CGPoint(x: normX, y: normY)) != nil {
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
         }
-
-        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
-        model.applyReferenceSampledColor(
-            displayP3Red: Float(p3.redComponent),
-            green: Float(p3.greenComponent),
-            blue: Float(p3.blueComponent)
-        )
     }
 }
