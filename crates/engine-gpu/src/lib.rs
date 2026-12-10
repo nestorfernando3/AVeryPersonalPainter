@@ -739,6 +739,35 @@ impl WatercolorEngine {
         map
     }
 
+    fn expand_tiles_with_halo(&self, tiles: &[u32]) -> Vec<u32> {
+        let (gw, gh) = self.active_layer().medium.tiles().grid_dims();
+        if gw == 0 || gh == 0 || tiles.is_empty() {
+            return Vec::new();
+        }
+        let max_tx = gw - 1;
+        let max_ty = gh - 1;
+        let mut halo = std::collections::HashSet::with_capacity(tiles.len().saturating_mul(2));
+        for &ti in tiles {
+            let tx = ti % gw;
+            let ty = ti / gw;
+            if ty >= gh {
+                continue;
+            }
+            let x0 = tx.saturating_sub(1);
+            let y0 = ty.saturating_sub(1);
+            let x1 = (tx + 1).min(max_tx);
+            let y1 = (ty + 1).min(max_ty);
+            for ny in y0..=y1 {
+                for nx in x0..=x1 {
+                    halo.insert(ny * gw + nx);
+                }
+            }
+        }
+        let mut out: Vec<u32> = halo.into_iter().collect();
+        out.sort_unstable();
+        out
+    }
+
     fn capture_before_tiles_for_active_stroke(&mut self, tile_indices: &[u32]) {
         let Some(active_undo) = self.active_stroke_undo.as_ref() else {
             return;
@@ -1100,6 +1129,9 @@ impl WatercolorEngine {
     }
 
     pub fn dry_instantly(&mut self) {
+        if self.active_layer().locked {
+            return;
+        }
         self.flush_pending_dabs_on_active();
         let wet_tiles: Vec<u32> = self.active_layer().medium.tiles().active_tiles().to_vec();
         if wet_tiles.is_empty() {
@@ -1199,16 +1231,20 @@ impl WatercolorEngine {
             .poll_async_readback(&self.device, &self.queue);
 
         // If a stroke is active in-flight, capture pre-stroke tiles before mutating GPU pools!
-        if !self.pending_dabs.is_empty() {
-            let touched = self
-                .active_layer()
-                .medium
-                .predict_touched_tiles(&self.pending_dabs);
-            self.capture_before_tiles_for_active_stroke(&touched);
-        }
-        if self.active_stroke_undo.is_some() && self.active_layer().medium.active_tile_count() > 0 {
-            let active_list = self.active_layer().medium.tiles().active_tiles().to_vec();
-            self.capture_before_tiles_for_active_stroke(&active_list);
+        if self.active_stroke_undo.is_some() {
+            if !self.pending_dabs.is_empty() {
+                let touched = self
+                    .active_layer()
+                    .medium
+                    .predict_touched_tiles(&self.pending_dabs);
+                let halo = self.expand_tiles_with_halo(&touched);
+                self.capture_before_tiles_for_active_stroke(&halo);
+            }
+            let active_count = self.active_layer().medium.active_tile_count();
+            if active_count > 0 && active_count <= 64 {
+                let active_list = self.active_layer().medium.tiles().active_tiles().to_vec();
+                self.capture_before_tiles_for_active_stroke(&active_list);
+            }
         }
 
         let sim_hz = self.target_sim_hz();
