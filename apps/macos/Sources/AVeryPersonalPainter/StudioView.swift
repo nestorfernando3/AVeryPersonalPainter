@@ -105,6 +105,19 @@ struct StudioView: View {
                         .move(edge: sidebarOnRight ? .trailing : .leading)
                             .combined(with: .opacity)
                     )
+
+                    // Floating Brush Dynamics Liquid Glass Panel anchored beside Dock Slot 10
+                    // (guarantees 0.0pt bottom overhang at every window size & exact Slot 10 proximity)
+                    if model.isBrushDynamicsPopoverOpen {
+                        dockBrushDynamicsPanelLayer
+                            .transition(
+                                .scale(
+                                    scale: 0.94,
+                                    anchor: sidebarOnRight ? .bottomLeading : .bottomTrailing
+                                )
+                                .combined(with: .opacity)
+                            )
+                    }
                 } else {
                     focusModeExitHint
                 }
@@ -203,6 +216,7 @@ struct StudioView: View {
                     .allowsHitTesting(false)
             }
             .animation(reduceMotion ? .easeOut(duration: 0.14) : LiquidGlassMotion.morphSpring, value: model.isFocusMode)
+            .animation(reduceMotion ? .easeOut(duration: 0.14) : LiquidGlassMotion.morphSpring, value: model.isBrushDynamicsPopoverOpen)
         }
         .frame(minWidth: 1020, minHeight: 680)
         .preferredColorScheme(model.studioTheme.colorScheme)
@@ -314,6 +328,67 @@ struct StudioView: View {
                 .allowsHitTesting(!model.isActivelyPainting)
                 .transition(.move(edge: transitionEdge).combined(with: .opacity))
         }
+    }
+
+    // MARK: - Floating Brush Dynamics Liquid Glass Panel (Anchored Beside Dock Slot 10)
+
+    private var dockBrushDynamicsPanelLayer: some View {
+        VStack(spacing: 0) {
+            Spacer(minLength: 0)
+
+            HStack(alignment: .bottom, spacing: 0) {
+                if !sidebarOnRight {
+                    Spacer(minLength: 0)
+                }
+
+                BrushDynamicsPopoverView(model: model)
+                    .overlay(alignment: .topTrailing) {
+                        Button {
+                            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+                            withAnimation(reduceMotion ? .easeOut(duration: 0.14) : LiquidGlassMotion.morphSpring) {
+                                model.isBrushDynamicsPopoverOpen = false
+                            }
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(colorScheme == .dark ? Color.primary.opacity(0.82) : Color.secondary)
+                                .frame(width: 22, height: 22)
+                                .background(
+                                    Circle()
+                                        .fill(LiquidGlassTokens.innerCardFill(for: colorScheme))
+                                )
+                                .overlay(
+                                    Circle()
+                                        .strokeBorder(LiquidGlassTokens.bezelRim(for: colorScheme), lineWidth: 0.7)
+                                )
+                        }
+                        .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.92))
+                        .padding(.top, 10.5)
+                        .padding(.trailing, 43)
+                        .help("Cerrar dinámica del útil (Esc)")
+                        .accessibilityLabel("Cerrar dinámica del útil")
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .liquidGlassPanel(
+                        cornerRadius: 20,
+                        tone: .regular,
+                        interactive: false,
+                        shadowRadius: 24,
+                        shadowY: 10
+                    )
+
+                if sidebarOnRight {
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+        .padding(.top, 78)
+        .padding(.bottom, 16)
+        .padding(sidebarOnRight ? .leading : .trailing, 84)
+        .ignoresSafeArea(.container, edges: .top)
+        .opacity(model.isActivelyPainting ? 0.22 : 1.0)
+        .allowsHitTesting(!model.isActivelyPainting)
+        .animation(LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
     }
 
     // MARK: - Bottom Corner Helper & Focus Mode Exit Pill
