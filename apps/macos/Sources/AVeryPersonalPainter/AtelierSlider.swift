@@ -392,10 +392,35 @@ private struct CompactSliderReadoutPill: View {
     }
 }
 
+/// Reference box tracking haptic detent crossings without triggering extra SwiftUI body invalidations.
+@MainActor
+private final class SliderDetentTracker {
+    var isInDetent: Bool = false
+    var lastFraction: Double? = nil
+
+    func reset() {
+        isInDetent = false
+        lastFraction = nil
+    }
+}
+
+/// Reference box tracking smooth return to 0° flat on `AtelierRampSlider`.
+@MainActor
+private final class RampZeroDetentTracker {
+    var wasAboveFlatThreshold: Bool = false
+    var isDragActive: Bool = false
+
+    func reset() {
+        wasAboveFlatThreshold = false
+        isDragActive = false
+    }
+}
+
 /// Tactile AQUA • Atelier Liquid Glass artist slider:
 /// sculpted recessed crystal channel (`8.5pt` primary / `5.5pt` compact inline), soft luminous
-/// translucent icy-sky water fill with meniscus gleam, and a gleaming 3D vertical crystal water droplet
-/// (`17×23pt` rest, `20×27pt` dragging; `11.5×15.5pt` compact inline) with 1:1 tracking.
+/// translucent icy-sky water fill with meniscus gleam, optional tactile landmark detent tick, and a
+/// gleaming 3D vertical crystal water droplet (`17×23pt` rest, `20×27pt` dragging; `11.5×15.5pt` compact inline)
+/// with 1:1 tracking.
 struct AtelierSlider: View {
     let title: String
     let valueText: String
@@ -406,6 +431,7 @@ struct AtelierSlider: View {
     var thumbStyle: AtelierSliderThumbStyle
     var compactInline: Bool
     var showValueReadoutOnHoverOnly: Bool
+    var detentValue: Double?
     var onEditingChanged: ((Bool) -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
@@ -414,6 +440,7 @@ struct AtelierSlider: View {
     @GestureState private var isDragging: Bool = false
 
     private var _isHovering = SwiftUI.State<Bool>(initialValue: false)
+    private var _detentTracker = SwiftUI.State<SliderDetentTracker>(initialValue: SliderDetentTracker())
 
     private var isHovering: Bool {
         get { _isHovering.wrappedValue }
@@ -430,6 +457,7 @@ struct AtelierSlider: View {
         thumbStyle: AtelierSliderThumbStyle = .waterDroplet,
         compactInline: Bool = false,
         showValueReadoutOnHoverOnly: Bool = false,
+        detentValue: Double? = nil,
         onEditingChanged: ((Bool) -> Void)? = nil
     ) {
         self.title = title
@@ -441,12 +469,20 @@ struct AtelierSlider: View {
         self.thumbStyle = thumbStyle
         self.compactInline = compactInline
         self.showValueReadoutOnHoverOnly = showValueReadoutOnHoverOnly
+        self.detentValue = detentValue
         self.onEditingChanged = onEditingChanged
     }
 
     private var normalizedFraction: Double {
         let span = max(range.upperBound - range.lowerBound, 1e-6)
         return min(max((value - range.lowerBound) / span, 0.0), 1.0)
+    }
+
+    private var detentFraction: Double? {
+        guard let detentValue else { return nil }
+        let span = max(range.upperBound - range.lowerBound, 1e-6)
+        guard detentValue >= range.lowerBound, detentValue <= range.upperBound else { return nil }
+        return (detentValue - range.lowerBound) / span
     }
 
     var body: some View {
@@ -463,12 +499,15 @@ struct AtelierSlider: View {
             if reduceMotion {
                 isHovering = hovering
             } else {
-                withAnimation(.easeOut(duration: 0.16)) {
+                withAnimation(LiquidGlassMotion.hoverEase) {
                     isHovering = hovering
                 }
             }
         }
         .onChange(of: isDragging) { _, editing in
+            if !editing {
+                _detentTracker.wrappedValue.reset()
+            }
             onEditingChanged?(editing)
         }
     }
@@ -491,7 +530,7 @@ struct AtelierSlider: View {
                     .monospacedDigit()
                     .foregroundStyle(isDisabled ? .tertiary : .secondary)
                     .opacity(showValueReadoutOnHoverOnly ? (readoutVisible ? 0.85 : 0.0) : 1.0)
-                    .animation(reduceMotion ? .none : .easeOut(duration: 0.16), value: readoutVisible)
+                    .animation(reduceMotion ? .none : LiquidGlassMotion.hoverEase, value: readoutVisible)
             }
 
             sliderTrackControl(
@@ -547,7 +586,7 @@ struct AtelierSlider: View {
                         .transition(.opacity.combined(with: .scale(scale: 0.92)))
                 }
             }
-            .animation(reduceMotion ? .none : .easeOut(duration: 0.14), value: showFloatingPill)
+            .animation(reduceMotion ? .none : LiquidGlassMotion.hoverEase, value: showFloatingPill)
         }
         .contentShape(Rectangle())
     }
@@ -666,6 +705,40 @@ struct AtelierSlider: View {
                         )
                 }
 
+                // Whisper-subtle 2×5pt vertical crystal landmark detent tick inside recessed track
+                if let detentFrac = detentFraction {
+                    let detentX = restThumbWidth * 0.5 + CGFloat(detentFrac) * travel
+                    let coveredByFill = normalizedFraction >= detentFrac
+                    Capsule(style: .continuous)
+                        .fill(
+                            coveredByFill
+                                ? LinearGradient(
+                                    colors: [
+                                        Color.white.opacity(colorScheme == .dark ? 0.62 : 0.84),
+                                        Color.white.opacity(colorScheme == .dark ? 0.28 : 0.44),
+                                    ],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                                : LinearGradient(
+                                    colors: colorScheme == .dark
+                                        ? [
+                                            Color.white.opacity(0.40),
+                                            Color.white.opacity(0.18),
+                                        ]
+                                        : [
+                                            Color(.displayP3, red: 0.36, green: 0.44, blue: 0.54, opacity: 0.36),
+                                            Color.white.opacity(0.75),
+                                        ],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                        )
+                        .frame(width: 2, height: 5)
+                        .position(x: detentX, y: proxy.size.height * 0.5)
+                        .allowsHitTesting(false)
+                }
+
                 // Refractive crystal thumb (3D vertical water droplet or magnifying capsule lens)
                 Group {
                     switch thumbStyle {
@@ -703,15 +776,52 @@ struct AtelierSlider: View {
                         guard !isDisabled else { return }
                         let rawFraction = (drag.location.x - restThumbWidth * 0.5) / travel
                         let clamped = min(max(Double(rawFraction), 0.0), 1.0)
-                        value = range.lowerBound + clamped * (range.upperBound - range.lowerBound)
+                        applyDragFraction(clamped, fireHaptics: true)
                     }
                     .onEnded { drag in
                         guard !isDisabled else { return }
                         let rawFraction = (drag.location.x - restThumbWidth * 0.5) / travel
                         let clamped = min(max(Double(rawFraction), 0.0), 1.0)
-                        value = range.lowerBound + clamped * (range.upperBound - range.lowerBound)
+                        applyDragFraction(clamped, fireHaptics: false)
+                        _detentTracker.wrappedValue.reset()
                     }
             )
+        }
+    }
+
+    private func applyDragFraction(_ clamped: Double, fireHaptics: Bool) {
+        let span = range.upperBound - range.lowerBound
+        guard let detentValue, let detentFrac = detentFraction else {
+            value = range.lowerBound + clamped * span
+            return
+        }
+
+        let detentThreshold = 0.015
+        let tracker = _detentTracker.wrappedValue
+        let withinDetent = abs(clamped - detentFrac) <= detentThreshold
+
+        if withinDetent {
+            if fireHaptics {
+                let isFirstDragEvent = tracker.lastFraction == nil
+                let startedAlreadyAtDetent = isFirstDragEvent && abs(normalizedFraction - detentFrac) <= detentThreshold
+                if !tracker.isInDetent && !startedAlreadyAtDetent {
+                    NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+                }
+            }
+            tracker.isInDetent = true
+            tracker.lastFraction = clamped
+            value = detentValue
+        } else {
+            if fireHaptics,
+               !tracker.isInDetent,
+               let prev = tracker.lastFraction,
+               (prev < detentFrac && clamped > detentFrac) || (prev > detentFrac && clamped < detentFrac)
+            {
+                NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+            }
+            tracker.isInDetent = false
+            tracker.lastFraction = clamped
+            value = range.lowerBound + clamped * span
         }
     }
 
@@ -945,6 +1055,7 @@ struct AtelierRampSlider: View {
 
     private var _isHovering = SwiftUI.State<Bool>(initialValue: false)
     private var _isTitleHovering = SwiftUI.State<Bool>(initialValue: false)
+    private var _zeroDetentTracker = SwiftUI.State<RampZeroDetentTracker>(initialValue: RampZeroDetentTracker())
 
     private var isHovering: Bool {
         get { _isHovering.wrappedValue }
@@ -995,9 +1106,14 @@ struct AtelierRampSlider: View {
             if reduceMotion {
                 isHovering = hovering
             } else {
-                withAnimation(.easeOut(duration: 0.16)) {
+                withAnimation(LiquidGlassMotion.hoverEase) {
                     isHovering = hovering
                 }
+            }
+        }
+        .onChange(of: isDragging) { _, editing in
+            if !editing {
+                _zeroDetentTracker.wrappedValue.reset()
             }
         }
     }
@@ -1048,7 +1164,7 @@ struct AtelierRampSlider: View {
                     .monospacedDigit()
                     .foregroundStyle(isDisabled ? .tertiary : .secondary)
                     .opacity(showValueReadoutOnHoverOnly ? (readoutVisible ? 0.85 : 0.0) : 1.0)
-                    .animation(reduceMotion ? .none : .easeOut(duration: 0.16), value: readoutVisible)
+                    .animation(reduceMotion ? .none : LiquidGlassMotion.hoverEase, value: readoutVisible)
             }
 
             rampWedgeControl(
@@ -1092,7 +1208,7 @@ struct AtelierRampSlider: View {
                         .transition(.opacity.combined(with: .scale(scale: 0.92)))
                 }
             }
-            .animation(reduceMotion ? .none : .easeOut(duration: 0.14), value: showFloatingPill)
+            .animation(reduceMotion ? .none : LiquidGlassMotion.hoverEase, value: showFloatingPill)
         }
         .contentShape(Rectangle())
     }
@@ -1254,11 +1370,31 @@ struct AtelierRampSlider: View {
                         guard !isDisabled else { return }
                         let rawFraction = (drag.location.x - restDropletW * 0.5) / travel
                         let clamped = min(max(Double(rawFraction), 0.0), 1.0)
-                        let nextValue = range.lowerBound + clamped * (range.upperBound - range.lowerBound)
-                        if clamped == 0.0 && normalizedFraction > 0.0 {
-                            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+                        let tracker = _zeroDetentTracker.wrappedValue
+                        if !tracker.isDragActive {
+                            tracker.isDragActive = true
+                            tracker.wasAboveFlatThreshold = normalizedFraction >= 0.015
                         }
-                        value = nextValue
+
+                        if clamped < 0.015 {
+                            if tracker.wasAboveFlatThreshold {
+                                NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+                                tracker.wasAboveFlatThreshold = false
+                            }
+                            value = range.lowerBound
+                        } else {
+                            tracker.wasAboveFlatThreshold = true
+                            value = range.lowerBound + clamped * (range.upperBound - range.lowerBound)
+                        }
+                    }
+                    .onEnded { drag in
+                        guard !isDisabled else { return }
+                        let rawFraction = (drag.location.x - restDropletW * 0.5) / travel
+                        let clamped = min(max(Double(rawFraction), 0.0), 1.0)
+                        value = clamped < 0.015
+                            ? range.lowerBound
+                            : range.lowerBound + clamped * (range.upperBound - range.lowerBound)
+                        _zeroDetentTracker.wrappedValue.reset()
                     }
             )
         }

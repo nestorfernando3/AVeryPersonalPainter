@@ -1,73 +1,6 @@
 import AVeryPersonalPainterCore
 import SwiftUI
 
-/// Serene Artist-First Liquid Glass Wetness & Reservoir Whisper Pill shown by default ONLY while
-/// a layer is wet or while painting — zero FPS/ms/Hz/tiles/MiB developer clutter.
-struct ArtistWetnessWhisperPill: View {
-    let model: StudioModel
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        let t = model.telemetry
-        let isWet = t.wetStatus != .dry
-
-        HStack(spacing: 9) {
-            HStack(spacing: 5) {
-                Circle()
-                    .fill(wetDotColor(t.wetStatus))
-                    .frame(width: 6, height: 6)
-                    .shadow(color: wetDotColor(t.wetStatus).opacity(isWet ? 0.50 : 0.0), radius: 3)
-                Text(t.wetStatus.label)
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(isWet ? .primary : .secondary)
-            }
-
-            if !model.selectedTool.isDryMedia {
-                LiquidGlassDivider(.vertical(height: 11))
-
-                VStack(alignment: .leading, spacing: 3) {
-                    whisperHairline(
-                        value: model.selectedTool == .absorbentSponge ? 0.0 : t.brushWaterRemaining,
-                        tint: AtelierPalette.ceruleanWet
-                    )
-                    whisperHairline(
-                        value: (!model.selectedTool.usesPigmentLoad || model.stylusEraserActive || model.activeRecipe.isCleanWater)
-                            ? 0.0
-                            : t.brushPigmentRemaining,
-                        tint: model.activeDisplayRecipeColor
-                    )
-                }
-            }
-        }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 6.5)
-        .liquidGlassCapsule(tone: .regular, interactive: false, shadowRadius: 12, shadowY: 3)
-    }
-
-    private func whisperHairline(value: Float, tint: Color) -> some View {
-        let clamped = CGFloat(min(max(value, 0.0), 1.0))
-        return ZStack(alignment: .leading) {
-            Capsule()
-                .fill(LiquidGlassTokens.recessedTrough(for: colorScheme))
-                .frame(width: 34, height: 2.8)
-            Capsule()
-                .fill(tint)
-                .frame(width: max(34 * clamped, clamped > 0.01 ? 2.8 : 0), height: 2.8)
-        }
-    }
-
-    private func wetDotColor(_ status: WetStatus) -> Color {
-        switch status {
-        case .dry:
-            Color.secondary.opacity(0.48)
-        case .wetActive:
-            AtelierPalette.ceruleanWet
-        case .wetPaused:
-            AtelierPalette.amberUnsaved
-        }
-    }
-}
-
 /// Optional technical Liquid Glass telemetry strip enabled from `Visualización → HUD de telemetría`.
 struct TelemetryHUDView: View {
     let model: StudioModel
@@ -75,13 +8,18 @@ struct TelemetryHUDView: View {
 
     var body: some View {
         let t = model.telemetry
+        let statusColor = wetDotColor(t.wetStatus)
 
         HStack(spacing: 11) {
             // Wet state indicator
             HStack(spacing: 5) {
                 Circle()
-                    .fill(wetDotColor(t.wetStatus))
+                    .fill(statusColor)
                     .frame(width: 6.5, height: 6.5)
+                    .shadow(
+                        color: statusColor.opacity(t.wetStatus == .dry ? 0.0 : (colorScheme == .dark ? 0.52 : 0.34)),
+                        radius: 3
+                    )
                 Text(t.wetStatus.label)
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(.primary)
@@ -95,7 +33,9 @@ struct TelemetryHUDView: View {
                     reservoirMeter(
                         label: "Agua",
                         value: model.selectedTool == .absorbentSponge ? 0.0 : t.brushWaterRemaining,
-                        tint: Color(.displayP3, red: 0.24, green: 0.64, blue: 0.92, opacity: 1.0)
+                        tint: colorScheme == .dark
+                            ? Color(.displayP3, red: 0.44, green: 0.78, blue: 1.0, opacity: 1.0)
+                            : Color(.displayP3, red: 0.22, green: 0.62, blue: 0.92, opacity: 1.0)
                     )
                     reservoirMeter(
                         label: "Pigmento",
@@ -155,11 +95,15 @@ struct TelemetryHUDView: View {
     private func wetDotColor(_ status: WetStatus) -> Color {
         switch status {
         case .dry:
-            Color.secondary.opacity(0.55)
+            Color.secondary.opacity(colorScheme == .dark ? 0.65 : 0.55)
         case .wetActive:
-            Color(.displayP3, red: 0.22, green: 0.65, blue: 0.94, opacity: 1.0)
+            colorScheme == .dark
+                ? Color(.displayP3, red: 0.44, green: 0.78, blue: 1.0, opacity: 1.0)
+                : Color(.displayP3, red: 0.16, green: 0.58, blue: 0.88, opacity: 1.0)
         case .wetPaused:
-            Color(.displayP3, red: 0.88, green: 0.62, blue: 0.18, opacity: 1.0)
+            colorScheme == .dark
+                ? Color(.displayP3, red: 1.0, green: 0.80, blue: 0.34, opacity: 1.0)
+                : Color(.displayP3, red: 0.85, green: 0.56, blue: 0.14, opacity: 1.0)
         }
     }
 }
@@ -185,7 +129,7 @@ struct ViewportStatusPill: View {
             if model.camera.flipX {
                 Label("Espejo", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right")
                     .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(LiquidGlassTokens.accentForeground(for: colorScheme))
             }
 
             Button {
