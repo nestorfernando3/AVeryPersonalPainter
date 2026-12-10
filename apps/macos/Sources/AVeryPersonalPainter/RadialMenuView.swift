@@ -7,6 +7,7 @@ struct RadialMenuItem: Identifiable {
     let title: String
     let subtitle: String?
     let symbolName: String
+    let toolGlyph: ToolChoice?
     let isHighlighted: Bool
     let isDisabled: Bool
     let action: @MainActor () -> Void
@@ -46,6 +47,7 @@ struct RadialMenuView: View {
                 title: "Deshacer",
                 subtitle: "⌘Z",
                 symbolName: "arrow.uturn.backward",
+                toolGlyph: nil,
                 isHighlighted: false,
                 isDisabled: !model.telemetry.canUndo,
                 action: { model.undo() }
@@ -56,6 +58,7 @@ struct RadialMenuView: View {
                 title: tool1.compactChipLabel,
                 subtitle: tool1.category.shortLabel,
                 symbolName: tool1.symbolName,
+                toolGlyph: tool1,
                 isHighlighted: false,
                 isDisabled: false,
                 action: { model.selectTool(tool1) }
@@ -66,6 +69,7 @@ struct RadialMenuView: View {
                 title: "Vaso",
                 subtitle: "W",
                 symbolName: "drop.fill",
+                toolGlyph: nil,
                 isHighlighted: false,
                 isDisabled: false,
                 action: { model.rinseBrush() }
@@ -76,6 +80,7 @@ struct RadialMenuView: View {
                 title: tool2.compactChipLabel,
                 subtitle: tool2.category.shortLabel,
                 symbolName: tool2.symbolName,
+                toolGlyph: tool2,
                 isHighlighted: false,
                 isDisabled: false,
                 action: { model.selectTool(tool2) }
@@ -86,6 +91,7 @@ struct RadialMenuView: View {
                 title: "Secar",
                 subtitle: "D",
                 symbolName: "sun.max.fill",
+                toolGlyph: nil,
                 isHighlighted: false,
                 isDisabled: false,
                 action: { model.dryInstantly() }
@@ -96,6 +102,7 @@ struct RadialMenuView: View {
                 title: tool3.compactChipLabel,
                 subtitle: tool3.category.shortLabel,
                 symbolName: tool3.symbolName,
+                toolGlyph: tool3,
                 isHighlighted: false,
                 isDisabled: false,
                 action: { model.selectTool(tool3) }
@@ -106,6 +113,7 @@ struct RadialMenuView: View {
                 title: "Paleta",
                 subtitle: "P",
                 symbolName: "paintpalette.fill",
+                toolGlyph: nil,
                 isHighlighted: model.isPaletteOpen,
                 isDisabled: false,
                 action: { model.togglePalette() }
@@ -116,6 +124,7 @@ struct RadialMenuView: View {
                 title: "Dinámica",
                 subtitle: "Útil",
                 symbolName: "slider.horizontal.3",
+                toolGlyph: nil,
                 isHighlighted: model.isBrushDynamicsPopoverOpen,
                 isDisabled: false,
                 action: {
@@ -187,8 +196,12 @@ struct RadialMenuView: View {
                     dismiss()
                 } label: {
                     VStack(spacing: 2.5) {
-                        Image(systemName: item.symbolName)
-                            .font(.system(size: 12.5, weight: .semibold))
+                        if let glyphTool = item.toolGlyph {
+                            ToolGlyph(tool: glyphTool, size: 15)
+                        } else {
+                            Image(systemName: item.symbolName)
+                                .font(.system(size: 12.5, weight: .semibold))
+                        }
                         Text(item.title)
                             .font(.system(size: 9.5, weight: .semibold))
                             .lineLimit(1)
