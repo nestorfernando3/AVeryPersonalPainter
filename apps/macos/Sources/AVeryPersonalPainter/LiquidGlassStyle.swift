@@ -19,12 +19,18 @@ enum LiquidGlassTransitionKind: Sendable {
     case identity
 }
 
-/// Calibrated physical spring curves inspired by Apple Fluid Interfaces and `liquidglass.onemorethink.dev`.
+/// Calibrated physical spring curves inspired by Apple *Designing Fluid Interfaces* (WWDC 2018 / 2026).
 enum LiquidGlassMotion {
-    static let pressSpring = Animation.spring(response: 0.22, dampingFraction: 0.74)
-    static let lensSpring = Animation.spring(response: 0.28, dampingFraction: 0.78)
-    static let morphSpring = Animation.spring(response: 0.32, dampingFraction: 0.82)
-    static let sliderSwell = Animation.spring(response: 0.24, dampingFraction: 0.70)
+    /// Snappy tactile press compression & release.
+    static let pressSpring = Animation.spring(response: 0.18, dampingFraction: 0.80)
+    /// Smooth critically-damped traveling glass lens & toggle glide.
+    static let lensSpring = Animation.spring(response: 0.26, dampingFraction: 0.86)
+    /// Graceful zero-jank panel & sidebar morph.
+    static let morphSpring = Animation.spring(response: 0.30, dampingFraction: 0.88)
+    /// Crisp physical water-droplet swell on pointer-down.
+    static let sliderSwell = Animation.spring(response: 0.22, dampingFraction: 0.74)
+    /// Fast pointer hover transition with zero sluggish bounce.
+    static let hoverEase = Animation.easeOut(duration: 0.14)
     static let strokeDim = Animation.easeOut(duration: 0.16)
 }
 
@@ -334,17 +340,86 @@ private struct StudioBehindWindowBlurRepresentable: NSViewRepresentable {
     }
 }
 
+/// Visual frosting intensity for `StudioGlassBackdropView`.
+/// - `.studio`: Airy behind-window architectural glass surround for the main painting studio.
+/// - `.utilityPanel`: Slightly calmer frosted veil for auxiliary panels (`ReferenceImageWindowView`, `AboutView`)
+///   so controls and legal copy stay effortlessly legible over any desktop wallpaper.
+typealias BackdropIntensity = StudioGlassBackdropView.BackdropIntensity
+
 /// Full-bleed sunlit translucent frosted-glass architectural window backdrop.
 /// Uses live `.behindWindow` `NSVisualEffectView` topped with a luminous pearlescent alabaster-ice
 /// (Light) or smoked obsidian-slate (Dark) glass veil, cleanly falling back to opaque studio stone
 /// when macOS *Reduce Transparency* is enabled.
 struct StudioGlassBackdropView: View {
+    enum BackdropIntensity: Sendable, Hashable {
+        case studio
+        case utilityPanel
+    }
+
     let theme: StudioThemeChoice
+    let intensity: BackdropIntensity
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
-    init(theme: StudioThemeChoice) {
+    init(theme: StudioThemeChoice, intensity: BackdropIntensity = .studio) {
         self.theme = theme
+        self.intensity = intensity
+    }
+
+    private var veilColors: [Color] {
+        switch (theme, intensity) {
+        case (.lightStone, .studio):
+            return [
+                Color(.displayP3, red: 0.985, green: 0.988, blue: 0.992, opacity: 0.38),
+                Color(.displayP3, red: 0.955, green: 0.960, blue: 0.966, opacity: 0.24),
+                Color(.displayP3, red: 0.972, green: 0.974, blue: 0.978, opacity: 0.32),
+            ]
+        case (.lightStone, .utilityPanel):
+            return [
+                Color(.displayP3, red: 0.985, green: 0.988, blue: 0.992, opacity: 0.62),
+                Color(.displayP3, red: 0.962, green: 0.966, blue: 0.972, opacity: 0.54),
+                Color(.displayP3, red: 0.975, green: 0.978, blue: 0.982, opacity: 0.60),
+            ]
+        case (.darkNeutral, .studio):
+            return [
+                Color(.displayP3, red: 0.105, green: 0.112, blue: 0.125, opacity: 0.38),
+                Color(.displayP3, red: 0.075, green: 0.080, blue: 0.090, opacity: 0.46),
+                Color(.displayP3, red: 0.062, green: 0.066, blue: 0.076, opacity: 0.52),
+            ]
+        case (.darkNeutral, .utilityPanel):
+            return [
+                Color(.displayP3, red: 0.105, green: 0.112, blue: 0.125, opacity: 0.60),
+                Color(.displayP3, red: 0.078, green: 0.084, blue: 0.095, opacity: 0.68),
+                Color(.displayP3, red: 0.064, green: 0.068, blue: 0.078, opacity: 0.72),
+            ]
+        }
+    }
+
+    private var overheadGlowColors: [Color] {
+        switch (theme, intensity) {
+        case (.lightStone, .studio):
+            return [
+                Color.white.opacity(0.24),
+                Color(.displayP3, red: 0.94, green: 0.97, blue: 1.0, opacity: 0.08),
+                Color.clear,
+            ]
+        case (.lightStone, .utilityPanel):
+            return [
+                Color.white.opacity(0.18),
+                Color(.displayP3, red: 0.94, green: 0.97, blue: 1.0, opacity: 0.05),
+                Color.clear,
+            ]
+        case (.darkNeutral, .studio):
+            return [
+                Color(.displayP3, red: 0.30, green: 0.36, blue: 0.44, opacity: 0.14),
+                Color.clear,
+            ]
+        case (.darkNeutral, .utilityPanel):
+            return [
+                Color(.displayP3, red: 0.30, green: 0.36, blue: 0.44, opacity: 0.10),
+                Color.clear,
+            ]
+        }
     }
 
     var body: some View {
@@ -356,36 +431,17 @@ struct StudioGlassBackdropView: View {
 
                 // Sunlit architectural frosted-glass veil allowing desktop light & color to breathe softly through
                 LinearGradient(
-                    colors: theme == .lightStone
-                        ? [
-                            Color(.displayP3, red: 0.985, green: 0.988, blue: 0.992, opacity: 0.38),
-                            Color(.displayP3, red: 0.955, green: 0.960, blue: 0.966, opacity: 0.24),
-                            Color(.displayP3, red: 0.972, green: 0.974, blue: 0.978, opacity: 0.32),
-                        ]
-                        : [
-                            Color(.displayP3, red: 0.105, green: 0.112, blue: 0.125, opacity: 0.38),
-                            Color(.displayP3, red: 0.075, green: 0.080, blue: 0.090, opacity: 0.46),
-                            Color(.displayP3, red: 0.062, green: 0.066, blue: 0.076, opacity: 0.52),
-                        ],
+                    colors: veilColors,
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 )
 
                 // Subtle overhead sunlit studio glow across the upper-left glass plane
                 RadialGradient(
-                    colors: theme == .lightStone
-                        ? [
-                            Color.white.opacity(0.24),
-                            Color(.displayP3, red: 0.94, green: 0.97, blue: 1.0, opacity: 0.08),
-                            Color.clear,
-                        ]
-                        : [
-                            Color(.displayP3, red: 0.30, green: 0.36, blue: 0.44, opacity: 0.14),
-                            Color.clear,
-                        ],
+                    colors: overheadGlowColors,
                     center: UnitPoint(x: 0.18, y: 0.06),
                     startRadius: 20,
-                    endRadius: 680
+                    endRadius: intensity == .utilityPanel ? 420 : 680
                 )
             }
         }
@@ -1073,14 +1129,21 @@ struct LiquidGlassSegmentedControl<Option: Identifiable & Hashable, Label: View>
 // MARK: - AQUA • Atelier Window Bezel, Organic Ribbon, Sidebar & Crystal Toggle
 
 /// Gleaming non-hit-testing 1.4pt sunlit crystal Fresnel perimeter rim + inner 0.7pt glass sheen
-/// framing the main studio window.
+/// framing the main studio window or auxiliary utility panels.
 struct LiquidGlassWindowBezel: View {
+    let cornerRadiusOverride: CGFloat?
+
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
-    init() {}
+    init(cornerRadiusOverride: CGFloat? = nil) {
+        self.cornerRadiusOverride = cornerRadiusOverride
+    }
 
     private var cornerRadius: CGFloat {
+        if let cornerRadiusOverride {
+            return cornerRadiusOverride
+        }
         if #available(macOS 26.0, *) {
             return 16
         } else {
@@ -1592,9 +1655,10 @@ private struct LiquidGlassSidebarPanelModifier: ViewModifier {
 }
 
 /// Sculptural AQUA • Atelier Liquid Glass pill toggle (`32×18pt` sculpted frosted crystal pill with
-/// gleaming `14pt` pearl-crystal orb knob).
+/// gleaming `14pt` pearl-crystal orb knob and optional leading SF Symbol icon).
 struct AquaGlassToggle: View {
     let title: String
+    let systemImage: String?
     @Binding var isOn: Bool
     let help: String
 
@@ -1603,8 +1667,23 @@ struct AquaGlassToggle: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
-    init(_ title: String, isOn: Binding<Bool>, help: String = "") {
+    init(_ title: String, isOn: Binding<Bool>, systemImage: String? = nil, help: String = "") {
         self.title = title
+        self.systemImage = systemImage
+        self._isOn = isOn
+        self.help = help
+    }
+
+    init(_ title: String, systemImage: String?, isOn: Binding<Bool>, help: String = "") {
+        self.title = title
+        self.systemImage = systemImage
+        self._isOn = isOn
+        self.help = help
+    }
+
+    init(_ title: String, isOn: Binding<Bool>, help: String, systemImage: String?) {
+        self.title = title
+        self.systemImage = systemImage
         self._isOn = isOn
         self.help = help
     }
@@ -1627,11 +1706,25 @@ struct AquaGlassToggle: View {
             }
         } label: {
             HStack(alignment: .center, spacing: 8) {
-                Text(title)
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.88)
+                HStack(alignment: .center, spacing: 6) {
+                    if let systemImage {
+                        Image(systemName: systemImage)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(
+                                isOn
+                                    ? AnyShapeStyle(LiquidGlassTokens.accentForeground(for: colorScheme))
+                                    : AnyShapeStyle(.secondary)
+                            )
+                            .frame(width: 16, alignment: .center)
+                            .animation(reduceMotion ? .none : LiquidGlassMotion.hoverEase, value: isOn)
+                    }
+
+                    Text(title)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.88)
+                }
 
                 Spacer(minLength: 4)
 
@@ -1790,6 +1883,7 @@ struct AquaGlassToggle: View {
                     .offset(x: isOn ? travelOffset : -travelOffset)
                 }
                 .frame(width: trackWidth, height: trackHeight)
+                .animation(reduceMotion ? .none : LiquidGlassMotion.lensSpring, value: isOn)
             }
             .contentShape(Rectangle())
         }
