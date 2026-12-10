@@ -1,7 +1,7 @@
-//! Deformable 10-tool studio brush & dry-media tip emitter translating resampled spline points
+//! Deformable 18-tool studio brush & dry-media tip emitter translating resampled spline points
 //! into GPU-ready 64-byte [`FootprintDab`]s.
 
-use core::f32::consts::FRAC_PI_2;
+use core::f32::consts::{FRAC_PI_2, TAU};
 
 use engine_core::{BrushConfig, ToolKind};
 
@@ -16,6 +16,32 @@ use crate::{
 };
 
 const GOLDEN_RATIO_CONJUGATE: f64 = 0.618_033_988_749_894_9;
+
+#[inline]
+fn sanitize_finite(v: f32, fallback: f32) -> f32 {
+    if v.is_finite() {
+        v
+    } else {
+        fallback
+    }
+}
+
+#[inline]
+fn sanitize_size_px(size_px: f32, fallback: f32) -> f32 {
+    if size_px.is_finite() {
+        size_px.clamp(0.5, 2048.0)
+    } else {
+        fallback
+    }
+}
+
+#[inline]
+fn splitmix_unit_f32(mut x: u64) -> f32 {
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^= x >> 31;
+    ((x & 0x00FF_FFFF) as f32) / 16_777_215.0
+}
 
 /// Stateful emitter producing deformable GPU [`FootprintDab`]s from resampled spline points.
 #[derive(Clone, Debug)]
@@ -85,7 +111,8 @@ impl BrushTipEmitter {
 
     #[inline]
     fn base_radius_for_tool(effective_pressure: f32, size_px: f32, tool: ToolKind) -> f32 {
-        let p = effective_pressure.clamp(0.0, 1.0);
+        let p = sanitize_finite(effective_pressure, 0.0).clamp(0.0, 1.0);
+        let size_px = sanitize_size_px(size_px, tool.profile().default_size_px);
         match tool {
             ToolKind::WatercolorRound => {
                 let nominal = (size_px * 0.5).max(2.0);
@@ -174,13 +201,13 @@ impl BrushTipEmitter {
         let effective_tool = Self::resolve_effective_tool(brush.tool, pointer_kind);
         let profile = effective_tool.profile();
         let p = self.effective_pressure(raw_pressure, pointer_kind);
-        let r = Self::base_radius_for_tool(p, brush.size_px, effective_tool);
-        let tool_ratio = (spacing_ratio * (profile.spacing_ratio / 0.18)).clamp(0.05, 1.0);
+        let size_px = sanitize_size_px(brush.size_px, profile.default_size_px);
+        let r = Self::base_radius_for_tool(p, size_px, effective_tool);
+        let ratio = sanitize_finite(spacing_ratio, 0.18);
+        let tool_ratio = (ratio * (profile.spacing_ratio / 0.18)).clamp(0.05, 1.0);
         let min_step = match effective_tool {
-            ToolKind::WatercolorLiner
-            | ToolKind::DipPenInk
-            | ToolKind::Graphite2H
-            | ToolKind::Graphite2B => 0.75,
+            ToolKind::DipPenInk => 0.65,
+            ToolKind::WatercolorLiner | ToolKind::Graphite2H | ToolKind::Graphite2B => 0.75,
             ToolKind::WatercolorSplatter => 10.0,
             _ => 1.5,
         };
@@ -193,10 +220,11 @@ impl BrushTipEmitter {
         let profile = effective_tool.profile();
 
         let pressure = self.effective_pressure(pt.pressure, pt.pointer_kind);
-        let base_r = Self::base_radius_for_tool(pressure, brush.size_px, effective_tool);
+        let size_px = sanitize_size_px(brush.size_px, profile.default_size_px);
+        let base_r = Self::base_radius_for_tool(pressure, size_px, effective_tool);
 
         // Tilt factor: 0.0 when vertical (altitude = π/2), 1.0 when flat (altitude = 0).
-        let altitude = pt.altitude.clamp(0.0, FRAC_PI_2);
+        let altitude = sanitize_finite(pt.altitude, FRAC_PI_2).clamp(0.0, FRAC_PI_2);
         let tilt_factor = (1.0 - (altitude / FRAC_PI_2)).clamp(0.0, 1.0);
 
         let (radius_major, radius_minor) = match effective_tool {
@@ -212,25 +240,35 @@ impl BrushTipEmitter {
                 let minor = (base_r / profile.base_aspect).max(1.5);
                 (major, minor)
             }
-            ToolKind::WatercolorLiner | ToolKind::DipPenInk => {
-                // Fine responsive calligraphic rigger / steel nib preserving sharp point.
+            ToolKind::WatercolorLiner => {
+                // Fine responsive calligraphic rigger preserving sharp point.
                 let major = base_r * (1.0 + 0.35 * tilt_factor);
                 let minor = base_r * (1.0 - 0.18 * tilt_factor).max(0.55);
                 (major, minor)
             }
+            ToolKind::DipPenInk => {
+                // Razor-crisp fine steel nib preserving hairline tip to flexed downstroke.
+                let major = (base_r * (1.06 + 0.24 * tilt_factor)).max(0.65);
+                let minor = (base_r * (0.82 - 0.14 * tilt_factor).max(0.55)).max(0.50);
+                (major, minor)
+            }
             ToolKind::WatercolorFilbert => {
-                let major = base_r * (1.15 + 0.42 * tilt_factor);
-                let minor = (base_r / profile.base_aspect).max(2.0) * (1.05 - 0.12 * tilt_factor);
+                // Almond-tipped oval elongating gently along stroke/tilt.
+                let major = (base_r * (1.15 + 0.42 * tilt_factor)).max(2.2);
+                let minor = (base_r / profile.base_aspect * (1.05 - 0.12 * tilt_factor))
+                    .clamp(1.2, major * 0.72);
                 (major, minor)
             }
             ToolKind::WatercolorFan => {
-                let major = base_r * (1.35 + 0.30 * tilt_factor);
-                let minor = (base_r / profile.base_aspect).max(2.2);
+                // Wide splayed fan bristles (major/minor >= 3.5 across all sizes & tilts).
+                let major = (base_r * (1.38 + 0.32 * tilt_factor)).max(6.0);
+                let minor = (base_r / profile.base_aspect).clamp(1.5, major / 3.5);
                 (major, minor)
             }
             ToolKind::WatercolorDryBristle => {
-                let major = base_r * (1.22 + 0.45 * tilt_factor);
-                let minor = (base_r / profile.base_aspect).max(2.2);
+                // Coarse hog/sable bristle rake preserving textured dry stroke widths.
+                let major = (base_r * (1.26 + 0.42 * tilt_factor)).max(4.5);
+                let minor = (base_r / profile.base_aspect).clamp(1.8, major / 2.2);
                 (major, minor)
             }
             ToolKind::WatercolorSplatter => {
@@ -238,13 +276,15 @@ impl BrushTipEmitter {
                 (r * 1.08, r * 0.94)
             }
             ToolKind::GouacheOpaque => {
-                let major = base_r * (1.08 + 0.36 * tilt_factor);
-                let minor = base_r * (0.86 - 0.12 * tilt_factor).max(0.55);
+                // Creamy cohesive oval footprint with plush body coverage.
+                let major = (base_r * (1.08 + 0.36 * tilt_factor)).max(2.0);
+                let minor = (base_r * (0.86 - 0.12 * tilt_factor).max(0.55)).max(1.6);
                 (major, minor)
             }
             ToolKind::SumiCalligraphy => {
-                let major = base_r * (1.12 + 0.52 * tilt_factor);
-                let minor = base_r * (0.94 - 0.22 * tilt_factor).max(0.42);
+                // Dramatic pressure taper: crisp needle tip at low pressure, plush ink belly at high.
+                let major = (base_r * (1.12 + 0.52 * tilt_factor)).max(0.30);
+                let minor = (base_r * (0.94 - 0.22 * tilt_factor).max(0.42)).max(0.25);
                 (major, minor)
             }
             ToolKind::AbsorbentSponge | ToolKind::KneadedEraser => {
@@ -276,19 +316,26 @@ impl BrushTipEmitter {
             }
         };
 
-        // Smoothly orient along stroke tangent when upright, transitioning to stylus azimuth
-        // plus integer-periodic barrel rotation (0.0 when unsupported) as tilt increases.
-        let tangent_angle = if pt.tangent.length_squared() > 1e-6 {
+        // Smoothly orient along stroke tangent when upright (perpendicular for Fan & DryBristle),
+        // transitioning to stylus azimuth + barrel rotation as tilt increases.
+        let azimuth = wrap_angle_tau(pt.azimuth);
+        let barrel_rotation = wrap_angle_tau(pt.barrel_rotation);
+        let tangent_valid = pt.tangent.x.is_finite()
+            && pt.tangent.y.is_finite()
+            && pt.tangent.length_squared() > 1e-6;
+        let tangent_angle = if tangent_valid {
             wrap_angle_tau(pt.tangent.y.atan2(pt.tangent.x))
         } else {
-            wrap_angle_tau(pt.azimuth)
+            azimuth
         };
-        let upright_angle = if effective_tool == ToolKind::WatercolorFlat {
-            wrap_angle_tau(tangent_angle + pt.barrel_rotation)
-        } else {
-            tangent_angle
+        let upright_angle = match effective_tool {
+            ToolKind::WatercolorFlat => wrap_angle_tau(tangent_angle + barrel_rotation),
+            ToolKind::WatercolorFan | ToolKind::WatercolorDryBristle => {
+                wrap_angle_tau(tangent_angle + FRAC_PI_2)
+            }
+            _ => tangent_angle,
         };
-        let stylus_angle = wrap_angle_tau(pt.azimuth + pt.barrel_rotation);
+        let stylus_angle = wrap_angle_tau(azimuth + barrel_rotation);
         let tilt_blend = ((tilt_factor - 0.05) / 0.15).clamp(0.0, 1.0);
         let angle_rad = lerp_angle(upright_angle, stylus_angle, tilt_blend);
 
@@ -336,6 +383,8 @@ impl BrushTipEmitter {
             flags |= DAB_FLAG_CHARCOAL;
         }
 
+        let clean_water = sanitize_finite(brush.water, profile.default_water).clamp(0.0, 1.0);
+        let clean_load = sanitize_finite(brush.load, profile.default_load).clamp(0.0, 1.0);
         let water_amount = match effective_tool {
             ToolKind::WatercolorRound
             | ToolKind::WatercolorMop
@@ -347,8 +396,8 @@ impl BrushTipEmitter {
             | ToolKind::WatercolorSplatter
             | ToolKind::GouacheOpaque
             | ToolKind::SumiCalligraphy
-            | ToolKind::DipPenInk => brush.water.clamp(0.0, 1.0),
-            ToolKind::WaterBrush => brush.water.clamp(0.0, 1.0).max(0.45),
+            | ToolKind::DipPenInk => clean_water,
+            ToolKind::WaterBrush => clean_water.max(0.45),
             ToolKind::AbsorbentSponge
             | ToolKind::Graphite2H
             | ToolKind::Graphite2B
@@ -367,7 +416,7 @@ impl BrushTipEmitter {
             | ToolKind::WatercolorSplatter
             | ToolKind::GouacheOpaque
             | ToolKind::SumiCalligraphy
-            | ToolKind::DipPenInk => brush.load.clamp(0.0, 1.0),
+            | ToolKind::DipPenInk => clean_load,
             ToolKind::Graphite2H
             | ToolKind::Graphite2B
             | ToolKind::Graphite6B
@@ -383,15 +432,26 @@ impl BrushTipEmitter {
             profile.reservoir_capacity
         };
         let dominant_slot = brush.recipe.dominant_slot();
-        let pigment_slot = if dominant_slot >= 14 && brush.recipe.slots[dominant_slot] > 0.0 {
-            dominant_slot as u32
-        } else {
-            brush.pigment.as_index() as u32
-        };
+        let dominant_weight = brush.recipe.slots[dominant_slot];
+        let pigment_slot =
+            if dominant_slot >= 14 && dominant_weight.is_finite() && dominant_weight > 0.0 {
+                dominant_slot as u32
+            } else {
+                brush.pigment.as_index() as u32
+            };
+
+        let pos = [
+            sanitize_finite(pt.pos.x, 0.0),
+            sanitize_finite(pt.pos.y, 0.0),
+        ];
+        let vel = [
+            sanitize_finite(pt.vel.x, 0.0),
+            sanitize_finite(pt.vel.y, 0.0),
+        ];
 
         FootprintDab {
-            pos: [pt.pos.x, pt.pos.y],
-            vel: [pt.vel.x, pt.vel.y],
+            pos,
+            vel,
             radius_major,
             radius_minor,
             angle_rad,
@@ -421,31 +481,57 @@ impl BrushTipEmitter {
             return;
         }
 
-        let spread_r = (brush.size_px * 0.55).max(14.0);
-        out.push(primary);
-
+        let size_px = sanitize_size_px(brush.size_px, effective_tool.profile().default_size_px);
+        let spread_r = (size_px * 0.55).max(14.0);
         let drop_count = 4 + ((self.dab_index % 4) as usize);
-        for i in 0..drop_count {
-            let h1 = (((self.dab_index.wrapping_mul(2654435761) ^ ((i as u64 + 1) * 2246822519))
-                & 0xFFFF) as f32)
-                / 65535.0;
-            let h2 = (((self.dab_index.wrapping_mul(3266489917) ^ ((i as u64 + 3) * 668265263))
-                & 0xFFFF) as f32)
-                / 65535.0;
-            let h3 = (((self.dab_index.wrapping_mul(374761393) ^ ((i as u64 + 7) * 1274126177))
-                & 0xFFFF) as f32)
-                / 65535.0;
 
-            let theta = h1 * core::f32::consts::TAU;
-            let dist = spread_r * (0.18 + 0.85 * h2.sqrt());
-            let dr = (primary.radius_major * (0.28 + 0.92 * h3 * h3)).clamp(1.8, 20.0);
+        // Emit core droplet first: preserves DAB_FLAG_STROKE_START (if pt.is_start),
+        // while deferring DAB_FLAG_STROKE_END strictly to the final satellite droplet.
+        let mut core = primary;
+        core.flags &= !DAB_FLAG_STROKE_END;
+        out.push(core);
+
+        let carry_vx = (primary.vel[0] * 0.15).clamp(-65.0, 65.0);
+        let carry_vy = (primary.vel[1] * 0.15).clamp(-65.0, 65.0);
+        let sector_span = TAU / (drop_count as f32);
+
+        for i in 0..drop_count {
+            let base_seed = self.dab_index.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                ^ ((i as u64 + 1).wrapping_mul(0x517c_c1b7_2722_0a95));
+            let h1 = splitmix_unit_f32(base_seed ^ 0x1111_2222_3333_4444);
+            let h2 = splitmix_unit_f32(base_seed ^ 0x5555_6666_7777_8888);
+            let h3 = splitmix_unit_f32(base_seed ^ 0x9999_aaaa_bbbb_cccc);
+
+            let theta = wrap_angle_tau(
+                (i as f32 + 0.15 + 0.70 * h1) * sector_span + primary.bristle_seed * TAU,
+            );
+            let radial_frac = 0.22 + 0.78 * h2.sqrt();
+            let dist = spread_r * radial_frac;
+            let dir_x = theta.cos();
+            let dir_y = theta.sin();
+
+            let dr = (primary.radius_major * (0.24 + 0.78 * h3 * h3)).clamp(1.8, 20.0);
+            let radial_speed = (105.0 + 175.0 * radial_frac) * (0.70 + 0.30 * primary.pressure);
+
             let mut drop = primary;
-            drop.pos = [pt.pos.x + theta.cos() * dist, pt.pos.y + theta.sin() * dist];
-            drop.radius_major = dr * (1.0 + 0.22 * h1);
-            drop.radius_minor = dr * (0.85 + 0.15 * h2);
+            drop.pos = [primary.pos[0] + dir_x * dist, primary.pos[1] + dir_y * dist];
+            drop.vel = [
+                carry_vx + dir_x * radial_speed,
+                carry_vy + dir_y * radial_speed,
+            ];
+            drop.radius_major = dr * (1.02 + 0.24 * h1);
+            drop.radius_minor = (dr * (0.82 + 0.16 * h2)).min(drop.radius_major);
             drop.angle_rad = theta;
             drop.flags &= !(DAB_FLAG_STROKE_START | DAB_FLAG_STROKE_END);
-            drop.bristle_seed = (primary.bristle_seed + (i as f32 + 1.0) * 0.173).fract();
+            if pt.is_end && i + 1 == drop_count {
+                drop.flags |= DAB_FLAG_STROKE_END;
+            }
+            let raw_seed = (primary.bristle_seed + (i as f32 + 1.0) * 0.173).fract();
+            drop.bristle_seed = if raw_seed.is_finite() && (0.0..1.0).contains(&raw_seed) {
+                raw_seed
+            } else {
+                0.0
+            };
             out.push(drop);
         }
     }
@@ -745,5 +831,554 @@ mod tests {
             PressureCurve::from_spline(PressureSpline::from_preset(PressureCurvePreset::Firm));
         assert!(soft.eval(0.5) > bal.eval(0.5));
         assert!(bal.eval(0.5) > firm.eval(0.5));
+    }
+
+    fn assert_dab_strictly_finite(d: &FootprintDab, ctx: &str) {
+        assert!(
+            d.pos[0].is_finite() && d.pos[1].is_finite(),
+            "{ctx}: non-finite pos {:?}",
+            d.pos
+        );
+        assert!(
+            d.vel[0].is_finite() && d.vel[1].is_finite(),
+            "{ctx}: non-finite vel {:?}",
+            d.vel
+        );
+        assert!(
+            d.radius_major.is_finite() && d.radius_major > 0.0,
+            "{ctx}: invalid radius_major {}",
+            d.radius_major
+        );
+        assert!(
+            d.radius_minor.is_finite() && d.radius_minor > 0.0,
+            "{ctx}: invalid radius_minor {}",
+            d.radius_minor
+        );
+        assert!(
+            d.angle_rad.is_finite() && (0.0..TAU).contains(&d.angle_rad),
+            "{ctx}: invalid angle_rad {}",
+            d.angle_rad
+        );
+        assert!(
+            d.pressure.is_finite() && (0.0..=1.0).contains(&d.pressure),
+            "{ctx}: invalid pressure {}",
+            d.pressure
+        );
+        assert!(
+            d.water_amount.is_finite() && (0.0..=1.0).contains(&d.water_amount),
+            "{ctx}: invalid water_amount {}",
+            d.water_amount
+        );
+        assert!(
+            d.pigment_load.is_finite() && (0.0..=1.0).contains(&d.pigment_load),
+            "{ctx}: invalid pigment_load {}",
+            d.pigment_load
+        );
+        assert!(
+            d.tilt_factor.is_finite() && (0.0..=1.0).contains(&d.tilt_factor),
+            "{ctx}: invalid tilt_factor {}",
+            d.tilt_factor
+        );
+        assert!(
+            d.bristle_seed.is_finite() && (0.0..1.0).contains(&d.bristle_seed),
+            "{ctx}: invalid bristle_seed {}",
+            d.bristle_seed
+        );
+        assert!(
+            d.tool_param.is_finite() && d.tool_param >= 0.0,
+            "{ctx}: invalid tool_param {}",
+            d.tool_param
+        );
+    }
+
+    #[test]
+    fn all_18_tools_emit_exact_dab_flag_bits() {
+        let mut emitter = BrushTipEmitter::default();
+        let pt = sample_pt(0.65, FRAC_PI_4, 0.5, PointerKind::Pen);
+
+        let expected_flags = |tool: ToolKind| -> u32 {
+            match tool {
+                ToolKind::WatercolorRound
+                | ToolKind::WaterBrush
+                | ToolKind::WatercolorMop
+                | ToolKind::WatercolorLiner => 0,
+                ToolKind::AbsorbentSponge => DAB_FLAG_LIFTING,
+                ToolKind::WatercolorFlat => DAB_FLAG_CHISEL_FLAT,
+                ToolKind::Graphite2H | ToolKind::Graphite2B | ToolKind::Graphite6B => {
+                    DAB_FLAG_DRY_MEDIA
+                }
+                ToolKind::KneadedEraser => DAB_FLAG_DRY_MEDIA | DAB_FLAG_ERASE_GRAPHITE,
+                ToolKind::WatercolorFilbert => DAB_FLAG_FILBERT,
+                ToolKind::WatercolorFan => DAB_FLAG_FAN_BRISTLES,
+                ToolKind::WatercolorDryBristle => DAB_FLAG_DRY_BRISTLE,
+                ToolKind::WatercolorSplatter => DAB_FLAG_SPLATTER,
+                ToolKind::GouacheOpaque => DAB_FLAG_GOUACHE_BODY,
+                ToolKind::SumiCalligraphy => DAB_FLAG_SUMI_INK,
+                ToolKind::DipPenInk => DAB_FLAG_DIP_PEN,
+                ToolKind::WillowCharcoal => DAB_FLAG_DRY_MEDIA | DAB_FLAG_CHARCOAL,
+            }
+        };
+
+        for tool in ToolKind::ALL {
+            let prof = tool.profile();
+            let brush = BrushConfig {
+                tool,
+                size_px: prof.default_size_px,
+                water: prof.default_water,
+                load: prof.default_load,
+                ..BrushConfig::default()
+            };
+            let mut out = Vec::new();
+            emitter.emit_into(&pt, &brush, &mut out);
+            assert!(!out.is_empty());
+            let want = expected_flags(tool);
+            for dab in &out {
+                assert_eq!(dab.tool_kind, tool as u32);
+                assert_eq!(
+                    dab.flags, want,
+                    "{tool:?} flags mismatch: got {:#06x}, want {:#06x}",
+                    dab.flags, want
+                );
+                assert_dab_strictly_finite(dab, "all_18_tools_emit_exact_dab_flag_bits");
+            }
+        }
+    }
+
+    #[test]
+    fn fan_dry_bristle_and_filbert_orientations_and_aspects_are_physically_accurate() {
+        use crate::one_euro::wrap_signed_pi;
+
+        let mut emitter = BrushTipEmitter::default();
+
+        // 1. WatercolorFan: upright perpendicular to stroke tangent across directions,
+        //    smoothly transitioning to azimuth + barrel_rotation when tilted, aspect >= 3.0.
+        let fan_brush = BrushConfig {
+            tool: ToolKind::WatercolorFan,
+            size_px: ToolKind::WatercolorFan.profile().default_size_px,
+            water: 0.48,
+            load: 0.78,
+            ..BrushConfig::default()
+        };
+        for tangent in [Vec2::X, Vec2::Y, Vec2::new(1.0, 1.0).normalize()] {
+            let mut pt = sample_pt(0.7, FRAC_PI_2, 0.3, PointerKind::Pen);
+            pt.tangent = tangent;
+            pt.barrel_rotation = 0.9; // ignored when upright so bristles stay perpendicular to drag
+            let upright = emitter.emit(&pt, &fan_brush);
+            assert_ne!(upright.flags & DAB_FLAG_FAN_BRISTLES, 0);
+            let want_perp = wrap_angle_tau(tangent.y.atan2(tangent.x) + FRAC_PI_2);
+            assert!(
+                wrap_signed_pi(upright.angle_rad - want_perp).abs() < 1e-4,
+                "Fan upright angle {} should be perpendicular ({want_perp}) to tangent {tangent:?}",
+                upright.angle_rad
+            );
+            assert!(
+                upright.radius_major / upright.radius_minor >= 3.0,
+                "Fan aspect must be >= 3.0: major={}, minor={}",
+                upright.radius_major,
+                upright.radius_minor
+            );
+        }
+
+        // Smooth tilt transition for Fan: upright -> mid-tilt -> full tilt (azimuth + barrel_rotation).
+        let mut fan_mid = sample_pt(0.7, FRAC_PI_2 * (1.0 - 0.125), 0.4, PointerKind::Pen);
+        fan_mid.tangent = Vec2::X;
+        fan_mid.barrel_rotation = 0.25;
+        let d_up = emitter.emit(
+            &ResampledPoint {
+                altitude: FRAC_PI_2,
+                ..fan_mid
+            },
+            &fan_brush,
+        );
+        let d_mid = emitter.emit(&fan_mid, &fan_brush);
+        let d_tilted = emitter.emit(
+            &ResampledPoint {
+                altitude: FRAC_PI_6,
+                ..fan_mid
+            },
+            &fan_brush,
+        );
+        let target_stylus = wrap_angle_tau(0.4 + 0.25);
+        assert!(wrap_signed_pi(d_up.angle_rad - FRAC_PI_2).abs() < 1e-4);
+        assert!(wrap_signed_pi(d_tilted.angle_rad - target_stylus).abs() < 1e-4);
+        let mid_expected = lerp_angle(FRAC_PI_2, target_stylus, 0.5);
+        assert!(
+            wrap_signed_pi(d_mid.angle_rad - mid_expected).abs() < 1e-3,
+            "Fan mid-tilt angle {} should smoothly interpolate to {mid_expected}",
+            d_mid.angle_rad
+        );
+
+        // Fan aspect stays >= 3.0 even at min size and zero pressure.
+        for size_px in [8.0, 22.0, 92.0, 300.0] {
+            let b = BrushConfig {
+                size_px,
+                ..fan_brush
+            };
+            for p in [0.0, 0.5, 1.0] {
+                let d = emitter.emit(&sample_pt(p, FRAC_PI_2, 0.0, PointerKind::Pen), &b);
+                assert!(
+                    d.radius_major / d.radius_minor >= 3.0,
+                    "Fan aspect < 3.0 at size={size_px}, p={p}: {}/{}",
+                    d.radius_major,
+                    d.radius_minor
+                );
+            }
+        }
+
+        // 2. WatercolorDryBristle: perpendicular/chisel-like across stroke upright, wide rake aspect.
+        let dry_brush = BrushConfig {
+            tool: ToolKind::WatercolorDryBristle,
+            size_px: 68.0,
+            water: 0.14,
+            load: 0.82,
+            ..BrushConfig::default()
+        };
+        let dry_up = emitter.emit(
+            &sample_pt(0.7, FRAC_PI_2, 0.9, PointerKind::Pen),
+            &dry_brush,
+        );
+        let dry_tilt = emitter.emit(
+            &sample_pt(0.7, FRAC_PI_6, 0.9, PointerKind::Pen),
+            &dry_brush,
+        );
+        assert_ne!(dry_up.flags & DAB_FLAG_DRY_BRISTLE, 0);
+        assert!(wrap_signed_pi(dry_up.angle_rad - FRAC_PI_2).abs() < 1e-4);
+        assert!(wrap_signed_pi(dry_tilt.angle_rad - 0.9).abs() < 1e-4);
+        assert!(dry_up.radius_major / dry_up.radius_minor >= 2.2);
+        assert!(dry_tilt.radius_major > dry_up.radius_major);
+
+        // 3. WatercolorFilbert: almond-tipped oval along stroke upright, elongating gently under tilt.
+        let filbert_brush = BrushConfig {
+            tool: ToolKind::WatercolorFilbert,
+            size_px: 56.0,
+            water: 0.68,
+            load: 0.68,
+            ..BrushConfig::default()
+        };
+        let fil_up = emitter.emit(
+            &sample_pt(0.7, FRAC_PI_2, 1.0, PointerKind::Pen),
+            &filbert_brush,
+        );
+        let fil_tilt = emitter.emit(
+            &sample_pt(0.7, FRAC_PI_6, 1.0, PointerKind::Pen),
+            &filbert_brush,
+        );
+        assert_ne!(fil_up.flags & DAB_FLAG_FILBERT, 0);
+        assert!(wrap_signed_pi(fil_up.angle_rad - 0.0).abs() < 1e-4);
+        assert!(wrap_signed_pi(fil_tilt.angle_rad - 1.0).abs() < 1e-4);
+        assert!(fil_up.radius_major > fil_up.radius_minor * 1.3);
+        assert!(
+            (fil_tilt.radius_major / fil_tilt.radius_minor)
+                > (fil_up.radius_major / fil_up.radius_minor),
+            "Filbert should elongate gently under tilt"
+        );
+    }
+
+    #[test]
+    fn splatter_emits_organic_clusters_with_radial_velocity_and_strict_start_end_flags() {
+        let mut emitter = BrushTipEmitter::default();
+        let brush = BrushConfig {
+            tool: ToolKind::WatercolorSplatter,
+            size_px: 96.0,
+            water: 0.82,
+            load: 0.76,
+            ..BrushConfig::default()
+        };
+
+        // Single-tap stroke (both is_start and is_end on the same resampled point).
+        let mut tap_pt = sample_pt(0.75, FRAC_PI_2, 0.0, PointerKind::Pen);
+        tap_pt.vel = Vec2::ZERO;
+        tap_pt.is_start = true;
+        tap_pt.is_end = true;
+        let mut tap_dabs = Vec::new();
+        emitter.emit_into(&tap_pt, &brush, &mut tap_dabs);
+
+        assert!(
+            (5..=8).contains(&tap_dabs.len()),
+            "Splatter step should emit 1 core + 4..7 satellites, got {}",
+            tap_dabs.len()
+        );
+        assert_ne!(tap_dabs.first().unwrap().flags & DAB_FLAG_STROKE_START, 0);
+        assert_eq!(tap_dabs.first().unwrap().flags & DAB_FLAG_STROKE_END, 0);
+        assert_eq!(tap_dabs.last().unwrap().flags & DAB_FLAG_STROKE_START, 0);
+        assert_ne!(tap_dabs.last().unwrap().flags & DAB_FLAG_STROKE_END, 0);
+        for d in &tap_dabs[1..tap_dabs.len() - 1] {
+            assert_eq!(d.flags & (DAB_FLAG_STROKE_START | DAB_FLAG_STROKE_END), 0);
+        }
+
+        // Verify outward radial velocity and varied droplet scatter on every satellite.
+        let core = tap_dabs[0];
+        let mut radii = Vec::new();
+        for sat in &tap_dabs[1..] {
+            assert_ne!(sat.flags & DAB_FLAG_SPLATTER, 0);
+            let offset = Vec2::new(sat.pos[0] - core.pos[0], sat.pos[1] - core.pos[1]);
+            let dist = offset.length();
+            assert!(dist > 8.0, "satellite should scatter outward from core");
+            let outward = offset / dist;
+            let vel = Vec2::new(sat.vel[0], sat.vel[1]);
+            let radial_v = vel.dot(outward);
+            assert!(
+                radial_v > 50.0,
+                "satellite must carry outward radial velocity for wet-in-wet blooms, got {radial_v}"
+            );
+            radii.push(sat.radius_major);
+        }
+        let min_r = radii.iter().copied().fold(f32::INFINITY, f32::min);
+        let max_r = radii.iter().copied().fold(0.0f32, f32::max);
+        assert!(
+            max_r > min_r,
+            "satellite droplet sizes should vary organically"
+        );
+
+        // Multi-step stroke: verify 4..=7 variation and strict single START / single END.
+        let mut stroke_dabs = Vec::new();
+        for step in 0..4 {
+            let mut pt = sample_pt(0.7, FRAC_PI_4, 0.2, PointerKind::Pen);
+            pt.pos = Vec2::new(50.0 + step as f32 * 30.0, 120.0);
+            pt.vel = Vec2::new(220.0, -40.0);
+            pt.is_start = step == 0;
+            pt.is_end = step == 3;
+            let before = stroke_dabs.len();
+            emitter.emit_into(&pt, &brush, &mut stroke_dabs);
+            let emitted = stroke_dabs.len() - before;
+            assert!((5..=8).contains(&emitted));
+        }
+
+        let start_indices: Vec<usize> = stroke_dabs
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| (d.flags & DAB_FLAG_STROKE_START) != 0)
+            .map(|(i, _)| i)
+            .collect();
+        let end_indices: Vec<usize> = stroke_dabs
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| (d.flags & DAB_FLAG_STROKE_END) != 0)
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(start_indices, vec![0]);
+        assert_eq!(end_indices, vec![stroke_dabs.len() - 1]);
+    }
+
+    #[test]
+    fn gouache_sumi_dip_pen_and_willow_charcoal_exhibit_signature_physics() {
+        let mut emitter = BrushTipEmitter::default();
+
+        // 1. GouacheOpaque: creamy cohesive footprint + full load responsiveness.
+        let mut prev_load = -1.0f32;
+        for load in [0.0, 0.35, 0.72, 1.0] {
+            let b = BrushConfig {
+                tool: ToolKind::GouacheOpaque,
+                size_px: 52.0,
+                water: 0.32,
+                load,
+                ..BrushConfig::default()
+            };
+            let d = emitter.emit(&sample_pt(0.7, FRAC_PI_2, 0.0, PointerKind::Pen), &b);
+            assert_ne!(d.flags & DAB_FLAG_GOUACHE_BODY, 0);
+            assert_eq!(d.flags & DAB_FLAG_DRY_MEDIA, 0);
+            assert!((d.pigment_load - load).abs() < 1e-6);
+            assert!(d.pigment_load > prev_load);
+            assert!(d.radius_major > d.radius_minor);
+            prev_load = d.pigment_load;
+        }
+
+        // 2. SumiCalligraphy: dramatic pressure-to-width taper (< 0.16 at p=0 vs p=1) + velocity passthrough.
+        let sumi_brush = BrushConfig {
+            tool: ToolKind::SumiCalligraphy,
+            size_px: 38.0,
+            water: 0.56,
+            load: 0.96,
+            ..BrushConfig::default()
+        };
+        let r0 = emitter.base_radius(0.0, &sumi_brush);
+        let r1 = emitter.base_radius(1.0, &sumi_brush);
+        assert!(
+            r0 / r1 < 0.16,
+            "Sumi base_radius taper ratio must be < 0.16, got {}",
+            r0 / r1
+        );
+        let mut pt_low = sample_pt(0.0, FRAC_PI_2, 0.0, PointerKind::Pen);
+        pt_low.vel = Vec2::new(640.0, -180.0);
+        let mut pt_high = sample_pt(1.0, FRAC_PI_2, 0.0, PointerKind::Pen);
+        pt_high.vel = Vec2::new(640.0, -180.0);
+        let d_low = emitter.emit(&pt_low, &sumi_brush);
+        let d_high = emitter.emit(&pt_high, &sumi_brush);
+        assert_ne!(d_low.flags & DAB_FLAG_SUMI_INK, 0);
+        assert!(
+            d_low.radius_major / d_high.radius_major < 0.16,
+            "Sumi emitted taper ratio must be < 0.16, got {}",
+            d_low.radius_major / d_high.radius_major
+        );
+        assert_eq!(d_high.vel, [640.0, -180.0]);
+
+        // 3. DipPenInk: razor-crisp fine steel nib + high-precision minimum spacing <= 0.75 px.
+        let dip_brush = BrushConfig {
+            tool: ToolKind::DipPenInk,
+            size_px: ToolKind::DipPenInk.profile().default_size_px,
+            water: 0.36,
+            load: 0.98,
+            ..BrushConfig::default()
+        };
+        let liner_brush = BrushConfig {
+            tool: ToolKind::WatercolorLiner,
+            size_px: ToolKind::WatercolorLiner.profile().default_size_px,
+            ..BrushConfig::default()
+        };
+        let d_dip = emitter.emit(
+            &sample_pt(0.6, FRAC_PI_2, 0.0, PointerKind::Pen),
+            &dip_brush,
+        );
+        let d_liner = emitter.emit(
+            &sample_pt(0.6, FRAC_PI_2, 0.0, PointerKind::Pen),
+            &liner_brush,
+        );
+        assert_ne!(d_dip.flags & DAB_FLAG_DIP_PEN, 0);
+        assert!(
+            d_dip.radius_major < d_liner.radius_major,
+            "DipPenInk default width ({}) should be finer than WatercolorLiner ({})",
+            d_dip.radius_major,
+            d_liner.radius_major
+        );
+        let dip_spacing = emitter.dab_spacing(0.5, PointerKind::Pen, &dip_brush, 0.18);
+        assert!(
+            dip_spacing <= 0.75 && dip_spacing > 0.0,
+            "DipPenInk spacing must be <= 0.75 px, got {dip_spacing}"
+        );
+
+        // 4. WillowCharcoal: dry media + charcoal flag + zero burnish + zero water +
+        //    wide side-shading under tilt + stylus eraser -> KneadedEraser.
+        let charcoal_brush = BrushConfig {
+            tool: ToolKind::WillowCharcoal,
+            size_px: 26.0,
+            water: 0.8, // ignored for dry media
+            load: 0.2,  // charcoal uses profile.default_load
+            ..BrushConfig::default()
+        };
+        let g6b_same_size = BrushConfig {
+            tool: ToolKind::Graphite6B,
+            size_px: 26.0,
+            ..BrushConfig::default()
+        };
+        let ch_up = emitter.emit(
+            &sample_pt(0.7, FRAC_PI_2, 0.6, PointerKind::Pen),
+            &charcoal_brush,
+        );
+        let ch_tilt = emitter.emit(
+            &sample_pt(0.7, FRAC_PI_6, 0.6, PointerKind::Pen),
+            &charcoal_brush,
+        );
+        let g6b_tilt = emitter.emit(
+            &sample_pt(0.7, FRAC_PI_6, 0.6, PointerKind::Pen),
+            &g6b_same_size,
+        );
+        assert_eq!(ch_up.flags, DAB_FLAG_DRY_MEDIA | DAB_FLAG_CHARCOAL);
+        assert_eq!(
+            ch_up.tool_param, 0.0,
+            "WillowCharcoal burnish_rate must be 0.0"
+        );
+        assert_eq!(
+            ch_up.water_amount, 0.0,
+            "WillowCharcoal water_amount must be 0.0"
+        );
+        assert!(ch_tilt.radius_major > ch_up.radius_major * 2.5);
+        assert!(
+            ch_tilt.radius_major > g6b_tilt.radius_major,
+            "WillowCharcoal should side-shade even wider than 6B graphite"
+        );
+
+        let ch_eraser = emitter.emit(
+            &sample_pt(0.6, FRAC_PI_4, 0.3, PointerKind::Eraser),
+            &charcoal_brush,
+        );
+        assert_eq!(ch_eraser.tool_kind, ToolKind::KneadedEraser as u32);
+        assert_eq!(
+            ch_eraser.flags,
+            DAB_FLAG_DRY_MEDIA | DAB_FLAG_ERASE_GRAPHITE
+        );
+        assert_eq!(ch_eraser.water_amount, 0.0);
+        assert_eq!(ch_eraser.pigment_load, 0.0);
+    }
+
+    #[test]
+    fn emit_into_is_strictly_nan_and_infinity_safe_across_all_18_tools() {
+        let mut emitter = BrushTipEmitter::default();
+        let bad_points = [
+            ResampledPoint {
+                pos: Vec2::new(f32::NAN, f32::INFINITY),
+                vel: Vec2::new(f32::NEG_INFINITY, f32::NAN),
+                tangent: Vec2::new(f32::NAN, f32::INFINITY),
+                pressure: f32::NAN,
+                altitude: f32::NAN,
+                azimuth: f32::INFINITY,
+                barrel_rotation: f32::NEG_INFINITY,
+                pointer_kind: PointerKind::Pen,
+                is_start: true,
+                is_end: true,
+            },
+            ResampledPoint {
+                pos: Vec2::new(f32::NEG_INFINITY, f32::NAN),
+                vel: Vec2::new(f32::INFINITY, -f32::INFINITY),
+                tangent: Vec2::ZERO,
+                pressure: f32::INFINITY,
+                altitude: f32::NEG_INFINITY,
+                azimuth: f32::NAN,
+                barrel_rotation: f32::NAN,
+                pointer_kind: PointerKind::Eraser,
+                is_start: false,
+                is_end: true,
+            },
+        ];
+
+        for tool in ToolKind::ALL {
+            let mut bad_slots = [f32::NAN; engine_core::MAX_PIGMENT_SLOTS];
+            bad_slots[14] = f32::INFINITY;
+            let bad_recipe = engine_core::PigmentRecipe {
+                slots: bad_slots,
+                ..engine_core::PigmentRecipe::default()
+            };
+            let bad_brushes = [
+                BrushConfig {
+                    tool,
+                    size_px: f32::NAN,
+                    water: f32::NAN,
+                    load: f32::INFINITY,
+                    recipe: bad_recipe,
+                    ..BrushConfig::default()
+                },
+                BrushConfig {
+                    tool,
+                    size_px: f32::INFINITY,
+                    water: f32::NEG_INFINITY,
+                    load: f32::NAN,
+                    recipe: bad_recipe,
+                    ..BrushConfig::default()
+                },
+                BrushConfig {
+                    tool,
+                    size_px: -50.0,
+                    water: -2.0,
+                    load: 9.0,
+                    recipe: bad_recipe,
+                    ..BrushConfig::default()
+                },
+            ];
+
+            for brush in &bad_brushes {
+                let sp = emitter.dab_spacing(f32::NAN, PointerKind::Pen, brush, f32::NAN);
+                assert!(
+                    sp.is_finite() && sp > 0.0,
+                    "{tool:?} non-finite spacing {sp}"
+                );
+                for pt in &bad_points {
+                    let mut out = Vec::new();
+                    emitter.emit_into(pt, brush, &mut out);
+                    assert!(!out.is_empty());
+                    for dab in &out {
+                        assert_dab_strictly_finite(dab, &format!("{tool:?} NaN-safety"));
+                    }
+                }
+            }
+        }
     }
 }

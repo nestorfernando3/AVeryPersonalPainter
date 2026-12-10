@@ -285,8 +285,9 @@ pub struct FootprintDab {
     pub pigment_load: f32,
     pub pigment_slot: u32,
     pub tool_kind: u32,
-    /// Bit 0 = stroke start, Bit 1 = stroke end, Bit 2 = watercolor lifting,
-    /// Bit 3 = dry media (graphite), Bit 4 = kneaded eraser (graphite only), Bit 5 = chisel flat.
+    /// Bitmask of `DAB_FLAG_*` bits (`STROKE_START`, `STROKE_END`, `LIFTING`, `DRY_MEDIA`,
+    /// `ERASE_GRAPHITE`, `CHISEL_FLAT`, `FILBERT`, `FAN_BRISTLES`, `DRY_BRISTLE`, `SPLATTER`,
+    /// `GOUACHE_BODY`, `SUMI_INK`, `DIP_PEN`, `CHARCOAL`).
     pub flags: u32,
     pub tilt_factor: f32,
     pub bristle_seed: f32,
@@ -955,7 +956,7 @@ mod tests {
             assert_eq!(d.pigment_load, 0.0);
         }
 
-        // 3. Every one of the 10 curated tools emits clean finite dabs through StrokePipeline.
+        // 3. Every one of the 18 curated tools emits clean finite dabs through StrokePipeline.
         for tool in ToolKind::ALL {
             let prof = tool.profile();
             let b = BrushConfig {
@@ -1005,12 +1006,376 @@ mod tests {
             assert!(out.len() >= 2, "{tool:?} should emit stroke dabs");
             assert_ne!(out.first().unwrap().flags & DAB_FLAG_STROKE_START, 0);
             assert_ne!(out.last().unwrap().flags & DAB_FLAG_STROKE_END, 0);
+            let start_count = out
+                .iter()
+                .filter(|d| (d.flags & DAB_FLAG_STROKE_START) != 0)
+                .count();
+            let end_count = out
+                .iter()
+                .filter(|d| (d.flags & DAB_FLAG_STROKE_END) != 0)
+                .count();
+            assert_eq!(start_count, 1, "{tool:?} must have exactly 1 STROKE_START");
+            assert_eq!(end_count, 1, "{tool:?} must have exactly 1 STROKE_END");
             for d in &out {
                 assert_eq!(d.tool_kind, tool as u32);
+                assert!(d.pos[0].is_finite() && d.pos[1].is_finite());
+                assert!(d.vel[0].is_finite() && d.vel[1].is_finite());
                 assert!(d.radius_major.is_finite() && d.radius_major > 0.0);
                 assert!(d.radius_minor.is_finite() && d.radius_minor > 0.0);
                 assert!(d.angle_rad.is_finite());
                 assert!(d.tool_param.is_finite());
+            }
+        }
+    }
+
+    #[test]
+    fn pipeline_end_to_end_18_atelier_brushes_spacing_orientation_eraser_and_nan_safety() {
+        let mut pipe = StrokePipeline::new(StrokePipelineConfig::default());
+
+        // 1. DipPenInk maintains <= 0.75 px high-precision arc-length spacing end-to-end.
+        let dip_brush = BrushConfig {
+            tool: ToolKind::DipPenInk,
+            size_px: ToolKind::DipPenInk.profile().default_size_px,
+            water: 0.36,
+            load: 0.98,
+            ..BrushConfig::default()
+        };
+        let mut dip_samples = Vec::with_capacity(11);
+        for i in 0..=10 {
+            let phase = if i == 0 {
+                StrokePhase::Down
+            } else if i == 10 {
+                StrokePhase::Up
+            } else {
+                StrokePhase::Move
+            };
+            dip_samples.push(mk_sample(
+                10.0 + i as f32 * 5.0,
+                50.0,
+                0.5,
+                FRAC_PI_2,
+                0.0,
+                i as f64 * 0.008,
+                phase,
+                PointerKind::Pen,
+            ));
+        }
+        let mut dip_dabs = Vec::new();
+        pipe.process_samples(&dip_samples, &dip_brush, &mut dip_dabs);
+        let dip_travel = (dip_dabs.last().unwrap().pos[0] - dip_dabs.first().unwrap().pos[0])
+            .hypot(dip_dabs.last().unwrap().pos[1] - dip_dabs.first().unwrap().pos[1]);
+        assert!(
+            dip_travel > 25.0 && dip_dabs.len() >= (dip_travel / 0.75) as usize,
+            "DipPenInk over {dip_travel:.1}px travel should resample at <= 0.75px spacing, got {} dabs",
+            dip_dabs.len()
+        );
+        for win in dip_dabs[1..dip_dabs.len() - 1].windows(2) {
+            let step = (win[1].pos[0] - win[0].pos[0]).hypot(win[1].pos[1] - win[0].pos[1]);
+            assert!(
+                step <= 0.75 + 1e-2,
+                "DipPenInk interior arc-length step should be <= 0.75px, got {step:.4}"
+            );
+        }
+
+        // 2. WatercolorFan upright horizontal drag aligns perpendicular (angle ~ PI/2) with aspect >= 3.0.
+        let fan_brush = BrushConfig {
+            tool: ToolKind::WatercolorFan,
+            size_px: 92.0,
+            water: 0.48,
+            load: 0.78,
+            ..BrushConfig::default()
+        };
+        let mut fan_dabs = Vec::new();
+        pipe.process_samples(
+            &[
+                mk_sample(
+                    0.0,
+                    100.0,
+                    0.7,
+                    FRAC_PI_2,
+                    0.0,
+                    0.00,
+                    StrokePhase::Down,
+                    PointerKind::Pen,
+                ),
+                mk_sample(
+                    60.0,
+                    100.0,
+                    0.7,
+                    FRAC_PI_2,
+                    0.0,
+                    0.01,
+                    StrokePhase::Move,
+                    PointerKind::Pen,
+                ),
+                mk_sample(
+                    120.0,
+                    100.0,
+                    0.7,
+                    FRAC_PI_2,
+                    0.0,
+                    0.02,
+                    StrokePhase::Up,
+                    PointerKind::Pen,
+                ),
+            ],
+            &fan_brush,
+            &mut fan_dabs,
+        );
+        assert!(fan_dabs.len() >= 10);
+        for d in &fan_dabs[1..] {
+            assert_ne!(d.flags & DAB_FLAG_FAN_BRISTLES, 0);
+            assert!(d.radius_major / d.radius_minor >= 3.0);
+            assert!(
+                wrap_signed_pi(d.angle_rad - FRAC_PI_2).abs() < 0.05,
+                "upright horizontal Fan dab should align perpendicular (~PI/2), got {}",
+                d.angle_rad
+            );
+        }
+
+        // 3. WatercolorSplatter emits multi-droplet clusters with exact single START and END.
+        let splatter_brush = BrushConfig {
+            tool: ToolKind::WatercolorSplatter,
+            size_px: 96.0,
+            water: 0.82,
+            load: 0.76,
+            ..BrushConfig::default()
+        };
+        let mut spl_dabs = Vec::new();
+        pipe.process_samples(
+            &[
+                mk_sample(
+                    20.0,
+                    20.0,
+                    0.7,
+                    FRAC_PI_2,
+                    0.0,
+                    0.00,
+                    StrokePhase::Down,
+                    PointerKind::Pen,
+                ),
+                mk_sample(
+                    70.0,
+                    20.0,
+                    0.7,
+                    FRAC_PI_2,
+                    0.0,
+                    0.02,
+                    StrokePhase::Move,
+                    PointerKind::Pen,
+                ),
+                mk_sample(
+                    120.0,
+                    20.0,
+                    0.7,
+                    FRAC_PI_2,
+                    0.0,
+                    0.04,
+                    StrokePhase::Up,
+                    PointerKind::Pen,
+                ),
+            ],
+            &splatter_brush,
+            &mut spl_dabs,
+        );
+        assert!(
+            spl_dabs.len() >= 15,
+            "Splatter stroke should emit droplet clusters"
+        );
+        assert_ne!(spl_dabs.first().unwrap().flags & DAB_FLAG_STROKE_START, 0);
+        assert_ne!(spl_dabs.last().unwrap().flags & DAB_FLAG_STROKE_END, 0);
+        for (idx, d) in spl_dabs.iter().enumerate() {
+            assert_ne!(d.flags & DAB_FLAG_SPLATTER, 0);
+            assert_eq!((d.flags & DAB_FLAG_STROKE_START) != 0, idx == 0);
+            assert_eq!(
+                (d.flags & DAB_FLAG_STROKE_END) != 0,
+                idx + 1 == spl_dabs.len()
+            );
+        }
+
+        // 4. SumiCalligraphy fast flick carries strong velocity for flying-white shader splitting.
+        let sumi_brush = BrushConfig {
+            tool: ToolKind::SumiCalligraphy,
+            size_px: 38.0,
+            water: 0.56,
+            load: 0.96,
+            ..BrushConfig::default()
+        };
+        let mut sumi_dabs = Vec::new();
+        pipe.process_samples(
+            &[
+                mk_sample(
+                    0.0,
+                    0.0,
+                    0.8,
+                    FRAC_PI_2,
+                    0.0,
+                    0.000,
+                    StrokePhase::Down,
+                    PointerKind::Pen,
+                ),
+                mk_sample(
+                    80.0,
+                    0.0,
+                    0.8,
+                    FRAC_PI_2,
+                    0.0,
+                    0.010,
+                    StrokePhase::Move,
+                    PointerKind::Pen,
+                ),
+                mk_sample(
+                    160.0,
+                    0.0,
+                    0.4,
+                    FRAC_PI_2,
+                    0.0,
+                    0.020,
+                    StrokePhase::Up,
+                    PointerKind::Pen,
+                ),
+            ],
+            &sumi_brush,
+            &mut sumi_dabs,
+        );
+        let peak_sumi_speed = sumi_dabs
+            .iter()
+            .map(|d| d.vel[0].hypot(d.vel[1]))
+            .fold(0.0f32, f32::max);
+        assert!(
+            peak_sumi_speed > 500.0,
+            "fast Sumi flick should carry strong velocity into FootprintDab.vel, got {peak_sumi_speed}"
+        );
+
+        // 5. WillowCharcoal stylus eraser switches cleanly to KneadedEraser in StrokePipeline.
+        let charcoal_brush = BrushConfig {
+            tool: ToolKind::WillowCharcoal,
+            size_px: 26.0,
+            ..BrushConfig::default()
+        };
+        let mut ch_erase_dabs = Vec::new();
+        pipe.process_samples(
+            &[
+                mk_sample(
+                    0.0,
+                    0.0,
+                    0.6,
+                    FRAC_PI_4,
+                    0.3,
+                    0.00,
+                    StrokePhase::Down,
+                    PointerKind::Eraser,
+                ),
+                mk_sample(
+                    30.0,
+                    0.0,
+                    0.6,
+                    FRAC_PI_4,
+                    0.3,
+                    0.01,
+                    StrokePhase::Move,
+                    PointerKind::Eraser,
+                ),
+                mk_sample(
+                    60.0,
+                    0.0,
+                    0.6,
+                    FRAC_PI_4,
+                    0.3,
+                    0.02,
+                    StrokePhase::Up,
+                    PointerKind::Eraser,
+                ),
+            ],
+            &charcoal_brush,
+            &mut ch_erase_dabs,
+        );
+        assert!(ch_erase_dabs.len() >= 3);
+        for d in &ch_erase_dabs {
+            assert_eq!(d.tool_kind, ToolKind::KneadedEraser as u32);
+            assert_ne!(d.flags & DAB_FLAG_DRY_MEDIA, 0);
+            assert_ne!(d.flags & DAB_FLAG_ERASE_GRAPHITE, 0);
+            assert_eq!(d.flags & DAB_FLAG_CHARCOAL, 0);
+            assert_eq!(d.flags & DAB_FLAG_LIFTING, 0);
+            assert_eq!(d.water_amount, 0.0);
+            assert_eq!(d.pigment_load, 0.0);
+        }
+
+        // 6. Full StrokePipeline NaN/Infinity safety across both stabilization modes & all 18 tools.
+        let poisoned_samples = [
+            StrokeSample {
+                x: f32::NAN,
+                y: f32::INFINITY,
+                pressure: f32::NAN,
+                altitude: f32::NEG_INFINITY,
+                azimuth: f32::NAN,
+                barrel_rotation: f32::INFINITY,
+                time_sec: f64::NAN,
+                phase: StrokePhase::Down,
+                pointer_kind: PointerKind::Pen,
+                buttons_mask: 1,
+            },
+            StrokeSample {
+                x: 40.0,
+                y: 25.0,
+                pressure: f32::INFINITY,
+                altitude: f32::NAN,
+                azimuth: f32::NEG_INFINITY,
+                barrel_rotation: f32::NAN,
+                time_sec: f64::INFINITY,
+                phase: StrokePhase::Move,
+                pointer_kind: PointerKind::Pen,
+                buttons_mask: 1,
+            },
+            StrokeSample {
+                x: f32::NEG_INFINITY,
+                y: f32::NAN,
+                pressure: -5.0,
+                altitude: 10.0,
+                azimuth: 1e20,
+                barrel_rotation: -1e20,
+                time_sec: f64::NEG_INFINITY,
+                phase: StrokePhase::Up,
+                pointer_kind: PointerKind::Pen,
+                buttons_mask: 0,
+            },
+        ];
+        for mode in [
+            StabilizationMode::DirectOneEuro,
+            StabilizationMode::SmoothCircular,
+        ] {
+            let mut p = StrokePipeline::new(StrokePipelineConfig {
+                stabilization: mode,
+                dab_spacing_ratio: f32::NAN,
+                ..StrokePipelineConfig::default()
+            });
+            for tool in ToolKind::ALL {
+                let bad_brush = BrushConfig {
+                    tool,
+                    size_px: f32::NAN,
+                    water: f32::INFINITY,
+                    load: f32::NAN,
+                    ..BrushConfig::default()
+                };
+                let mut out = Vec::new();
+                p.process_samples(&poisoned_samples, &bad_brush, &mut out);
+                assert!(
+                    !out.is_empty(),
+                    "{mode:?}/{tool:?} should still emit safe dabs"
+                );
+                for d in &out {
+                    assert!(d.pos[0].is_finite() && d.pos[1].is_finite());
+                    assert!(d.vel[0].is_finite() && d.vel[1].is_finite());
+                    assert!(d.radius_major.is_finite() && d.radius_major > 0.0);
+                    assert!(d.radius_minor.is_finite() && d.radius_minor > 0.0);
+                    assert!(d.angle_rad.is_finite());
+                    assert!(d.pressure.is_finite());
+                    assert!(d.water_amount.is_finite());
+                    assert!(d.pigment_load.is_finite());
+                    assert!(d.tilt_factor.is_finite());
+                    assert!(d.bristle_seed.is_finite());
+                    assert!(d.tool_param.is_finite());
+                }
             }
         }
     }

@@ -1,6 +1,6 @@
 //! Core domain types, 8-band Kubelka-Munk spectral math, 14-pigment catalog,
 //! Display P3 / OKLCh colorimetry, NNLS physical sampling, Display P3 ICC profile,
-//! declarative tool profiles (10 curated instruments), and 4 cotton support contracts.
+//! declarative tool profiles (18 curated instruments), and 4 cotton support contracts.
 
 pub mod icc;
 pub mod nnls;
@@ -762,4 +762,209 @@ pub struct EngineTelemetry {
     pub redo_steps: u32,
     pub undo_ram_bytes: u64,
     pub active_recipe_p3: ColorP3,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+
+    #[test]
+    fn all_18_tools_roundtrip_discriminants_and_fallback_cleanly() {
+        assert_eq!(ToolKind::ALL.len(), 18);
+
+        let mut seen_ids = HashSet::new();
+        for tool in ToolKind::ALL {
+            let raw = tool as u32;
+            assert!(
+                raw < 18,
+                "ToolKind::{tool:?} discriminant {raw} out of expected 0..=17 range"
+            );
+            assert!(
+                seen_ids.insert(raw),
+                "duplicate ToolKind discriminant {raw} for {tool:?}"
+            );
+            assert_eq!(
+                ToolKind::from_u32(raw),
+                tool,
+                "ToolKind::from_u32({raw}) roundtrip failed"
+            );
+        }
+
+        // Verify frozen .avpp compatibility IDs (0..=9) and atelier extension IDs (10..=17).
+        let expected: [(u32, ToolKind); 18] = [
+            (0, ToolKind::WatercolorRound),
+            (1, ToolKind::WaterBrush),
+            (2, ToolKind::AbsorbentSponge),
+            (3, ToolKind::WatercolorMop),
+            (4, ToolKind::WatercolorFlat),
+            (5, ToolKind::WatercolorLiner),
+            (6, ToolKind::Graphite2H),
+            (7, ToolKind::Graphite2B),
+            (8, ToolKind::Graphite6B),
+            (9, ToolKind::KneadedEraser),
+            (10, ToolKind::WatercolorFilbert),
+            (11, ToolKind::WatercolorFan),
+            (12, ToolKind::WatercolorDryBristle),
+            (13, ToolKind::WatercolorSplatter),
+            (14, ToolKind::GouacheOpaque),
+            (15, ToolKind::SumiCalligraphy),
+            (16, ToolKind::DipPenInk),
+            (17, ToolKind::WillowCharcoal),
+        ];
+        for (id, kind) in expected {
+            assert_eq!(kind as u32, id);
+            assert_eq!(ToolKind::from_u32(id), kind);
+        }
+
+        // Out-of-range discriminants safely fall back to default WatercolorRound.
+        assert_eq!(ToolKind::from_u32(18), ToolKind::WatercolorRound);
+        assert_eq!(ToolKind::from_u32(999), ToolKind::WatercolorRound);
+        assert_eq!(ToolKind::from_u32(u32::MAX), ToolKind::WatercolorRound);
+    }
+
+    #[test]
+    fn tool_categories_and_medium_routing_match_atelier_counts() {
+        let mut watercolor_cat = 0usize;
+        let mut gouache_ink_cat = 0usize;
+        let mut dry_media_cat = 0usize;
+        let mut dry_medium = 0usize;
+        let mut wet_medium = 0usize;
+        let mut clean_water_or_sponge = 0usize;
+
+        for tool in ToolKind::ALL {
+            match tool.category() {
+                ToolCategory::Watercolor => watercolor_cat += 1,
+                ToolCategory::GouacheInk => gouache_ink_cat += 1,
+                ToolCategory::DryMedia => dry_media_cat += 1,
+            }
+            match tool.medium() {
+                MediumKind::Graphite => {
+                    assert!(tool.is_dry_media());
+                    dry_medium += 1;
+                }
+                MediumKind::Watercolor => {
+                    assert!(!tool.is_dry_media());
+                    wet_medium += 1;
+                }
+            }
+            if tool.is_clean_water_or_sponge() {
+                clean_water_or_sponge += 1;
+            }
+        }
+
+        assert_eq!(watercolor_cat, 10, "expected 10 Watercolor tools");
+        assert_eq!(gouache_ink_cat, 3, "expected 3 GouacheInk tools");
+        assert_eq!(dry_media_cat, 5, "expected 5 DryMedia tools");
+        assert_eq!(dry_medium, 5, "expected 5 dry-media instruments");
+        assert_eq!(wet_medium, 13, "expected 13 wet-media instruments");
+        assert_eq!(clean_water_or_sponge, 2);
+
+        // Verify ToolCategory::from_u32 roundtrips and fallback.
+        assert_eq!(ToolCategory::from_u32(0), ToolCategory::Watercolor);
+        assert_eq!(ToolCategory::from_u32(1), ToolCategory::GouacheInk);
+        assert_eq!(ToolCategory::from_u32(2), ToolCategory::DryMedia);
+        assert_eq!(ToolCategory::from_u32(3), ToolCategory::Watercolor);
+        assert_eq!(ToolCategory::from_u32(u32::MAX), ToolCategory::Watercolor);
+    }
+
+    #[test]
+    fn all_18_tool_profiles_have_valid_bounds_metadata_and_physical_invariants() {
+        let mut seen_names = HashSet::new();
+
+        for tool in ToolKind::ALL {
+            let p = tool.profile();
+            assert_eq!(p.kind, tool);
+            assert_eq!(p.medium, tool.medium());
+            assert_eq!(p.category, tool.category());
+
+            assert!(!p.name.trim().is_empty(), "{tool:?} missing Spanish name");
+            assert!(
+                !p.subtitle.trim().is_empty(),
+                "{tool:?} missing Spanish subtitle"
+            );
+            assert!(
+                seen_names.insert(p.name),
+                "duplicate ToolProfile name '{}' on {tool:?}",
+                p.name
+            );
+
+            assert!(p.min_size_px.is_finite() && p.min_size_px > 0.0);
+            assert!(p.default_size_px.is_finite());
+            assert!(p.max_size_px.is_finite());
+            assert!(
+                p.min_size_px < p.default_size_px && p.default_size_px < p.max_size_px,
+                "{tool:?} invalid size bounds: min={}, default={}, max={}",
+                p.min_size_px,
+                p.default_size_px,
+                p.max_size_px
+            );
+
+            assert!((0.0..=1.0).contains(&p.default_water));
+            assert!((0.0..=1.0).contains(&p.default_load));
+            assert!(p.base_aspect.is_finite() && p.base_aspect >= 1.0);
+            assert!(p.reservoir_capacity.is_finite() && p.reservoir_capacity > 0.0);
+            assert!(p.spacing_ratio.is_finite() && p.spacing_ratio > 0.0 && p.spacing_ratio <= 1.0);
+            assert!((0.0..=1.0).contains(&p.burnish_rate));
+            assert!((0.0..=1.0).contains(&p.hardness));
+
+            if tool.is_dry_media() {
+                assert_eq!(
+                    p.default_water, 0.0,
+                    "dry tool {tool:?} must have zero default water"
+                );
+                if tool == ToolKind::KneadedEraser {
+                    assert_eq!(p.default_load, 0.0);
+                    assert_eq!(p.graphite_mix, [0.0, 0.0, 0.0]);
+                    assert_eq!(p.burnish_rate, 0.0);
+                } else {
+                    let mix_sum: f32 = p.graphite_mix.iter().sum();
+                    assert!(
+                        (mix_sum - 1.0).abs() < 1e-4,
+                        "{tool:?} graphite_mix should sum to ~1.0, got {mix_sum}"
+                    );
+                }
+            } else {
+                assert_eq!(p.graphite_mix, [0.0, 0.0, 0.0]);
+                assert_eq!(p.burnish_rate, 0.0);
+            }
+        }
+
+        // Spot-check signature physical identities of the new instruments.
+        let fan = ToolKind::WatercolorFan.profile();
+        assert!(fan.base_aspect >= 3.0);
+
+        let dip_pen = ToolKind::DipPenInk.profile();
+        assert!(dip_pen.default_size_px <= 10.0);
+        assert!(dip_pen.hardness >= 0.90);
+
+        let charcoal = ToolKind::WillowCharcoal.profile();
+        assert_eq!(charcoal.burnish_rate, 0.0);
+        assert_eq!(charcoal.default_water, 0.0);
+        assert!(charcoal.graphite_mix[0] >= 0.90);
+        assert!(charcoal.default_load > ToolKind::Graphite6B.profile().default_load);
+    }
+
+    #[test]
+    fn mixing_tray_tool_mode_roundtrips_and_falls_back_cleanly() {
+        let modes = [
+            (0u32, MixingTrayToolMode::MixBrush),
+            (1u32, MixingTrayToolMode::WaterDropper),
+            (2u32, MixingTrayToolMode::CleanWipe),
+            (3u32, MixingTrayToolMode::SampleOnly),
+        ];
+        for (raw, mode) in modes {
+            assert_eq!(mode as u32, raw);
+            assert_eq!(MixingTrayToolMode::from_u32(raw), mode);
+        }
+        assert_eq!(
+            MixingTrayToolMode::from_u32(4),
+            MixingTrayToolMode::MixBrush
+        );
+        assert_eq!(
+            MixingTrayToolMode::from_u32(u32::MAX),
+            MixingTrayToolMode::MixBrush
+        );
+    }
 }
