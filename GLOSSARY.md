@@ -46,6 +46,14 @@ _Avoid_: herramienta genérica, preset de pincel
 Cantidad de pigmento y proporción de agua retenidas por el útil pictórico al entrar en contacto con el soporte.
 _Avoid_: opacidad, flujo digital
 
+**Receta de pigmentos**:
+Proporción específica de pigmentos y agua preparada en la bandeja de mezcla, cargada en un útil pictórico o presente en un lavado húmedo.
+_Avoid_: color mezclado, código RGB, valor hexadecimal
+
+**Muestreo físico**:
+Captura directa de la receta de pigmentos desde una zona húmeda o la bandeja de mezcla, o su aproximación equivalente con pigmentos del estuche cuando la pintura ya está seca.
+_Avoid_: cuentagotas RGB, copiar hex
+
 **Ligereza**:
 Principio del estudio que une una interfaz clara, limpia y de baja fricción cognitiva con respuesta fluida al trazo, sin renunciar al realismo físico.
 _Avoid_: app básica, física simplificada
@@ -87,6 +95,10 @@ _Avoid_: borrador de acuarela, goma
 **Pincel seco**:
 Comportamiento físico en el que un pincel con mínima carga de agua deposita pigmento solo sobre las crestas del grano del soporte, dejando blancos naturales en los valles.
 _Avoid_: textura áspera, brocha rasgada
+
+**Viraje de secado**:
+Cambio sutil hacia un acabado más mate y ligeramente más luminoso que experimenta la acuarela al evaporarse el agua superficial y reaparecer el grano seco del soporte.
+_Avoid_: decoloración, pérdida de saturación
 
 **Capa húmeda**:
 Capa de pintura con agua activa sobre el soporte compartido cuya dinámica física evoluciona únicamente mientras está seleccionada, quedando en pausa al cambiar a otra capa.
