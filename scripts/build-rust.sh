@@ -37,7 +37,7 @@ done
 cd "$ROOT_DIR"
 
 echo "==> Building engine-ffi staticlib ($PROFILE)..."
-cargo build -p engine-ffi "${CARGO_FLAGS[@]}"
+cargo build -p engine-ffi ${CARGO_FLAGS[@]+"${CARGO_FLAGS[@]}"}
 
 HEADER_OUT="$ROOT_DIR/apps/macos/Sources/CAvppEngine/include/avpp_engine.h"
 echo "==> Regenerating C ABI header ($HEADER_OUT)..."
