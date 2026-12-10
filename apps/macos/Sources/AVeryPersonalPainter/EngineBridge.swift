@@ -1,4 +1,5 @@
 import CAvppEngine
+import CoreGraphics
 import Foundation
 import QuartzCore
 import os
@@ -84,8 +85,13 @@ private final class StrokeSampleRingBuffer {
 /// Clean `@MainActor` Swift 6 wrapper around the opaque Rust `AvppEngine` handle.
 @MainActor
 final class EngineBridge {
+    private static let mixingTrayDim = 512
+    private static let mixingTrayByteCount = 512 * 512 * 4
+
     private var handleBox: EngineHandleBox?
     private let sampleRing = StrokeSampleRingBuffer()
+    private var mixingTrayScratch = Data(count: EngineBridge.mixingTrayByteCount)
+    private let displayP3Space = CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
 
     var isAttached: Bool {
         handleBox?.raw != nil
@@ -122,6 +128,8 @@ final class EngineBridge {
         handleBox = nil
     }
 
+    // MARK: - Surface & Viewport
+
     func resizeSurface(width: UInt32, height: UInt32, scaleFactor: Float) {
         guard let handle = handleBox?.raw else { return }
         engine_resize_surface(handle, max(width, 1), max(height, 1), max(scaleFactor, 1.0))
@@ -138,14 +146,59 @@ final class EngineBridge {
         engine_set_viewport(handle, camera.ffiState)
     }
 
+    func setStudioTheme(_ theme: StudioThemeChoice) {
+        guard let handle = handleBox?.raw else { return }
+        engine_set_studio_theme(handle, theme.ffiValue)
+    }
+
+    func setRenderMode(moistureMap: Bool) {
+        guard let handle = handleBox?.raw else { return }
+        let mode = moistureMap
+            ? UInt32(AvppRenderMode_MoistureMap.rawValue)
+            : UInt32(AvppRenderMode_StudioPaper.rawValue)
+        engine_set_render_mode(handle, mode)
+    }
+
+    // MARK: - Tools, Pigments & Recipes
+
     func setTool(_ tool: ToolChoice) {
         guard let handle = handleBox?.raw else { return }
         engine_set_tool(handle, tool.ffiValue)
     }
 
-    func setPigment(_ pigment: PigmentChoice) {
+    func setPigmentIndex(_ index: UInt32) {
         guard let handle = handleBox?.raw else { return }
-        engine_set_pigment(handle, pigment.ffiValue)
+        engine_set_pigment(handle, index)
+    }
+
+    func setPigmentRecipe(_ recipe: PigmentRecipeModel) {
+        guard let handle = handleBox?.raw else { return }
+        engine_set_pigment_recipe(handle, recipe.ffiValue)
+    }
+
+    func activePigmentRecipe() -> PigmentRecipeModel {
+        guard let handle = handleBox?.raw else { return .single(slot: 0, water: 0.65, load: 0.72) }
+        return PigmentRecipeModel(cValue: engine_get_pigment_recipe(handle))
+    }
+
+    @discardableResult
+    func setCustomPigment(
+        slot: UInt32,
+        r: Float,
+        g: Float,
+        b: Float,
+        opacity: CustomOpacityChoice,
+        name: String
+    ) -> Bool {
+        guard let handle = handleBox?.raw else { return false }
+        return name.withCString { cStr in
+            engine_set_custom_pigment(handle, slot, r, g, b, opacity.ffiValue, cStr)
+        }
+    }
+
+    func rinseBrush() {
+        guard let handle = handleBox?.raw else { return }
+        engine_rinse_brush(handle)
     }
 
     func setBrushSize(_ sizePx: Float) {
@@ -163,6 +216,8 @@ final class EngineBridge {
         engine_set_brush_load(handle, load)
     }
 
+    // MARK: - Input Curves, Support & Physics
+
     func setStabilization(_ mode: StabilizationChoice) {
         guard let handle = handleBox?.raw else { return }
         engine_set_stabilization(handle, mode.ffiValue)
@@ -171,6 +226,33 @@ final class EngineBridge {
     func setPressurePreset(_ preset: PressurePresetChoice) {
         guard let handle = handleBox?.raw else { return }
         engine_set_pressure_preset(handle, preset.ffiValue)
+    }
+
+    func setPressureSpline(_ spline: PressureSplineState) {
+        guard let handle = handleBox?.raw else { return }
+        engine_set_pressure_spline(
+            handle,
+            spline.p1x,
+            spline.p1y,
+            spline.p2x,
+            spline.p2y,
+            spline.deadzone
+        )
+    }
+
+    func setSupport(kind: SupportKindChoice, warmth: Float) {
+        guard let handle = handleBox?.raw else { return }
+        engine_set_support(handle, kind.ffiValue, warmth)
+    }
+
+    func supportKind() -> SupportKindChoice {
+        guard let handle = handleBox?.raw else { return .coldPress }
+        return SupportKindChoice(ffiRawValue: engine_get_support_kind(handle))
+    }
+
+    func supportWarmth() -> Float {
+        guard let handle = handleBox?.raw else { return 0.35 }
+        return engine_get_support_warmth(handle)
     }
 
     func setGravity(x: Float, y: Float) {
@@ -183,13 +265,12 @@ final class EngineBridge {
         engine_set_drying_paused(handle, paused)
     }
 
-    func setRenderMode(moistureMap: Bool) {
+    func setDryingSpeed(_ speed: Float) {
         guard let handle = handleBox?.raw else { return }
-        let mode = moistureMap
-            ? UInt32(AvppRenderMode_MoistureMap.rawValue)
-            : UInt32(AvppRenderMode_StudioPaper.rawValue)
-        engine_set_render_mode(handle, mode)
+        engine_set_drying_speed(handle, speed)
     }
+
+    // MARK: - Stroke Samples & Canvas Actions
 
     func enqueueStrokeSample(_ sample: StrokeSampleC) {
         if sampleRing.isFull {
@@ -223,6 +304,192 @@ final class EngineBridge {
         sampleRing.clear()
         engine_clear_canvas(handle)
     }
+
+    // MARK: - Layers
+
+    func layerCount() -> UInt32 {
+        guard let handle = handleBox?.raw else { return 0 }
+        return engine_layer_count(handle)
+    }
+
+    func activeLayerIndex() -> UInt32 {
+        guard let handle = handleBox?.raw else { return 0 }
+        return engine_active_layer_index(handle)
+    }
+
+    func layerInfo(at index: UInt32) -> LayerItem? {
+        guard let handle = handleBox?.raw else { return nil }
+        let c = engine_get_layer_info(handle, index)
+        return LayerItem(index: Int(index), cValue: c)
+    }
+
+    @discardableResult
+    func addLayer(name: String) -> UInt32 {
+        guard let handle = handleBox?.raw else { return UInt32.max }
+        return name.withCString { cStr in
+            engine_add_layer(handle, cStr)
+        }
+    }
+
+    @discardableResult
+    func duplicateLayer(at index: UInt32) -> Int32 {
+        guard let handle = handleBox?.raw else { return -1 }
+        return engine_duplicate_layer(handle, index)
+    }
+
+    @discardableResult
+    func deleteLayer(at index: UInt32) -> Bool {
+        guard let handle = handleBox?.raw else { return false }
+        return engine_delete_layer(handle, index)
+    }
+
+    @discardableResult
+    func selectLayer(at index: UInt32) -> Bool {
+        guard let handle = handleBox?.raw else { return false }
+        return engine_select_layer(handle, index)
+    }
+
+    @discardableResult
+    func moveLayer(from: UInt32, to: UInt32) -> Bool {
+        guard let handle = handleBox?.raw else { return false }
+        return engine_move_layer(handle, from, to)
+    }
+
+    func setLayerVisibility(at index: UInt32, visible: Bool) {
+        guard let handle = handleBox?.raw else { return }
+        engine_set_layer_visibility(handle, index, visible)
+    }
+
+    func setLayerOpacity(at index: UInt32, opacity: Float) {
+        guard let handle = handleBox?.raw else { return }
+        engine_set_layer_opacity(handle, index, opacity)
+    }
+
+    func setLayerLocked(at index: UInt32, locked: Bool) {
+        guard let handle = handleBox?.raw else { return }
+        engine_set_layer_locked(handle, index, locked)
+    }
+
+    func renameLayer(at index: UInt32, name: String) {
+        guard let handle = handleBox?.raw else { return }
+        name.withCString { cStr in
+            engine_rename_layer(handle, index, cStr)
+        }
+    }
+
+    @discardableResult
+    func mergeLayerDown(at index: UInt32) -> Bool {
+        guard let handle = handleBox?.raw else { return false }
+        return engine_merge_layer_down(handle, index)
+    }
+
+    // MARK: - Mixing Tray & Physical Sampling
+
+    func strokeMixingTray(
+        x: Float,
+        y: Float,
+        prevX: Float,
+        prevY: Float,
+        pressure: Float,
+        isStart: Bool
+    ) {
+        guard let handle = handleBox?.raw else { return }
+        engine_stroke_mixing_tray(handle, x, y, prevX, prevY, pressure, isStart)
+    }
+
+    func sampleMixingTray(x: Float, y: Float) -> PigmentRecipeModel {
+        guard let handle = handleBox?.raw else { return .cleanWater() }
+        return PigmentRecipeModel(cValue: engine_sample_mixing_tray(handle, x, y))
+    }
+
+    func clearMixingTray() {
+        guard let handle = handleBox?.raw else { return }
+        engine_clear_mixing_tray(handle)
+    }
+
+    func renderMixingTrayImage() -> CGImage? {
+        guard let handle = handleBox?.raw else { return nil }
+        if mixingTrayScratch.count != Self.mixingTrayByteCount {
+            mixingTrayScratch = Data(count: Self.mixingTrayByteCount)
+        }
+        let ok = mixingTrayScratch.withUnsafeMutableBytes { raw -> Bool in
+            guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else {
+                return false
+            }
+            return engine_render_mixing_tray_rgba8(handle, base, UInt(raw.count))
+        }
+        guard ok else { return nil }
+
+        let copy = Data(mixingTrayScratch)
+        guard let provider = CGDataProvider(data: copy as CFData) else { return nil }
+        return CGImage(
+            width: Self.mixingTrayDim,
+            height: Self.mixingTrayDim,
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            bytesPerRow: Self.mixingTrayDim * 4,
+            space: displayP3Space,
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: true,
+            intent: .defaultIntent
+        )
+    }
+
+    func sampleCanvasPhysical(x: Float, y: Float) -> SampledRecipeResultModel {
+        guard let handle = handleBox?.raw else {
+            return SampledRecipeResultModel(cValue: AvppSampledRecipeC())
+        }
+        return SampledRecipeResultModel(cValue: engine_sample_canvas_physical(handle, x, y))
+    }
+
+    // MARK: - Undo / Redo & Documents
+
+    @discardableResult
+    func undo() -> Bool {
+        guard let handle = handleBox?.raw else { return false }
+        return engine_undo(handle)
+    }
+
+    @discardableResult
+    func redo() -> Bool {
+        guard let handle = handleBox?.raw else { return false }
+        return engine_redo(handle)
+    }
+
+    func newDocument(preset: CanvasPresetChoice, support: SupportKindChoice, warmth: Float) {
+        guard let handle = handleBox?.raw else { return }
+        sampleRing.clear()
+        engine_new_document(handle, preset.ffiValue, support.ffiValue, warmth)
+    }
+
+    @discardableResult
+    func saveAvpp(path: String) -> Bool {
+        guard let handle = handleBox?.raw else { return false }
+        return path.withCString { cStr in
+            engine_save_avpp(handle, cStr)
+        }
+    }
+
+    @discardableResult
+    func loadAvpp(path: String) -> Bool {
+        guard let handle = handleBox?.raw else { return false }
+        sampleRing.clear()
+        return path.withCString { cStr in
+            engine_load_avpp(handle, cStr)
+        }
+    }
+
+    @discardableResult
+    func exportImage(path: String, format: ExportFormatChoice) -> Bool {
+        guard let handle = handleBox?.raw else { return false }
+        return path.withCString { cStr in
+            engine_export_image(handle, cStr, format.ffiValue)
+        }
+    }
+
+    // MARK: - Frame Loop & Telemetry
 
     @discardableResult
     func tickAndRender(dtSec: Float) -> Bool {

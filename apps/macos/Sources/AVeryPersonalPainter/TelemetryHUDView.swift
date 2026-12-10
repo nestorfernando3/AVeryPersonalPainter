@@ -1,13 +1,13 @@
 import SwiftUI
 
-/// Discreet bottom-right telemetry strip with wet status and live brush reservoir meters.
+/// Discreet bottom telemetry strip with wet status, live brush reservoir meters, and engine stats.
 struct TelemetryHUDView: View {
     let model: StudioModel
 
     var body: some View {
         let t = model.telemetry
 
-        HStack(spacing: 12) {
+        HStack(spacing: 11) {
             // Wet state indicator
             HStack(spacing: 5) {
                 Circle()
@@ -21,22 +21,24 @@ struct TelemetryHUDView: View {
             divider
 
             // Brush reservoir micro-meters (water & pigment)
-            HStack(spacing: 8) {
-                reservoirMeter(
-                    label: "Agua",
-                    value: t.brushWaterRemaining,
-                    tint: Color(.displayP3, red: 0.24, green: 0.64, blue: 0.92, opacity: 1.0)
-                )
-                reservoirMeter(
-                    label: "Pigmento",
-                    value: model.selectedTool == .waterBrush || model.stylusEraserActive
-                        ? 0.0
-                        : t.brushPigmentRemaining,
-                    tint: model.selectedPigment.swatchColor
-                )
-            }
+            if !model.selectedTool.isGraphite {
+                HStack(spacing: 8) {
+                    reservoirMeter(
+                        label: "Agua",
+                        value: model.selectedTool == .absorbentSponge ? 0.0 : t.brushWaterRemaining,
+                        tint: Color(.displayP3, red: 0.24, green: 0.64, blue: 0.92, opacity: 1.0)
+                    )
+                    reservoirMeter(
+                        label: "Pigmento",
+                        value: (!model.selectedTool.usesPigmentLoad || model.stylusEraserActive || model.activeRecipe.isCleanWater)
+                            ? 0.0
+                            : t.brushPigmentRemaining,
+                        tint: model.activeDisplayRecipeColor
+                    )
+                }
 
-            divider
+                divider
+            }
 
             // Numeric performance & memory stats
             HStack(spacing: 9) {
@@ -104,7 +106,7 @@ struct TelemetryHUDView: View {
     }
 }
 
-/// Top-right unobtrusive badge visible whenever viewport zoom/rotation/flip differs from 0° fit.
+/// Unobtrusive camera status pill visible whenever viewport zoom/rotation/flip differs from 0° fit.
 struct ViewportStatusPill: View {
     let model: StudioModel
 

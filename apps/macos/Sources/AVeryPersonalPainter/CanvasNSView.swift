@@ -102,6 +102,8 @@ private enum CanvasInteractionMode {
     case painting(pointerKind: PointerKindChoice)
     case panning(lastScreenYDown: CGPoint)
     case rotating(centerYDown: CGPoint, startAngleRad: Float, startUnSnappedRad: Float)
+    case adjustingBrush(anchorYDown: CGPoint, startSize: Float, startWater: Float)
+    case radialGesture(originYDown: CGPoint)
 }
 
 @MainActor
@@ -129,6 +131,7 @@ final class CanvasNSView: NSView {
     // Keyboard hold modifiers
     private var isSpaceHeld: Bool = false
     private var isRHeld: Bool = false
+    private var isIHeld: Bool = false
 
     // Cached tablet proximity & tilt state
     private var isTabletInProximity: Bool = false
@@ -193,6 +196,7 @@ final class CanvasNSView: NSView {
             "opacity": NSNull(),
             "hidden": NSNull(),
             "strokeColor": NSNull(),
+            "fillColor": NSNull(),
         ]
 
         cursorShadowLayer.fillColor = nil
@@ -283,6 +287,9 @@ final class CanvasNSView: NSView {
     private func handleWindowResignedKey() {
         isSpaceHeld = false
         isRHeld = false
+        isIHeld = false
+        model.optionDragHUD = nil
+        model.radialMenu.isOpen = false
         cancelActiveInteractionIfNeeded()
         setMouseCoalescingDisabled(false)
         setHoverCursorVisible(false)
@@ -313,6 +320,7 @@ final class CanvasNSView: NSView {
                   let win = self.window,
                   event.window === win,
                   win.isKeyWindow,
+                  win.attachedSheet == nil,
                   !(win.firstResponder is NSTextView) else {
                 return event
             }
@@ -390,11 +398,9 @@ final class CanvasNSView: NSView {
 
     private func startDisplayLink() {
         stopDisplayLink()
-        // Use macOS 14+ NSView.displayLink(target:selector:) (`CADisplayLink`) rather than
-        // `CAMetalDisplayLink(metalLayer:)` because QuartzCore forbids calling
-        // `-[CAMetalLayer nextDrawable]` (used internally by wgpu's Metal Surface) when a
-        // `CAMetalDisplayLink` owns the layer. `CADisplayLink` still delivers full ProMotion
-        // 120 Hz pacing synchronized to the view's display.
+        // CRITICAL: Keep NSView.displayLink(target:selector:) (`CADisplayLink`) rather than
+        // `CAMetalDisplayLink(metalLayer:)` because QuartzCore throws NSInternalInconsistencyException
+        // when wgpu's Metal Surface calls `-[CAMetalLayer nextDrawable]`.
         let link = self.displayLink(target: self, selector: #selector(handleDisplayLink(_:)))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
         link.add(to: .main, forMode: .common)
@@ -436,9 +442,7 @@ final class CanvasNSView: NSView {
         if now - lastTelemetryPollTime >= (1.0 / 12.0) {
             lastTelemetryPollTime = now
             let snapshot = model.engineBridge.pollTelemetry()
-            if snapshot != model.telemetry {
-                model.telemetry = snapshot
-            }
+            model.handlePolledTelemetry(snapshot)
         }
     }
 
@@ -447,6 +451,10 @@ final class CanvasNSView: NSView {
     private func viewPointYDown(from event: NSEvent) -> CGPoint {
         let p = convert(event.locationInWindow, from: nil)
         return CGPoint(x: p.x, y: bounds.height - p.y)
+    }
+
+    private func currentHoverYDown() -> CGPoint {
+        CGPoint(x: lastHoverPointView.x, y: bounds.height - lastHoverPointView.y)
     }
 
     private func isTabletPointEvent(_ event: NSEvent) -> Bool {
@@ -478,11 +486,10 @@ final class CanvasNSView: NSView {
         return .trackpad
     }
 
-    /// Normalizes AppKit tablet tilt (`[-1, 1] x [-1, 1]`) into `(altitude: 0..π/2, screenAzimuth: 0..2π)`.
     private func normalizedTilt(from event: NSEvent) -> (altitude: Float, screenAzimuth: Float) {
         let tilt = event.tilt
         let tx = Double(tilt.x)
-        let ty = Double(-tilt.y) // AppKit +tilt.y is upward; canvas space is Y-down
+        let ty = Double(-tilt.y)
         let mag = min(hypot(tx, ty), 1.0)
         if !mag.isFinite || mag < 1e-4 {
             return (Float.pi * 0.5, lastStylusScreenAzimuth)
@@ -619,14 +626,15 @@ final class CanvasNSView: NSView {
             spikeMitigator.reset()
         }
         interactionMode = .idle
+        model.optionDragHUD = nil
         setMouseCoalescingDisabled(false)
         setActivelyPainting(false)
     }
 
-    // MARK: - Hover Brush Ring Overlay
+    // MARK: - Hover Brush Ring / Fine Dot Cursor Overlay
 
     private func setHoverCursorVisible(_ visible: Bool) {
-        let shouldShow = visible && !isSpaceHeld && !isRHeld
+        let shouldShow = visible && !isSpaceHeld && !isRHeld && !model.radialMenu.isOpen
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         cursorShadowLayer.isHidden = !shouldShow
@@ -640,50 +648,65 @@ final class CanvasNSView: NSView {
     }
 
     private func updateHoverCursorGeometry() {
-        guard isPointerInside, !isSpaceHeld, !isRHeld else {
+        guard isPointerInside, !isSpaceHeld, !isRHeld, !model.radialMenu.isOpen else {
             setHoverCursorVisible(false)
             return
         }
         switch interactionMode {
-        case .panning, .rotating:
+        case .panning, .rotating, .radialGesture:
             setHoverCursorVisible(false)
             return
-        case .idle, .painting:
+        case .idle, .painting, .adjustingBrush:
             break
         }
 
-        let scale = model.camera.effectiveScreenScale(
-            viewSize: bounds.size,
-            canvasSize: model.activeCanvasSize
-        )
-        let baseRadiusPt = max(Double(model.brushSize) * 0.5 * scale, 2.5)
-        let tiltFactor = max(0.0, min(1.0, 1.0 - Double(lastStylusAltitude) / (Double.pi * 0.5)))
-        let radiusMajor = baseRadiusPt * (1.0 + 0.45 * tiltFactor)
-        let radiusMinor = baseRadiusPt * max(1.0 - 0.18 * tiltFactor, 0.4)
+        let path: CGPath
+        if model.cursorStyle == .fineDot {
+            let dotRadius: CGFloat = 3.0
+            let dotRect = CGRect(
+                x: lastHoverPointView.x - dotRadius,
+                y: lastHoverPointView.y - dotRadius,
+                width: dotRadius * 2.0,
+                height: dotRadius * 2.0
+            )
+            path = CGPath(ellipseIn: dotRect, transform: nil)
+        } else {
+            let scale = model.camera.effectiveScreenScale(
+                viewSize: bounds.size,
+                canvasSize: model.activeCanvasSize
+            )
+            let baseRadiusPt = max(Double(model.brushSize) * 0.5 * scale, 2.5)
+            let tiltFactor = max(0.0, min(1.0, 1.0 - Double(lastStylusAltitude) / (Double.pi * 0.5)))
+            let toolAspect = model.selectedTool.cursorBaseAspect
+            let radiusMajor = baseRadiusPt * (1.0 + 0.45 * tiltFactor) * sqrt(toolAspect)
+            let radiusMinor = max(baseRadiusPt * max(1.0 - 0.18 * tiltFactor, 0.4) / sqrt(toolAspect), 1.8)
 
-        // Screen-space ellipse angle in AppKit bottom-left coordinates (negate Y-down azimuth)
-        let screenAngleAppKit = CGFloat(-lastStylusScreenAzimuth)
-        var transform = CGAffineTransform(translationX: lastHoverPointView.x, y: lastHoverPointView.y)
-        transform = transform.rotated(by: screenAngleAppKit)
+            let screenAngleAppKit = CGFloat(-lastStylusScreenAzimuth)
+            var transform = CGAffineTransform(translationX: lastHoverPointView.x, y: lastHoverPointView.y)
+            transform = transform.rotated(by: screenAngleAppKit)
 
-        let rect = CGRect(
-            x: -radiusMajor,
-            y: -radiusMinor,
-            width: radiusMajor * 2.0,
-            height: radiusMinor * 2.0
-        )
-        let path = CGPath(ellipseIn: rect, transform: &transform)
+            let rect = CGRect(
+                x: -radiusMajor,
+                y: -radiusMinor,
+                width: radiusMajor * 2.0,
+                height: radiusMinor * 2.0
+            )
+            path = CGPath(ellipseIn: rect, transform: &transform)
+        }
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         cursorShadowLayer.path = path
         cursorRingLayer.path = path
-        if model.stylusEraserActive {
+        if model.stylusEraserActive || model.selectedTool == .absorbentSponge || model.selectedTool == .kneadedEraser {
             cursorRingLayer.lineDashPattern = [4, 3]
             cursorRingLayer.strokeColor = NSColor(srgbRed: 0.98, green: 0.84, blue: 0.55, alpha: 0.95).cgColor
         } else if model.selectedTool == .waterBrush {
             cursorRingLayer.lineDashPattern = nil
             cursorRingLayer.strokeColor = NSColor(srgbRed: 0.72, green: 0.92, blue: 1.0, alpha: 0.95).cgColor
+        } else if model.selectedTool.isGraphite {
+            cursorRingLayer.lineDashPattern = nil
+            cursorRingLayer.strokeColor = NSColor(srgbRed: 0.82, green: 0.82, blue: 0.84, alpha: 0.92).cgColor
         } else {
             cursorRingLayer.lineDashPattern = nil
             cursorRingLayer.strokeColor = NSColor.white.withAlphaComponent(0.92).cgColor
@@ -696,14 +719,12 @@ final class CanvasNSView: NSView {
     // MARK: - AppKit Mouse, Tablet & Sidecar Events
 
     override func mouseEntered(with event: NSEvent) {
-        // Never access `event.subtype` inside `mouseEntered`/`mouseExited`.
         isPointerInside = true
         let pt = convert(event.locationInWindow, from: nil)
         updateHoverCursor(viewPointAppKit: pt)
     }
 
     override func mouseExited(with event: NSEvent) {
-        // Never access `event.subtype` inside `mouseEntered`/`mouseExited`.
         isPointerInside = false
         setHoverCursorVisible(false)
     }
@@ -752,7 +773,7 @@ final class CanvasNSView: NSView {
         }
     }
 
-    /// Apple Pencil double-tap via Sidecar toggles Round Brush <-> Water Brush.
+    /// Apple Pencil double-tap via Sidecar toggles active brush <-> Water Brush.
     override func changeMode(with event: NSEvent) {
         model.toggleRoundAndWaterBrush()
         NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
@@ -769,6 +790,13 @@ final class CanvasNSView: NSView {
 
         let screenYDown = viewPointYDown(from: event)
 
+        // Hold `I` + click -> Physical Sampling on canvas
+        if isIHeld {
+            performPhysicalSample(atScreenYDown: screenYDown)
+            return
+        }
+
+        // Spring-loaded `Espacio` + drag -> Pan
         if isSpaceHeld {
             interactionMode = .panning(lastScreenYDown: screenYDown)
             NSCursor.closedHand.set()
@@ -776,6 +804,7 @@ final class CanvasNSView: NSView {
             return
         }
 
+        // Spring-loaded `R` + drag -> Rotate
         if isRHeld {
             let center = CGPoint(x: bounds.width * 0.5, y: bounds.height * 0.5)
             let startAngle = Float(atan2(screenYDown.y - center.y, screenYDown.x - center.x))
@@ -788,6 +817,27 @@ final class CanvasNSView: NSView {
             setHoverCursorVisible(false)
             return
         }
+
+        // Spring-loaded `Option` + drag -> Live Brush Size (horizontal) & Water (vertical)
+        if event.modifierFlags.contains(.option) {
+            interactionMode = .adjustingBrush(
+                anchorYDown: screenYDown,
+                startSize: model.brushSize,
+                startWater: model.brushWater
+            )
+            model.optionDragHUD = OptionDragHUDState(
+                locationYDown: screenYDown,
+                sizePx: model.brushSize,
+                water: model.brushWater,
+                showWater: model.selectedTool.usesWater
+            )
+            let pt = convert(event.locationInWindow, from: nil)
+            updateHoverCursor(viewPointAppKit: pt)
+            return
+        }
+
+        // Auto-collapse unpinned physical palette & radial menu when brush touches the sheet
+        model.handleCanvasTouchDown()
 
         let pointerKind = resolvePointerKind(for: event)
         interactionMode = .painting(pointerKind: pointerKind)
@@ -806,7 +856,7 @@ final class CanvasNSView: NSView {
         let screenYDown = viewPointYDown(from: event)
 
         switch interactionMode {
-        case .idle:
+        case .idle, .radialGesture:
             break
 
         case .panning(let lastPt):
@@ -831,6 +881,25 @@ final class CanvasNSView: NSView {
                 anchorScreenYDown: center
             )
 
+        case .adjustingBrush(let anchor, let startSize, let startWater):
+            let dx = Float(screenYDown.x - anchor.x)
+            let dy = Float(anchor.y - screenYDown.y) // Drag up = more water
+            let scaleFactor = exp(dx * 0.0085)
+            let newSize = min(max(startSize * scaleFactor, model.selectedTool.minSize), model.selectedTool.maxSize)
+            model.brushSize = newSize
+            if model.selectedTool.usesWater {
+                let newWater = min(max(startWater + dy * 0.0045, 0.0), 1.0)
+                model.brushWater = newWater
+            }
+            model.optionDragHUD = OptionDragHUDState(
+                locationYDown: anchor,
+                sizePx: model.brushSize,
+                water: model.brushWater,
+                showWater: model.selectedTool.usesWater
+            )
+            let anchorAppKit = CGPoint(x: anchor.x, y: bounds.height - anchor.y)
+            updateHoverCursor(viewPointAppKit: anchorAppKit)
+
         case .painting(let pointerKind):
             let sample = buildStrokeSample(from: event, phase: .move, pointerKind: pointerKind)
             enqueueIfNotDuplicate(sample)
@@ -842,6 +911,7 @@ final class CanvasNSView: NSView {
     override func mouseUp(with event: NSEvent) {
         defer {
             interactionMode = .idle
+            model.optionDragHUD = nil
             setMouseCoalescingDisabled(false)
             setActivelyPainting(false)
             if isSpaceHeld {
@@ -858,34 +928,78 @@ final class CanvasNSView: NSView {
         }
     }
 
-    override func otherMouseDown(with event: NSEvent) {
+    // MARK: - Stylus Barrel / Secondary Button -> Radial Quick Menu
+
+    private func openRadialMenu(at screenYDown: CGPoint) {
         window?.makeFirstResponder(self)
-        let screenYDown = viewPointYDown(from: event)
-        interactionMode = .panning(lastScreenYDown: screenYDown)
-        NSCursor.closedHand.set()
+        withAnimation(.snappy(duration: 0.14)) {
+            model.radialMenu = RadialMenuState(
+                isOpen: true,
+                centerYDown: screenYDown,
+                hoveredIndex: nil
+            )
+        }
+        interactionMode = .radialGesture(originYDown: screenYDown)
         setHoverCursorVisible(false)
     }
 
-    override func otherMouseDragged(with event: NSEvent) {
-        guard case .panning(let lastPt) = interactionMode else { return }
-        let screenYDown = viewPointYDown(from: event)
-        var next = model.camera
-        next.panByScreenDelta(
-            dx: Double(screenYDown.x - lastPt.x),
-            dy: Double(screenYDown.y - lastPt.y),
-            viewSize: bounds.size,
-            canvasSize: model.activeCanvasSize
+    private func trackRadialMenuDrag(to screenYDown: CGPoint) {
+        guard case .radialGesture(let origin) = interactionMode else { return }
+        let count = 4 + min(model.recentTools.count, 3)
+        let hovered = RadialMenuView.resolvePetalIndex(
+            from: origin,
+            pointer: screenYDown,
+            itemCount: count
         )
-        model.updateCamera(next)
-        interactionMode = .panning(lastScreenYDown: screenYDown)
+        if model.radialMenu.hoveredIndex != hovered {
+            model.radialMenu.hoveredIndex = hovered
+            if hovered != nil {
+                NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+            }
+        }
+    }
+
+    private func finishRadialMenuGesture(at screenYDown: CGPoint) {
+        guard case .radialGesture(let origin) = interactionMode else { return }
+        interactionMode = .idle
+        let count = 4 + min(model.recentTools.count, 3)
+        if let picked = RadialMenuView.resolvePetalIndex(
+            from: origin,
+            pointer: screenYDown,
+            itemCount: count
+        ) {
+            RadialMenuView.executeItem(at: picked, model: model)
+            withAnimation(.easeOut(duration: 0.12)) {
+                model.radialMenu.isOpen = false
+                model.radialMenu.hoveredIndex = nil
+            }
+            updateHoverCursorGeometry()
+        }
+        // If released right at the center without dragging, keep the radial menu open for a tap!
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        openRadialMenu(at: viewPointYDown(from: event))
+    }
+
+    override func rightMouseDragged(with event: NSEvent) {
+        trackRadialMenuDrag(to: viewPointYDown(from: event))
+    }
+
+    override func rightMouseUp(with event: NSEvent) {
+        finishRadialMenuGesture(at: viewPointYDown(from: event))
+    }
+
+    override func otherMouseDown(with event: NSEvent) {
+        openRadialMenu(at: viewPointYDown(from: event))
+    }
+
+    override func otherMouseDragged(with event: NSEvent) {
+        trackRadialMenuDrag(to: viewPointYDown(from: event))
     }
 
     override func otherMouseUp(with event: NSEvent) {
-        if case .panning = interactionMode {
-            interactionMode = .idle
-            NSCursor.arrow.set()
-            updateHoverCursorGeometry()
-        }
+        finishRadialMenuGesture(at: viewPointYDown(from: event))
     }
 
     // MARK: - Trackpad & Mouse Navigation Gestures
@@ -893,7 +1007,6 @@ final class CanvasNSView: NSView {
     override func scrollWheel(with event: NSEvent) {
         let screenYDown = viewPointYDown(from: event)
 
-        // Option + scroll wheel provides convenient mouse-wheel zoom around pointer.
         if event.modifierFlags.contains(.option) {
             let rawDelta = event.hasPreciseScrollingDeltas
                 ? Double(event.scrollingDeltaY) * 0.005
@@ -930,7 +1043,6 @@ final class CanvasNSView: NSView {
             rotationSnapEngaged = abs(model.camera.rotationRad) < 1e-4
         }
 
-        // AppKit rotation is degrees CCW; Y-down canvas rotation is radians CW.
         let deltaRad = Float(-Double(event.rotation) * .pi / 180.0)
         gestureUnSnappedRotation = ViewportCamera.normalizedAngle(gestureUnSnappedRotation + deltaRad)
 
@@ -998,7 +1110,23 @@ final class CanvasNSView: NSView {
         model.updateCamera(next)
     }
 
-    // MARK: - Keyboard Shortcuts
+    private func performPhysicalSample(atScreenYDown screenYDown: CGPoint) {
+        let canvasPt = model.camera.screenToCanvas(
+            screenPointYDown: screenYDown,
+            viewSize: bounds.size,
+            canvasSize: model.activeCanvasSize
+        )
+        let cw = model.activeCanvasSize.width
+        let ch = model.activeCanvasSize.height
+        let clamped = CGPoint(
+            x: min(max(canvasPt.x, 0), max(cw - 1, 0)),
+            y: min(max(canvasPt.y, 0), max(ch - 1, 0))
+        )
+        model.sampleCanvasPhysical(canvasPoint: clamped)
+        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+    }
+
+    // MARK: - Bimanual Keyboard Shortcuts
 
     override func keyDown(with event: NSEvent) {
         if !handleStudioKeyDown(event) {
@@ -1014,6 +1142,21 @@ final class CanvasNSView: NSView {
 
     private func handleStudioKeyDown(_ event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection([.command, .control, .option])
+
+        // Escape dismisses radial menu or open palette
+        if event.keyCode == 53 && modifiers.isEmpty {
+            if model.radialMenu.isOpen {
+                withAnimation(.easeOut(duration: 0.12)) {
+                    model.radialMenu.isOpen = false
+                }
+                return true
+            }
+            if model.isPaletteOpen {
+                model.togglePalette()
+                return true
+            }
+            return false
+        }
 
         // Space hold for canvas pan
         if event.keyCode == 49 && modifiers.isEmpty {
@@ -1049,6 +1192,19 @@ final class CanvasNSView: NSView {
                 }
             }
             return true
+        case "i":
+            if !event.isARepeat {
+                isIHeld = true
+                if isPointerInside {
+                    performPhysicalSample(atScreenYDown: currentHoverYDown())
+                }
+            }
+            return true
+        case "p":
+            if !event.isARepeat {
+                model.togglePalette()
+            }
+            return true
         case "d":
             if !event.isARepeat {
                 model.dryInstantly()
@@ -1056,7 +1212,7 @@ final class CanvasNSView: NSView {
             return true
         case "w":
             if !event.isARepeat {
-                model.toggleRoundAndWaterBrush()
+                model.rinseBrush()
                 updateHoverCursorGeometry()
             }
             return true
@@ -1091,13 +1247,19 @@ final class CanvasNSView: NSView {
             return true
         }
 
-        if event.charactersIgnoringModifiers?.lowercased() == "r" {
-            isRHeld = false
-            if case .idle = interactionMode {
-                NSCursor.arrow.set()
-                updateHoverCursorGeometry()
+        if let chars = event.charactersIgnoringModifiers?.lowercased() {
+            if chars == "r" {
+                isRHeld = false
+                if case .idle = interactionMode {
+                    NSCursor.arrow.set()
+                    updateHoverCursorGeometry()
+                }
+                return true
             }
-            return true
+            if chars == "i" {
+                isIHeld = false
+                return true
+            }
         }
 
         return false

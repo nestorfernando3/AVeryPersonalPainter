@@ -1,12 +1,18 @@
 //! Narrow C ABI facade generated with `cbindgen` for native shells (`apps/macos`).
 //! Keeps zero-copy `StrokeSampleC` (40 bytes aligned) ring-buffer ingestion and
-//! coarse-grained engine commands per ADR-0001 and Issue #13.
+//! coarse-grained engine commands per ADR-0001 through ADR-0006 and Issue #13.
 
-use core::ffi::c_void;
+use core::ffi::{c_char, c_void, CStr};
 use core::slice;
+use std::borrow::Cow;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::PathBuf;
 
-use engine_core::{CanvasSizePreset, EngineTelemetry, LayerWetState, PigmentId, ToolKind};
+use engine_core::{
+    linear_p3_encode_transfer, CanvasSizePreset, ColorP3, CustomOpacityLevel, EngineTelemetry,
+    ExportFormat, LayerInfo, LayerWetState, PigmentCatalog, PigmentId, PigmentRecipe,
+    PigmentSetKind, SampledRecipeResult, StudioTheme, SupportKind, ToolKind, MAX_PIGMENT_SLOTS,
+};
 use engine_gpu::{EngineConfig, RenderMode, ViewportTransform, WatercolorEngine};
 use engine_stroke::{
     PointerKind, PressureCurvePreset, StabilizationMode, StrokePhase, StrokeSample,
@@ -14,6 +20,8 @@ use engine_stroke::{
 
 const INITIAL_SCRATCH_SAMPLES_CAPACITY: usize = 1024;
 const MAX_STROKE_SAMPLE_BATCH: usize = isize::MAX as usize / core::mem::size_of::<StrokeSampleC>();
+/// Expected RGBA8 byte length for the 512x512 ceramic mixing tray preview buffer.
+pub const MIXING_TRAY_RGBA8_BYTES: usize = 512 * 512 * 4;
 
 /// Opaque handle to the Rust watercolor engine owned by the native host.
 pub struct AvppEngine {
@@ -274,6 +282,135 @@ impl From<PressureCurvePreset> for AvppPressurePreset {
     }
 }
 
+/// Curated cotton paper support kind for C ABI (Issue #7).
+#[repr(u32)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum AvppSupportKind {
+    ColdPressCotton = 0,
+    RoughCotton = 1,
+    HotPressCotton = 2,
+    WarmCreamCotton = 3,
+}
+
+impl From<AvppSupportKind> for SupportKind {
+    fn from(value: AvppSupportKind) -> Self {
+        SupportKind::from_u32(value as u32)
+    }
+}
+
+impl From<SupportKind> for AvppSupportKind {
+    fn from(value: SupportKind) -> Self {
+        match value {
+            SupportKind::ColdPressCotton => Self::ColdPressCotton,
+            SupportKind::RoughCotton => Self::RoughCotton,
+            SupportKind::HotPressCotton => Self::HotPressCotton,
+            SupportKind::WarmCreamCotton => Self::WarmCreamCotton,
+        }
+    }
+}
+
+/// Neutral studio desk surround theme for C ABI.
+#[repr(u32)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum AvppStudioTheme {
+    LightStone = 0,
+    DarkNeutral = 1,
+}
+
+impl From<AvppStudioTheme> for StudioTheme {
+    fn from(value: AvppStudioTheme) -> Self {
+        StudioTheme::from_u32(value as u32)
+    }
+}
+
+impl From<StudioTheme> for AvppStudioTheme {
+    fn from(value: StudioTheme) -> Self {
+        match value {
+            StudioTheme::LightStone => Self::LightStone,
+            StudioTheme::DarkNeutral => Self::DarkNeutral,
+        }
+    }
+}
+
+/// Export image format enum for C ABI (ADR-0006 & Issue #12).
+#[repr(u32)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum AvppExportFormat {
+    Png8DisplayP3 = 0,
+    Png16DisplayP3 = 1,
+    Png8Srgb = 2,
+    JpegDisplayP3 = 3,
+    JpegSrgb = 4,
+}
+
+impl From<AvppExportFormat> for ExportFormat {
+    fn from(value: AvppExportFormat) -> Self {
+        ExportFormat::from_u32(value as u32)
+    }
+}
+
+impl From<ExportFormat> for AvppExportFormat {
+    fn from(value: ExportFormat) -> Self {
+        match value {
+            ExportFormat::Png8DisplayP3 => Self::Png8DisplayP3,
+            ExportFormat::Png16DisplayP3 => Self::Png16DisplayP3,
+            ExportFormat::Png8Srgb => Self::Png8Srgb,
+            ExportFormat::JpegDisplayP3 => Self::JpegDisplayP3,
+            ExportFormat::JpegSrgb => Self::JpegSrgb,
+        }
+    }
+}
+
+/// Discreet 3-level optical covering level for custom `+` pigments (Issue #9).
+#[repr(u32)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum AvppCustomOpacityLevel {
+    Transparent = 0,
+    SemiOpaque = 1,
+    Opaque = 2,
+}
+
+impl From<AvppCustomOpacityLevel> for CustomOpacityLevel {
+    fn from(value: AvppCustomOpacityLevel) -> Self {
+        CustomOpacityLevel::from_u32(value as u32)
+    }
+}
+
+impl From<CustomOpacityLevel> for AvppCustomOpacityLevel {
+    fn from(value: CustomOpacityLevel) -> Self {
+        match value {
+            CustomOpacityLevel::Transparent => Self::Transparent,
+            CustomOpacityLevel::SemiOpaque => Self::SemiOpaque,
+            CustomOpacityLevel::Opaque => Self::Opaque,
+        }
+    }
+}
+
+/// Curated factory pigment set selector for C ABI (Issue #7).
+#[repr(u32)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum AvppPigmentSetKind {
+    Classic14 = 0,
+    LimitedTriad = 1,
+    EarthBotanical = 2,
+}
+
+impl From<AvppPigmentSetKind> for PigmentSetKind {
+    fn from(value: AvppPigmentSetKind) -> Self {
+        PigmentSetKind::from_u32(value as u32)
+    }
+}
+
+impl From<PigmentSetKind> for AvppPigmentSetKind {
+    fn from(value: PigmentSetKind) -> Self {
+        match value {
+            PigmentSetKind::Classic14 => Self::Classic14,
+            PigmentSetKind::LimitedTriad => Self::LimitedTriad,
+            PigmentSetKind::EarthBotanical => Self::EarthBotanical,
+        }
+    }
+}
+
 /// Zero-copy 40-byte aligned stylus/mouse sample matching Issue #13 contract.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -321,7 +458,8 @@ impl From<ViewportStateC> for ViewportTransform {
     }
 }
 
-/// Engine telemetry snapshot polled by the macOS HUD.
+/// Engine telemetry snapshot polled by the macOS HUD and studio rail.
+/// `active_recipe_r/g/b` are transfer-encoded Display P3 values in `[0.0, 1.0]`.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub struct EngineTelemetryC {
@@ -336,13 +474,25 @@ pub struct EngineTelemetryC {
     pub vram_bytes: u64,
     pub brush_water_remaining: f32,
     pub brush_pigment_remaining: f32,
+    pub layer_count: u32,
+    pub active_layer_index: u32,
+    pub undo_steps: u32,
+    pub redo_steps: u32,
+    pub undo_ram_bytes: u64,
+    pub active_recipe_r: f32,
+    pub active_recipe_g: f32,
+    pub active_recipe_b: f32,
+    pub can_undo: bool,
+    pub can_redo: bool,
+    pub _pad: [u8; 2],
 }
 
-const _: () = assert!(core::mem::size_of::<EngineTelemetryC>() == 48);
+const _: () = assert!(core::mem::size_of::<EngineTelemetryC>() == 88);
 const _: () = assert!(core::mem::align_of::<EngineTelemetryC>() == 8);
 
 impl From<EngineTelemetry> for EngineTelemetryC {
     fn from(t: EngineTelemetry) -> Self {
+        let [r, g, b] = linear_p3_encode_transfer(t.active_recipe_p3);
         Self {
             fps: t.fps,
             gpu_frame_ms: t.gpu_frame_ms,
@@ -355,6 +505,206 @@ impl From<EngineTelemetry> for EngineTelemetryC {
             vram_bytes: t.vram_bytes,
             brush_water_remaining: t.brush_water_remaining,
             brush_pigment_remaining: t.brush_pigment_remaining,
+            layer_count: t.layer_count,
+            active_layer_index: t.active_layer_index,
+            undo_steps: t.undo_steps,
+            redo_steps: t.redo_steps,
+            undo_ram_bytes: t.undo_ram_bytes,
+            active_recipe_r: r,
+            active_recipe_g: g,
+            active_recipe_b: b,
+            can_undo: t.can_undo,
+            can_redo: t.can_redo,
+            _pad: [0; 2],
+        }
+    }
+}
+
+/// Fixed-size layer metadata snapshot for the Layers popover.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct AvppLayerInfoC {
+    pub id: u64,
+    pub opacity: f32,
+    pub wet_state: u32,
+    pub visible: bool,
+    pub locked: bool,
+    pub has_graphite: bool,
+    pub has_paint: bool,
+    pub valid: bool,
+    pub _pad: [u8; 3],
+    pub name: [u8; 64],
+}
+
+const _: () = assert!(core::mem::size_of::<AvppLayerInfoC>() == 88);
+const _: () = assert!(core::mem::align_of::<AvppLayerInfoC>() == 8);
+
+impl Default for AvppLayerInfoC {
+    fn default() -> Self {
+        Self {
+            id: 0,
+            opacity: 1.0,
+            wet_state: LayerWetState::Dry as u32,
+            visible: false,
+            locked: false,
+            has_graphite: false,
+            has_paint: false,
+            valid: false,
+            _pad: [0; 3],
+            name: [0; 64],
+        }
+    }
+}
+
+impl From<LayerInfo> for AvppLayerInfoC {
+    fn from(info: LayerInfo) -> Self {
+        Self {
+            id: info.id,
+            opacity: sanitize_f32(info.opacity, 1.0).clamp(0.0, 1.0),
+            wet_state: info.wet_state as u32,
+            visible: info.visible,
+            locked: info.locked,
+            has_graphite: info.has_graphite,
+            has_paint: info.has_paint,
+            valid: true,
+            _pad: [0; 3],
+            name: write_utf8_fixed(&info.name),
+        }
+    }
+}
+
+const _: () = assert!(MAX_PIGMENT_SLOTS == 16);
+
+/// 16-slot physical pigment recipe exchanged with the palette, mixing tray, and sampler.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct AvppRecipeC {
+    pub slots: [f32; 16],
+    pub water: f32,
+    pub load: f32,
+}
+
+const _: () = assert!(core::mem::size_of::<AvppRecipeC>() == 72);
+const _: () = assert!(core::mem::align_of::<AvppRecipeC>() == 4);
+
+impl Default for AvppRecipeC {
+    fn default() -> Self {
+        Self::from(PigmentRecipe::default())
+    }
+}
+
+impl From<PigmentRecipe> for AvppRecipeC {
+    fn from(recipe: PigmentRecipe) -> Self {
+        let mut slots = [0.0f32; MAX_PIGMENT_SLOTS];
+        for (dst, &src) in slots.iter_mut().zip(recipe.slots.iter()) {
+            *dst = sanitize_f32(src, 0.0).max(0.0);
+        }
+        Self {
+            slots,
+            water: sanitize_f32(recipe.water, 0.65).clamp(0.0, 1.0),
+            load: sanitize_f32(recipe.load, 0.72).clamp(0.0, 1.0),
+        }
+    }
+}
+
+impl From<AvppRecipeC> for PigmentRecipe {
+    fn from(recipe: AvppRecipeC) -> Self {
+        let mut slots = [0.0f32; MAX_PIGMENT_SLOTS];
+        for (dst, &src) in slots.iter_mut().zip(recipe.slots.iter()) {
+            *dst = sanitize_f32(src, 0.0).max(0.0);
+        }
+        Self {
+            slots,
+            water: sanitize_f32(recipe.water, 0.65).clamp(0.0, 1.0),
+            load: sanitize_f32(recipe.load, 0.72).clamp(0.0, 1.0),
+        }
+    }
+}
+
+/// Result of physical sampling (`I`) on canvas wet paint or dried pigment.
+/// `preview_r/g/b` are transfer-encoded Display P3 values in `[0.0, 1.0]`.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct AvppSampledRecipeC {
+    pub recipe: AvppRecipeC,
+    pub preview_r: f32,
+    pub preview_g: f32,
+    pub preview_b: f32,
+    pub perceptual_delta: f32,
+    pub exact_wet_sample: bool,
+    pub used_custom_fallback: bool,
+    pub _pad: [u8; 2],
+}
+
+const _: () = assert!(core::mem::size_of::<AvppSampledRecipeC>() == 92);
+const _: () = assert!(core::mem::align_of::<AvppSampledRecipeC>() == 4);
+
+impl Default for AvppSampledRecipeC {
+    fn default() -> Self {
+        Self {
+            recipe: AvppRecipeC::default(),
+            preview_r: 0.95,
+            preview_g: 0.94,
+            preview_b: 0.92,
+            perceptual_delta: 0.0,
+            exact_wet_sample: false,
+            used_custom_fallback: false,
+            _pad: [0; 2],
+        }
+    }
+}
+
+impl From<SampledRecipeResult> for AvppSampledRecipeC {
+    fn from(sampled: SampledRecipeResult) -> Self {
+        let [r, g, b] = linear_p3_encode_transfer(sampled.preview_p3);
+        Self {
+            recipe: AvppRecipeC::from(sampled.recipe),
+            preview_r: r,
+            preview_g: g,
+            preview_b: b,
+            perceptual_delta: sanitize_f32(sampled.perceptual_delta, 0.0).max(0.0),
+            exact_wet_sample: sampled.exact_wet_sample,
+            used_custom_fallback: sampled.used_custom_fallback,
+            _pad: [0; 2],
+        }
+    }
+}
+
+/// Physical and colorimetric metadata for one curated traditional pigment (indices `0..14`).
+/// `preview_r/g/b` are transfer-encoded Display P3 values in `[0.0, 1.0]`.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct AvppPigmentMetaC {
+    pub id: u32,
+    pub preview_r: f32,
+    pub preview_g: f32,
+    pub preview_b: f32,
+    pub granulation: f32,
+    pub staining: f32,
+    pub transparency: f32,
+    pub valid: bool,
+    pub _pad: [u8; 3],
+    pub name: [u8; 64],
+    pub code: [u8; 16],
+}
+
+const _: () = assert!(core::mem::size_of::<AvppPigmentMetaC>() == 112);
+const _: () = assert!(core::mem::align_of::<AvppPigmentMetaC>() == 4);
+
+impl Default for AvppPigmentMetaC {
+    fn default() -> Self {
+        Self {
+            id: 0,
+            preview_r: 0.0,
+            preview_g: 0.0,
+            preview_b: 0.0,
+            granulation: 0.0,
+            staining: 0.0,
+            transparency: 0.0,
+            valid: false,
+            _pad: [0; 3],
+            name: [0; 64],
+            code: [0; 16],
         }
     }
 }
@@ -375,6 +725,70 @@ fn sanitize_f64(value: f64, fallback: f64) -> f64 {
     } else {
         fallback
     }
+}
+
+#[inline]
+fn decode_srgb_transfer_channel(value: f32) -> f32 {
+    let x = sanitize_f32(value, 0.0).clamp(0.0, 1.0);
+    if x <= 0.04045 {
+        x / 12.92
+    } else {
+        ((x + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+#[inline]
+fn decode_p3_transfer_to_linear(r: f32, g: f32, b: f32) -> ColorP3 {
+    ColorP3 {
+        r: decode_srgb_transfer_channel(r),
+        g: decode_srgb_transfer_channel(g),
+        b: decode_srgb_transfer_channel(b),
+    }
+}
+
+fn write_utf8_fixed<const N: usize>(src: &str) -> [u8; N] {
+    let mut buf = [0u8; N];
+    if N <= 1 {
+        return buf;
+    }
+    let max_bytes = N - 1;
+    let mut end = src.len().min(max_bytes);
+    while end > 0 && !src.is_char_boundary(end) {
+        end -= 1;
+    }
+    buf[..end].copy_from_slice(&src.as_bytes()[..end]);
+    buf[end] = 0;
+    buf
+}
+
+unsafe fn read_c_str_lossy<'a>(ptr: *const c_char) -> Option<Cow<'a, str>> {
+    if ptr.is_null() {
+        return None;
+    }
+    Some(CStr::from_ptr(ptr).to_string_lossy())
+}
+
+#[cfg(unix)]
+unsafe fn read_c_path(ptr: *const c_char) -> Option<PathBuf> {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    if ptr.is_null() {
+        return None;
+    }
+    let bytes = CStr::from_ptr(ptr).to_bytes();
+    if bytes.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(OsStr::from_bytes(bytes)))
+}
+
+#[cfg(not(unix))]
+unsafe fn read_c_path(ptr: *const c_char) -> Option<PathBuf> {
+    let s = read_c_str_lossy(ptr)?;
+    if s.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(s.as_ref()))
 }
 
 #[inline]
@@ -509,7 +923,7 @@ pub unsafe extern "C" fn engine_resize_surface(
     });
 }
 
-/// Switch between 2K (2048x2048) and 4K (4096x4096) canvas presets.
+/// Switch canvas resolution preset (`2K`, `4K`, `A4`, `3:2`).
 ///
 /// # Safety
 /// `engine` must be a valid pointer to `AvppEngine`.
@@ -560,6 +974,119 @@ pub unsafe extern "C" fn engine_set_pigment(engine: *mut AvppEngine, pigment: Av
     ffi_guard("engine_set_pigment", (), || {
         if let Some(eng) = engine.as_mut() {
             eng.inner.set_pigment(PigmentId::from(pigment));
+        }
+    });
+}
+
+/// Query static metadata for one of the 14 traditional factory pigments (`index` in `0..14`).
+#[no_mangle]
+pub extern "C" fn engine_get_pigment_meta(index: u32) -> AvppPigmentMetaC {
+    ffi_guard(
+        "engine_get_pigment_meta",
+        AvppPigmentMetaC::default(),
+        || {
+            let catalog = PigmentCatalog::v1_full();
+            let all = catalog.all_pigments();
+            let Some(profile) = all.get(index as usize) else {
+                return AvppPigmentMetaC::default();
+            };
+            let [r, g, b] = linear_p3_encode_transfer(profile.preview_p3);
+            AvppPigmentMetaC {
+                id: profile.id as u32,
+                preview_r: r,
+                preview_g: g,
+                preview_b: b,
+                granulation: profile.granulation,
+                staining: profile.staining,
+                transparency: profile.transparency,
+                valid: true,
+                _pad: [0; 3],
+                name: write_utf8_fixed(profile.name),
+                code: write_utf8_fixed(profile.code),
+            }
+        },
+    )
+}
+
+/// Set the full 16-slot active pigment recipe, water ratio, and pigment load.
+///
+/// # Safety
+/// `engine` must be a valid pointer to `AvppEngine`.
+#[no_mangle]
+pub unsafe extern "C" fn engine_set_pigment_recipe(engine: *mut AvppEngine, recipe: AvppRecipeC) {
+    ffi_guard("engine_set_pigment_recipe", (), || {
+        if let Some(eng) = engine.as_mut() {
+            eng.inner.set_pigment_recipe(PigmentRecipe::from(recipe));
+        }
+    });
+}
+
+/// Query the active 16-slot pigment recipe.
+///
+/// # Safety
+/// `engine` must be null or a valid pointer to `AvppEngine`.
+#[no_mangle]
+pub unsafe extern "C" fn engine_get_pigment_recipe(engine: *const AvppEngine) -> AvppRecipeC {
+    ffi_guard(
+        "engine_get_pigment_recipe",
+        AvppRecipeC::default(),
+        || match engine.as_ref() {
+            Some(eng) => AvppRecipeC::from(eng.inner.active_recipe()),
+            None => AvppRecipeC::default(),
+        },
+    )
+}
+
+/// Define a custom `+` pigment in slot `14` or `15` from transfer-encoded Display P3 RGB `[0..1]`.
+///
+/// # Safety
+/// `engine` must be a valid pointer to `AvppEngine`, and `name_utf8` must be null or a valid
+/// null-terminated C string.
+#[no_mangle]
+pub unsafe extern "C" fn engine_set_custom_pigment(
+    engine: *mut AvppEngine,
+    slot: u32,
+    r: f32,
+    g: f32,
+    b: f32,
+    opacity: AvppCustomOpacityLevel,
+    name_utf8: *const c_char,
+) -> bool {
+    ffi_guard("engine_set_custom_pigment", false, || {
+        let Some(eng) = engine.as_mut() else {
+            return false;
+        };
+        if !(14..16).contains(&slot) {
+            return false;
+        }
+        let color_p3 = decode_p3_transfer_to_linear(r, g, b);
+        let name = read_c_str_lossy(name_utf8)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(Cow::Borrowed("Personalizado"));
+        match eng.inner.set_custom_pigment(
+            slot as usize,
+            color_p3,
+            CustomOpacityLevel::from(opacity),
+            name.as_ref(),
+        ) {
+            Ok(_) => true,
+            Err(err) => {
+                log::warn!("engine_set_custom_pigment failed: {err}");
+                false
+            }
+        }
+    })
+}
+
+/// Rinse the brush in the water jar (clears pigment load to `0`, hydrates cleanly).
+///
+/// # Safety
+/// `engine` must be a valid pointer to `AvppEngine`.
+#[no_mangle]
+pub unsafe extern "C" fn engine_rinse_brush(engine: *mut AvppEngine) {
+    ffi_guard("engine_rinse_brush", (), || {
+        if let Some(eng) = engine.as_mut() {
+            eng.inner.rinse_brush();
         }
     });
 }
@@ -636,6 +1163,31 @@ pub unsafe extern "C" fn engine_set_pressure_preset(
     });
 }
 
+/// Set custom monotone cubic Bezier pressure spline control points and deadzone.
+///
+/// # Safety
+/// `engine` must be a valid pointer to `AvppEngine`.
+#[no_mangle]
+pub unsafe extern "C" fn engine_set_pressure_spline(
+    engine: *mut AvppEngine,
+    p1x: f32,
+    p1y: f32,
+    p2x: f32,
+    p2y: f32,
+    deadzone: f32,
+) {
+    ffi_guard("engine_set_pressure_spline", (), || {
+        if let Some(eng) = engine.as_mut() {
+            let x1 = sanitize_f32(p1x, 0.33).clamp(0.02, 0.90);
+            let y1 = sanitize_f32(p1y, 0.33).clamp(0.0, 1.0);
+            let x2 = sanitize_f32(p2x, 0.66).clamp(x1 + 0.02, 0.98);
+            let y2 = sanitize_f32(p2y, 0.66).clamp(0.0, 1.0);
+            let dz = sanitize_f32(deadzone, 0.02).clamp(0.0, 0.20);
+            eng.inner.set_pressure_spline(x1, y1, x2, y2, dz);
+        }
+    });
+}
+
 /// Set board tilt/gravity vector in `[-1.0, 1.0] x [-1.0, 1.0]`. `(0, 0)` is flat `0°`.
 ///
 /// # Safety
@@ -661,6 +1213,83 @@ pub unsafe extern "C" fn engine_set_drying_paused(engine: *mut AvppEngine, pause
             eng.inner.set_drying_paused(paused);
         }
     });
+}
+
+/// Set continuous evaporation speed multiplier in `[0.4, 2.5]`.
+///
+/// # Safety
+/// `engine` must be a valid pointer to `AvppEngine`.
+#[no_mangle]
+pub unsafe extern "C" fn engine_set_drying_speed(engine: *mut AvppEngine, speed: f32) {
+    ffi_guard("engine_set_drying_speed", (), || {
+        if let Some(eng) = engine.as_mut() {
+            eng.inner
+                .set_drying_speed(sanitize_f32(speed, 1.0).clamp(0.4, 2.5));
+        }
+    });
+}
+
+/// Set neutral studio desk surround theme (`LightStone` / `DarkNeutral`).
+///
+/// # Safety
+/// `engine` must be a valid pointer to `AvppEngine`.
+#[no_mangle]
+pub unsafe extern "C" fn engine_set_studio_theme(engine: *mut AvppEngine, theme: AvppStudioTheme) {
+    ffi_guard("engine_set_studio_theme", (), || {
+        if let Some(eng) = engine.as_mut() {
+            eng.inner.set_studio_theme(StudioTheme::from(theme));
+        }
+    });
+}
+
+/// Switch physical cotton paper support and paper warmth (`0.0..1.0`).
+///
+/// # Safety
+/// `engine` must be a valid pointer to `AvppEngine`.
+#[no_mangle]
+pub unsafe extern "C" fn engine_set_support(
+    engine: *mut AvppEngine,
+    kind: AvppSupportKind,
+    warmth: f32,
+) {
+    ffi_guard("engine_set_support", (), || {
+        if let Some(eng) = engine.as_mut() {
+            eng.inner.set_support(
+                SupportKind::from(kind),
+                sanitize_f32(warmth, 0.35).clamp(0.0, 1.0),
+            );
+        }
+    });
+}
+
+/// Query the active physical paper support kind.
+///
+/// # Safety
+/// `engine` must be null or a valid pointer to `AvppEngine`.
+#[no_mangle]
+pub unsafe extern "C" fn engine_get_support_kind(engine: *const AvppEngine) -> AvppSupportKind {
+    ffi_guard(
+        "engine_get_support_kind",
+        AvppSupportKind::ColdPressCotton,
+        || match engine.as_ref() {
+            Some(eng) => AvppSupportKind::from(eng.inner.support_kind()),
+            None => AvppSupportKind::ColdPressCotton,
+        },
+    )
+}
+
+/// Query the active paper warmth in `[0.0, 1.0]`.
+///
+/// # Safety
+/// `engine` must be null or a valid pointer to `AvppEngine`.
+#[no_mangle]
+pub unsafe extern "C" fn engine_get_support_warmth(engine: *const AvppEngine) -> f32 {
+    ffi_guard("engine_get_support_warmth", 0.35, || {
+        match engine.as_ref() {
+            Some(eng) => sanitize_f32(eng.inner.support_warmth(), 0.35).clamp(0.0, 1.0),
+            None => 0.35,
+        }
+    })
 }
 
 /// Toggle viewport rendering between Studio Paper and auxiliary Moisture Map.
@@ -737,7 +1366,7 @@ pub unsafe extern "C" fn engine_dry_instantly(engine: *mut AvppEngine) {
     });
 }
 
-/// Clear all wet and dry paint on the active sheet.
+/// Clear all wet and dry paint on the active layer/sheet.
 ///
 /// # Safety
 /// `engine` must be a valid pointer to `AvppEngine`.
@@ -748,6 +1377,468 @@ pub unsafe extern "C" fn engine_clear_canvas(engine: *mut AvppEngine) {
             eng.inner.clear_canvas();
         }
     });
+}
+
+// ---- Multi-layer wet/dry API (ADR-0003 & Issue #12) ----
+
+/// Return the current number of layers in the document.
+///
+/// # Safety
+/// `engine` must be null or a valid pointer to `AvppEngine`.
+#[no_mangle]
+pub unsafe extern "C" fn engine_layer_count(engine: *const AvppEngine) -> u32 {
+    ffi_guard("engine_layer_count", 0, || match engine.as_ref() {
+        Some(eng) => eng.inner.layer_count() as u32,
+        None => 0,
+    })
+}
+
+/// Return the active layer index (`0` = bottom layer).
+///
+/// # Safety
+/// `engine` must be null or a valid pointer to `AvppEngine`.
+#[no_mangle]
+pub unsafe extern "C" fn engine_active_layer_index(engine: *const AvppEngine) -> u32 {
+    ffi_guard("engine_active_layer_index", 0, || match engine.as_ref() {
+        Some(eng) => eng.inner.active_layer_index() as u32,
+        None => 0,
+    })
+}
+
+/// Query metadata for layer at `index`. Returns `valid = false` if out of bounds or `engine` is null.
+///
+/// # Safety
+/// `engine` must be null or a valid pointer to `AvppEngine`.
+#[no_mangle]
+pub unsafe extern "C" fn engine_get_layer_info(
+    engine: *const AvppEngine,
+    index: u32,
+) -> AvppLayerInfoC {
+    ffi_guard("engine_get_layer_info", AvppLayerInfoC::default(), || {
+        let Some(eng) = engine.as_ref() else {
+            return AvppLayerInfoC::default();
+        };
+        match eng.inner.layer_info(index as usize) {
+            Some(info) => AvppLayerInfoC::from(info),
+            None => AvppLayerInfoC::default(),
+        }
+    })
+}
+
+/// Add a new layer above the active layer. Returns the new layer index, or `u32::MAX` if `engine` is null.
+///
+/// # Safety
+/// `engine` must be a valid pointer to `AvppEngine`, and `name_utf8` must be null or a valid C string.
+#[no_mangle]
+pub unsafe extern "C" fn engine_add_layer(
+    engine: *mut AvppEngine,
+    name_utf8: *const c_char,
+) -> u32 {
+    ffi_guard("engine_add_layer", u32::MAX, || {
+        let Some(eng) = engine.as_mut() else {
+            return u32::MAX;
+        };
+        let name = read_c_str_lossy(name_utf8)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(Cow::Borrowed("Nueva capa"));
+        eng.inner.add_layer(name.as_ref()) as u32
+    })
+}
+
+/// Duplicate layer at `index`. Returns new layer index (`>= 0`) or `-1` on failure.
+///
+/// # Safety
+/// `engine` must be a valid pointer to `AvppEngine`.
+#[no_mangle]
+pub unsafe extern "C" fn engine_duplicate_layer(engine: *mut AvppEngine, index: u32) -> i32 {
+    ffi_guard("engine_duplicate_layer", -1, || {
+        let Some(eng) = engine.as_mut() else {
+            return -1;
+        };
+        match eng.inner.duplicate_layer(index as usize) {
+            Some(new_idx) => i32::try_from(new_idx).unwrap_or(-1),
+            None => -1,
+        }
+    })
+}
+
+/// Delete layer at `index`. Returns `true` if removed.
+///
+/// # Safety
+/// `engine` must be a valid pointer to `AvppEngine`.
+#[no_mangle]
+pub unsafe extern "C" fn engine_delete_layer(engine: *mut AvppEngine, index: u32) -> bool {
+    ffi_guard("engine_delete_layer", false, || match engine.as_mut() {
+        Some(eng) => eng.inner.delete_layer(index as usize),
+        None => false,
+    })
+}
+
+/// Select layer at `index` as the sole active simulation layer (ADR-0003).
+///
+/// # Safety
+/// `engine` must be a valid pointer to `AvppEngine`.
+#[no_mangle]
+pub unsafe extern "C" fn engine_select_layer(engine: *mut AvppEngine, index: u32) -> bool {
+    ffi_guard("engine_select_layer", false, || match engine.as_mut() {
+        Some(eng) => eng.inner.select_layer(index as usize),
+        None => false,
+    })
+}
+
+/// Move a layer from `from_index` to `to_index`.
+///
+/// # Safety
+/// `engine` must be a valid pointer to `AvppEngine`.
+#[no_mangle]
+pub unsafe extern "C" fn engine_move_layer(
+    engine: *mut AvppEngine,
+    from_index: u32,
+    to_index: u32,
+) -> bool {
+    ffi_guard("engine_move_layer", false, || match engine.as_mut() {
+        Some(eng) => eng.inner.move_layer(from_index as usize, to_index as usize),
+        None => false,
+    })
+}
+
+/// Set layer visibility flag.
+///
+/// # Safety
+/// `engine` must be a valid pointer to `AvppEngine`.
+#[no_mangle]
+pub unsafe extern "C" fn engine_set_layer_visibility(
+    engine: *mut AvppEngine,
+    index: u32,
+    visible: bool,
+) {
+    ffi_guard("engine_set_layer_visibility", (), || {
+        if let Some(eng) = engine.as_mut() {
+            eng.inner.set_layer_visibility(index as usize, visible);
+        }
+    });
+}
+
+/// Set layer Kubelka optical glaze intensity in `[0.0, 1.0]`.
+///
+/// # Safety
+/// `engine` must be a valid pointer to `AvppEngine`.
+#[no_mangle]
+pub unsafe extern "C" fn engine_set_layer_opacity(
+    engine: *mut AvppEngine,
+    index: u32,
+    opacity: f32,
+) {
+    ffi_guard("engine_set_layer_opacity", (), || {
+        if let Some(eng) = engine.as_mut() {
+            eng.inner
+                .set_layer_opacity(index as usize, sanitize_f32(opacity, 1.0).clamp(0.0, 1.0));
+        }
+    });
+}
+
+/// Lock or unlock layer at `index` against further strokes.
+///
+/// # Safety
+/// `engine` must be a valid pointer to `AvppEngine`.
+#[no_mangle]
+pub unsafe extern "C" fn engine_set_layer_locked(
+    engine: *mut AvppEngine,
+    index: u32,
+    locked: bool,
+) {
+    ffi_guard("engine_set_layer_locked", (), || {
+        if let Some(eng) = engine.as_mut() {
+            eng.inner.set_layer_locked(index as usize, locked);
+        }
+    });
+}
+
+/// Rename layer at `index`.
+///
+/// # Safety
+/// `engine` must be a valid pointer to `AvppEngine`, and `name_utf8` must be null or a valid C string.
+#[no_mangle]
+pub unsafe extern "C" fn engine_rename_layer(
+    engine: *mut AvppEngine,
+    index: u32,
+    name_utf8: *const c_char,
+) {
+    ffi_guard("engine_rename_layer", (), || {
+        let Some(eng) = engine.as_mut() else {
+            return;
+        };
+        if let Some(name) = read_c_str_lossy(name_utf8) {
+            let trimmed = name.trim();
+            if !trimmed.is_empty() {
+                eng.inner.rename_layer(index as usize, trimmed);
+            }
+        }
+    });
+}
+
+/// Merge layer at `index` down onto `index - 1` (automatically executes instant dry if wet per ADR-0003).
+///
+/// # Safety
+/// `engine` must be a valid pointer to `AvppEngine`.
+#[no_mangle]
+pub unsafe extern "C" fn engine_merge_layer_down(engine: *mut AvppEngine, index: u32) -> bool {
+    ffi_guard("engine_merge_layer_down", false, || match engine.as_mut() {
+        Some(eng) => eng.inner.merge_layer_down(index as usize),
+        None => false,
+    })
+}
+
+// ---- Ceramic Mixing Tray & Physical Sampling API (Issue #7 & #9) ----
+
+/// Stroke on the 512x512 ceramic mixing tray using tray pixel coordinates in `[0.0, 512.0]`.
+///
+/// # Safety
+/// `engine` must be a valid pointer to `AvppEngine`.
+#[no_mangle]
+pub unsafe extern "C" fn engine_stroke_mixing_tray(
+    engine: *mut AvppEngine,
+    x: f32,
+    y: f32,
+    prev_x: f32,
+    prev_y: f32,
+    pressure: f32,
+    is_start: bool,
+) {
+    ffi_guard("engine_stroke_mixing_tray", (), || {
+        if let Some(eng) = engine.as_mut() {
+            let cx = sanitize_f32(x, 256.0).clamp(0.0, 512.0);
+            let cy = sanitize_f32(y, 256.0).clamp(0.0, 512.0);
+            let px = sanitize_f32(prev_x, cx).clamp(0.0, 512.0);
+            let py = sanitize_f32(prev_y, cy).clamp(0.0, 512.0);
+            let p = sanitize_f32(pressure, 0.6).clamp(0.0, 1.0);
+            eng.inner.stroke_mixing_tray(cx, cy, px, py, p, is_start);
+        }
+    });
+}
+
+/// Sample the physical pigment recipe from tray pixel coordinates `[0.0, 512.0]` on the mixing tray.
+///
+/// # Safety
+/// `engine` must be a valid pointer to `AvppEngine`.
+#[no_mangle]
+pub unsafe extern "C" fn engine_sample_mixing_tray(
+    engine: *mut AvppEngine,
+    x: f32,
+    y: f32,
+) -> AvppRecipeC {
+    ffi_guard("engine_sample_mixing_tray", AvppRecipeC::default(), || {
+        let Some(eng) = engine.as_mut() else {
+            return AvppRecipeC::default();
+        };
+        let cx = sanitize_f32(x, 256.0).clamp(0.0, 512.0);
+        let cy = sanitize_f32(y, 256.0).clamp(0.0, 512.0);
+        AvppRecipeC::from(eng.inner.sample_mixing_tray(cx, cy))
+    })
+}
+
+/// Wipe the ceramic mixing tray clean.
+///
+/// # Safety
+/// `engine` must be a valid pointer to `AvppEngine`.
+#[no_mangle]
+pub unsafe extern "C" fn engine_clear_mixing_tray(engine: *mut AvppEngine) {
+    ffi_guard("engine_clear_mixing_tray", (), || {
+        if let Some(eng) = engine.as_mut() {
+            eng.inner.clear_mixing_tray();
+        }
+    });
+}
+
+/// Render the 512x512 ceramic mixing tray into a caller-allocated RGBA8 buffer (`512 * 512 * 4` bytes).
+///
+/// # Safety
+/// `engine` must be a valid pointer to `AvppEngine`, and `out_buf` must point to at least `buf_len`
+/// writable bytes (`buf_len >= 512 * 512 * 4`).
+#[no_mangle]
+pub unsafe extern "C" fn engine_render_mixing_tray_rgba8(
+    engine: *mut AvppEngine,
+    out_buf: *mut u8,
+    buf_len: usize,
+) -> bool {
+    ffi_guard("engine_render_mixing_tray_rgba8", false, || {
+        let Some(eng) = engine.as_mut() else {
+            return false;
+        };
+        if out_buf.is_null() || buf_len < MIXING_TRAY_RGBA8_BYTES {
+            return false;
+        }
+        match eng.inner.render_mixing_tray_rgba8() {
+            Ok(bytes) if bytes.len() == MIXING_TRAY_RGBA8_BYTES => {
+                let dst = slice::from_raw_parts_mut(out_buf, MIXING_TRAY_RGBA8_BYTES);
+                dst.copy_from_slice(&bytes);
+                true
+            }
+            Ok(bytes) => {
+                log::warn!(
+                    "engine_render_mixing_tray_rgba8 unexpected byte length: {}",
+                    bytes.len()
+                );
+                false
+            }
+            Err(err) => {
+                log::warn!("engine_render_mixing_tray_rgba8 failed: {err}");
+                false
+            }
+        }
+    })
+}
+
+/// Perform physical sampling (`I`) at canvas coordinates `(x, y)` in pixels.
+///
+/// # Safety
+/// `engine` must be a valid pointer to `AvppEngine`.
+#[no_mangle]
+pub unsafe extern "C" fn engine_sample_canvas_physical(
+    engine: *mut AvppEngine,
+    x: f32,
+    y: f32,
+) -> AvppSampledRecipeC {
+    ffi_guard(
+        "engine_sample_canvas_physical",
+        AvppSampledRecipeC::default(),
+        || {
+            let Some(eng) = engine.as_mut() else {
+                return AvppSampledRecipeC::default();
+            };
+            let cx = sanitize_f32(x, 0.0).max(0.0);
+            let cy = sanitize_f32(y, 0.0).max(0.0);
+            AvppSampledRecipeC::from(eng.inner.sample_canvas_physical(cx, cy))
+        },
+    )
+}
+
+// ---- Undo / Redo & Native .avpp Document / Export API (ADR-0006) ----
+
+/// Undo the last discrete artist action. Returns `true` if state changed.
+///
+/// # Safety
+/// `engine` must be a valid pointer to `AvppEngine`.
+#[no_mangle]
+pub unsafe extern "C" fn engine_undo(engine: *mut AvppEngine) -> bool {
+    ffi_guard("engine_undo", false, || match engine.as_mut() {
+        Some(eng) => eng.inner.undo(),
+        None => false,
+    })
+}
+
+/// Redo the last undone artist action. Returns `true` if state changed.
+///
+/// # Safety
+/// `engine` must be a valid pointer to `AvppEngine`.
+#[no_mangle]
+pub unsafe extern "C" fn engine_redo(engine: *mut AvppEngine) -> bool {
+    ffi_guard("engine_redo", false, || match engine.as_mut() {
+        Some(eng) => eng.inner.redo(),
+        None => false,
+    })
+}
+
+/// Create a fresh document sheet with the chosen canvas preset, paper support, and warmth.
+///
+/// # Safety
+/// `engine` must be a valid pointer to `AvppEngine`.
+#[no_mangle]
+pub unsafe extern "C" fn engine_new_document(
+    engine: *mut AvppEngine,
+    preset: AvppCanvasPreset,
+    support: AvppSupportKind,
+    warmth: f32,
+) {
+    ffi_guard("engine_new_document", (), || {
+        if let Some(eng) = engine.as_mut() {
+            eng.scratch_samples.clear();
+            eng.inner.new_document(
+                CanvasSizePreset::from(preset),
+                SupportKind::from(support),
+                sanitize_f32(warmth, 0.35).clamp(0.0, 1.0),
+            );
+        }
+    });
+}
+
+/// Save the full physical document as a native `.avpp` archive at `path_utf8`.
+///
+/// # Safety
+/// `engine` must be valid and `path_utf8` must be null or a valid null-terminated UTF-8 path.
+#[no_mangle]
+pub unsafe extern "C" fn engine_save_avpp(
+    engine: *mut AvppEngine,
+    path_utf8: *const c_char,
+) -> bool {
+    ffi_guard("engine_save_avpp", false, || {
+        let Some(eng) = engine.as_mut() else {
+            return false;
+        };
+        let Some(path) = read_c_path(path_utf8) else {
+            return false;
+        };
+        match eng.inner.save_avpp(&path) {
+            Ok(()) => true,
+            Err(err) => {
+                log::warn!("engine_save_avpp failed for `{}`: {err}", path.display());
+                false
+            }
+        }
+    })
+}
+
+/// Load a native `.avpp` archive from `path_utf8`, restoring layers, support, and mixing tray.
+///
+/// # Safety
+/// `engine` must be valid and `path_utf8` must be null or a valid null-terminated UTF-8 path.
+#[no_mangle]
+pub unsafe extern "C" fn engine_load_avpp(
+    engine: *mut AvppEngine,
+    path_utf8: *const c_char,
+) -> bool {
+    ffi_guard("engine_load_avpp", false, || {
+        let Some(eng) = engine.as_mut() else {
+            return false;
+        };
+        let Some(path) = read_c_path(path_utf8) else {
+            return false;
+        };
+        match eng.inner.load_avpp(&path) {
+            Ok(()) => true,
+            Err(err) => {
+                log::warn!("engine_load_avpp failed for `{}`: {err}", path.display());
+                false
+            }
+        }
+    })
+}
+
+/// Export the composed painting with paper grain to PNG (8/16-bit) or JPEG in Display P3 / sRGB.
+///
+/// # Safety
+/// `engine` must be valid and `path_utf8` must be null or a valid null-terminated UTF-8 path.
+#[no_mangle]
+pub unsafe extern "C" fn engine_export_image(
+    engine: *mut AvppEngine,
+    path_utf8: *const c_char,
+    format: AvppExportFormat,
+) -> bool {
+    ffi_guard("engine_export_image", false, || {
+        let Some(eng) = engine.as_mut() else {
+            return false;
+        };
+        let Some(path) = read_c_path(path_utf8) else {
+            return false;
+        };
+        match eng.inner.export_image(&path, ExportFormat::from(format)) {
+            Ok(()) => true,
+            Err(err) => {
+                log::warn!("engine_export_image failed for `{}`: {err}", path.display());
+                false
+            }
+        }
+    })
 }
 
 /// Step the decoupled physics clock and present one viewport frame.
@@ -792,6 +1883,7 @@ pub unsafe extern "C" fn engine_get_telemetry(engine: *const AvppEngine) -> Engi
 mod tests {
     use super::*;
     use core::mem::{align_of, offset_of, size_of};
+    use std::ffi::CString;
 
     #[test]
     fn c_abi_struct_sizes_alignments_and_offsets() {
@@ -818,7 +1910,7 @@ mod tests {
         assert_eq!(offset_of!(ViewportStateC, flip_x), 16);
         assert_eq!(offset_of!(ViewportStateC, _pad), 17);
 
-        assert_eq!(size_of::<EngineTelemetryC>(), 48);
+        assert_eq!(size_of::<EngineTelemetryC>(), 88);
         assert_eq!(align_of::<EngineTelemetryC>(), 8);
         assert_eq!(offset_of!(EngineTelemetryC, fps), 0);
         assert_eq!(offset_of!(EngineTelemetryC, gpu_frame_ms), 4);
@@ -831,6 +1923,57 @@ mod tests {
         assert_eq!(offset_of!(EngineTelemetryC, vram_bytes), 32);
         assert_eq!(offset_of!(EngineTelemetryC, brush_water_remaining), 40);
         assert_eq!(offset_of!(EngineTelemetryC, brush_pigment_remaining), 44);
+        assert_eq!(offset_of!(EngineTelemetryC, layer_count), 48);
+        assert_eq!(offset_of!(EngineTelemetryC, active_layer_index), 52);
+        assert_eq!(offset_of!(EngineTelemetryC, undo_steps), 56);
+        assert_eq!(offset_of!(EngineTelemetryC, redo_steps), 60);
+        assert_eq!(offset_of!(EngineTelemetryC, undo_ram_bytes), 64);
+        assert_eq!(offset_of!(EngineTelemetryC, active_recipe_r), 72);
+        assert_eq!(offset_of!(EngineTelemetryC, active_recipe_g), 76);
+        assert_eq!(offset_of!(EngineTelemetryC, active_recipe_b), 80);
+        assert_eq!(offset_of!(EngineTelemetryC, can_undo), 84);
+        assert_eq!(offset_of!(EngineTelemetryC, can_redo), 85);
+
+        assert_eq!(size_of::<AvppLayerInfoC>(), 88);
+        assert_eq!(align_of::<AvppLayerInfoC>(), 8);
+        assert_eq!(offset_of!(AvppLayerInfoC, id), 0);
+        assert_eq!(offset_of!(AvppLayerInfoC, opacity), 8);
+        assert_eq!(offset_of!(AvppLayerInfoC, wet_state), 12);
+        assert_eq!(offset_of!(AvppLayerInfoC, visible), 16);
+        assert_eq!(offset_of!(AvppLayerInfoC, locked), 17);
+        assert_eq!(offset_of!(AvppLayerInfoC, has_graphite), 18);
+        assert_eq!(offset_of!(AvppLayerInfoC, has_paint), 19);
+        assert_eq!(offset_of!(AvppLayerInfoC, valid), 20);
+        assert_eq!(offset_of!(AvppLayerInfoC, name), 24);
+
+        assert_eq!(size_of::<AvppRecipeC>(), 72);
+        assert_eq!(align_of::<AvppRecipeC>(), 4);
+        assert_eq!(offset_of!(AvppRecipeC, slots), 0);
+        assert_eq!(offset_of!(AvppRecipeC, water), 64);
+        assert_eq!(offset_of!(AvppRecipeC, load), 68);
+
+        assert_eq!(size_of::<AvppSampledRecipeC>(), 92);
+        assert_eq!(align_of::<AvppSampledRecipeC>(), 4);
+        assert_eq!(offset_of!(AvppSampledRecipeC, recipe), 0);
+        assert_eq!(offset_of!(AvppSampledRecipeC, preview_r), 72);
+        assert_eq!(offset_of!(AvppSampledRecipeC, preview_g), 76);
+        assert_eq!(offset_of!(AvppSampledRecipeC, preview_b), 80);
+        assert_eq!(offset_of!(AvppSampledRecipeC, perceptual_delta), 84);
+        assert_eq!(offset_of!(AvppSampledRecipeC, exact_wet_sample), 88);
+        assert_eq!(offset_of!(AvppSampledRecipeC, used_custom_fallback), 89);
+
+        assert_eq!(size_of::<AvppPigmentMetaC>(), 112);
+        assert_eq!(align_of::<AvppPigmentMetaC>(), 4);
+        assert_eq!(offset_of!(AvppPigmentMetaC, id), 0);
+        assert_eq!(offset_of!(AvppPigmentMetaC, preview_r), 4);
+        assert_eq!(offset_of!(AvppPigmentMetaC, preview_g), 8);
+        assert_eq!(offset_of!(AvppPigmentMetaC, preview_b), 12);
+        assert_eq!(offset_of!(AvppPigmentMetaC, granulation), 16);
+        assert_eq!(offset_of!(AvppPigmentMetaC, staining), 20);
+        assert_eq!(offset_of!(AvppPigmentMetaC, transparency), 24);
+        assert_eq!(offset_of!(AvppPigmentMetaC, valid), 28);
+        assert_eq!(offset_of!(AvppPigmentMetaC, name), 32);
+        assert_eq!(offset_of!(AvppPigmentMetaC, code), 96);
     }
 
     #[test]
@@ -864,6 +2007,13 @@ mod tests {
             (AvppToolKind::WatercolorRound, ToolKind::WatercolorRound),
             (AvppToolKind::WaterBrush, ToolKind::WaterBrush),
             (AvppToolKind::AbsorbentSponge, ToolKind::AbsorbentSponge),
+            (AvppToolKind::WatercolorMop, ToolKind::WatercolorMop),
+            (AvppToolKind::WatercolorFlat, ToolKind::WatercolorFlat),
+            (AvppToolKind::WatercolorLiner, ToolKind::WatercolorLiner),
+            (AvppToolKind::Graphite2H, ToolKind::Graphite2H),
+            (AvppToolKind::Graphite2B, ToolKind::Graphite2B),
+            (AvppToolKind::Graphite6B, ToolKind::Graphite6B),
+            (AvppToolKind::KneadedEraser, ToolKind::KneadedEraser),
         ] {
             assert_eq!(ToolKind::from(c_val), r_val);
             assert_eq!(AvppToolKind::from(r_val), c_val);
@@ -873,6 +2023,17 @@ mod tests {
             (AvppPigmentId::UltramarineBlue, PigmentId::UltramarineBlue),
             (AvppPigmentId::IndianYellow, PigmentId::IndianYellow),
             (AvppPigmentId::BurntUmber, PigmentId::BurntUmber),
+            (AvppPigmentId::LemonYellow, PigmentId::LemonYellow),
+            (AvppPigmentId::YellowOchre, PigmentId::YellowOchre),
+            (AvppPigmentId::PyrrolRed, PigmentId::PyrrolRed),
+            (AvppPigmentId::AlizarinCrimson, PigmentId::AlizarinCrimson),
+            (AvppPigmentId::CobaltBlue, PigmentId::CobaltBlue),
+            (AvppPigmentId::PhthaloBlue, PigmentId::PhthaloBlue),
+            (AvppPigmentId::ViridianGreen, PigmentId::ViridianGreen),
+            (AvppPigmentId::BurntSienna, PigmentId::BurntSienna),
+            (AvppPigmentId::PaynesGrey, PigmentId::PaynesGrey),
+            (AvppPigmentId::DioxazineViolet, PigmentId::DioxazineViolet),
+            (AvppPigmentId::TitaniumWhite, PigmentId::TitaniumWhite),
         ] {
             assert_eq!(PigmentId::from(c_val), r_val);
             assert_eq!(AvppPigmentId::from(r_val), c_val);
@@ -881,6 +2042,18 @@ mod tests {
         for (c_val, r_val) in [
             (AvppCanvasPreset::Canvas2K, CanvasSizePreset::Canvas2K),
             (AvppCanvasPreset::Canvas4K, CanvasSizePreset::Canvas4K),
+            (
+                AvppCanvasPreset::CanvasA4Portrait,
+                CanvasSizePreset::CanvasA4Portrait,
+            ),
+            (
+                AvppCanvasPreset::CanvasA4Landscape,
+                CanvasSizePreset::CanvasA4Landscape,
+            ),
+            (
+                AvppCanvasPreset::Canvas3x2Landscape,
+                CanvasSizePreset::Canvas3x2Landscape,
+            ),
         ] {
             assert_eq!(CanvasSizePreset::from(c_val), r_val);
             assert_eq!(AvppCanvasPreset::from(r_val), c_val);
@@ -916,6 +2089,144 @@ mod tests {
             assert_eq!(PressureCurvePreset::from(c_val), r_val);
             assert_eq!(AvppPressurePreset::from(r_val), c_val);
         }
+
+        for (c_val, r_val) in [
+            (
+                AvppSupportKind::ColdPressCotton,
+                SupportKind::ColdPressCotton,
+            ),
+            (AvppSupportKind::RoughCotton, SupportKind::RoughCotton),
+            (AvppSupportKind::HotPressCotton, SupportKind::HotPressCotton),
+            (
+                AvppSupportKind::WarmCreamCotton,
+                SupportKind::WarmCreamCotton,
+            ),
+        ] {
+            assert_eq!(SupportKind::from(c_val), r_val);
+            assert_eq!(AvppSupportKind::from(r_val), c_val);
+        }
+
+        for (c_val, r_val) in [
+            (AvppStudioTheme::LightStone, StudioTheme::LightStone),
+            (AvppStudioTheme::DarkNeutral, StudioTheme::DarkNeutral),
+        ] {
+            assert_eq!(StudioTheme::from(c_val), r_val);
+            assert_eq!(AvppStudioTheme::from(r_val), c_val);
+        }
+
+        for (c_val, r_val) in [
+            (AvppExportFormat::Png8DisplayP3, ExportFormat::Png8DisplayP3),
+            (
+                AvppExportFormat::Png16DisplayP3,
+                ExportFormat::Png16DisplayP3,
+            ),
+            (AvppExportFormat::Png8Srgb, ExportFormat::Png8Srgb),
+            (AvppExportFormat::JpegDisplayP3, ExportFormat::JpegDisplayP3),
+            (AvppExportFormat::JpegSrgb, ExportFormat::JpegSrgb),
+        ] {
+            assert_eq!(ExportFormat::from(c_val), r_val);
+            assert_eq!(AvppExportFormat::from(r_val), c_val);
+        }
+
+        for (c_val, r_val) in [
+            (
+                AvppCustomOpacityLevel::Transparent,
+                CustomOpacityLevel::Transparent,
+            ),
+            (
+                AvppCustomOpacityLevel::SemiOpaque,
+                CustomOpacityLevel::SemiOpaque,
+            ),
+            (AvppCustomOpacityLevel::Opaque, CustomOpacityLevel::Opaque),
+        ] {
+            assert_eq!(CustomOpacityLevel::from(c_val), r_val);
+            assert_eq!(AvppCustomOpacityLevel::from(r_val), c_val);
+        }
+
+        for (c_val, r_val) in [
+            (AvppPigmentSetKind::Classic14, PigmentSetKind::Classic14),
+            (
+                AvppPigmentSetKind::LimitedTriad,
+                PigmentSetKind::LimitedTriad,
+            ),
+            (
+                AvppPigmentSetKind::EarthBotanical,
+                PigmentSetKind::EarthBotanical,
+            ),
+        ] {
+            assert_eq!(PigmentSetKind::from(c_val), r_val);
+            assert_eq!(AvppPigmentSetKind::from(r_val), c_val);
+        }
+    }
+
+    #[test]
+    fn utf8_fixed_truncation_preserves_multibyte_boundaries() {
+        // Spanish accented string longer than 16 bytes
+        let long_spanish =
+            "Veladura húmeda de Carmín de Alizarina y Azul Ultramar profundo sobre algodón";
+        let buf: [u8; 16] = write_utf8_fixed(long_spanish);
+        assert_eq!(buf[15], 0);
+        let cstr = CStr::from_bytes_until_nul(&buf).expect("must be nul-terminated");
+        let parsed = cstr.to_str().expect("must remain valid UTF-8");
+        assert!(!parsed.is_empty());
+        assert!(long_spanish.starts_with(parsed));
+
+        let exact_empty: [u8; 8] = write_utf8_fixed("");
+        assert_eq!(exact_empty, [0u8; 8]);
+    }
+
+    #[test]
+    fn pigment_metadata_covers_all_14_pigments_and_rejects_out_of_bounds() {
+        for idx in 0..14u32 {
+            let meta = engine_get_pigment_meta(idx);
+            assert!(meta.valid, "pigment {idx} must be valid");
+            assert_eq!(meta.id, idx);
+            let name = CStr::from_bytes_until_nul(&meta.name)
+                .unwrap()
+                .to_str()
+                .unwrap();
+            let code = CStr::from_bytes_until_nul(&meta.code)
+                .unwrap()
+                .to_str()
+                .unwrap();
+            assert!(!name.is_empty());
+            assert!(!code.is_empty());
+            assert!((0.0..=1.0).contains(&meta.preview_r));
+            assert!((0.0..=1.0).contains(&meta.preview_g));
+            assert!((0.0..=1.0).contains(&meta.preview_b));
+            assert!((0.0..=1.0).contains(&meta.granulation));
+            assert!((0.0..=1.0).contains(&meta.staining));
+            assert!((0.0..=1.0).contains(&meta.transparency));
+        }
+
+        let pb29 = engine_get_pigment_meta(0);
+        assert_eq!(
+            CStr::from_bytes_until_nul(&pb29.code)
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "PB29"
+        );
+        assert!(pb29.preview_b > pb29.preview_r);
+
+        let oob = engine_get_pigment_meta(14);
+        assert!(!oob.valid);
+        let oob2 = engine_get_pigment_meta(999);
+        assert!(!oob2.valid);
+    }
+
+    #[test]
+    fn p3_transfer_encode_decode_roundtrip() {
+        let linear = ColorP3 {
+            r: 0.12,
+            g: 0.45,
+            b: 0.82,
+        };
+        let encoded = linear_p3_encode_transfer(linear);
+        let decoded = decode_p3_transfer_to_linear(encoded[0], encoded[1], encoded[2]);
+        assert!((decoded.r - linear.r).abs() < 1e-4);
+        assert!((decoded.g - linear.g).abs() < 1e-4);
+        assert!((decoded.b - linear.b).abs() < 1e-4);
     }
 
     #[test]
@@ -1016,14 +2327,75 @@ mod tests {
             );
             engine_set_tool(null_eng, AvppToolKind::WaterBrush);
             engine_set_pigment(null_eng, AvppPigmentId::IndianYellow);
+            engine_set_pigment_recipe(null_eng, AvppRecipeC::default());
+            let _ = engine_get_pigment_recipe(null_eng);
+            assert!(!engine_set_custom_pigment(
+                null_eng,
+                14,
+                0.5,
+                0.2,
+                0.8,
+                AvppCustomOpacityLevel::Transparent,
+                core::ptr::null()
+            ));
+            engine_rinse_brush(null_eng);
             engine_set_brush_size(null_eng, 64.0);
             engine_set_brush_water(null_eng, 0.8);
             engine_set_brush_load(null_eng, 0.5);
             engine_set_stabilization(null_eng, AvppStabilizationMode::SmoothCircular);
             engine_set_pressure_preset(null_eng, AvppPressurePreset::Soft);
+            engine_set_pressure_spline(null_eng, 0.3, 0.4, 0.7, 0.8, 0.02);
             engine_set_gravity(null_eng, 0.2, 0.4);
             engine_set_drying_paused(null_eng, true);
+            engine_set_drying_speed(null_eng, 1.5);
+            engine_set_studio_theme(null_eng, AvppStudioTheme::DarkNeutral);
+            engine_set_support(null_eng, AvppSupportKind::RoughCotton, 0.5);
+            assert_eq!(
+                engine_get_support_kind(null_eng),
+                AvppSupportKind::ColdPressCotton
+            );
+            assert!((engine_get_support_warmth(null_eng) - 0.35).abs() < 1e-6);
             engine_set_render_mode(null_eng, AvppRenderMode::MoistureMap);
+
+            assert_eq!(engine_layer_count(null_eng), 0);
+            assert_eq!(engine_active_layer_index(null_eng), 0);
+            assert!(!engine_get_layer_info(null_eng, 0).valid);
+            assert_eq!(engine_add_layer(null_eng, core::ptr::null()), u32::MAX);
+            assert_eq!(engine_duplicate_layer(null_eng, 0), -1);
+            assert!(!engine_delete_layer(null_eng, 0));
+            assert!(!engine_select_layer(null_eng, 0));
+            assert!(!engine_move_layer(null_eng, 0, 1));
+            engine_set_layer_visibility(null_eng, 0, false);
+            engine_set_layer_opacity(null_eng, 0, 0.5);
+            engine_set_layer_locked(null_eng, 0, true);
+            engine_rename_layer(null_eng, 0, core::ptr::null());
+            assert!(!engine_merge_layer_down(null_eng, 1));
+
+            engine_stroke_mixing_tray(null_eng, 0.5, 0.5, 0.4, 0.4, 0.6, true);
+            let _ = engine_sample_mixing_tray(null_eng, 0.5, 0.5);
+            engine_clear_mixing_tray(null_eng);
+            assert!(!engine_render_mixing_tray_rgba8(
+                null_eng,
+                core::ptr::null_mut(),
+                0
+            ));
+
+            let _ = engine_sample_canvas_physical(null_eng, 100.0, 100.0);
+            assert!(!engine_undo(null_eng));
+            assert!(!engine_redo(null_eng));
+            engine_new_document(
+                null_eng,
+                AvppCanvasPreset::CanvasA4Portrait,
+                AvppSupportKind::HotPressCotton,
+                0.2,
+            );
+            assert!(!engine_save_avpp(null_eng, core::ptr::null()));
+            assert!(!engine_load_avpp(null_eng, core::ptr::null()));
+            assert!(!engine_export_image(
+                null_eng,
+                core::ptr::null(),
+                AvppExportFormat::Png8DisplayP3
+            ));
 
             let sample = StrokeSampleC {
                 x: 100.0,
@@ -1057,7 +2429,7 @@ mod tests {
     }
 
     #[test]
-    fn headless_engine_ffi_commands_and_batch_ingestion() {
+    fn headless_engine_ffi_commands_and_v1_endpoints() {
         let inner =
             WatercolorEngine::new_headless(EngineConfig::default()).expect("headless engine");
         let eng = Box::into_raw(Box::new(AvppEngine {
@@ -1067,15 +2439,19 @@ mod tests {
 
         unsafe {
             engine_resize_surface(eng, 1600, 1000, 2.0);
-            engine_set_tool(eng, AvppToolKind::WatercolorRound);
-            engine_set_pigment(eng, AvppPigmentId::BurntUmber);
+            engine_set_tool(eng, AvppToolKind::WatercolorMop);
+            engine_set_pigment(eng, AvppPigmentId::PhthaloBlue);
             engine_set_brush_size(eng, 72.0);
             engine_set_brush_water(eng, 0.75);
             engine_set_brush_load(eng, 0.85);
             engine_set_stabilization(eng, AvppStabilizationMode::DirectOneEuro);
             engine_set_pressure_preset(eng, AvppPressurePreset::Firm);
+            engine_set_pressure_spline(eng, 0.25, 0.40, 0.70, 0.82, 0.03);
             engine_set_gravity(eng, 0.1, 0.35);
             engine_set_drying_paused(eng, false);
+            engine_set_drying_speed(eng, 1.4);
+            engine_set_studio_theme(eng, AvppStudioTheme::DarkNeutral);
+            engine_set_support(eng, AvppSupportKind::WarmCreamCotton, 0.78);
             engine_set_render_mode(eng, AvppRenderMode::StudioPaper);
             engine_set_viewport(
                 eng,
@@ -1088,6 +2464,95 @@ mod tests {
                     _pad: [0; 3],
                 },
             );
+
+            // Recipe roundtrip & rinse
+            let mut recipe = AvppRecipeC {
+                slots: [0.0; MAX_PIGMENT_SLOTS],
+                water: 0.62,
+                load: 0.81,
+            };
+            recipe.slots[0] = 0.6;
+            recipe.slots[1] = 0.4;
+            engine_set_pigment_recipe(eng, recipe);
+            let got_recipe = engine_get_pigment_recipe(eng);
+            assert!((got_recipe.slots[0] - 0.6).abs() < 1e-5);
+            assert!((got_recipe.slots[1] - 0.4).abs() < 1e-5);
+            assert!((got_recipe.water - 0.62).abs() < 1e-5);
+            assert!((got_recipe.load - 0.81).abs() < 1e-5);
+
+            // Custom pigment validation & assignment
+            let custom_name = CString::new("Añil Cálido").unwrap();
+            assert!(!engine_set_custom_pigment(
+                eng,
+                3,
+                0.2,
+                0.3,
+                0.7,
+                AvppCustomOpacityLevel::Transparent,
+                custom_name.as_ptr()
+            ));
+            assert!(engine_set_custom_pigment(
+                eng,
+                14,
+                0.2,
+                0.3,
+                0.7,
+                AvppCustomOpacityLevel::SemiOpaque,
+                custom_name.as_ptr()
+            ));
+
+            engine_rinse_brush(eng);
+            let rinsed = engine_get_pigment_recipe(eng);
+            assert_eq!(rinsed.load, 0.0);
+
+            // Layer queries & mutations
+            assert!(engine_layer_count(eng) >= 1);
+            let layer0 = engine_get_layer_info(eng, 0);
+            assert!(layer0.valid);
+            assert!(layer0.id >= 1);
+            let oob_layer = engine_get_layer_info(eng, 999);
+            assert!(!oob_layer.valid);
+            let layer_name = CString::new("Veladura cielo").unwrap();
+            let _ = engine_add_layer(eng, layer_name.as_ptr());
+            let _ = engine_duplicate_layer(eng, 0);
+            let _ = engine_select_layer(eng, 0);
+            let _ = engine_move_layer(eng, 0, 0);
+            engine_set_layer_visibility(eng, 0, true);
+            engine_set_layer_opacity(eng, 0, 0.9);
+            engine_set_layer_locked(eng, 0, false);
+            engine_rename_layer(eng, 0, layer_name.as_ptr());
+            let _ = engine_merge_layer_down(eng, 1);
+            let _ = engine_delete_layer(eng, 99);
+
+            // Mixing tray & RGBA8 readback
+            engine_stroke_mixing_tray(eng, 220.0, 256.0, 180.0, 256.0, 0.7, true);
+            let _ = engine_sample_mixing_tray(eng, 220.0, 256.0);
+            let mut tray_buf = vec![0u8; MIXING_TRAY_RGBA8_BYTES];
+            assert!(!engine_render_mixing_tray_rgba8(
+                eng,
+                tray_buf.as_mut_ptr(),
+                1024
+            ));
+            assert!(engine_render_mixing_tray_rgba8(
+                eng,
+                tray_buf.as_mut_ptr(),
+                tray_buf.len()
+            ));
+            engine_clear_mixing_tray(eng);
+
+            // Physical sampling, undo/redo, documents/export null/empty paths
+            let sampled = engine_sample_canvas_physical(eng, 512.0, 512.0);
+            assert!((0.0..=1.0).contains(&sampled.preview_r));
+            let _ = engine_undo(eng);
+            let _ = engine_redo(eng);
+            let empty_c = CString::new("").unwrap();
+            assert!(!engine_save_avpp(eng, empty_c.as_ptr()));
+            assert!(!engine_load_avpp(eng, empty_c.as_ptr()));
+            assert!(!engine_export_image(
+                eng,
+                empty_c.as_ptr(),
+                AvppExportFormat::Png16DisplayP3
+            ));
 
             // Push a batch containing valid samples plus one NaN sample to verify filtering
             let batch = [
@@ -1142,6 +2607,17 @@ mod tests {
             assert_eq!(t_dry.canvas_width, 2048);
             assert_eq!(t_dry.canvas_height, 2048);
             assert_eq!(t_dry.wet_state, LayerWetState::Dry as u32);
+            assert!(t_dry.layer_count >= 1);
+
+            engine_new_document(
+                eng,
+                AvppCanvasPreset::CanvasA4Portrait,
+                AvppSupportKind::ColdPressCotton,
+                0.35,
+            );
+            let t_a4 = engine_get_telemetry(eng);
+            assert_eq!(t_a4.canvas_width, 2048);
+            assert_eq!(t_a4.canvas_height, 2880);
 
             engine_set_canvas_preset(eng, AvppCanvasPreset::Canvas4K);
             let t_4k = engine_get_telemetry(eng);
