@@ -26,7 +26,11 @@ pub fn smoothing_factor(cutoff_hz: f32, dt_sec: f32) -> f32 {
 /// Shortest signed angular difference `a - b` wrapped into `[-π, π)`.
 #[inline]
 pub fn wrap_signed_pi(delta: f32) -> f32 {
-    (delta + PI).rem_euclid(TAU) - PI
+    if delta.is_finite() {
+        (delta + PI).rem_euclid(TAU) - PI
+    } else {
+        0.0
+    }
 }
 
 /// Normalize an angle in radians into `[0, 2π)`.

@@ -95,8 +95,24 @@ pub fn weighted_circular_mean(samples: &[(f32, f32)]) -> f32 {
 /// Shortest-arc circular linear interpolation between angles `a` and `b` wrapped into `[0, 2π)`.
 #[inline]
 pub fn lerp_angle(a: f32, b: f32, t: f32) -> f32 {
+    let a = wrap_angle_tau(a);
+    let b = wrap_angle_tau(b);
+    let t = if t.is_finite() {
+        t.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     let delta = wrap_signed_pi(b - a);
-    wrap_angle_tau(a + delta * t.clamp(0.0, 1.0))
+    wrap_angle_tau(a + delta * t)
+}
+
+#[inline]
+fn sanitize_spacing(step: f32) -> f64 {
+    if step.is_finite() {
+        (step as f64).max(0.5)
+    } else {
+        1.0
+    }
 }
 
 /// Sliding-window smoother for `SmoothCircular` mode with weighted linear averaging
@@ -420,7 +436,7 @@ impl CatmullRomArcResampler {
         let speed = ((seg_len as f32) / dt).min(MAX_VELOCITY_PX_PER_SEC);
         let chord_dir = (p2.pos - p1.pos).normalize_or_zero();
 
-        let first_spacing = (spacing_for_pressure(p1.pressure, p1.pointer_kind) as f64).max(1.0);
+        let first_spacing = sanitize_spacing(spacing_for_pressure(p1.pressure, p1.pointer_kind));
         let mut s = if self.arc_carry >= first_spacing {
             1e-4
         } else {
@@ -466,7 +482,7 @@ impl CatmullRomArcResampler {
             });
 
             last_emitted_s = Some(clamped_s);
-            let next_step = (spacing_for_pressure(pressure, p2.pointer_kind) as f64).max(1.0);
+            let next_step = sanitize_spacing(spacing_for_pressure(pressure, p2.pointer_kind));
             s = clamped_s + next_step;
         }
 
@@ -495,7 +511,7 @@ impl CatmullRomArcResampler {
     ) where
         F: Fn(f32, PointerKind) -> f32,
     {
-        let end_spacing = (spacing_for_pressure(end.pressure, end.pointer_kind) as f64).max(1.0);
+        let end_spacing = sanitize_spacing(spacing_for_pressure(end.pressure, end.pointer_kind));
         if let Some(rem) = last_span_rem {
             if rem <= 0.35 * end_spacing {
                 if let Some(last) = out.last_mut() {
