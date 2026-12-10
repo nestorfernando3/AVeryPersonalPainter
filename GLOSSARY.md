@@ -103,3 +103,9 @@ _Avoid_: decoloración, pérdida de saturación
 **Capa húmeda**:
 Capa de pintura con agua activa sobre el soporte compartido cuya dinámica física evoluciona únicamente mientras está seleccionada, quedando en pausa al cambiar a otra capa.
 _Avoid_: lienzo independiente, capa de fluidos
+
+### Medios secos
+
+**Bruñido**:
+Compactación y brillo satinado metálico que aparece sobre las crestas del soporte al presionar grafito blando, reduciendo la mordida posterior del papel en esa zona.
+_Avoid_: brillo metálico, pulido digital
