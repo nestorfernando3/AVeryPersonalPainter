@@ -2,13 +2,17 @@ import AVeryPersonalPainterCore
 import AppKit
 import SwiftUI
 
-/// Museum-grade ergonomic horizontal floating Porcelain Godete (`~668 pt` wide):
+/// Museum-grade ergonomic horizontal floating Porcelain Godete (`676 pt` wide) that hugs its
+/// content vertically with zero dead space:
 /// - Left Column (`276 pt`): Curated Estuche de pigmentos (Clásico / Paisaje / Botánico),
-///   sculpted recessed porcelain pans, Active Recipe Summary Card, and illustrated glass Vaso de agua (`W`).
-/// - Right Column (`356 pt`): Mesa de Mezcla de Porcelana with 4 tactile mixing modes
-///   (`Mezclar`, `Agua`, `Esponja`, `Muestrear`) and a true 1:1 SQUARE `336×336 pt` ceramic surface.
+///   draggable sculpted porcelain pans with direct pan-to-well deposit, Active Recipe Summary Card,
+///   and illustrated glass Vaso de agua (`W`).
+/// - Right Column (`356 pt`): Mesa de Mezcla de Porcelana with 4 tactile mixing modes,
+///   true 1:1 SQUARE `336×336 pt` Retina (`672×672`) ceramic surface, and the 8 glazed-ceramic
+///   Saved Mixture mini-wells strip directly underneath.
 struct PhysicalPaletteView: View {
     @Bindable var model: StudioModel
+    var maxAvailableHeight: CGFloat = 760
     @Environment(\.colorScheme) private var colorScheme
 
     private var panColumns: [GridItem] {
@@ -16,27 +20,17 @@ struct PhysicalPaletteView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 11) {
-            headerBar
+        ViewThatFits(in: .vertical) {
+            paletteContent
+                .fixedSize(horizontal: false, vertical: true)
 
-            Rectangle()
-                .fill(Color.primary.opacity(0.08))
-                .frame(height: 0.75)
-
-            HStack(alignment: .top, spacing: 14) {
-                leftPigmentColumn
-                    .frame(width: 276)
-
-                Rectangle()
-                    .fill(Color.primary.opacity(0.08))
-                    .frame(width: 0.75)
-
-                rightPorcelainColumn
-                    .frame(width: 356)
+            ScrollView(.vertical, showsIndicators: false) {
+                paletteContent
             }
+            .frame(maxHeight: maxAvailableHeight)
         }
-        .padding(14)
         .frame(width: 676)
+        .frame(maxHeight: maxAvailableHeight, alignment: .top)
         .background(
             ZStack {
                 RoundedRectangle(cornerRadius: 22, style: .continuous)
@@ -57,6 +51,29 @@ struct PhysicalPaletteView: View {
         .onAppear {
             model.refreshMixingTrayImage()
         }
+    }
+
+    private var paletteContent: some View {
+        VStack(alignment: .leading, spacing: 11) {
+            headerBar
+
+            Rectangle()
+                .fill(Color.primary.opacity(0.08))
+                .frame(height: 0.75)
+
+            HStack(alignment: .top, spacing: 14) {
+                leftPigmentColumn
+                    .frame(width: 276)
+
+                Rectangle()
+                    .fill(Color.primary.opacity(0.08))
+                    .frame(width: 0.75)
+
+                rightPorcelainColumn
+                    .frame(width: 356)
+            }
+        }
+        .padding(14)
     }
 
     // MARK: - Top Header
@@ -158,7 +175,7 @@ struct PhysicalPaletteView: View {
                 .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
 
-            // Sculpted porcelain half-pan grid
+            // Sculpted porcelain half-pan grid (draggable directly onto the porcelain tray!)
             let visiblePigments = model.visibleFactoryPigments()
             let activeDominant = model.activeRecipe.isCleanWater ? nil : model.activeRecipe.dominantSlot
 
@@ -214,10 +231,8 @@ struct PhysicalPaletteView: View {
                 }
             }
 
-            // Active Recipe Summary Card
+            // Active Recipe Summary Card + 1-click deposit into porcelain well
             activeRecipeSummaryCard
-
-            Spacer(minLength: 2)
 
             // Illustrated glass Vaso de agua (W)
             waterJarCard
@@ -295,7 +310,28 @@ struct PhysicalPaletteView: View {
             }
         }
         .buttonStyle(.plain)
-        .help("\(pigment.name) (\(pigment.code)) — \(pigment.traitCaption)")
+        .draggable("avpp-pigment:\(pigment.id)") {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(pigment.swatchColor)
+                    .frame(width: 18, height: 18)
+                    .overlay(Circle().strokeBorder(Color.white.opacity(0.75), lineWidth: 1))
+                Text(pigment.name)
+                    .font(.system(size: 11, weight: .semibold))
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(.regularMaterial, in: Capsule())
+        }
+        .contextMenu {
+            Button("Depositar en pocillo") {
+                model.depositPigmentOnTray(slot: pigment.id)
+            }
+            Button("Seleccionar pigmento") {
+                model.selectPigmentWell(slot: pigment.id)
+            }
+        }
+        .help("\(pigment.name) (\(pigment.code)) — \(pigment.traitCaption) · Arrastra a la porcelana para depositar")
     }
 
     private func traitMicroBadge(_ letter: String) -> some View {
@@ -311,8 +347,8 @@ struct PhysicalPaletteView: View {
         let comps = model.activeRecipe.topComponents
         let activeDominant = model.activeRecipe.isCleanWater ? nil : model.activeRecipe.dominantSlot
 
-        return VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 10) {
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 10) {
                 Circle()
                     .fill(model.activeDisplayRecipeColor)
                     .frame(width: 34, height: 34)
@@ -333,23 +369,26 @@ struct PhysicalPaletteView: View {
                     )
                     .shadow(color: model.activeDisplayRecipeColor.opacity(0.35), radius: 4, y: 1.5)
 
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 2.5) {
                     Text(model.activeRecipeTitle)
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(.primary)
-                        .lineLimit(1)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
 
                     if let dom = activeDominant, comps.count <= 1, let meta = model.pigmentMetadata(forSlot: dom) {
                         Text(meta.traitCaption)
                             .font(.system(size: 9.5))
                             .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
                     } else {
                         Text("Agua \(Int((model.brushWater * 100).rounded()))% · Carga \(Int((model.brushLoad * 100).rounded()))%")
                             .font(.system(size: 9.5, design: .monospaced))
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 Spacer(minLength: 0)
@@ -374,6 +413,32 @@ struct PhysicalPaletteView: View {
                     }
                     Spacer(minLength: 0)
                 }
+            }
+
+            if let dom = activeDominant {
+                Button {
+                    NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+                    model.depositPigmentOnTray(slot: dom)
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "arrow.down.right.circle.fill")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(Color.accentColor)
+                        Text("Depositar en pocillo")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.primary)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.7)
+                    )
+                }
+                .buttonStyle(.plain)
+                .help("Deposita una gota fresca de este pigmento directamente en la mesa de mezcla")
             }
         }
         .padding(9.5)
@@ -421,14 +486,15 @@ struct PhysicalPaletteView: View {
                         .foregroundStyle(AtelierPalette.ceruleanWet)
                 }
 
-                VStack(alignment: .leading, spacing: 1.5) {
+                VStack(alignment: .leading, spacing: 2) {
                     Text("Vaso de agua")
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(.primary)
                     Text("Enjuaga el útil con agua limpia (carga 0%)")
                         .font(.system(size: 9.5))
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
 
                 Spacer(minLength: 2)
@@ -455,7 +521,7 @@ struct PhysicalPaletteView: View {
         .help("Enjuagar el útil pictórico en el vaso de agua (W)")
     }
 
-    // MARK: - Right Column (356 pt): Mesa de Mezcla de Porcelana (4 Modes + 1:1 336×336 Square)
+    // MARK: - Right Column (356 pt): Mesa de Mezcla de Porcelana + 8 Saved Ceramic Mini-Wells
 
     private var rightPorcelainColumn: some View {
         VStack(alignment: .leading, spacing: 9) {
@@ -525,7 +591,7 @@ struct PhysicalPaletteView: View {
             .padding(3.5)
             .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
 
-            // Sculpted Porcelain Bezel framing the TRUE 1:1 SQUARE 336×336 pt Mixing Table
+            // Sculpted Porcelain Bezel framing the TRUE 1:1 SQUARE 336×336 pt Retina (672px) Mixing Table
             HStack {
                 Spacer(minLength: 0)
                 ZStack {
@@ -561,18 +627,173 @@ struct PhysicalPaletteView: View {
                 Spacer(minLength: 0)
             }
 
-            // Contextual active mode hint
-            HStack(spacing: 5) {
+            // Sleek Tira de mezclas guardadas: 8 circular glazed-ceramic mini-wells + Guardar mezcla (+)
+            savedMixturesStrip
+
+            // Full non-truncated contextual active mode hint
+            HStack(alignment: .top, spacing: 5) {
                 Image(systemName: model.mixingTrayMode.symbolName)
                     .font(.system(size: 9.5))
                     .foregroundStyle(.secondary)
+                    .padding(.top, 1.5)
                 Text(model.mixingTrayMode.hintText)
                     .font(.system(size: 9.5))
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.horizontal, 4)
         }
+    }
+
+    private var savedMixturesStrip: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("MEZCLAS GUARDADAS")
+                    .font(.system(size: 9, weight: .semibold))
+                    .tracking(0.8)
+                    .foregroundStyle(.tertiary)
+                Spacer()
+                Button {
+                    NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+                    _ = model.saveActiveMixture()
+                } label: {
+                    HStack(spacing: 3.5) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 9, weight: .bold))
+                        Text("Guardar mezcla")
+                            .font(.system(size: 9.5, weight: .semibold))
+                    }
+                    .padding(.horizontal, 7.5)
+                    .padding(.vertical, 3)
+                    .background(Color.accentColor.opacity(0.14), in: Capsule())
+                    .foregroundStyle(Color.accentColor)
+                }
+                .buttonStyle(.plain)
+                .disabled(model.activeRecipe.isCleanWater)
+                .opacity(model.activeRecipe.isCleanWater ? 0.45 : 1.0)
+                .help("Guardar la receta de pigmentos activa en un pocillo cerámico")
+            }
+
+            HStack(spacing: 8) {
+                ForEach(0..<StudioModel.savedMixtureSlotCount, id: \.self) { idx in
+                    savedMixtureMiniWell(index: idx)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(
+                        colorScheme == .dark
+                            ? Color.white.opacity(0.045)
+                            : Color(.displayP3, red: 0.94, green: 0.93, blue: 0.91, opacity: 0.72)
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
+            )
+        }
+    }
+
+    private func savedMixtureMiniWell(index: Int) -> some View {
+        let saved = index < model.savedMixtures.count ? model.savedMixtures[index] : nil
+        return Button {
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+            if saved != nil {
+                _ = model.loadSavedMixture(at: index)
+            } else {
+                _ = model.saveActiveMixture(into: index)
+            }
+        } label: {
+            ZStack {
+                // Glazed ceramic circular rim
+                Circle()
+                    .fill(
+                        LinearGradient(
+                            colors: colorScheme == .dark
+                                ? [Color.white.opacity(0.14), Color.black.opacity(0.32)]
+                                : [Color.white, Color(.displayP3, red: 0.86, green: 0.84, blue: 0.81, opacity: 1.0)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .overlay(
+                        Circle()
+                            .strokeBorder(Color.black.opacity(colorScheme == .dark ? 0.36 : 0.12), lineWidth: 0.75)
+                    )
+
+                if let saved {
+                    Circle()
+                        .fill(saved.swatchColor)
+                        .padding(3.5)
+                        .overlay(
+                            Circle()
+                                .fill(
+                                    RadialGradient(
+                                        colors: [Color.white.opacity(0.36), Color.clear],
+                                        center: UnitPoint(x: 0.30, y: 0.25),
+                                        startRadius: 0.5,
+                                        endRadius: 11
+                                    )
+                                )
+                                .padding(3.5)
+                        )
+                        .overlay(
+                            Circle()
+                                .strokeBorder(Color.black.opacity(0.14), lineWidth: 0.5)
+                                .padding(3.5)
+                        )
+                } else {
+                    Circle()
+                        .fill(
+                            RadialGradient(
+                                colors: colorScheme == .dark
+                                    ? [Color.black.opacity(0.28), Color.white.opacity(0.06)]
+                                    : [Color(.displayP3, red: 0.90, green: 0.89, blue: 0.87, opacity: 1.0), Color.white.opacity(0.85)],
+                                center: UnitPoint(x: 0.35, y: 0.35),
+                                startRadius: 1,
+                                endRadius: 14
+                            )
+                        )
+                        .padding(3.5)
+                        .overlay(
+                            Circle()
+                                .strokeBorder(Color.primary.opacity(0.10), style: StrokeStyle(lineWidth: 0.7, dash: [2, 2]))
+                                .padding(4.5)
+                        )
+                }
+            }
+            .frame(width: 31, height: 31)
+            .shadow(color: .black.opacity(saved != nil ? 0.14 : 0.05), radius: 2, y: 0.8)
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            if saved != nil {
+                Button("Cargar mezcla") {
+                    _ = model.loadSavedMixture(at: index)
+                }
+                Button("Sobrescribir con mezcla activa") {
+                    _ = model.saveActiveMixture(into: index)
+                }
+                .disabled(model.activeRecipe.isCleanWater)
+                Divider()
+                Button("Vaciar pocillo", role: .destructive) {
+                    model.clearSavedMixture(at: index)
+                }
+            } else {
+                Button("Guardar mezcla activa aquí") {
+                    _ = model.saveActiveMixture(into: index)
+                }
+                .disabled(model.activeRecipe.isCleanWater)
+            }
+        }
+        .help(
+            saved.map { "Pocillo \(index + 1): \($0.name) — Clic para cargar · clic derecho para vaciar" }
+                ?? "Pocillo \(index + 1) vacío — Clic para guardar la mezcla activa"
+        )
     }
 
     private func modeIconColor(_ mode: MixingTrayModeChoice, selected: Bool) -> Color {

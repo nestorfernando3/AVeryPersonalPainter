@@ -1,36 +1,37 @@
 import AVeryPersonalPainterCore
+import AppKit
 import SwiftUI
 
 /// Museum-grade floating frosted-glass Top Studio Bar positioned cleanly clear of macOS traffic
-/// lights, gently dimming to `0.22` opacity during active strokes and hiding in Focus mode (`Tab`).
+/// lights. Owns document, history, layers, cotton support, zoom, reference window, theme, settings,
+/// and shortcuts — with zero duplication against the Studio Rail and exact popover anchoring.
 struct AtelierTopBarView: View {
     @Bindable var model: StudioModel
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         HStack(spacing: 8) {
-            // Left Cluster: Document title + unsaved amber dot + Archivo dropdown
+            // Left Cluster: Document title + unsaved amber dot + Archivo dropdown + Undo/Redo
             documentMenuCluster
+            undoRedoGroup
 
             verticalHairline
 
-            // Center Cluster: Undo/Redo, Active Brush Pill, Secar (D), Vaso (W), Paleta (P)
-            HStack(spacing: 5) {
-                undoRedoGroup
-                activeBrushPill
-                dryButtonPill
-                waterJarPill
-                palettePill
-            }
-
-            verticalHairline
-
-            // Right Cluster: Capas, Soporte, Zoom %, Tema, Atajos (?)
+            // Center Cluster: Capas & Soporte with popovers anchored DIRECTLY on their buttons
             HStack(spacing: 5) {
                 layersPill
                 supportPill
                 zoomPill
+            }
+
+            verticalHairline
+
+            // Right Cluster: Reference Image, Theme, Preferences (popover anchored here!), Shortcuts
+            HStack(spacing: 5) {
+                referenceImageButton
                 themeToggleButton
+                preferencesButton
                 shortcutsButton
             }
         }
@@ -77,6 +78,10 @@ struct AtelierTopBarView: View {
             Button("Guardar como…") {
                 StudioFilePanels.saveAvppDocument(model: model, forceSaveAs: true)
             }
+            Button("Volver a lo guardado") {
+                StudioFilePanels.revertToSavedDocument(model: model)
+            }
+            .disabled(model.currentDocumentURL == nil || !model.hasUnsavedChanges)
             Divider()
             Button("Exportar imagen…") {
                 model.isExportImageSheetOpen = true
@@ -93,7 +98,7 @@ struct AtelierTopBarView: View {
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
-                    .frame(maxWidth: 148, alignment: .leading)
+                    .frame(maxWidth: 180, alignment: .leading)
                 Image(systemName: "chevron.down")
                     .font(.system(size: 8.5, weight: .semibold))
                     .foregroundStyle(.secondary)
@@ -107,13 +112,12 @@ struct AtelierTopBarView: View {
         .help("Archivo: Nuevo, Abrir, Guardar o Exportar")
     }
 
-    // MARK: - Center Cluster
-
     private var undoRedoGroup: some View {
         HStack(spacing: 2) {
             topIconButton(
                 symbol: "arrow.uturn.backward",
                 disabled: !model.telemetry.canUndo,
+                isActive: false,
                 help: "Deshacer (⌘Z)"
             ) {
                 model.undo()
@@ -121,6 +125,7 @@ struct AtelierTopBarView: View {
             topIconButton(
                 symbol: "arrow.uturn.forward",
                 disabled: !model.telemetry.canRedo,
+                isActive: false,
                 help: "Rehacer (⇧⌘Z)"
             ) {
                 model.redo()
@@ -130,158 +135,40 @@ struct AtelierTopBarView: View {
         .background(Color.primary.opacity(0.04), in: Capsule())
     }
 
-    private var activeBrushPill: some View {
-        Button {
-            model.toggleBrushGallery()
-        } label: {
-            HStack(spacing: 5.5) {
-                Image(systemName: model.selectedTool.symbolName)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(model.isBrushGalleryOpen ? Color.accentColor : .primary)
-                Text(model.selectedTool.shortName)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 8, weight: .semibold))
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(
-                Capsule()
-                    .fill(model.isBrushGalleryOpen ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.055))
-            )
-            .overlay(
-                Capsule()
-                    .strokeBorder(
-                        model.isBrushGalleryOpen ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.08),
-                        lineWidth: 0.75
-                    )
-            )
-        }
-        .buttonStyle(.plain)
-        .help("Abrir Galería de Útiles (B)")
-    }
-
-    private var dryButtonPill: some View {
-        let isWetActive = model.telemetry.wetStatus == .wetActive
-        let isWetPaused = model.telemetry.wetStatus == .wetPaused
-        let dotColor: Color = isWetActive
-            ? AtelierPalette.ceruleanWet
-            : (isWetPaused ? AtelierPalette.amberUnsaved : Color.secondary.opacity(0.35))
-
-        return Button {
-            model.dryInstantly()
-        } label: {
-            HStack(spacing: 5) {
-                ZStack {
-                    if isWetActive {
-                        Circle()
-                            .fill(AtelierPalette.ceruleanWet.opacity(0.30))
-                            .frame(width: 11, height: 11)
-                    }
-                    Circle()
-                        .fill(dotColor)
-                        .frame(width: 6, height: 6)
-                }
-                Text("Secar")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.primary)
-            }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 5)
-            .background(
-                Capsule()
-                    .fill(isWetActive ? AtelierPalette.ceruleanWet.opacity(0.11) : Color.primary.opacity(0.045))
-            )
-            .overlay(
-                Capsule()
-                    .strokeBorder(
-                        isWetActive ? AtelierPalette.ceruleanWet.opacity(0.36) : Color.primary.opacity(0.08),
-                        lineWidth: 0.75
-                    )
-            )
-        }
-        .buttonStyle(.plain)
-        .help("Secar capa al instante (D)")
-    }
-
-    private var waterJarPill: some View {
-        Button {
-            model.rinseBrush()
-        } label: {
-            HStack(spacing: 4.5) {
-                Image(systemName: "drop.fill")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(AtelierPalette.ceruleanWet)
-                Text("Vaso")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.primary)
-            }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 5)
-            .background(Color.primary.opacity(0.045), in: Capsule())
-            .overlay(
-                Capsule()
-                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
-            )
-        }
-        .buttonStyle(.plain)
-        .help("Enjuagar el útil en el vaso de agua (W)")
-    }
-
-    private var palettePill: some View {
-        Button {
-            model.togglePalette()
-        } label: {
-            HStack(spacing: 5.5) {
-                Circle()
-                    .fill(model.activeDisplayRecipeColor)
-                    .frame(width: 13, height: 13)
-                    .overlay(
-                        Circle()
-                            .strokeBorder(Color.white.opacity(0.55), lineWidth: 0.8)
-                    )
-                    .shadow(color: model.activeDisplayRecipeColor.opacity(0.45), radius: 3)
-
-                Text("Paleta")
-                    .font(.system(size: 11, weight: model.isPaletteOpen ? .semibold : .medium))
-                    .foregroundStyle(model.isPaletteOpen ? Color.accentColor : .primary)
-            }
-            .padding(.horizontal, 9.5)
-            .padding(.vertical, 5)
-            .background(
-                Capsule()
-                    .fill(model.isPaletteOpen ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.045))
-            )
-            .overlay(
-                Capsule()
-                    .strokeBorder(
-                        model.isPaletteOpen ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.08),
-                        lineWidth: 0.75
-                    )
-            )
-        }
-        .buttonStyle(.plain)
-        .help("Mostrar u ocultar Paleta física y mesa de mezcla (P)")
-    }
-
-    // MARK: - Right Cluster
+    // MARK: - Center Cluster (Layers, Support, Zoom)
 
     private var layersPill: some View {
-        Button {
+        let isWetActive = model.telemetry.wetStatus == .wetActive
+        let isWetPaused = model.telemetry.wetStatus == .wetPaused
+
+        return Button {
             model.isLayersPopoverOpen.toggle()
         } label: {
-            HStack(spacing: 4.5) {
-                Image(systemName: "square.3.layers.3d")
-                    .font(.system(size: 10.5, weight: .semibold))
+            HStack(spacing: 5) {
+                ZStack(alignment: .topTrailing) {
+                    Image(systemName: "square.3.layers.3d")
+                        .font(.system(size: 10.5, weight: .semibold))
+                    if isWetActive || isWetPaused {
+                        Circle()
+                            .fill(isWetActive ? AtelierPalette.ceruleanWet : AtelierPalette.amberUnsaved)
+                            .frame(width: 5, height: 5)
+                            .offset(x: 3.5, y: -2)
+                    }
+                }
+                Text("Capas")
+                    .font(.system(size: 10.5, weight: .medium))
                 Text("\(model.telemetry.layerCount)")
-                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
                     .monospacedDigit()
+                    .padding(.horizontal, 4.5)
+                    .padding(.vertical, 1)
+                    .background(
+                        Capsule()
+                            .fill(model.isLayersPopoverOpen ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.07))
+                    )
             }
-            .padding(.horizontal, 8.5)
-            .padding(.vertical, 5)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4.5)
             .background(
                 Capsule()
                     .fill(model.isLayersPopoverOpen ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.045))
@@ -297,20 +184,24 @@ struct AtelierTopBarView: View {
         }
         .buttonStyle(.plain)
         .help("Capas del soporte")
+        .popover(isPresented: $model.isLayersPopoverOpen, arrowEdge: .bottom) {
+            LayersPopoverView(model: model)
+        }
     }
 
     private var supportPill: some View {
         Button {
             model.isSupportPopoverOpen.toggle()
         } label: {
-            HStack(spacing: 5) {
+            HStack(spacing: 5.5) {
                 CottonPaperSwatchView(kind: model.supportKind, warmth: model.supportWarmth, cornerRadius: 3.5)
                     .frame(width: 14, height: 14)
-                Text(model.supportKind.shortLabel)
+                Text(model.supportKind.label)
                     .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(model.isSupportPopoverOpen ? Color.accentColor : .primary)
+                    .lineLimit(1)
             }
-            .padding(.horizontal, 8.5)
+            .padding(.horizontal, 9)
             .padding(.vertical, 4.5)
             .background(
                 Capsule()
@@ -326,6 +217,9 @@ struct AtelierTopBarView: View {
         }
         .buttonStyle(.plain)
         .help("Soporte de algodón y física")
+        .popover(isPresented: $model.isSupportPopoverOpen, arrowEdge: .bottom) {
+            SupportPopoverView(model: model)
+        }
     }
 
     private var zoomPill: some View {
@@ -336,12 +230,30 @@ struct AtelierTopBarView: View {
                 .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                 .monospacedDigit()
                 .foregroundStyle(model.camera.isDefault ? .secondary : .primary)
-                .padding(.horizontal, 8)
+                .padding(.horizontal, 8.5)
                 .padding(.vertical, 5)
                 .background(Color.primary.opacity(0.045), in: Capsule())
         }
         .buttonStyle(.plain)
-        .help("Ajustar pliego a la ventana y restablecer rotación 0° (0)")
+        .help("Ajustar pliego a la ventana y restablecer rotación 0° (⌘0)")
+    }
+
+    // MARK: - Right Cluster (Reference, Theme, Preferences, Shortcuts)
+
+    private var referenceImageButton: some View {
+        topIconButton(
+            symbol: "photo.on.rectangle.angled",
+            disabled: false,
+            isActive: model.isReferenceWindowOpen,
+            help: "Imagen de referencia (⇧⌘R)"
+        ) {
+            if model.isReferenceWindowOpen,
+               let refWin = NSApplication.shared.windows.first(where: { $0.identifier?.rawValue.hasPrefix("reference") == true }) {
+                refWin.close()
+            } else {
+                openWindow(id: "reference")
+            }
+        }
     }
 
     private var themeToggleButton: some View {
@@ -349,6 +261,7 @@ struct AtelierTopBarView: View {
         return topIconButton(
             symbol: isLight ? "moon.stars.fill" : "sun.max.fill",
             disabled: false,
+            isActive: false,
             help: isLight ? "Cambiar a tema Oscuro neutro" : "Cambiar a tema Claro piedra"
         ) {
             withAnimation(.easeInOut(duration: 0.2)) {
@@ -357,10 +270,25 @@ struct AtelierTopBarView: View {
         }
     }
 
+    private var preferencesButton: some View {
+        topIconButton(
+            symbol: "slider.horizontal.3",
+            disabled: false,
+            isActive: model.isPreferencesPopoverOpen,
+            help: "Preferencias del estudio (⌘,)"
+        ) {
+            model.isPreferencesPopoverOpen.toggle()
+        }
+        .popover(isPresented: $model.isPreferencesPopoverOpen, arrowEdge: .bottom) {
+            PreferencesPopoverView(model: model)
+        }
+    }
+
     private var shortcutsButton: some View {
         topIconButton(
             symbol: "questionmark.circle",
             disabled: false,
+            isActive: model.isShortcutsGuideOpen,
             help: "Guía del estudio y atajos (⌘/)"
         ) {
             model.isShortcutsGuideOpen = true
@@ -370,6 +298,7 @@ struct AtelierTopBarView: View {
     private func topIconButton(
         symbol: String,
         disabled: Bool,
+        isActive: Bool,
         help: String,
         action: @escaping () -> Void
     ) -> some View {
@@ -377,7 +306,15 @@ struct AtelierTopBarView: View {
             Image(systemName: symbol)
                 .font(.system(size: 11.5, weight: .medium))
                 .frame(width: 26, height: 24)
-                .foregroundStyle(disabled ? Color.secondary.opacity(0.35) : Color.primary)
+                .background(
+                    Circle()
+                        .fill(isActive ? Color.accentColor.opacity(0.16) : Color.clear)
+                )
+                .foregroundStyle(
+                    disabled
+                        ? Color.secondary.opacity(0.35)
+                        : (isActive ? Color.accentColor : Color.primary)
+                )
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)

@@ -22,20 +22,20 @@ struct ShortcutsGuideView: View {
     private let paletteShortcuts: [ShortcutRow] = [
         ShortcutRow(keys: "P", label: "Mostrar u ocultar la Paleta física y porcelana"),
         ShortcutRow(keys: "W", label: "Vaso de agua · enjuagar el útil (carga 0 %)"),
-        ShortcutRow(keys: "I", label: "Muestreo físico de receta sobre el soporte"),
+        ShortcutRow(keys: "I  /  ⌥⌘I", label: "Muestreo físico de receta sobre el soporte"),
         ShortcutRow(keys: "D  /  ⌘D", label: "Secar la capa activa al instante"),
-        ShortcutRow(keys: "⌥ + Clic (mesa)", label: "Muestrear porcelana sin alterar los charcos"),
-        ShortcutRow(keys: "Clic der. (mesa)", label: "Tomar receta directamente desde la porcelana"),
+        ShortcutRow(keys: "Arrastrar pastilla", label: "Depositar pigmento directo sobre la porcelana"),
+        ShortcutRow(keys: "⌥ + Clic / Clic der.", label: "Muestrear porcelana sin alterar los charcos"),
     ]
 
     private let navigationShortcuts: [ShortcutRow] = [
         ShortcutRow(keys: "Espacio + Arrastrar", label: "Desplazar el soporte libremente"),
         ShortcutRow(keys: "R + Arrastrar", label: "Rotar el pliego con imán suave a 0°"),
-        ShortcutRow(keys: "Pellizco / ⌥ + Rueda", label: "Acercar y alejar alrededor del cursor"),
-        ShortcutRow(keys: "0  /  ⌘0", label: "Ajustar el pliego a la ventana (0°)"),
-        ShortcutRow(keys: "⌘1", label: "Tamaño real 100 %"),
+        ShortcutRow(keys: "⌥⌘[  /  ⌥⌘]  /  ⌥⌘0", label: "Rotar ±15° o restablecer rotación 0°"),
+        ShortcutRow(keys: "⌘=  /  ⌘−", label: "Acercar o alejar alrededor del pliego"),
+        ShortcutRow(keys: "0  /  ⌘0  /  ⌘1", label: "Ajustar a ventana o tamaño real 100 %"),
         ShortcutRow(keys: "F  /  ⇧⌘F", label: "Volteo espejo horizontal"),
-        ShortcutRow(keys: "Tab", label: "Modo enfoque (ocultar paneles del estudio)"),
+        ShortcutRow(keys: "⇧⌘R  /  Tab", label: "Imagen de referencia / Modo enfoque"),
     ]
 
     private let layerAndFileShortcuts: [ShortcutRow] = [

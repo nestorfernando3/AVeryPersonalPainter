@@ -327,4 +327,222 @@ struct StudioModelTests {
         let textures = Set(SupportKindChoice.allCases.map(\.paperTextureFilename))
         #expect(textures == ["paper_cold_press", "paper_rough", "paper_hot_press", "paper_warm_cream"])
     }
+
+    @Test("Artist-First HUD: showTelemetryHUD defaults to false on clean UserDefaults and persists toggle")
+    func telemetryHUDDefaultsToFalseAndPersists() {
+        let (model, defaults, suiteName, tempDir) = makeIsolatedModel()
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        #expect(model.showTelemetryHUD == false)
+        model.showTelemetryHUD = true
+
+        let reloaded = StudioModel(
+            userDefaults: defaults,
+            recentDocumentsStore: RecentDocumentsStore(defaults: defaults, storageKey: "test.model.recents2", requireExistingFiles: false),
+            autosaveManager: AutosaveManager(recoveryDirectory: tempDir)
+        )
+        #expect(reloaded.showTelemetryHUD == true)
+    }
+
+    @Test("Customizable 6-slot Favorites pinning/unpinning obeys 6-slot cap and persists across launches")
+    func favoriteToolsPinningCapAndPersistence() {
+        let (model, defaults, suiteName, tempDir) = makeIsolatedModel()
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        #expect(model.favoriteTools.count == 6)
+        #expect(model.favoriteTools == ToolChoice.favoriteStudioTools)
+
+        // Unpin willowCharcoal -> drops to 5
+        model.toggleFavoriteTool(.willowCharcoal)
+        #expect(model.favoriteTools.count == 5)
+        #expect(!model.isFavoriteTool(.willowCharcoal))
+
+        // Pin dipPenInk -> back to 6
+        model.toggleFavoriteTool(.dipPenInk)
+        #expect(model.favoriteTools.count == 6)
+        #expect(model.isFavoriteTool(.dipPenInk))
+        #expect(model.favoriteSlotNumber(for: .dipPenInk) == 6)
+
+        // Pin sumiCalligraphy when already at 6 -> replaces tail and preserves strict 6-slot cap
+        model.toggleFavoriteTool(.sumiCalligraphy)
+        #expect(model.favoriteTools.count == 6)
+        #expect(model.isFavoriteTool(.sumiCalligraphy))
+        #expect(!model.isFavoriteTool(.dipPenInk))
+
+        // Reload fresh StudioModel with same UserDefaults -> exact customized favorites restored
+        let reloaded = StudioModel(
+            userDefaults: defaults,
+            recentDocumentsStore: RecentDocumentsStore(defaults: defaults, storageKey: "test.model.recents3", requireExistingFiles: false),
+            autosaveManager: AutosaveManager(recoveryDirectory: tempDir)
+        )
+        #expect(reloaded.favoriteTools == model.favoriteTools)
+        #expect(reloaded.isFavoriteTool(.sumiCalligraphy))
+
+        // Unpinning down to 1 never empties favorites completely
+        for tool in reloaded.favoriteTools.dropFirst() {
+            reloaded.toggleFavoriteTool(tool)
+        }
+        #expect(reloaded.favoriteTools.count == 1)
+        let lastRemaining = reloaded.favoriteTools[0]
+        reloaded.toggleFavoriteTool(lastRemaining)
+        #expect(reloaded.favoriteTools.count == 1)
+    }
+
+    @Test("8 Saved Mixture ceramic mini-wells support save, load, clear, and persistence")
+    func savedMixtureWellsSaveLoadClearAndPersistence() {
+        let (model, defaults, suiteName, tempDir) = makeIsolatedModel()
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        #expect(model.savedMixtures.count == 8)
+        #expect(model.savedMixtures.allSatisfy { $0 == nil })
+
+        // Clean water should refuse saving
+        model.rinseBrush()
+        #expect(model.saveActiveMixture() == nil)
+
+        // Build a 2-pigment mixture and save into first free well (0)
+        var mixA = PigmentRecipeModel(slots: Array(repeating: 0, count: 16), water: 0.58, load: 0.82)
+        mixA.slots[0] = 0.65
+        mixA.slots[5] = 0.35
+        model.applyRecipe(mixA)
+        let slot0 = model.saveActiveMixture()
+        #expect(slot0 == 0)
+        #expect(model.savedMixtures[0] != nil)
+        #expect(abs((model.savedMixtures[0]?.recipe.slots[0] ?? 0) - 0.65) < 1e-4)
+        #expect(abs((model.savedMixtures[0]?.recipe.slots[5] ?? 0) - 0.35) < 1e-4)
+
+        // Save another mixture directly into well 7
+        model.selectPigmentWell(slot: 9)
+        let slot7 = model.saveActiveMixture(into: 7)
+        #expect(slot7 == 7)
+        #expect(model.savedMixtures[7]?.recipe.dominantSlot == 9)
+
+        // Verify persistence in fresh StudioModel
+        let reloaded = StudioModel(
+            userDefaults: defaults,
+            recentDocumentsStore: RecentDocumentsStore(defaults: defaults, storageKey: "test.model.recents4", requireExistingFiles: false),
+            autosaveManager: AutosaveManager(recoveryDirectory: tempDir)
+        )
+        #expect(reloaded.savedMixtures.count == 8)
+        #expect(reloaded.savedMixtures[0]?.recipe == model.savedMixtures[0]?.recipe)
+        #expect(reloaded.savedMixtures[7]?.recipe.dominantSlot == 9)
+
+        // Load saved well 0 back into active recipe
+        #expect(reloaded.loadSavedMixture(at: 0))
+        #expect(abs(reloaded.activeRecipe.slots[0] - 0.65) < 1e-4)
+        #expect(abs(reloaded.activeRecipe.slots[5] - 0.35) < 1e-4)
+
+        // Clear well 0 -> empty, loading returns false
+        reloaded.clearSavedMixture(at: 0)
+        #expect(reloaded.savedMixtures[0] == nil)
+        #expect(!reloaded.loadSavedMixture(at: 0))
+    }
+
+    @Test("BrushDynamicsModel sanitizes bounds/NaNs, round-trips C ABI, and resets cleanly")
+    func brushDynamicsClampingAndReset() {
+        let (model, defaults, suiteName, tempDir) = makeIsolatedModel()
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        #expect(BrushDynamicsModel.default.isDefault)
+
+        let extreme = BrushDynamicsModel(
+            opacity: -2.0,
+            flow: 5.0,
+            granulationBoost: Float.nan,
+            spacingScale: 10.0,
+            jitter: Float.infinity
+        )
+        #expect(abs(extreme.opacity - 0.05) < 1e-5)
+        #expect(abs(extreme.flow - 1.0) < 1e-5)
+        #expect(abs(extreme.granulationBoost - 0.0) < 1e-5)
+        #expect(abs(extreme.spacingScale - 2.50) < 1e-5)
+        #expect(abs(extreme.jitter - 0.0) < 1e-5)
+        #expect(!extreme.isDefault)
+
+        let lowSpacing = BrushDynamicsModel(spacingScale: 0.01)
+        #expect(abs(lowSpacing.spacingScale - 0.40) < 1e-5)
+
+        let custom = BrushDynamicsModel(
+            opacity: 0.72,
+            flow: 0.64,
+            granulationBoost: 0.48,
+            spacingScale: 1.35,
+            jitter: 0.25
+        )
+        let roundTripped = BrushDynamicsModel(cValue: custom.ffiValue)
+        #expect(roundTripped == custom)
+
+        model.selectTool(.watercolorRound)
+        model.brushDynamics = custom
+        #expect(model.brushDynamics == custom)
+
+        // Per-tool dynamics memory isolates across brush switches
+        model.selectTool(.gouacheOpaque)
+        #expect(model.brushDynamics.isDefault)
+        model.selectTool(.watercolorRound)
+        #expect(model.brushDynamics == custom)
+
+        model.resetBrushDynamics()
+        #expect(model.brushDynamics.isDefault)
+    }
+
+    @Test("Retina 672px mixing tray ABI, authentic non-truncated labels, and Reference physical pigment matcher")
+    func retinaTrayLabelsAndReferenceMatcher() {
+        let (model, defaults, suiteName, tempDir) = makeIsolatedModel()
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        // Retina 672px mixing tray & synchronized brush radius
+        #expect(EngineBridge.mixingTrayDimension == 672)
+        let rLow = EngineBridge.mixingTrayBrushRadiusNorm(pressure: 0.2, mode: .mixBrush)
+        let rHigh = EngineBridge.mixingTrayBrushRadiusNorm(pressure: 0.9, mode: .mixBrush)
+        #expect(rLow > 0 && rHigh > rLow && rHigh < 0.25)
+
+        // Non-confusing Mop icon & zero abbreviated truncations
+        #expect(ToolChoice.watercolorMop.symbolName != "drop.triangle.fill")
+        #expect(ToolChoice.willowCharcoal.compactChipLabel == "Carbón")
+        #expect(ToolChoice.kneadedEraser.compactChipLabel == "Borrador")
+
+        // Reference physical pigment matcher maps Ultramarine blue P3 sample cleanly
+        if let pb29 = model.factoryPigments.first {
+            let matched = model.matchPhysicalRecipe(
+                displayP3Red: pb29.previewR,
+                green: pb29.previewG,
+                blue: pb29.previewB
+            )
+            #expect(!matched.isCleanWater)
+            #expect(matched.totalWeight > 0.95)
+            model.applyReferenceSampledColor(
+                displayP3Red: pb29.previewR,
+                green: pb29.previewG,
+                blue: pb29.previewB
+            )
+            #expect(model.lastReferenceSampledColor != nil)
+            #expect(!model.activeRecipe.isCleanWater)
+        }
+
+        // Safe insets update & resetRotation
+        let insets = ViewportSafeInsetsModel(top: 56, left: 272, bottom: 16, right: 16)
+        model.updateViewportSafeInsets(insets)
+        #expect(model.camera.safeInsets == insets)
+        model.rotateBy(degrees: 30)
+        #expect(abs(model.camera.rotationDegrees - 30.0) < 0.5)
+        model.resetRotation()
+        #expect(abs(model.camera.rotationRad) < 1e-4)
+        #expect(model.camera.safeInsets == insets)
+    }
 }

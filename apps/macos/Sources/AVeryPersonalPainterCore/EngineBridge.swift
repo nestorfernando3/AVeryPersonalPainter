@@ -86,13 +86,21 @@ public final class StrokeSampleRingBuffer {
 /// Clean `@MainActor` Swift 6 wrapper around the opaque Rust `AvppEngine` handle.
 @MainActor
 public final class EngineBridge {
-    private static let mixingTrayDim = 512
-    private static let mixingTrayByteCount = 512 * 512 * 4
-
     private var handleBox: EngineHandleBox?
     private let sampleRing = StrokeSampleRingBuffer()
-    private var mixingTrayScratch = Data(count: EngineBridge.mixingTrayByteCount)
+    private var mixingTrayScratch = Data()
     private let displayP3Space = CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
+
+    public static var mixingTrayDimension: Int {
+        Int(max(engine_mixing_tray_size(), 64))
+    }
+
+    public static func mixingTrayBrushRadiusNorm(
+        pressure: Float,
+        mode: MixingTrayModeChoice
+    ) -> Float {
+        engine_mixing_tray_brush_radius_norm(pressure, mode.ffiValue)
+    }
 
     public init() {}
 
@@ -147,6 +155,32 @@ public final class EngineBridge {
     public func setViewport(_ camera: ViewportCamera) {
         guard let handle = handleBox?.raw else { return }
         engine_set_viewport(handle, camera.ffiState)
+    }
+
+    public func setViewportSafeInsets(_ insets: ViewportSafeInsetsModel) {
+        guard let handle = handleBox?.raw else { return }
+        engine_set_viewport_safe_insets(handle, insets.ffiValue)
+    }
+
+    public func setBrushDynamics(_ dynamics: BrushDynamicsModel) {
+        guard let handle = handleBox?.raw else { return }
+        engine_set_brush_dynamics(handle, dynamics.ffiValue)
+    }
+
+    public func brushDynamics() -> BrushDynamicsModel {
+        guard let handle = handleBox?.raw else { return .default }
+        return BrushDynamicsModel(cValue: engine_get_brush_dynamics(handle))
+    }
+
+    public func depositPigmentOnTray(
+        slot: UInt32,
+        x: Float,
+        y: Float,
+        water: Float,
+        load: Float
+    ) {
+        guard let handle = handleBox?.raw else { return }
+        engine_deposit_pigment_on_tray(handle, slot, x, y, water, load)
     }
 
     public func setStudioTheme(_ theme: StudioThemeChoice) {
@@ -410,11 +444,11 @@ public final class EngineBridge {
         )
     }
 
-    public func renderBrushPreview(
+    public func renderBrushPreviewRGBA8(
         tool: ToolChoice,
-        width: Int = 320,
-        height: Int = 76
-    ) -> CGImage? {
+        width: Int = 420,
+        height: Int = 96
+    ) -> (data: Data, width: Int, height: Int)? {
         guard let handle = handleBox?.raw else { return nil }
         let clampedWidth = min(max(width, 64), 512)
         let clampedHeight = min(max(height, 24), 256)
@@ -435,20 +469,44 @@ public final class EngineBridge {
             )
         }
         guard ok else { return nil }
+        return (buffer, clampedWidth, clampedHeight)
+    }
 
-        guard let provider = CGDataProvider(data: buffer as CFData) else { return nil }
+    public nonisolated static func makeDisplayP3Image(
+        rgba8Data: Data,
+        width: Int,
+        height: Int
+    ) -> CGImage? {
+        guard width > 0, height > 0, rgba8Data.count >= width * height * 4 else { return nil }
+        let colorSpace = CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
+        guard let provider = CGDataProvider(data: rgba8Data as CFData) else { return nil }
         return CGImage(
-            width: clampedWidth,
-            height: clampedHeight,
+            width: width,
+            height: height,
             bitsPerComponent: 8,
             bitsPerPixel: 32,
-            bytesPerRow: clampedWidth * 4,
-            space: displayP3Space,
+            bytesPerRow: width * 4,
+            space: colorSpace,
             bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
             provider: provider,
             decode: nil,
             shouldInterpolate: true,
             intent: .defaultIntent
+        )
+    }
+
+    public func renderBrushPreview(
+        tool: ToolChoice,
+        width: Int = 420,
+        height: Int = 96
+    ) -> CGImage? {
+        guard let rendered = renderBrushPreviewRGBA8(tool: tool, width: width, height: height) else {
+            return nil
+        }
+        return Self.makeDisplayP3Image(
+            rgba8Data: rendered.data,
+            width: rendered.width,
+            height: rendered.height
         )
     }
 
@@ -464,8 +522,10 @@ public final class EngineBridge {
 
     public func renderMixingTrayImage() -> CGImage? {
         guard let handle = handleBox?.raw else { return nil }
-        if mixingTrayScratch.count != Self.mixingTrayByteCount {
-            mixingTrayScratch = Data(count: Self.mixingTrayByteCount)
+        let dim = Self.mixingTrayDimension
+        let expectedBytes = dim * dim * 4
+        if mixingTrayScratch.count != expectedBytes {
+            mixingTrayScratch = Data(count: expectedBytes)
         }
         let ok = mixingTrayScratch.withUnsafeMutableBytes { raw -> Bool in
             guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else {
@@ -478,11 +538,11 @@ public final class EngineBridge {
         let copy = Data(mixingTrayScratch)
         guard let provider = CGDataProvider(data: copy as CFData) else { return nil }
         return CGImage(
-            width: Self.mixingTrayDim,
-            height: Self.mixingTrayDim,
+            width: dim,
+            height: dim,
             bitsPerComponent: 8,
             bitsPerPixel: 32,
-            bytesPerRow: Self.mixingTrayDim * 4,
+            bytesPerRow: dim * 4,
             space: displayP3Space,
             bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
             provider: provider,

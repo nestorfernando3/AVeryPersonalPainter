@@ -2257,6 +2257,21 @@ mod tests {
         assert_eq!(offset_of!(AvppPigmentMetaC, valid), 28);
         assert_eq!(offset_of!(AvppPigmentMetaC, name), 32);
         assert_eq!(offset_of!(AvppPigmentMetaC, code), 96);
+
+        assert_eq!(size_of::<AvppSafeInsetsC>(), 16);
+        assert_eq!(align_of::<AvppSafeInsetsC>(), 4);
+        assert_eq!(offset_of!(AvppSafeInsetsC, top), 0);
+        assert_eq!(offset_of!(AvppSafeInsetsC, left), 4);
+        assert_eq!(offset_of!(AvppSafeInsetsC, bottom), 8);
+        assert_eq!(offset_of!(AvppSafeInsetsC, right), 12);
+
+        assert_eq!(size_of::<AvppBrushDynamicsC>(), 20);
+        assert_eq!(align_of::<AvppBrushDynamicsC>(), 4);
+        assert_eq!(offset_of!(AvppBrushDynamicsC, opacity), 0);
+        assert_eq!(offset_of!(AvppBrushDynamicsC, flow), 4);
+        assert_eq!(offset_of!(AvppBrushDynamicsC, granulation_boost), 8);
+        assert_eq!(offset_of!(AvppBrushDynamicsC, spacing_scale), 12);
+        assert_eq!(offset_of!(AvppBrushDynamicsC, jitter), 16);
     }
 
     #[test]
@@ -2697,6 +2712,28 @@ mod tests {
                 true,
                 AvppMixingTrayMode::WaterDropper,
             );
+            engine_set_viewport_safe_insets(
+                null_eng,
+                AvppSafeInsetsC {
+                    top: 56.0,
+                    left: 272.0,
+                    bottom: 16.0,
+                    right: 16.0,
+                },
+            );
+            engine_set_brush_dynamics(
+                null_eng,
+                AvppBrushDynamicsC {
+                    opacity: 0.75,
+                    flow: 0.80,
+                    granulation_boost: 0.45,
+                    spacing_scale: 1.25,
+                    jitter: 0.30,
+                },
+            );
+            let default_dyn = engine_get_brush_dynamics(null_eng);
+            assert_eq!(default_dyn, AvppBrushDynamicsC::default());
+            engine_deposit_pigment_on_tray(null_eng, 0, 256.0, 256.0, 0.70, 0.85);
             assert!(!engine_render_brush_preview_rgba8(
                 null_eng,
                 AvppToolKind::WatercolorRound,
@@ -2857,7 +2894,83 @@ mod tests {
             let _ = engine_merge_layer_down(eng, 1);
             let _ = engine_delete_layer(eng, 99);
 
-            // Mixing tray (legacy + all 4 interactive modes) & RGBA8 readback
+            // Mixing tray (legacy + all 4 interactive modes), Retina 672px size, radius & direct deposit
+            assert_eq!(engine_mixing_tray_size(), 672);
+            let r_low = engine_mixing_tray_brush_radius_norm(0.15, AvppMixingTrayMode::MixBrush);
+            let r_high = engine_mixing_tray_brush_radius_norm(0.95, AvppMixingTrayMode::MixBrush);
+            assert!(r_low > 0.0 && r_high > r_low && r_high < 0.25);
+            let r_sample =
+                engine_mixing_tray_brush_radius_norm(0.80, AvppMixingTrayMode::SampleOnly);
+            let r_wipe = engine_mixing_tray_brush_radius_norm(0.80, AvppMixingTrayMode::CleanWipe);
+            assert!(r_sample > 0.0 && r_wipe > r_sample);
+            let r_nan =
+                engine_mixing_tray_brush_radius_norm(f32::NAN, AvppMixingTrayMode::WaterDropper);
+            assert!(r_nan.is_finite() && r_nan > 0.0);
+
+            // Safe viewport insets & brush dynamics roundtrip + clamping
+            engine_set_viewport_safe_insets(
+                eng,
+                AvppSafeInsetsC {
+                    top: 56.0,
+                    left: 272.0,
+                    bottom: 16.0,
+                    right: 16.0,
+                },
+            );
+            engine_set_viewport_safe_insets(
+                eng,
+                AvppSafeInsetsC {
+                    top: f32::NAN,
+                    left: -12.0,
+                    bottom: 9999.0,
+                    right: 16.0,
+                },
+            );
+
+            engine_set_brush_dynamics(
+                eng,
+                AvppBrushDynamicsC {
+                    opacity: 0.72,
+                    flow: 0.64,
+                    granulation_boost: 0.55,
+                    spacing_scale: 1.45,
+                    jitter: 0.35,
+                },
+            );
+            let got_dyn = engine_get_brush_dynamics(eng);
+            assert!((got_dyn.opacity - 0.72).abs() < 1e-5);
+            assert!((got_dyn.flow - 0.64).abs() < 1e-5);
+            assert!((got_dyn.granulation_boost - 0.55).abs() < 1e-5);
+            assert!((got_dyn.spacing_scale - 1.45).abs() < 1e-5);
+            assert!((got_dyn.jitter - 0.35).abs() < 1e-5);
+
+            // Out-of-bounds / NaN dynamics sanitize cleanly
+            engine_set_brush_dynamics(
+                eng,
+                AvppBrushDynamicsC {
+                    opacity: -5.0,
+                    flow: 9.0,
+                    granulation_boost: f32::NAN,
+                    spacing_scale: 99.0,
+                    jitter: f32::INFINITY,
+                },
+            );
+            let clamped_dyn = engine_get_brush_dynamics(eng);
+            assert!((clamped_dyn.opacity - 0.05).abs() < 1e-5);
+            assert!((clamped_dyn.flow - 1.0).abs() < 1e-5);
+            assert!((clamped_dyn.granulation_boost - 0.0).abs() < 1e-5);
+            assert!((clamped_dyn.spacing_scale - 2.5).abs() < 1e-5);
+            assert!((clamped_dyn.jitter - 0.0).abs() < 1e-5);
+            engine_set_brush_dynamics(eng, AvppBrushDynamicsC::default());
+
+            // Direct pan-to-well deposit populates slot & updates porcelain tray
+            engine_deposit_pigment_on_tray(eng, 5, 160.0, 180.0, 0.68, 0.84);
+            let deposited = engine_get_pigment_recipe(eng);
+            assert!(
+                deposited.slots[5] > 0.1,
+                "deposited pigment slot must be active"
+            );
+
             engine_stroke_mixing_tray(eng, 220.0, 256.0, 180.0, 256.0, 0.7, true);
             for mode in [
                 AvppMixingTrayMode::MixBrush,

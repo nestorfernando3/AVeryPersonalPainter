@@ -56,6 +56,21 @@ enum StudioFilePanels {
         model.loadDocument(from: url)
     }
 
+    static func revertToSavedDocument(model: StudioModel) {
+        guard let url = model.currentDocumentURL, model.hasUnsavedChanges else { return }
+
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "¿Quieres volver a la última versión guardada de «\(model.documentDisplayTitle)»?"
+        alert.informativeText = "Se perderán todos los cambios realizados desde el último guardado."
+        alert.addButton(withTitle: "Volver a lo guardado")
+        alert.addButton(withTitle: "Cancelar")
+
+        if alert.runModal() == .alertFirstButtonReturn {
+            model.loadDocument(from: url)
+        }
+    }
+
     static func createNewDocument(
         model: StudioModel,
         preset: CanvasPresetChoice,

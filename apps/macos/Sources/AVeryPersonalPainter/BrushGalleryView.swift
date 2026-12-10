@@ -4,9 +4,9 @@ import SwiftUI
 
 // MARK: - Real GPU Brushstroke Preview Strip (with Expressive Procedural Fallback)
 
-/// Displays the live GPU-rendered stroke strip from `engine_render_brush_preview_rgba8` inside
-/// a warm cotton-paper frame, falling back gracefully to a characteristic procedural stroke
-/// before the Metal engine attaches.
+/// Displays the live Retina (`420×96`, `scale: 2.0`) GPU-rendered stroke strip from
+/// `engine_render_brush_preview_rgba8` inside a warm cotton-paper frame, falling back gracefully
+/// to a characteristic procedural stroke before the Metal engine attaches.
 struct BrushStrokePreviewStrip: View {
     let tool: ToolChoice
     let previewImage: CGImage?
@@ -150,10 +150,12 @@ private struct ProceduralBrushStrokeFallback: View {
 
 // MARK: - Visual 18-Brush Atelier Gallery
 
-/// Museum-grade 476 pt visual Brush Gallery organizing all 18 curated real-media instruments into
-/// 3 tabs (*Acuarela · 10*, *Gouache y Tinta · 3*, *Grafito y Secos · 5*) with live GPU stroke strips.
+/// Museum-grade 484 pt visual Brush Gallery organizing all 18 curated real-media instruments into
+/// 3 tabs (*Acuarela · 10*, *Gouache y Tinta · 3*, *Grafito y Secos · 5*) with Retina GPU stroke
+/// strips, adaptive row-aligned height (never chopping rows in half), and 1-click favorite pinning.
 struct BrushGalleryView: View {
     @Bindable var model: StudioModel
+    var maxAvailableHeight: CGFloat = 760
     @Environment(\.colorScheme) private var colorScheme
 
     private let columns = [
@@ -161,14 +163,19 @@ struct BrushGalleryView: View {
         GridItem(.flexible(), spacing: 10),
     ]
 
+    private var gridMaxScrollHeight: CGFloat {
+        // Reserve clean headroom for header + category tabs + padding (~128 pt)
+        max(maxAvailableHeight - 134, 240)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             headerBar
             categoryTabBar
-            galleryGrid
+            adaptiveGalleryGrid
         }
         .padding(16)
-        .frame(width: 476)
+        .frame(width: 484)
         .background(
             ZStack {
                 RoundedRectangle(cornerRadius: 20, style: .continuous)
@@ -204,6 +211,15 @@ struct BrushGalleryView: View {
             }
 
             Spacer()
+
+            Text("★ \(model.favoriteTools.count)/\(StudioModel.maxFavoriteTools)")
+                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2.5)
+                .background(Color.primary.opacity(0.055), in: Capsule())
+                .help("Haz clic en la estrella de cualquier útil para fijarlo en los 6 favoritos")
 
             Text("B")
                 .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
@@ -279,80 +295,145 @@ struct BrushGalleryView: View {
         .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
     }
 
-    private var galleryGrid: some View {
-        ScrollView(.vertical, showsIndicators: true) {
-            LazyVGrid(columns: columns, spacing: 10) {
-                ForEach(model.selectedGalleryCategory.tools) { tool in
-                    brushCard(tool)
-                }
+    private var gridContent: some View {
+        LazyVGrid(columns: columns, spacing: 10) {
+            ForEach(model.selectedGalleryCategory.tools) { tool in
+                brushCard(tool)
             }
-            .padding(.vertical, 2)
         }
-        .frame(maxHeight: 420)
+        .padding(.vertical, 2)
+    }
+
+    private var adaptiveGalleryGrid: some View {
+        ViewThatFits(in: .vertical) {
+            gridContent
+                .fixedSize(horizontal: false, vertical: true)
+
+            ScrollView(.vertical, showsIndicators: true) {
+                gridContent
+                    .padding(.vertical, 8)
+            }
+            .frame(maxHeight: gridMaxScrollHeight)
+            .mask(
+                LinearGradient(
+                    stops: [
+                        .init(color: .clear, location: 0.0),
+                        .init(color: .black, location: 0.03),
+                        .init(color: .black, location: 0.97),
+                        .init(color: .clear, location: 1.0),
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
+        }
+        .frame(maxHeight: gridMaxScrollHeight, alignment: .top)
     }
 
     private func brushCard(_ tool: ToolChoice) -> some View {
         let isSelected = model.selectedTool == tool && !model.stylusEraserActive
+        let favoriteSlot = model.favoriteSlotNumber(for: tool)
+        let isPinned = favoriteSlot != nil
         let strokeAccent = tool.isDryMedia
             ? Color(.displayP3, red: 0.22, green: 0.22, blue: 0.24, opacity: 1.0)
             : (model.activeRecipe.isCleanWater ? AtelierPalette.ceruleanWet : model.activeDisplayRecipeColor)
 
-        return Button {
-            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
-            model.selectTool(tool)
-        } label: {
-            VStack(alignment: .leading, spacing: 7) {
-                BrushStrokePreviewStrip(
-                    tool: tool,
-                    previewImage: model.brushPreviews[tool],
-                    accentColor: strokeAccent,
-                    height: 46,
-                    cornerRadius: 8.5
-                )
+        return ZStack(alignment: .topTrailing) {
+            Button {
+                NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+                model.selectTool(tool)
+            } label: {
+                VStack(alignment: .leading, spacing: 7) {
+                    BrushStrokePreviewStrip(
+                        tool: tool,
+                        previewImage: model.brushPreviews[tool],
+                        accentColor: strokeAccent,
+                        height: 46,
+                        cornerRadius: 8.5
+                    )
 
-                VStack(alignment: .leading, spacing: 2.5) {
-                    HStack(spacing: 5) {
-                        Image(systemName: tool.symbolName)
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(isSelected ? Color.accentColor : .secondary)
-                        Text(tool.name)
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                        Spacer(minLength: 2)
-                        if isSelected {
-                            Image(systemName: "checkmark.circle.fill")
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(Color.accentColor)
+                    VStack(alignment: .leading, spacing: 2.5) {
+                        HStack(spacing: 5) {
+                            Image(systemName: tool.symbolName)
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(isSelected ? Color.accentColor : .secondary)
+                            Text(tool.name)
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.88)
+                            Spacer(minLength: 2)
+                            if isSelected {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(Color.accentColor)
+                            }
                         }
-                    }
 
-                    Text(tool.subtitle)
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
+                        Text(tool.subtitle)
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
+                .padding(9)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .fill(
+                            isSelected
+                                ? Color.accentColor.opacity(colorScheme == .dark ? 0.20 : 0.12)
+                                : Color.primary.opacity(colorScheme == .dark ? 0.05 : 0.035)
+                        )
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .strokeBorder(
+                            isSelected ? Color.accentColor.opacity(0.75) : Color.primary.opacity(0.085),
+                            lineWidth: isSelected ? 1.35 : 0.75
+                        )
+                )
             }
-            .padding(9)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 13, style: .continuous)
-                    .fill(
-                        isSelected
-                            ? Color.accentColor.opacity(colorScheme == .dark ? 0.20 : 0.12)
-                            : Color.primary.opacity(colorScheme == .dark ? 0.05 : 0.035)
-                    )
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 13, style: .continuous)
-                    .strokeBorder(
-                        isSelected ? Color.accentColor.opacity(0.75) : Color.primary.opacity(0.085),
-                        lineWidth: isSelected ? 1.35 : 0.75
-                    )
+            .buttonStyle(.plain)
+            .help("\(tool.name) — \(tool.subtitle)")
+
+            // Tactile Favorite Pin / Unpin Star Pill in top-right corner of the preview strip
+            Button {
+                NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+                model.toggleFavoriteTool(tool)
+            } label: {
+                HStack(spacing: 2.5) {
+                    Image(systemName: isPinned ? "star.fill" : "star")
+                        .font(.system(size: 9, weight: .semibold))
+                    if let slot = favoriteSlot {
+                        Text("\(slot)")
+                            .font(.system(size: 8, weight: .bold, design: .monospaced))
+                            .monospacedDigit()
+                    }
+                }
+                .foregroundStyle(isPinned ? AtelierPalette.amberUnsaved : Color.primary.opacity(0.55))
+                .padding(.horizontal, isPinned ? 5.5 : 4.5)
+                .padding(.vertical, 3)
+                .background(
+                    Capsule()
+                        .fill(.ultraThinMaterial)
+                )
+                .overlay(
+                    Capsule()
+                        .strokeBorder(
+                            isPinned ? AtelierPalette.amberUnsaved.opacity(0.45) : Color.primary.opacity(0.12),
+                            lineWidth: 0.7
+                        )
+                )
+            }
+            .buttonStyle(.plain)
+            .padding(13)
+            .help(
+                isPinned
+                    ? "Quitar \(tool.name) de favoritos"
+                    : "Fijar \(tool.name) en los 6 favoritos"
             )
         }
-        .buttonStyle(.plain)
-        .help("\(tool.name) — \(tool.subtitle)")
     }
 }

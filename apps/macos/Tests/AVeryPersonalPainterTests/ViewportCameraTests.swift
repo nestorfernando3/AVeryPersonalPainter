@@ -144,4 +144,89 @@ struct ViewportCameraTests {
         #expect(CanvasPresetChoice.matchingDimensions(width: 2880, height: 2048) == .a4Landscape)
         #expect(CanvasPresetChoice.matchingDimensions(width: 3072, height: 2048) == .ratio3x2)
     }
+
+    @Test("screenToCanvas and canvasToScreen round-trip with left-handed and right-handed safeInsets", arguments: CanvasPresetChoice.allCases)
+    func safeInsetsRoundTripBothHandedness(preset: CanvasPresetChoice) {
+        let canvasSize = preset.pixelSize
+        let viewSize = CGSize(width: 1440, height: 900)
+        let rightHandedInsets = ViewportSafeInsetsModel(top: 56, left: 272, bottom: 16, right: 16)
+        let leftHandedInsets = ViewportSafeInsetsModel(top: 56, left: 16, bottom: 16, right: 272)
+
+        let testPoints: [CGPoint] = [
+            CGPoint(x: 0, y: 0),
+            CGPoint(x: canvasSize.width * 0.5, y: canvasSize.height * 0.5),
+            CGPoint(x: canvasSize.width, y: canvasSize.height),
+            CGPoint(x: canvasSize.width * 0.31, y: canvasSize.height * 0.64),
+        ]
+
+        for insets in [rightHandedInsets, leftHandedInsets] {
+            // Default camera frames canvas center directly onto safeCenter (offset from raw view center!)
+            let defaultCam = ViewportCamera(safeInsets: insets)
+            let canvasCenter = CGPoint(x: canvasSize.width * 0.5, y: canvasSize.height * 0.5)
+            let projectedCenter = defaultCam.canvasToScreen(
+                canvasPoint: canvasCenter,
+                viewSize: viewSize,
+                canvasSize: canvasSize
+            )
+            let expectedCenter = defaultCam.safeCenter(in: viewSize)
+            #expect(abs(projectedCenter.x - expectedCenter.x) < 1e-3)
+            #expect(abs(projectedCenter.y - expectedCenter.y) < 1e-3)
+            #expect(abs(projectedCenter.x - viewSize.width * 0.5) > 100.0)
+
+            for cfg in Self.configs {
+                var camera = ViewportCamera(
+                    panX: cfg.panX,
+                    panY: cfg.panY,
+                    zoom: cfg.zoom,
+                    rotationRad: cfg.rotationRad,
+                    flipX: cfg.flipX,
+                    safeInsets: insets
+                )
+
+                for canvasPt in testPoints {
+                    let screenPt = camera.canvasToScreen(
+                        canvasPoint: canvasPt,
+                        viewSize: viewSize,
+                        canvasSize: canvasSize
+                    )
+                    let recoveredCanvas = camera.screenToCanvas(
+                        screenPointYDown: screenPt,
+                        viewSize: viewSize,
+                        canvasSize: canvasSize
+                    )
+                    #expect(abs(recoveredCanvas.x - canvasPt.x) < 1e-3)
+                    #expect(abs(recoveredCanvas.y - canvasPt.y) < 1e-3)
+                }
+
+                // Anchor invariant under safeInsets
+                let cursorScreen = CGPoint(x: expectedCenter.x + 85.0, y: expectedCenter.y - 42.0)
+                let beforeAnchor = camera.screenToCanvas(
+                    screenPointYDown: cursorScreen,
+                    viewSize: viewSize,
+                    canvasSize: canvasSize
+                )
+                camera.zoom = 2.4
+                camera.rotationRad = 0.55
+                camera.flipX.toggle()
+                camera.anchorCanvasPoint(
+                    beforeAnchor,
+                    at: cursorScreen,
+                    viewSize: viewSize,
+                    canvasSize: canvasSize
+                )
+                let afterAnchor = camera.screenToCanvas(
+                    screenPointYDown: cursorScreen,
+                    viewSize: viewSize,
+                    canvasSize: canvasSize
+                )
+                #expect(abs(afterAnchor.x - beforeAnchor.x) < 1e-2)
+                #expect(abs(afterAnchor.y - beforeAnchor.y) < 1e-2)
+
+                // Reset preserves safeInsets while resetting camera transforms
+                camera.reset()
+                #expect(camera.isDefault)
+                #expect(camera.safeInsets == insets)
+            }
+        }
+    }
 }
