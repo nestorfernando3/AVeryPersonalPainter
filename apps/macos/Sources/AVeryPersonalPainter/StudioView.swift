@@ -2,14 +2,14 @@ import AVeryPersonalPainterCore
 import AppKit
 import SwiftUI
 
-/// Museum-calm, non-redundant native macOS Liquid Glass Atelier Studio UI:
-/// - Full-bleed Metal watercolor, gouache/ink & dry-media canvas framed cleanly via safe viewport insets
-/// - Coalescing Liquid Glass Top Studio Bar owning Document, Undo/Redo, Layers, Support, Zoom,
-///   Reference Image, Theme, Preferences, and Shortcuts with direct popover anchoring
-/// - Content-hugging 248 pt Floating Liquid Glass Studio Rail owning ONLY painting controls: active
-///   pigment card, active GPU brush showcase (with Dynamics popover + Gallery trigger), 6 customizable
-///   favorites, refractive `AtelierSlider`s, and illustrated Vaso/Secar actions — zero duplication
-/// - Artist-First Liquid Glass wetness whisper pill by default (full developer Telemetry HUD opt-in)
+/// 4-Zone AQUA • Atelier Liquid Glass Studio composition:
+/// - Full-bleed Display P3 Metal watercolor, gouache/ink & dry-media surface framed via exact safe insets
+/// - Top: Sculpted two-line crystal `AtelierTopBarView` centered horizontally across the canvas safe area
+/// - Left (or Right when left-handed): Slender vertical crystal `AquaToolDockView` (`54 pt`)
+/// - Bottom: Organic water-glass `AquaBottomRibbonView` (`54 pt`) centered across the canvas safe area
+/// - Right (or Left when left-handed): Full-height frosted `AquaRightSidebarView` (`274 pt`) with sliding
+///   `BrushGalleryView` (`B`) and `PhysicalPaletteView` (`P`) inside a coalescing `LiquidGlassContainer`
+/// - Focus Mode (`Tab`) hides all 4 chrome zones and drops safe insets to `.zero`
 struct StudioView: View {
     @Bindable var model: StudioModel
     @Environment(\.colorScheme) private var colorScheme
@@ -17,69 +17,99 @@ struct StudioView: View {
     @Namespace private var chromeNamespace
     @Namespace private var bannerNamespace
 
-    private var railOnRight: Bool {
-        model.handedness.isRailOnRight
+    /// Default `.rightHanded` (`handedness.isRailOnRight == false`) pins the full-height AQUA studio
+    /// sidebar on the RIGHT and floats the slender crystal tool dock on the LEFT.
+    /// `.leftHanded` (`handedness.isRailOnRight == true`) cleanly mirrors both zones.
+    private var sidebarOnRight: Bool {
+        !model.handedness.isRailOnRight
     }
 
-    private var popoverEdge: Edge {
-        railOnRight ? .leading : .trailing
+    private var dockPopoverEdge: Edge {
+        sidebarOnRight ? .trailing : .leading
     }
 
     private var computedSafeInsets: ViewportSafeInsetsModel {
         if model.isFocusMode {
             return .zero
         }
-        return ViewportSafeInsetsModel(
-            top: 56,
-            left: railOnRight ? 16 : 272,
-            bottom: 16,
-            right: railOnRight ? 272 : 16
-        )
+        if sidebarOnRight {
+            return ViewportSafeInsetsModel(top: 74, left: 78, bottom: 78, right: 286)
+        } else {
+            return ViewportSafeInsetsModel(top: 74, left: 286, bottom: 78, right: 78)
+        }
     }
 
     var body: some View {
         GeometryReader { proxy in
-            let maxChromeHeight = max(proxy.size.height - 76, 320)
+            let safeLeft = CGFloat(computedSafeInsets.left)
+            let safeRight = CGFloat(computedSafeInsets.right)
+            let secondaryMaxHeight = max(proxy.size.height - 156, 320)
+            let dockHeight = min(max(proxy.size.height - 76, 468), 790)
 
             ZStack {
                 // Full-bleed Metal watercolor & dry-media surface (100 % Display P3 color-faithful)
                 CanvasRepresentable(model: model)
                     .ignoresSafeArea()
 
-                // Floating Coalescing Liquid Glass Top Studio Bar
+                // 4-Zone AQUA • Atelier Chrome
                 if !model.isFocusMode {
+                    // Zone 1 (Top): Sculpted Two-Line Crystal Capsule centered over canvas safe area
                     VStack(spacing: 0) {
                         HStack(spacing: 0) {
-                            Spacer(minLength: 78)
+                            Spacer(minLength: 0)
                             AtelierTopBarView(model: model)
-                            Spacer(minLength: 18)
+                            Spacer(minLength: 0)
                         }
+                        .padding(.leading, safeLeft)
+                        .padding(.trailing, safeRight)
                         .padding(.top, 10)
                         Spacer(minLength: 0)
                     }
                     .transition(.move(edge: .top).combined(with: .opacity))
-                }
 
-                // Floating Liquid Glass Studio Rail + Visual Brush Gallery / Physical Palette
-                if !model.isFocusMode {
-                    studioChromeLayer(maxChromeHeight: maxChromeHeight)
+                    // Zone 2 (Bottom): Organic Horizontal Liquid Glass Ribbon centered beneath canvas safe area
+                    VStack(spacing: 0) {
+                        Spacer(minLength: 0)
+                        HStack(spacing: 0) {
+                            Spacer(minLength: 0)
+                            AquaBottomRibbonView(model: model)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.leading, safeLeft)
+                        .padding(.trailing, safeRight)
+                        .padding(.bottom, 14)
+                    }
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+
+                    // Zone 3 (Slim Tool Dock): Slender Vertical Crystal Glass Capsule
+                    slimToolDockLayer(dockHeight: dockHeight)
                         .transition(
-                            .move(edge: railOnRight ? .trailing : .leading)
+                            .move(edge: sidebarOnRight ? .leading : .trailing)
                                 .combined(with: .opacity)
                         )
+
+                    // Zone 4 (Full-Height Studio Sidebar + Sliding Brush Gallery / Physical Palette)
+                    sidebarChromeLayer(
+                        totalHeight: proxy.size.height,
+                        secondaryMaxHeight: secondaryMaxHeight
+                    )
+                    .transition(
+                        .move(edge: sidebarOnRight ? .trailing : .leading)
+                            .combined(with: .opacity)
+                    )
                 } else {
                     focusModeExitHint
                 }
 
-                // Opposite-corner camera transform badge (when rotated/mirrored, or in Focus mode)
+                // Canvas-corner camera transform badge (when rotated/mirrored, or in Focus mode)
                 if !model.camera.isDefault && (model.isFocusMode || abs(model.camera.rotationDegrees) >= 0.5 || model.camera.flipX) {
                     VStack {
                         HStack {
-                            if !railOnRight { Spacer() }
+                            if !sidebarOnRight { Spacer() }
                             ViewportStatusPill(model: model)
-                                .padding(.top, model.isFocusMode ? 14 : 58)
-                                .padding(railOnRight ? .leading : .trailing, 16)
-                            if railOnRight { Spacer() }
+                                .padding(.top, model.isFocusMode ? 14 : 76)
+                                .padding(sidebarOnRight ? .leading : .trailing, model.isFocusMode ? 16 : 80)
+                            if sidebarOnRight { Spacer() }
                         }
                         Spacer()
                     }
@@ -88,7 +118,7 @@ struct StudioView: View {
                     .animation(LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
                 }
 
-                // Recovery banner & quiet studio toast (glides cleanly to bottom-center when Palette/Gallery is open so headers never overlap)
+                // Recovery banner & quiet studio toast (centered cleanly in canvas safe area; glides above bottom ribbon when Palette/Gallery is open)
                 if model.isRecoveryBannerVisible || model.toast != nil {
                     let secondaryPanelOpen = !model.isFocusMode && (model.isPaletteOpen || model.isBrushGalleryOpen)
                     LiquidGlassContainer(spacing: 8) {
@@ -113,8 +143,10 @@ struct StudioView: View {
                             if !secondaryPanelOpen { Spacer() }
                         }
                     }
-                    .padding(.top, secondaryPanelOpen ? 0 : (model.isFocusMode ? 14 : 58))
-                    .padding(.bottom, secondaryPanelOpen ? 16 : 0)
+                    .padding(.leading, safeLeft)
+                    .padding(.trailing, safeRight)
+                    .padding(.top, secondaryPanelOpen ? 0 : (model.isFocusMode ? 14 : 76))
+                    .padding(.bottom, secondaryPanelOpen ? 78 : 0)
                     .animation(.easeOut(duration: 0.18), value: model.isRecoveryBannerVisible)
                     .animation(LiquidGlassMotion.morphSpring, value: secondaryPanelOpen)
                     .animation(LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
@@ -130,17 +162,18 @@ struct StudioView: View {
                         .allowsHitTesting(false)
                 }
 
-                // Bottom opposite-corner HUD: Technical Telemetry (opt-in) OR serene Artist Wetness Whisper
+                // Bottom-leading HUD beside the slim dock (clear of centered bottom ribbon):
+                // Technical Telemetry (opt-in) OR serene Artist Wetness Whisper
                 if !model.isFocusMode {
                     if model.showTelemetryHUD {
-                        bottomOppositeCorner {
+                        bottomDockSideCorner(bottomPadding: proxy.size.width < 1360 ? 78 : 18) {
                             TelemetryHUDView(model: model)
                         }
                         .opacity(model.isActivelyPainting ? 0.26 : 0.96)
                         .allowsHitTesting(false)
                         .animation(LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
                     } else if model.telemetry.wetStatus != .dry || model.isActivelyPainting {
-                        bottomOppositeCorner {
+                        bottomDockSideCorner(bottomPadding: 18) {
                             ArtistWetnessWhisperPill(model: model)
                         }
                         .opacity(model.isActivelyPainting ? 0.58 : 0.94)
@@ -159,7 +192,13 @@ struct StudioView: View {
                         containerSize: proxy.size
                     )
                 }
+
+                // Outermost sunlit Fresnel crystal perimeter bezel around the studio window
+                LiquidGlassWindowBezel()
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
             }
+            .animation(reduceMotion ? .easeOut(duration: 0.14) : LiquidGlassMotion.morphSpring, value: model.isFocusMode)
         }
         .frame(minWidth: 1020, minHeight: 680)
         .preferredColorScheme(model.studioTheme.colorScheme)
@@ -180,691 +219,139 @@ struct StudioView: View {
         }
     }
 
-    private func bottomOppositeCorner<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        VStack {
-            Spacer()
-            HStack {
-                if !railOnRight { Spacer() }
-                content()
-                    .padding(railOnRight ? .leading : .trailing, 16)
-                    .padding(.bottom, 14)
-                if railOnRight { Spacer() }
+    // MARK: - Zone 3: Slim Vertical Aqua Tool Dock
+
+    private func slimToolDockLayer(dockHeight: CGFloat) -> some View {
+        HStack(spacing: 0) {
+            if !sidebarOnRight {
+                Spacer(minLength: 0)
+            }
+
+            VStack(spacing: 0) {
+                Spacer(minLength: 0)
+                AquaToolDockView(model: model, popoverEdge: dockPopoverEdge)
+                    .frame(height: dockHeight)
+                Spacer(minLength: 0)
+            }
+            .padding(.top, 54)
+            .padding(.bottom, 14)
+            .padding(sidebarOnRight ? .leading : .trailing, 14)
+
+            if sidebarOnRight {
+                Spacer(minLength: 0)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    // MARK: - Floating Liquid Glass Rail, Brush Gallery & Porcelain Palette Assembly
+    // MARK: - Zone 4: Full-Height Aqua Sidebar + Sliding Brush Gallery / Physical Palette
 
-    private func studioChromeLayer(maxChromeHeight: CGFloat) -> some View {
+    private func sidebarChromeLayer(totalHeight: CGFloat, secondaryMaxHeight: CGFloat) -> some View {
         LiquidGlassContainer(spacing: 14) {
             HStack(alignment: .top, spacing: 12) {
-                if railOnRight {
+                if sidebarOnRight {
                     Spacer(minLength: 0)
 
-                    if model.isBrushGalleryOpen {
-                        BrushGalleryView(model: model, maxAvailableHeight: maxChromeHeight)
-                            .liquidGlassID("studioSecondaryPanel", in: chromeNamespace, transition: .materialize)
-                            .padding(.top, 58)
-                            .padding(.bottom, 16)
-                            .opacity(model.isActivelyPainting ? 0.26 : 1.0)
-                            .allowsHitTesting(!model.isActivelyPainting)
-                            .transition(.move(edge: .trailing).combined(with: .opacity))
-                    } else if model.isPaletteOpen {
-                        PhysicalPaletteView(model: model, maxAvailableHeight: maxChromeHeight)
-                            .liquidGlassID("studioSecondaryPanel", in: chromeNamespace, transition: .materialize)
-                            .padding(.top, 58)
-                            .padding(.bottom, 16)
-                            .opacity(model.isActivelyPainting ? 0.26 : 1.0)
-                            .allowsHitTesting(!model.isActivelyPainting)
-                            .transition(.move(edge: .trailing).combined(with: .opacity))
-                    }
+                    secondaryStudioPanel(maxHeight: secondaryMaxHeight, transitionEdge: .trailing)
 
-                    studioRail(maxHeight: maxChromeHeight)
-                        .liquidGlassID("studioRail", in: chromeNamespace)
-                        .padding(.trailing, 14)
-                        .padding(.top, 58)
-                        .padding(.bottom, 16)
-                        .opacity(model.isActivelyPainting ? 0.26 : 1.0)
-                        .allowsHitTesting(!model.isActivelyPainting)
+                    AquaRightSidebarView(
+                        model: model,
+                        onRight: true,
+                        maxAvailableHeight: totalHeight
+                    )
+                    .liquidGlassID("aquaSidebar", in: chromeNamespace)
+                    .frame(width: 274)
+                    .frame(maxHeight: .infinity)
+                    .ignoresSafeArea(.container, edges: .vertical)
+                    .opacity(model.isActivelyPainting ? 0.26 : 1.0)
+                    .allowsHitTesting(!model.isActivelyPainting)
                 } else {
-                    studioRail(maxHeight: maxChromeHeight)
-                        .liquidGlassID("studioRail", in: chromeNamespace)
-                        .padding(.leading, 14)
-                        .padding(.top, 58)
-                        .padding(.bottom, 16)
-                        .opacity(model.isActivelyPainting ? 0.26 : 1.0)
-                        .allowsHitTesting(!model.isActivelyPainting)
+                    AquaRightSidebarView(
+                        model: model,
+                        onRight: false,
+                        maxAvailableHeight: totalHeight
+                    )
+                    .liquidGlassID("aquaSidebar", in: chromeNamespace)
+                    .frame(width: 274)
+                    .frame(maxHeight: .infinity)
+                    .ignoresSafeArea(.container, edges: .vertical)
+                    .opacity(model.isActivelyPainting ? 0.26 : 1.0)
+                    .allowsHitTesting(!model.isActivelyPainting)
 
-                    if model.isBrushGalleryOpen {
-                        BrushGalleryView(model: model, maxAvailableHeight: maxChromeHeight)
-                            .liquidGlassID("studioSecondaryPanel", in: chromeNamespace, transition: .materialize)
-                            .padding(.top, 58)
-                            .padding(.bottom, 16)
-                            .opacity(model.isActivelyPainting ? 0.26 : 1.0)
-                            .allowsHitTesting(!model.isActivelyPainting)
-                            .transition(.move(edge: .leading).combined(with: .opacity))
-                    } else if model.isPaletteOpen {
-                        PhysicalPaletteView(model: model, maxAvailableHeight: maxChromeHeight)
-                            .liquidGlassID("studioSecondaryPanel", in: chromeNamespace, transition: .materialize)
-                            .padding(.top, 58)
-                            .padding(.bottom, 16)
-                            .opacity(model.isActivelyPainting ? 0.26 : 1.0)
-                            .allowsHitTesting(!model.isActivelyPainting)
-                            .transition(.move(edge: .leading).combined(with: .opacity))
-                    }
+                    secondaryStudioPanel(maxHeight: secondaryMaxHeight, transitionEdge: .leading)
 
                     Spacer(minLength: 0)
                 }
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: railOnRight ? .topTrailing : .topLeading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: sidebarOnRight ? .topTrailing : .topLeading)
         .animation(LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
         .animation(reduceMotion ? .easeOut(duration: 0.14) : LiquidGlassMotion.morphSpring, value: model.isPaletteOpen)
         .animation(reduceMotion ? .easeOut(duration: 0.14) : LiquidGlassMotion.morphSpring, value: model.isBrushGalleryOpen)
     }
 
+    @ViewBuilder
+    private func secondaryStudioPanel(maxHeight: CGFloat, transitionEdge: Edge) -> some View {
+        if model.isBrushGalleryOpen {
+            BrushGalleryView(model: model, maxAvailableHeight: maxHeight)
+                .liquidGlassID("studioSecondaryPanel", in: chromeNamespace, transition: .materialize)
+                .padding(.top, 76)
+                .padding(.bottom, 78)
+                .opacity(model.isActivelyPainting ? 0.26 : 1.0)
+                .allowsHitTesting(!model.isActivelyPainting)
+                .transition(.move(edge: transitionEdge).combined(with: .opacity))
+        } else if model.isPaletteOpen {
+            PhysicalPaletteView(model: model, maxAvailableHeight: maxHeight)
+                .liquidGlassID("studioSecondaryPanel", in: chromeNamespace, transition: .materialize)
+                .padding(.top, 76)
+                .padding(.bottom, 78)
+                .opacity(model.isActivelyPainting ? 0.26 : 1.0)
+                .allowsHitTesting(!model.isActivelyPainting)
+                .transition(.move(edge: transitionEdge).combined(with: .opacity))
+        }
+    }
+
+    // MARK: - Bottom Corner Helper & Focus Mode Exit Pill
+
+    private func bottomDockSideCorner<Content: View>(
+        bottomPadding: CGFloat,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack {
+            Spacer()
+            HStack {
+                if !sidebarOnRight { Spacer() }
+                content()
+                    .padding(sidebarOnRight ? .leading : .trailing, 80)
+                    .padding(.bottom, bottomPadding)
+                if sidebarOnRight { Spacer() }
+            }
+        }
+    }
+
     private var focusModeExitHint: some View {
         VStack {
             HStack {
-                if railOnRight { Spacer() }
+                if sidebarOnRight { Spacer() }
                 Button {
                     model.toggleFocusMode()
                 } label: {
-                    Label("Tab · Estudio", systemImage: railOnRight ? "sidebar.right" : "sidebar.left")
+                    Label("Tab · Estudio", systemImage: sidebarOnRight ? "sidebar.right" : "sidebar.left")
                         .font(.system(size: 10.5, weight: .medium))
                         .padding(.horizontal, 11)
                         .padding(.vertical, 6)
                 }
                 .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.96))
                 .liquidGlassCapsule(tone: .regular, interactive: true, shadowRadius: 12, shadowY: 4)
-                .padding(railOnRight ? .trailing : .leading, 14)
-                .padding(.top, 38)
-                if !railOnRight { Spacer() }
+                .padding(sidebarOnRight ? .trailing : .leading, 14)
+                .padding(.top, sidebarOnRight ? 14 : 40)
+                if !sidebarOnRight { Spacer() }
             }
             Spacer()
         }
         .opacity(model.isActivelyPainting ? 0.14 : 0.84)
         .allowsHitTesting(!model.isActivelyPainting)
         .animation(LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
-    }
-
-    // MARK: - Content-Hugging 248 pt Floating Liquid Glass Atelier Rail
-
-    private var railContent: some View {
-        VStack(alignment: .leading, spacing: 13) {
-            activePigmentCard
-            LiquidGlassDivider(.horizontal)
-            activeBrushShowcaseSection
-            LiquidGlassDivider(.horizontal)
-            contextualSlidersSection
-            LiquidGlassDivider(.horizontal)
-            tactileWaterAndDrySection
-        }
-        .padding(14)
-        .frame(width: 248)
-    }
-
-    private func studioRail(maxHeight: CGFloat) -> some View {
-        ViewThatFits(in: .vertical) {
-            railContent
-                .fixedSize(horizontal: false, vertical: true)
-
-            ScrollView(.vertical, showsIndicators: false) {
-                railContent
-            }
-            .frame(width: 248, height: maxHeight)
-        }
-        .liquidGlassPanel(cornerRadius: 22, tone: .regular, interactive: false, shadowRadius: 26, shadowY: 12)
-    }
-
-    // MARK: - 1. Active Pigment & Palette Card (P)
-
-    private var activePigmentCard: some View {
-        Button {
-            model.togglePalette()
-        } label: {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .center, spacing: 11) {
-                    ZStack {
-                        // Subtle concentric water-moisture halo proportional to brushWater
-                        Circle()
-                            .stroke(
-                                AngularGradient(
-                                    colors: [
-                                        AtelierPalette.ceruleanWet.opacity(Double(0.22 + 0.68 * model.brushWater)),
-                                        AtelierPalette.ceruleanLight.opacity(Double(0.18 + 0.56 * model.brushWater)),
-                                        AtelierPalette.ceruleanWet.opacity(Double(0.22 + 0.68 * model.brushWater)),
-                                    ],
-                                    center: .center
-                                ),
-                                lineWidth: 2.5
-                            )
-                            .frame(width: 44, height: 44)
-
-                        // Pure Display P3 pigment orb (untouched by glass tint/refraction)
-                        Circle()
-                            .fill(model.activeDisplayRecipeColor)
-                            .frame(width: 34, height: 34)
-                            .overlay(
-                                Circle()
-                                    .fill(
-                                        RadialGradient(
-                                            colors: [Color.white.opacity(0.32), Color.clear],
-                                            center: UnitPoint(x: 0.30, y: 0.25),
-                                            startRadius: 1,
-                                            endRadius: 18
-                                        )
-                                    )
-                            )
-                            .overlay(
-                                Circle()
-                                    .strokeBorder(Color.white.opacity(0.42), lineWidth: 0.85)
-                            )
-                            .shadow(color: model.activeDisplayRecipeColor.opacity(0.36), radius: 5, y: 1.5)
-
-                        if model.activeRecipe.isCleanWater {
-                            Image(systemName: "drop.fill")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(AtelierPalette.ceruleanWet)
-                        }
-                    }
-
-                    VStack(alignment: .leading, spacing: 2.5) {
-                        HStack(alignment: .top, spacing: 4) {
-                            Text(model.activeRecipeTitle)
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(.primary)
-                                .lineLimit(2)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 2)
-                            LiquidGlassKeycap(text: "P", isActive: model.isPaletteOpen)
-                        }
-
-                        Text(model.activeRecipeSubtitle)
-                            .font(.system(size: 9.5))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-
-                // Compact top pigment pills when mixing multiple pigments
-                let comps = model.activeRecipe.topComponents
-                if !model.activeRecipe.isCleanWater && comps.count > 1 {
-                    HStack(spacing: 5) {
-                        ForEach(comps.prefix(3), id: \.slot) { comp in
-                            if let meta = model.pigmentMetadata(forSlot: comp.slot) {
-                                HStack(spacing: 3.5) {
-                                    Circle()
-                                        .fill(meta.swatchColor)
-                                        .frame(width: 6.5, height: 6.5)
-                                    Text("\(meta.code) \(Int((comp.fraction * 100).rounded()))%")
-                                        .font(.system(size: 8.5, weight: .medium, design: .monospaced))
-                                        .monospacedDigit()
-                                }
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(
-                                    Capsule()
-                                        .fill(colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.055))
-                                )
-                            }
-                        }
-                        Spacer(minLength: 0)
-                    }
-                }
-            }
-            .padding(9.5)
-            .liquidGlassCard(cornerRadius: 14, isSelected: model.isPaletteOpen, accent: .accentColor)
-        }
-        .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.975))
-        .help("Abrir o cerrar la Paleta física y mesa de mezcla (P)")
-    }
-
-    // MARK: - 2. Active Brush Showcase Card (with Dynamics Popover + Gallery) & 6 Customizable Favorites
-
-    private var activeBrushShowcaseSection: some View {
-        let strokeAccent = model.selectedTool.isDryMedia
-            ? Color(.displayP3, red: 0.22, green: 0.22, blue: 0.24, opacity: 1.0)
-            : (model.activeRecipe.isCleanWater ? AtelierPalette.ceruleanWet : model.activeDisplayRecipeColor)
-        let isToolModified = model.isToolModifiedFromDefault(model.selectedTool)
-
-        return VStack(alignment: .leading, spacing: 9) {
-            // Active Brush Showcase Card with Header Icon Pills (Dinámica & Galería B)
-            VStack(alignment: .leading, spacing: 7) {
-                HStack(spacing: 5.5) {
-                    ToolGlyph(
-                        tool: model.selectedTool,
-                        size: 16,
-                        tint: model.isBrushGalleryOpen ? Color.accentColor : nil
-                    )
-                    .foregroundStyle(model.isBrushGalleryOpen ? Color.accentColor : .primary)
-
-                    Text(model.selectedTool.name)
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.84)
-
-                    Spacer(minLength: 2)
-
-                    // Dinámica popover trigger anchored directly on this pill (5 pt dot when tool modified)
-                    Button {
-                        model.isBrushDynamicsPopoverOpen.toggle()
-                    } label: {
-                        let highlighted = model.isBrushDynamicsPopoverOpen || isToolModified
-                        let accentFg = LiquidGlassTokens.accentForeground(for: colorScheme)
-                        ZStack(alignment: .topTrailing) {
-                            Image(systemName: "slider.vertical.3")
-                                .font(.system(size: 9.5, weight: .semibold))
-                                .frame(width: 23, height: 19)
-                                .background(
-                                    Capsule()
-                                        .fill(
-                                            highlighted
-                                                ? Color.accentColor.opacity(colorScheme == .dark ? 0.28 : 0.16)
-                                                : (colorScheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.055))
-                                        )
-                                )
-                                .overlay(
-                                    Capsule()
-                                        .strokeBorder(
-                                            highlighted
-                                                ? accentFg.opacity(0.55)
-                                                : (colorScheme == .dark ? Color.white.opacity(0.16) : Color.white.opacity(0.75)),
-                                            lineWidth: 0.65
-                                        )
-                                )
-                                .foregroundStyle(highlighted ? accentFg : .secondary)
-                            if isToolModified {
-                                Circle()
-                                    .fill(accentFg)
-                                    .frame(width: 5, height: 5)
-                                    .overlay(
-                                        Circle()
-                                            .strokeBorder(
-                                                colorScheme == .dark ? Color.black.opacity(0.55) : Color.white.opacity(0.90),
-                                                lineWidth: 0.75
-                                            )
-                                    )
-                                    .offset(x: -0.5, y: 0.5)
-                            }
-                        }
-                    }
-                    .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.92))
-                    .help(
-                        isToolModified
-                            ? "Dinámica y curva de presión (útil ajustado · clic para afinar o restablecer)"
-                            : "Dinámica del útil y curva de presión"
-                    )
-                    .popover(isPresented: $model.isBrushDynamicsPopoverOpen, arrowEdge: popoverEdge) {
-                        BrushDynamicsPopoverView(model: model)
-                    }
-
-                    // Galería (B) trigger pill
-                    Button {
-                        model.toggleBrushGallery()
-                    } label: {
-                        let accentFg = LiquidGlassTokens.accentForeground(for: colorScheme)
-                        HStack(spacing: 3) {
-                            Image(systemName: "square.grid.2x2")
-                                .font(.system(size: 8.5, weight: .semibold))
-                            Text("B")
-                                .font(.system(size: 9, weight: .semibold, design: .monospaced))
-                        }
-                        .foregroundStyle(model.isBrushGalleryOpen ? accentFg : .secondary)
-                        .padding(.horizontal, 6.5)
-                        .padding(.vertical, 2.5)
-                        .background(
-                            Capsule()
-                                .fill(
-                                    model.isBrushGalleryOpen
-                                        ? Color.accentColor.opacity(colorScheme == .dark ? 0.28 : 0.16)
-                                        : (colorScheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.055))
-                                )
-                        )
-                        .overlay(
-                            Capsule()
-                                .strokeBorder(
-                                    model.isBrushGalleryOpen
-                                        ? accentFg.opacity(0.55)
-                                        : (colorScheme == .dark ? Color.white.opacity(0.16) : Color.white.opacity(0.75)),
-                                    lineWidth: 0.65
-                                )
-                        )
-                    }
-                    .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.94))
-                    .help("Explorar los 18 útiles pictóricos en la Galería (B)")
-                }
-
-                // Tappable GPU stroke strip (100 % pure Display P3) + full 2-line wrap subtitle
-                Button {
-                    model.toggleBrushGallery()
-                } label: {
-                    VStack(alignment: .leading, spacing: 6) {
-                        BrushStrokePreviewStrip(
-                            tool: model.selectedTool,
-                            previewImage: model.brushPreviews[model.selectedTool],
-                            accentColor: strokeAccent,
-                            height: 40,
-                            cornerRadius: 8.5
-                        )
-
-                        Text(model.selectedTool.subtitle)
-                            .font(.system(size: 9.5))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.985))
-                .help("Abrir Galería de 18 útiles (B)")
-            }
-            .padding(8.5)
-            .liquidGlassCard(cornerRadius: 14, isSelected: model.isBrushGalleryOpen, accent: .accentColor)
-
-            // Customizable 6-Favorite Studio Dock (keys 1..6)
-            VStack(alignment: .leading, spacing: 5) {
-                HStack {
-                    Text("FAVORITOS")
-                        .font(.system(size: 9, weight: .semibold))
-                        .tracking(0.8)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Button {
-                        model.toggleBrushGallery()
-                    } label: {
-                        Text("Ver 18 útiles →")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(LiquidGlassTokens.accentForeground(for: colorScheme))
-                    }
-                    .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.96))
-                }
-
-                LazyVGrid(
-                    columns: [
-                        GridItem(.flexible(), spacing: 5),
-                        GridItem(.flexible(), spacing: 5),
-                        GridItem(.flexible(), spacing: 5),
-                    ],
-                    spacing: 5
-                ) {
-                    ForEach(Array(model.favoriteTools.enumerated()), id: \.element.id) { idx, tool in
-                        favoriteToolChip(tool, shortcutDigit: idx + 1)
-                    }
-                }
-            }
-
-            if model.stylusEraserActive {
-                HStack(spacing: 6) {
-                    ToolGlyph(
-                        tool: model.currentMedium == .graphite ? .kneadedEraser : .absorbentSponge,
-                        size: 14,
-                        tint: .orange
-                    )
-                    Text(model.currentMedium == .graphite ? "Borrador moldeable" : "Esponja porosa")
-                        .font(.system(size: 10, weight: .medium))
-                    Spacer()
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .liquidGlassCard(cornerRadius: 9, isSelected: true, accent: .orange)
-                .foregroundStyle(.orange)
-            }
-        }
-    }
-
-    private func favoriteToolChip(_ tool: ToolChoice, shortcutDigit: Int) -> some View {
-        let active = model.selectedTool == tool && !model.stylusEraserActive
-        let accentFg = LiquidGlassTokens.accentForeground(for: colorScheme)
-        return Button {
-            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
-            model.selectTool(tool)
-        } label: {
-            VStack(spacing: 3) {
-                HStack(spacing: 2) {
-                    Spacer(minLength: 0)
-                    ToolGlyph(tool: tool, size: 16)
-                    Spacer(minLength: 0)
-                }
-                .overlay(alignment: .topTrailing) {
-                    Text("\(shortcutDigit)")
-                        .font(.system(size: 7.5, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(active ? accentFg.opacity(0.95) : Color.secondary.opacity(0.65))
-                }
-
-                Text(tool.compactChipLabel)
-                    .font(.system(size: 9.5, weight: active ? .semibold : .medium))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.74)
-            }
-            .padding(.horizontal, 4)
-            .padding(.vertical, 6)
-            .frame(maxWidth: .infinity)
-            .liquidGlassCard(cornerRadius: 10, isSelected: active, accent: .accentColor)
-            .foregroundStyle(active ? accentFg : .primary)
-        }
-        .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.94))
-        .help("\(tool.name) (tecla \(shortcutDigit))")
-    }
-
-    // MARK: - 3. Contextual Bespoke Refractive Liquid Glass Atelier Sliders
-
-    private var contextualSlidersSection: some View {
-        VStack(alignment: .leading, spacing: 11) {
-            if !model.selectedTool.isDryMedia {
-                AtelierSlider(
-                    title: "Tamaño",
-                    valueText: "\(Int(model.brushSize.rounded())) px",
-                    value: Binding(
-                        get: { Double(model.brushSize) },
-                        set: { model.brushSize = Float($0) }
-                    ),
-                    range: Double(model.selectedTool.minSize)...Double(model.selectedTool.maxSize),
-                    style: .ink
-                )
-
-                AtelierSlider(
-                    title: "Agua / Humedad",
-                    valueText: "\(Int((model.brushWater * 100.0).rounded()))%",
-                    value: Binding(
-                        get: { Double(model.brushWater) },
-                        set: { model.brushWater = Float($0) }
-                    ),
-                    range: 0.0...1.0,
-                    style: .water,
-                    isDisabled: !model.selectedTool.usesWater
-                )
-
-                AtelierSlider(
-                    title: "Carga",
-                    valueText: "\(Int((model.brushLoad * 100.0).rounded()))%",
-                    value: Binding(
-                        get: { Double(model.brushLoad) },
-                        set: { model.brushLoad = Float($0) }
-                    ),
-                    range: 0.0...1.0,
-                    style: .pigment(model.activeDisplayRecipeColor),
-                    isDisabled: !model.selectedTool.usesPigmentLoad
-                )
-            } else {
-                AtelierSlider(
-                    title: "Tamaño / Punta",
-                    valueText: "\(Int(model.brushSize.rounded())) px",
-                    value: Binding(
-                        get: { Double(model.brushSize) },
-                        set: { model.brushSize = Float($0) }
-                    ),
-                    range: Double(model.selectedTool.minSize)...Double(model.selectedTool.maxSize),
-                    style: .ink
-                )
-
-                // Crisp 5-grade dry media selector (row 1: 2H / 2B / 6B; row 2: Carbón / Borrador — zero truncation!)
-                VStack(spacing: 4.5) {
-                    HStack(spacing: 4.5) {
-                        ForEach([ToolChoice.graphite2H, .graphite2B, .graphite6B]) { tool in
-                            dryToolChip(tool)
-                        }
-                    }
-                    HStack(spacing: 4.5) {
-                        ForEach([ToolChoice.willowCharcoal, .kneadedEraser]) { tool in
-                            dryToolChip(tool)
-                        }
-                    }
-                }
-
-                Text(dryMediaNote)
-                    .font(.system(size: 9.5))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-    }
-
-    private func dryToolChip(_ tool: ToolChoice) -> some View {
-        let active = model.selectedTool == tool
-        return Button {
-            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
-            model.selectTool(tool)
-        } label: {
-            HStack(spacing: 3.5) {
-                ToolGlyph(tool: tool, size: 12.5)
-                Text(tool.compactChipLabel)
-                    .font(.system(size: 9.5, weight: active ? .semibold : .medium))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.82)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, 3)
-            .padding(.vertical, 5.5)
-            .liquidGlassCard(cornerRadius: 8.5, isSelected: active, accent: .accentColor)
-            .foregroundStyle(active ? Color.accentColor : .primary)
-        }
-        .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.95))
-        .help(tool.name)
-    }
-
-    private var dryMediaNote: String {
-        switch model.selectedTool {
-        case .kneadedEraser:
-            return "Borrador moldeable · levanta solo grafito y carboncillo secos"
-        case .willowCharcoal:
-            return "Carboncillo de sauce · negro mate profundo que muerde el grano"
-        default:
-            return "Grafito insoluble bajo veladuras · bruñido satinado por presión"
-        }
-    }
-
-    // MARK: - 4. Tactile Vaso (W) & Secar (D) Liquid Glass Illustrated Buttons
-
-    private var tactileWaterAndDrySection: some View {
-        let isWetActive = model.telemetry.wetStatus == .wetActive
-        let isWetPaused = model.telemetry.wetStatus == .wetPaused
-        let isWet = isWetActive || isWetPaused
-        let dryAccent: Color = isWetActive ? AtelierPalette.ceruleanWet : (isWetPaused ? AtelierPalette.amberUnsaved : .accentColor)
-
-        return HStack(spacing: 7) {
-            Button {
-                NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
-                model.rinseBrush()
-            } label: {
-                HStack(spacing: 6) {
-                    ZStack {
-                        Circle()
-                            .fill(
-                                RadialGradient(
-                                    colors: [
-                                        Color.white.opacity(0.85),
-                                        AtelierPalette.ceruleanLight.opacity(0.75),
-                                        AtelierPalette.ceruleanWet.opacity(0.36),
-                                    ],
-                                    center: UnitPoint(x: 0.32, y: 0.28),
-                                    startRadius: 1,
-                                    endRadius: 12
-                                )
-                            )
-                            .frame(width: 21, height: 21)
-                            .overlay(
-                                Circle()
-                                    .strokeBorder(Color.white.opacity(0.65), lineWidth: 0.8)
-                            )
-                        Image(systemName: "drop.fill")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(AtelierPalette.ceruleanWet)
-                    }
-
-                    Text("Vaso")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.primary)
-
-                    Spacer(minLength: 0)
-
-                    LiquidGlassKeycap(text: "W")
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 7)
-                .liquidGlassCard(cornerRadius: 11, isSelected: false, accent: AtelierPalette.ceruleanWet)
-            }
-            .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.95))
-            .help("Enjuagar el útil en el vaso de agua (W)")
-
-            Button {
-                NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
-                model.dryInstantly()
-            } label: {
-                HStack(spacing: 6) {
-                    ZStack(alignment: .topTrailing) {
-                        ZStack {
-                            Circle()
-                                .fill(
-                                    isWetActive
-                                        ? AtelierPalette.ceruleanWet.opacity(0.20)
-                                        : (isWetPaused ? AtelierPalette.amberUnsaved.opacity(0.20) : Color.primary.opacity(0.06))
-                                )
-                                .frame(width: 21, height: 21)
-                                .overlay(
-                                    Circle()
-                                        .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.16 : 0.55), lineWidth: 0.7)
-                                )
-                            Image(systemName: "wind")
-                                .font(.system(size: 9.5, weight: .semibold))
-                                .foregroundStyle(
-                                    isWetActive
-                                        ? AtelierPalette.ceruleanWet
-                                        : (isWetPaused ? AtelierPalette.amberUnsaved : .secondary)
-                                )
-                        }
-
-                        if isWet {
-                            ZStack {
-                                if isWetActive {
-                                    Circle()
-                                        .fill(AtelierPalette.ceruleanWet.opacity(0.35))
-                                        .frame(width: 9, height: 9)
-                                }
-                                Circle()
-                                    .fill(isWetActive ? AtelierPalette.ceruleanWet : AtelierPalette.amberUnsaved)
-                                    .frame(width: 5, height: 5)
-                            }
-                            .offset(x: 2.5, y: -2)
-                        }
-                    }
-
-                    Text("Secar")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.primary)
-
-                    Spacer(minLength: 0)
-
-                    LiquidGlassKeycap(text: "D", isActive: isWet, accent: dryAccent)
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 7)
-                .liquidGlassCard(cornerRadius: 11, isSelected: isWet, accent: dryAccent)
-            }
-            .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.95))
-            .help("Secar capa al instante (D / ⌘D)")
-        }
     }
 
     // MARK: - Transient On-Canvas Liquid Glass HUDs
@@ -927,7 +414,7 @@ struct StudioView: View {
         HStack(spacing: 10) {
             Image(systemName: "clock.arrow.circlepath")
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(LiquidGlassTokens.accentForeground(for: colorScheme))
 
             VStack(alignment: .leading, spacing: 1) {
                 Text("Se encontró una recuperación automática")
