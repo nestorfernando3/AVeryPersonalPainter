@@ -1,4 +1,4 @@
-//! Deformable watercolor brush tip emitter translating resampled spline points
+//! Deformable 10-tool studio brush & dry-media tip emitter translating resampled spline points
 //! into GPU-ready 64-byte [`FootprintDab`]s.
 
 use core::f32::consts::FRAC_PI_2;
@@ -65,9 +65,67 @@ impl BrushTipEmitter {
     /// Compute nominal base radius (before tilt elongation) in canvas pixels.
     #[inline]
     pub fn base_radius(&self, effective_pressure: f32, brush: &BrushConfig) -> f32 {
-        let nominal = (brush.size_px * 0.5).max(2.0);
-        // Scale smoothly from fine tip (26% at zero pressure) to full belly (100% at full pressure).
-        nominal * (0.26 + 0.74 * effective_pressure.clamp(0.0, 1.0))
+        Self::base_radius_for_tool(effective_pressure, brush.size_px, brush.tool)
+    }
+
+    #[inline]
+    fn resolve_effective_tool(brush_tool: ToolKind, pointer_kind: PointerKind) -> ToolKind {
+        if pointer_kind == PointerKind::Eraser {
+            if brush_tool.is_dry_media() {
+                ToolKind::KneadedEraser
+            } else {
+                ToolKind::AbsorbentSponge
+            }
+        } else {
+            brush_tool
+        }
+    }
+
+    #[inline]
+    fn base_radius_for_tool(effective_pressure: f32, size_px: f32, tool: ToolKind) -> f32 {
+        let p = effective_pressure.clamp(0.0, 1.0);
+        match tool {
+            ToolKind::WatercolorRound => {
+                let nominal = (size_px * 0.5).max(2.0);
+                // Scale smoothly from fine tip (26% at zero pressure) to full belly (100% at full pressure).
+                nominal * (0.26 + 0.74 * p)
+            }
+            ToolKind::WatercolorMop => {
+                // Wide generous squirrel-hair mop belly with smooth concave radius taper.
+                let nominal = (size_px * 0.5).max(4.0);
+                nominal * (0.42 + 0.58 * p.powf(0.85))
+            }
+            ToolKind::WatercolorFlat => {
+                // Flat chisel holds broad ferrule width; pressure gently flares bristles.
+                let nominal = (size_px * 0.5).max(2.0);
+                nominal * (0.56 + 0.44 * p)
+            }
+            ToolKind::WatercolorLiner => {
+                // Fine calligraphic rigger with strong responsive pressure-to-width taper (0.14..1.0).
+                let nominal = (size_px * 0.5).max(1.0);
+                nominal * (0.14 + 0.86 * p)
+            }
+            ToolKind::WaterBrush => {
+                let nominal = (size_px * 0.5).max(2.0);
+                nominal * (0.30 + 0.70 * p)
+            }
+            ToolKind::AbsorbentSponge | ToolKind::KneadedEraser => {
+                let nominal = (size_px * 0.5).max(2.0);
+                nominal * (0.40 + 0.60 * p)
+            }
+            ToolKind::Graphite2H => {
+                let nominal = (size_px * 0.5).max(1.0);
+                nominal * (0.38 + 0.62 * p)
+            }
+            ToolKind::Graphite2B => {
+                let nominal = (size_px * 0.5).max(1.2);
+                nominal * (0.34 + 0.66 * p)
+            }
+            ToolKind::Graphite6B => {
+                let nominal = (size_px * 0.5).max(1.5);
+                nominal * (0.32 + 0.68 * p)
+            }
+        }
     }
 
     /// Compute physical arc-length dab spacing in canvas pixels for the given brush and pressure.
@@ -79,46 +137,68 @@ impl BrushTipEmitter {
         brush: &BrushConfig,
         spacing_ratio: f32,
     ) -> f32 {
+        let effective_tool = Self::resolve_effective_tool(brush.tool, pointer_kind);
+        let profile = effective_tool.profile();
         let p = self.effective_pressure(raw_pressure, pointer_kind);
-        let r = self.base_radius(p, brush);
-        (r * spacing_ratio.clamp(0.05, 1.0)).max(1.5)
+        let r = Self::base_radius_for_tool(p, brush.size_px, effective_tool);
+        let tool_ratio = (spacing_ratio * (profile.spacing_ratio / 0.18)).clamp(0.05, 1.0);
+        let min_step = match effective_tool {
+            ToolKind::WatercolorLiner | ToolKind::Graphite2H | ToolKind::Graphite2B => 0.75,
+            _ => 1.5,
+        };
+        (r * tool_ratio).max(min_step)
     }
 
     /// Emit one deformable [`FootprintDab`] from a resampled spline point and active [`BrushConfig`].
     pub fn emit(&mut self, pt: &ResampledPoint, brush: &BrushConfig) -> FootprintDab {
-        let is_eraser = pt.pointer_kind == PointerKind::Eraser;
-        let effective_tool = if is_eraser {
-            if brush.tool.is_dry_media() {
-                ToolKind::KneadedEraser
-            } else {
-                ToolKind::AbsorbentSponge
-            }
-        } else {
-            brush.tool
-        };
+        let effective_tool = Self::resolve_effective_tool(brush.tool, pt.pointer_kind);
         let profile = effective_tool.profile();
 
         let pressure = self.effective_pressure(pt.pressure, pt.pointer_kind);
-        let base_r = self.base_radius(pressure, brush);
+        let base_r = Self::base_radius_for_tool(pressure, brush.size_px, effective_tool);
 
         // Tilt factor: 0.0 when vertical (altitude = π/2), 1.0 when flat (altitude = 0).
         let altitude = pt.altitude.clamp(0.0, FRAC_PI_2);
         let tilt_factor = (1.0 - (altitude / FRAC_PI_2)).clamp(0.0, 1.0);
 
         let (radius_major, radius_minor) = match effective_tool {
+            ToolKind::WatercolorMop => {
+                // Wide generous soft wash footprint with plush rounded belly.
+                let major = base_r * (1.14 + 0.42 * tilt_factor);
+                let minor = base_r * (1.04 - 0.14 * tilt_factor).max(0.65);
+                (major, minor)
+            }
             ToolKind::WatercolorFlat => {
+                // Crisp rectangular chisel with high aspect ratio (base_aspect = 3.2 -> >= 4.0:1).
                 let major = base_r * (1.25 + 0.35 * tilt_factor);
-                let minor = (base_r / profile.base_aspect).max(1.8);
+                let minor = (base_r / profile.base_aspect).max(1.5);
+                (major, minor)
+            }
+            ToolKind::WatercolorLiner => {
+                // Fine responsive calligraphic rigger preserving sharp point even under moderate tilt.
+                let major = base_r * (1.0 + 0.35 * tilt_factor);
+                let minor = base_r * (1.0 - 0.18 * tilt_factor).max(0.55);
+                (major, minor)
+            }
+            ToolKind::AbsorbentSponge | ToolKind::KneadedEraser => {
+                let major = base_r * (1.12 + 0.32 * tilt_factor);
+                let minor = base_r * (0.96 - 0.14 * tilt_factor).max(0.55);
                 (major, minor)
             }
             ToolKind::Graphite2H | ToolKind::Graphite2B | ToolKind::Graphite6B => {
-                // Fine point upright -> wide side-shading ellipse when tilted (< 45°)
-                let side_shade = ((tilt_factor - 0.35) / 0.65).clamp(0.0, 1.0);
-                let major = base_r * (1.0 + 2.2 * side_shade);
-                let minor = base_r * (0.75 + 0.55 * side_shade);
+                // Sousa & Buchanan conical-lead tip-to-side-shading ellipse expansion when tilted (< 45°).
+                let t_side = ((tilt_factor - 0.30) / 0.70).clamp(0.0, 1.0);
+                let side_shade = t_side * t_side * (3.0 - 2.0 * t_side);
+                let (major_gain, minor_base, minor_gain) = match effective_tool {
+                    ToolKind::Graphite2H => (1.85, 0.90, 0.30),
+                    ToolKind::Graphite2B => (2.45, 0.92, 0.45),
+                    _ => (3.20, 0.94, 0.62),
+                };
+                let major = base_r * (1.0 + major_gain * side_shade);
+                let minor = base_r * (minor_base + minor_gain * side_shade);
                 (major, minor)
             }
-            _ => {
+            ToolKind::WatercolorRound | ToolKind::WaterBrush => {
                 let major = base_r * (1.0 + 0.55 * tilt_factor);
                 let minor = base_r * (1.0 - 0.22 * tilt_factor).max(0.38);
                 (major, minor)
@@ -132,9 +212,14 @@ impl BrushTipEmitter {
         } else {
             wrap_angle_tau(pt.azimuth)
         };
+        let upright_angle = if effective_tool == ToolKind::WatercolorFlat {
+            wrap_angle_tau(tangent_angle + pt.barrel_rotation)
+        } else {
+            tangent_angle
+        };
         let stylus_angle = wrap_angle_tau(pt.azimuth + pt.barrel_rotation);
         let tilt_blend = ((tilt_factor - 0.05) / 0.15).clamp(0.0, 1.0);
-        let angle_rad = lerp_angle(tangent_angle, stylus_angle, tilt_blend);
+        let angle_rad = lerp_angle(upright_angle, stylus_angle, tilt_blend);
 
         let mut flags = 0u32;
         if pt.is_start {
@@ -186,6 +271,12 @@ impl BrushTipEmitter {
         } else {
             profile.reservoir_capacity
         };
+        let dominant_slot = brush.recipe.dominant_slot();
+        let pigment_slot = if dominant_slot >= 14 && brush.recipe.slots[dominant_slot] > 0.0 {
+            dominant_slot as u32
+        } else {
+            brush.pigment.as_index() as u32
+        };
 
         FootprintDab {
             pos: [pt.pos.x, pt.pos.y],
@@ -196,7 +287,7 @@ impl BrushTipEmitter {
             pressure,
             water_amount,
             pigment_load,
-            pigment_slot: brush.pigment.as_index() as u32,
+            pigment_slot,
             tool_kind: effective_tool as u32,
             flags,
             tilt_factor,
@@ -317,5 +408,188 @@ mod tests {
             assert_ne!(dab.bristle_seed, prev);
             prev = dab.bristle_seed;
         }
+    }
+
+    #[test]
+    fn all_watercolor_special_tools_mop_flat_liner_have_distinct_physical_footprints() {
+        let mut emitter = BrushTipEmitter::default();
+
+        // 1. WatercolorMop: wide generous soft footprint & high reservoir capacity.
+        let round_brush = BrushConfig {
+            tool: ToolKind::WatercolorRound,
+            size_px: 80.0,
+            ..BrushConfig::default()
+        };
+        let mop_brush = BrushConfig {
+            tool: ToolKind::WatercolorMop,
+            size_px: 80.0,
+            ..BrushConfig::default()
+        };
+        let pt_mid = sample_pt(0.45, FRAC_PI_2, 0.0, PointerKind::Pen);
+        let dab_round = emitter.emit(&pt_mid, &round_brush);
+        let dab_mop = emitter.emit(&pt_mid, &mop_brush);
+        assert!(dab_mop.radius_major > dab_round.radius_major * 1.25);
+        assert!(dab_mop.radius_minor > dab_round.radius_minor * 1.15);
+        assert!(dab_mop.tool_param > dab_round.tool_param * 2.0);
+        assert_eq!(dab_mop.flags & DAB_FLAG_CHISEL_FLAT, 0);
+
+        // 2. WatercolorFlat: crisp rectangular chisel with high aspect ratio & azimuth orientation.
+        let flat_brush = BrushConfig {
+            tool: ToolKind::WatercolorFlat,
+            size_px: 64.0,
+            ..BrushConfig::default()
+        };
+        let dab_flat_upright = emitter.emit(
+            &sample_pt(0.7, FRAC_PI_2, 1.1, PointerKind::Pen),
+            &flat_brush,
+        );
+        let dab_flat_tilted = emitter.emit(
+            &sample_pt(0.7, FRAC_PI_4, 1.1, PointerKind::Pen),
+            &flat_brush,
+        );
+        assert_ne!(dab_flat_upright.flags & DAB_FLAG_CHISEL_FLAT, 0);
+        assert_ne!(dab_flat_tilted.flags & DAB_FLAG_CHISEL_FLAT, 0);
+        assert!(
+            dab_flat_upright.radius_major / dab_flat_upright.radius_minor >= 3.8,
+            "WatercolorFlat must have high chisel aspect ratio: major={}, minor={}",
+            dab_flat_upright.radius_major,
+            dab_flat_upright.radius_minor
+        );
+        assert!((dab_flat_upright.angle_rad - 0.0).abs() < 1e-4); // follows tangent Vec2::X upright
+        assert!((dab_flat_tilted.angle_rad - 1.1).abs() < 1e-4); // follows azimuth tilted
+
+        // 3. WatercolorLiner: strong calligraphic pressure-to-width taper (0.14..1.0).
+        let liner_brush = BrushConfig {
+            tool: ToolKind::WatercolorLiner,
+            size_px: 20.0,
+            ..BrushConfig::default()
+        };
+        let r_zero = emitter.base_radius(0.0, &liner_brush);
+        let r_full = emitter.base_radius(1.0, &liner_brush);
+        assert!((r_zero / r_full - 0.14).abs() < 1e-4);
+        assert!((r_full - 10.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn graphite_grades_side_shade_under_tilt_and_kneaded_eraser_is_graphite_exclusive() {
+        let mut emitter = BrushTipEmitter::default();
+
+        let grades = [
+            ToolKind::Graphite2H,
+            ToolKind::Graphite2B,
+            ToolKind::Graphite6B,
+        ];
+        let mut upright_loads = [0.0f32; 3];
+        let mut burnish_params = [0.0f32; 3];
+        let mut tilted_majors = [0.0f32; 3];
+
+        for (i, tool) in grades.into_iter().enumerate() {
+            let brush = BrushConfig {
+                tool,
+                size_px: 12.0,
+                water: 0.9, // ignored by dry media
+                load: 0.1,  // graphite uses grade profile default_load
+                ..BrushConfig::default()
+            };
+            let upright = emitter.emit(&sample_pt(0.7, FRAC_PI_2, 0.8, PointerKind::Pen), &brush);
+            let tilted_low =
+                emitter.emit(&sample_pt(0.7, FRAC_PI_6, 0.8, PointerKind::Pen), &brush); // 30° < 45°
+
+            assert_ne!(upright.flags & DAB_FLAG_DRY_MEDIA, 0);
+            assert_eq!(upright.flags & DAB_FLAG_ERASE_GRAPHITE, 0);
+            assert_eq!(upright.flags & DAB_FLAG_LIFTING, 0);
+            assert_eq!(upright.water_amount, 0.0);
+            assert_eq!(tilted_low.water_amount, 0.0);
+
+            // Realistic Sousa & Buchanan side-shading expansion below 45° altitude.
+            assert!(
+                tilted_low.radius_major > upright.radius_major * 1.75,
+                "{tool:?} tilted <45° must expand into wide side-shading ellipse: upright={}, tilted={}",
+                upright.radius_major,
+                tilted_low.radius_major
+            );
+            assert!(tilted_low.radius_major > tilted_low.radius_minor * 1.5);
+
+            upright_loads[i] = upright.pigment_load;
+            burnish_params[i] = upright.tool_param;
+            tilted_majors[i] = tilted_low.radius_major;
+        }
+
+        // Grade progression: 2H < 2B < 6B in graphite deposit load, burnishing rate, and side-shading width.
+        assert!(upright_loads[0] < upright_loads[1] && upright_loads[1] < upright_loads[2]);
+        assert!(burnish_params[0] < burnish_params[1] && burnish_params[1] < burnish_params[2]);
+        assert!(tilted_majors[0] < tilted_majors[1] && tilted_majors[1] < tilted_majors[2]);
+
+        // KneadedEraser direct tool + context-aware stylus eraser on dry media.
+        let g2b = BrushConfig {
+            tool: ToolKind::Graphite2B,
+            size_px: 20.0,
+            ..BrushConfig::default()
+        };
+        let eraser_on_graphite =
+            emitter.emit(&sample_pt(0.6, FRAC_PI_4, 0.3, PointerKind::Eraser), &g2b);
+        assert_eq!(eraser_on_graphite.tool_kind, ToolKind::KneadedEraser as u32);
+        assert_ne!(eraser_on_graphite.flags & DAB_FLAG_DRY_MEDIA, 0);
+        assert_ne!(eraser_on_graphite.flags & DAB_FLAG_ERASE_GRAPHITE, 0);
+        assert_eq!(eraser_on_graphite.flags & DAB_FLAG_LIFTING, 0);
+        assert_eq!(eraser_on_graphite.water_amount, 0.0);
+        assert_eq!(eraser_on_graphite.pigment_load, 0.0);
+    }
+
+    #[test]
+    fn custom_pressure_spline_enforces_strict_monotonicity_clamping_and_deadzone() {
+        // Test preset splines + pathological inverted/out-of-bounds/NaN splines.
+        let splines = [
+            PressureSpline::from_preset(PressureCurvePreset::Soft),
+            PressureSpline::from_preset(PressureCurvePreset::Balanced),
+            PressureSpline::from_preset(PressureCurvePreset::Firm),
+            PressureSpline {
+                // Pathological inverted Y handles & out-of-range X: must still produce a strictly monotone curve!
+                p1_x: -0.5,
+                p1_y: 0.92,
+                p2_x: 0.1,
+                p2_y: 0.15,
+                deadzone: 0.06,
+            },
+            PressureSpline {
+                p1_x: f32::NAN,
+                p1_y: f32::INFINITY,
+                p2_x: -f32::INFINITY,
+                p2_y: f32::NAN,
+                deadzone: 0.04,
+            },
+        ];
+
+        for sp in splines {
+            let curve = PressureCurve::from_spline(sp);
+            assert_eq!(curve.eval(-0.2), 0.0);
+            assert_eq!(curve.eval(0.0), 0.0);
+            assert_eq!(curve.eval(curve.deadzone), 0.0);
+            assert_eq!(curve.eval(1.0), 1.0);
+            assert_eq!(curve.eval(1.5), 1.0);
+            assert_eq!(curve.eval(f32::NAN), 0.0);
+
+            let mut prev = 0.0f32;
+            for step in 1..=200 {
+                let raw = curve.deadzone + (1.0 - curve.deadzone) * (step as f32 / 200.0);
+                let val = curve.eval(raw);
+                assert!(val.is_finite() && (0.0..=1.0).contains(&val));
+                assert!(
+                    val > prev,
+                    "custom spline {sp:?} violated strict monotonicity at raw={raw}: prev={prev}, val={val}"
+                );
+                prev = val;
+            }
+        }
+
+        // Preset ordering via PressureSpline::from_preset: Soft > Balanced > Firm at mid-pressure.
+        let soft =
+            PressureCurve::from_spline(PressureSpline::from_preset(PressureCurvePreset::Soft));
+        let bal =
+            PressureCurve::from_spline(PressureSpline::from_preset(PressureCurvePreset::Balanced));
+        let firm =
+            PressureCurve::from_spline(PressureSpline::from_preset(PressureCurvePreset::Firm));
+        assert!(soft.eval(0.5) > bal.eval(0.5));
+        assert!(bal.eval(0.5) > firm.eval(0.5));
     }
 }

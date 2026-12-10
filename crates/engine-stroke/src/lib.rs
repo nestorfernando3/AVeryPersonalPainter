@@ -197,10 +197,22 @@ impl PressureCurve {
     }
 
     pub fn from_spline(spline: PressureSpline) -> Self {
+        let sanitize = |v: f32, fallback: f32| if v.is_finite() { v } else { fallback };
+        let deadzone = sanitize(spline.deadzone, 0.02).clamp(0.0, 0.20);
+        let p1_x = sanitize(spline.p1_x, 0.33).clamp(0.02, 0.90);
+        let p2_x = sanitize(spline.p2_x, 0.66).clamp(p1_x + 0.02, 0.98);
+        let p1_y = sanitize(spline.p1_y, 0.33).clamp(0.0, 1.0);
+        let p2_y = sanitize(spline.p2_y, 0.66).clamp(p1_y, 1.0);
         Self {
             preset: PressureCurvePreset::Balanced,
-            deadzone: spline.deadzone.clamp(0.0, 0.20),
-            custom_spline: Some(spline),
+            deadzone,
+            custom_spline: Some(PressureSpline {
+                p1_x,
+                p1_y,
+                p2_x,
+                p2_y,
+                deadzone,
+            }),
         }
     }
 
@@ -208,25 +220,39 @@ impl PressureCurve {
         if !raw.is_finite() {
             return 0.0;
         }
+        let dz = if self.deadzone.is_finite() {
+            self.deadzone.clamp(0.0, 0.20)
+        } else {
+            0.02
+        };
         let p = raw.clamp(0.0, 1.0);
-        if p <= self.deadzone {
+        if p <= dz {
             return 0.0;
         }
-        let denom = (1.0 - self.deadzone).max(1e-5);
-        let norm = ((p - self.deadzone) / denom).clamp(0.0, 1.0);
+        let denom = (1.0 - dz).max(1e-5);
+        let norm = ((p - dz) / denom).clamp(0.0, 1.0);
+        if norm <= 0.0 {
+            return 0.0;
+        }
+        if norm >= 1.0 {
+            return 1.0;
+        }
         if let Some(sp) = self.custom_spline {
-            // Monotone piecewise cubic Bezier evaluation y(x) by binary search on t in [0, 1].
-            let x1 = sp.p1_x.clamp(0.02, 0.90);
-            let y1 = sp.p1_y.clamp(0.0, 1.0);
-            let x2 = sp.p2_x.clamp(x1 + 0.02, 0.98);
-            let y2 = sp.p2_y.clamp(0.0, 1.0);
-            let mut lo = 0.0f32;
-            let mut hi = 1.0f32;
-            for _ in 0..12 {
+            // Monotone piecewise cubic Bezier evaluation y(x) in f64 by 24-step binary search on t in [0, 1].
+            let sanitize = |v: f32, fallback: f32| if v.is_finite() { v } else { fallback };
+            let x1 = sanitize(sp.p1_x, 0.33).clamp(0.02, 0.90) as f64;
+            let x2 = sanitize(sp.p2_x, 0.66).clamp((x1 as f32) + 0.02, 0.98) as f64;
+            let y1 = sanitize(sp.p1_y, 0.33).clamp(0.0, 1.0) as f64;
+            // Enforce y2 >= y1 so every Bernstein slope term is non-negative and y(x) is strictly monotone.
+            let y2 = sanitize(sp.p2_y, 0.66).clamp(y1 as f32, 1.0) as f64;
+            let target_x = norm as f64;
+            let mut lo = 0.0f64;
+            let mut hi = 1.0f64;
+            for _ in 0..24 {
                 let t = 0.5 * (lo + hi);
                 let mt = 1.0 - t;
                 let x = 3.0 * mt * mt * t * x1 + 3.0 * mt * t * t * x2 + t * t * t;
-                if x < norm {
+                if x < target_x {
                     lo = t;
                 } else {
                     hi = t;
@@ -234,7 +260,8 @@ impl PressureCurve {
             }
             let t = 0.5 * (lo + hi);
             let mt = 1.0 - t;
-            return (3.0 * mt * mt * t * y1 + 3.0 * mt * t * t * y2 + t * t * t).clamp(0.0, 1.0);
+            let y = 3.0 * mt * mt * t * y1 + 3.0 * mt * t * t * y2 + t * t * t;
+            return (y as f32).clamp(0.0, 1.0);
         }
         match self.preset {
             PressureCurvePreset::Soft => norm.powf(0.72),
@@ -815,5 +842,168 @@ mod tests {
         };
         assert!(mid_radius(PressureCurvePreset::Soft) > mid_radius(PressureCurvePreset::Balanced));
         assert!(mid_radius(PressureCurvePreset::Balanced) > mid_radius(PressureCurvePreset::Firm));
+    }
+
+    #[test]
+    fn pipeline_supports_all_10_tools_context_aware_eraser_and_custom_pressure_spline() {
+        // 1. Custom PressureSpline via set_pressure_spline respects deadzone, endpoints, and strict monotonicity.
+        let mut pipe = StrokePipeline::new(StrokePipelineConfig::default());
+        pipe.set_pressure_spline(PressureSpline {
+            p1_x: 0.25,
+            p1_y: 0.42,
+            p2_x: 0.70,
+            p2_y: 0.85,
+            deadzone: 0.05,
+        });
+        let brush = BrushConfig {
+            tool: ToolKind::WatercolorLiner,
+            size_px: 20.0,
+            ..BrushConfig::default()
+        };
+        let eval_down_pressure = |pipe: &mut StrokePipeline, raw_p: f32| {
+            let mut out = Vec::new();
+            pipe.process_samples(
+                &[mk_sample(
+                    10.0,
+                    10.0,
+                    raw_p,
+                    FRAC_PI_2,
+                    0.0,
+                    0.0,
+                    StrokePhase::Down,
+                    PointerKind::Pen,
+                )],
+                &brush,
+                &mut out,
+            );
+            pipe.reset();
+            out[0].pressure
+        };
+        assert_eq!(eval_down_pressure(&mut pipe, 0.0), 0.0);
+        assert_eq!(eval_down_pressure(&mut pipe, 0.049), 0.0);
+        assert_eq!(eval_down_pressure(&mut pipe, 0.05), 0.0);
+        assert!((eval_down_pressure(&mut pipe, 1.0) - 1.0).abs() < 1e-6);
+        let mut prev = 0.0f32;
+        for step in 6..=100 {
+            let v = eval_down_pressure(&mut pipe, step as f32 / 100.0);
+            assert!(
+                v > prev,
+                "custom spline must stay strictly monotone at step {step}"
+            );
+            prev = v;
+        }
+
+        // 2. Context-aware stylus eraser through full StrokePipeline:
+        //    Graphite active -> KneadedEraser (DAB_FLAG_DRY_MEDIA | DAB_FLAG_ERASE_GRAPHITE, NO lifting!)
+        let graphite_brush = BrushConfig {
+            tool: ToolKind::Graphite6B,
+            size_px: 24.0,
+            ..BrushConfig::default()
+        };
+        let mut g_dabs = Vec::new();
+        pipe.process_samples(
+            &[
+                mk_sample(
+                    0.0,
+                    0.0,
+                    0.6,
+                    FRAC_PI_4,
+                    0.3,
+                    0.00,
+                    StrokePhase::Down,
+                    PointerKind::Eraser,
+                ),
+                mk_sample(
+                    25.0,
+                    0.0,
+                    0.6,
+                    FRAC_PI_4,
+                    0.3,
+                    0.01,
+                    StrokePhase::Move,
+                    PointerKind::Eraser,
+                ),
+                mk_sample(
+                    50.0,
+                    0.0,
+                    0.6,
+                    FRAC_PI_4,
+                    0.3,
+                    0.02,
+                    StrokePhase::Up,
+                    PointerKind::Eraser,
+                ),
+            ],
+            &graphite_brush,
+            &mut g_dabs,
+        );
+        assert!(g_dabs.len() >= 3);
+        for d in &g_dabs {
+            assert_eq!(d.tool_kind, ToolKind::KneadedEraser as u32);
+            assert_ne!(d.flags & DAB_FLAG_DRY_MEDIA, 0);
+            assert_ne!(d.flags & DAB_FLAG_ERASE_GRAPHITE, 0);
+            assert_eq!(d.flags & DAB_FLAG_LIFTING, 0);
+            assert_eq!(d.water_amount, 0.0);
+            assert_eq!(d.pigment_load, 0.0);
+        }
+
+        // 3. Every one of the 10 curated tools emits clean finite dabs through StrokePipeline.
+        for tool in ToolKind::ALL {
+            let prof = tool.profile();
+            let b = BrushConfig {
+                tool,
+                size_px: prof.default_size_px,
+                water: prof.default_water,
+                load: prof.default_load,
+                ..BrushConfig::default()
+            };
+            let mut out = Vec::new();
+            pipe.process_samples(
+                &[
+                    mk_sample(
+                        10.0,
+                        20.0,
+                        0.55,
+                        FRAC_PI_4,
+                        0.6,
+                        0.00,
+                        StrokePhase::Down,
+                        PointerKind::Pen,
+                    ),
+                    mk_sample(
+                        60.0,
+                        28.0,
+                        0.70,
+                        FRAC_PI_4,
+                        0.6,
+                        0.01,
+                        StrokePhase::Move,
+                        PointerKind::Pen,
+                    ),
+                    mk_sample(
+                        110.0,
+                        24.0,
+                        0.60,
+                        FRAC_PI_4,
+                        0.6,
+                        0.02,
+                        StrokePhase::Up,
+                        PointerKind::Pen,
+                    ),
+                ],
+                &b,
+                &mut out,
+            );
+            assert!(out.len() >= 2, "{tool:?} should emit stroke dabs");
+            assert_ne!(out.first().unwrap().flags & DAB_FLAG_STROKE_START, 0);
+            assert_ne!(out.last().unwrap().flags & DAB_FLAG_STROKE_END, 0);
+            for d in &out {
+                assert_eq!(d.tool_kind, tool as u32);
+                assert!(d.radius_major.is_finite() && d.radius_major > 0.0);
+                assert!(d.radius_minor.is_finite() && d.radius_minor > 0.0);
+                assert!(d.angle_rad.is_finite());
+                assert!(d.tool_param.is_finite());
+            }
+        }
     }
 }

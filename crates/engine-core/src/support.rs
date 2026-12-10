@@ -1,5 +1,6 @@
-//! Physical paper support interface (`SupportMap`) and deterministic cold-press
-//! cotton paper generator (`R16Unorm` height + absorbency & micro-roughness),
+//! Physical paper support interface (`SupportMap`) and deterministic multi-paper
+//! cotton watercolor generator (`R16Unorm` height + absorbency & micro-roughness)
+//! for all 4 v1 supports (`ColdPressCotton`, `RoughCotton`, `HotPressCotton`, `WarmCreamCotton`),
 //! ready to swap in scanned `CC0-1.0` paper maps without changing engine code.
 
 use core::f32::consts::{PI, SQRT_2, TAU};
@@ -216,14 +217,214 @@ impl SupportMap for Cc0SupportMap {
     }
 }
 
-/// Deterministic high-quality seamless cold-press cotton watercolor paper (`1024x1024`).
+/// Per-support procedural micro-relief synthesis parameters calibrated for 1024x1024 toroidal tiles.
+#[derive(Copy, Clone, Debug)]
+struct PaperSynthesisProfile {
+    seed_salt: u64,
+    p_warp: u32,
+    p_macro: u32,
+    p_tooth: u32,
+    p_med: u32,
+    p_fine: u32,
+    p_micro: u32,
+    p_felt_coarse: u32,
+    p_felt_fine: u32,
+    warp_hills: f32,
+    warp_felt: f32,
+    w_hills: f32,
+    w_felt: f32,
+    w_fiber: f32,
+    w_micro: f32,
+    fiber_density_div: f32,
+    fiber_len_min: f32,
+    fiber_len_span: f32,
+    fiber_amp_scale: f32,
+    height_lo: f32,
+    height_hi: f32,
+    height_clamp_lo: f32,
+    height_clamp_hi: f32,
+    /// Optional symmetric tanh S-curve contrast gain (`0.0` = pure linear percentile mapping).
+    height_contrast_k: f32,
+    slope_gain: f32,
+    abs_valley_gain: f32,
+    abs_fiber_gain: f32,
+    abs_micro_gain: f32,
+    rough_base: f32,
+    rough_slope: f32,
+    rough_micro: f32,
+    rough_fiber: f32,
+    rough_min: f32,
+    rough_max: f32,
+}
+
+impl PaperSynthesisProfile {
+    const fn for_kind(kind: SupportKind) -> Self {
+        match kind {
+            // Exact canonical cold-press cotton baseline (bit-exact with v0.1 cold-press tests).
+            SupportKind::ColdPressCotton => Self {
+                seed_salt: 0x9E37_79B9_7F4A_7C15,
+                p_warp: 12,
+                p_macro: 18,
+                p_tooth: 36,
+                p_med: 72,
+                p_fine: 144,
+                p_micro: 256,
+                p_felt_coarse: 38,
+                p_felt_fine: 76,
+                warp_hills: 0.017,
+                warp_felt: 0.008,
+                w_hills: 0.38,
+                w_felt: 0.36,
+                w_fiber: 0.14,
+                w_micro: 0.12,
+                fiber_density_div: 160.0,
+                fiber_len_min: 14.0,
+                fiber_len_span: 30.0,
+                fiber_amp_scale: 1.0,
+                height_lo: 0.04,
+                height_hi: 0.96,
+                height_clamp_lo: 0.02,
+                height_clamp_hi: 0.98,
+                height_contrast_k: 0.0,
+                slope_gain: 6.5,
+                abs_valley_gain: 0.36,
+                abs_fiber_gain: 0.14,
+                abs_micro_gain: 0.08,
+                rough_base: 0.14,
+                rough_slope: 0.44,
+                rough_micro: 0.26,
+                rough_fiber: 0.16,
+                rough_min: 0.05,
+                rough_max: 0.98,
+            },
+            // Bold, deep lower-frequency hills/valleys with high relief amplitude and strong
+            // valley absorbency contrast for dramatic granulation and broken dry-brush.
+            SupportKind::RoughCotton => Self {
+                seed_salt: 0xD1B5_4A32_D192_ED03,
+                p_warp: 8,
+                p_macro: 10,
+                p_tooth: 20,
+                p_med: 42,
+                p_fine: 96,
+                p_micro: 192,
+                p_felt_coarse: 20,
+                p_felt_fine: 44,
+                warp_hills: 0.026,
+                warp_felt: 0.014,
+                w_hills: 0.34,
+                w_felt: 0.46,
+                w_fiber: 0.12,
+                w_micro: 0.08,
+                fiber_density_div: 135.0,
+                fiber_len_min: 18.0,
+                fiber_len_span: 36.0,
+                fiber_amp_scale: 1.18,
+                height_lo: 0.01,
+                height_hi: 0.99,
+                height_clamp_lo: 0.005,
+                height_clamp_hi: 0.995,
+                height_contrast_k: 2.2,
+                slope_gain: 9.5,
+                abs_valley_gain: 0.54,
+                abs_fiber_gain: 0.15,
+                abs_micro_gain: 0.08,
+                rough_base: 0.24,
+                rough_slope: 0.52,
+                rough_micro: 0.22,
+                rough_fiber: 0.18,
+                rough_min: 0.08,
+                rough_max: 0.99,
+            },
+            // Silky calendered high-frequency cotton grain with tight gentle relief variance,
+            // stronger gelatin sizing, and low micro-roughness for luminous glazes and crisp lines.
+            SupportKind::HotPressCotton => Self {
+                seed_salt: 0x94D0_49BB_1331_11EB,
+                p_warp: 18,
+                p_macro: 32,
+                p_tooth: 64,
+                p_med: 128,
+                p_fine: 224,
+                p_micro: 360,
+                p_felt_coarse: 72,
+                p_felt_fine: 144,
+                warp_hills: 0.008,
+                warp_felt: 0.004,
+                w_hills: 0.26,
+                w_felt: 0.18,
+                w_fiber: 0.24,
+                w_micro: 0.32,
+                fiber_density_div: 210.0,
+                fiber_len_min: 10.0,
+                fiber_len_span: 16.0,
+                fiber_amp_scale: 0.72,
+                height_lo: 0.30,
+                height_hi: 0.70,
+                height_clamp_lo: 0.25,
+                height_clamp_hi: 0.75,
+                height_contrast_k: 0.0,
+                slope_gain: 5.5,
+                abs_valley_gain: 0.28,
+                abs_fiber_gain: 0.06,
+                abs_micro_gain: 0.04,
+                rough_base: 0.06,
+                rough_slope: 0.24,
+                rough_micro: 0.14,
+                rough_fiber: 0.08,
+                rough_min: 0.03,
+                rough_max: 0.62,
+            },
+            // Soft archival cold-press cotton with richer rag-fiber weave, gentler relief than
+            // standard ColdPress, and warm archival cream reflectance spectrum.
+            SupportKind::WarmCreamCotton => Self {
+                seed_salt: 0xBF58_476D_1CE4_E5B9,
+                p_warp: 14,
+                p_macro: 22,
+                p_tooth: 44,
+                p_med: 88,
+                p_fine: 168,
+                p_micro: 288,
+                p_felt_coarse: 46,
+                p_felt_fine: 92,
+                warp_hills: 0.014,
+                warp_felt: 0.007,
+                w_hills: 0.35,
+                w_felt: 0.30,
+                w_fiber: 0.21,
+                w_micro: 0.14,
+                fiber_density_div: 145.0,
+                fiber_len_min: 16.0,
+                fiber_len_span: 32.0,
+                fiber_amp_scale: 1.08,
+                height_lo: 0.14,
+                height_hi: 0.86,
+                height_clamp_lo: 0.10,
+                height_clamp_hi: 0.90,
+                height_contrast_k: 0.0,
+                slope_gain: 6.2,
+                abs_valley_gain: 0.34,
+                abs_fiber_gain: 0.11,
+                abs_micro_gain: 0.06,
+                rough_base: 0.11,
+                rough_slope: 0.38,
+                rough_micro: 0.22,
+                rough_fiber: 0.15,
+                rough_min: 0.04,
+                rough_max: 0.92,
+            },
+        }
+    }
+}
+
+/// Deterministic high-quality seamless cotton watercolor paper generator (`1024x1024`)
+/// supporting all 4 curated studio papers (`ColdPressCotton`, `RoughCotton`, `HotPressCotton`,
+/// `WarmCreamCotton`).
 ///
 /// Combines four periodic physical grain layers:
 /// 1. Domain-warped multi-scale periodic Perlin gradient noise (isotropic organic hills/valleys),
-/// 2. Dual-scale periodic Worley felt-blanket pillows & valleys (cold-press roller dimples),
+/// 2. Dual-scale periodic Worley felt-blanket pillows & valleys (mould-made roller dimples),
 /// 3. Toroidally wrapped interlaced cotton cellulose micro-fibers,
 /// 4. High-frequency microscopic tooth, slope-derived micro-roughness, and valley-correlated
-///    capillary absorbency normalized to strong `[0.04..0.96]` relief.
+///    capillary absorbency normalized per support physical class.
 #[derive(Clone, Debug)]
 pub struct ProceduralColdPressSupport {
     width: u32,
@@ -235,21 +436,22 @@ pub struct ProceduralColdPressSupport {
 
 impl ProceduralColdPressSupport {
     pub fn generate(size: u32, descriptor: SupportDescriptor) -> Self {
+        let profile = PaperSynthesisProfile::for_kind(descriptor.kind);
         let w = size.max(64);
         let h = w;
         let len = (w as usize) * (h as usize);
-        let mut rng = SplitMix64::new(descriptor.seed ^ 0x9E37_79B9_7F4A_7C15);
+        let mut rng = SplitMix64::new(descriptor.seed ^ profile.seed_salt);
 
         // Scale periods proportionally when generating smaller test tiles while keeping exact
-        // physical cold-press frequencies at the canonical 1024x1024 resolution.
-        let p_warp = scale_period(12, w);
-        let p_macro = scale_period(18, w);
-        let p_tooth = scale_period(36, w);
-        let p_med = scale_period(72, w);
-        let p_fine = scale_period(144, w);
-        let p_micro = scale_period(256, w);
-        let p_felt_coarse = scale_period(38, w);
-        let p_felt_fine = scale_period(76, w);
+        // physical paper frequencies at the canonical 1024x1024 resolution.
+        let p_warp = scale_period(profile.p_warp, w);
+        let p_macro = scale_period(profile.p_macro, w);
+        let p_tooth = scale_period(profile.p_tooth, w);
+        let p_med = scale_period(profile.p_med, w);
+        let p_fine = scale_period(profile.p_fine, w);
+        let p_micro = scale_period(profile.p_micro, w);
+        let p_felt_coarse = scale_period(profile.p_felt_coarse, w);
+        let p_felt_fine = scale_period(profile.p_felt_fine, w);
 
         let warp_u_grid = PeriodicGradientGrid::new(p_warp, &mut rng);
         let warp_v_grid = PeriodicGradientGrid::new(p_warp, &mut rng);
@@ -263,7 +465,15 @@ impl ProceduralColdPressSupport {
         let felt_fine = PeriodicWorleyGrid::new(p_felt_fine, &mut rng);
 
         // Layer 3: Scatter isotropic toroidally-wrapped interlaced cotton cellulose fibers.
-        let fiber_field = generate_periodic_cotton_fibers(w, h, &mut rng);
+        let fiber_field = generate_periodic_cotton_fibers(
+            w,
+            h,
+            profile.fiber_density_div,
+            profile.fiber_len_min,
+            profile.fiber_len_span,
+            profile.fiber_amp_scale,
+            &mut rng,
+        );
 
         let mut raw_height = vec![0.0f32; len];
         let mut micro_field = vec![0.0f32; len];
@@ -283,10 +493,10 @@ impl ProceduralColdPressSupport {
                 // Smooth periodic domain warp keeps hills/valleys organic & axis-independent.
                 let wu = warp_u_grid.sample_signed(u, v);
                 let wv = warp_v_grid.sample_signed(u, v);
-                let u_hills = u + 0.017 * wu;
-                let v_hills = v + 0.017 * wv;
-                let u_felt = u + 0.008 * wu;
-                let v_felt = v + 0.008 * wv;
+                let u_hills = u + profile.warp_hills * wu;
+                let v_hills = v + profile.warp_hills * wv;
+                let u_felt = u + profile.warp_felt * wu;
+                let v_felt = v + profile.warp_felt * wv;
 
                 // Layer 1: Multi-scale isotropic Perlin hills/valleys.
                 let hills = 0.44 * macro_grid.sample_unit(u_hills, v_hills)
@@ -303,7 +513,10 @@ impl ProceduralColdPressSupport {
                 micro_field[idx] = micro;
 
                 let fiber = fiber_field[idx];
-                let h_val = 0.38 * hills + 0.36 * felt + 0.14 * fiber + 0.12 * micro;
+                let h_val = profile.w_hills * hills
+                    + profile.w_felt * felt
+                    + profile.w_fiber * fiber
+                    + profile.w_micro * micro;
                 raw_height[idx] = h_val;
                 if h_val < min_raw {
                     min_raw = h_val;
@@ -314,17 +527,27 @@ impl ProceduralColdPressSupport {
             }
         }
 
-        // Histogram-based robust percentile normalization so the heightfield spans [0.04..0.96]
-        // cleanly with rich granulation valleys and crisp dry-brush crests, without flat clipping.
+        // Histogram-based robust percentile normalization tailored to each paper's relief range.
         let (low_ref, high_ref) = robust_percentiles(&raw_height, min_raw, max_raw, 0.003, 0.997);
         let span = (high_ref - low_ref).max(1e-5);
         let mut height_norm = vec![0.0f32; len];
         let mut height_r16 = vec![0u16; len];
+        let height_range = profile.height_hi - profile.height_lo;
+        let contrast_denom = if profile.height_contrast_k > 0.0 {
+            (0.5 * profile.height_contrast_k).tanh()
+        } else {
+            1.0
+        };
 
         for i in 0..len {
-            let t = (raw_height[i] - low_ref) / span;
-            // Linear map [p0.3, p99.7] -> [0.04, 0.96], soft-clamped smoothly to [0.02, 0.98].
-            let h_mapped = (0.04 + 0.92 * t).clamp(0.02, 0.98);
+            let t_lin = (raw_height[i] - low_ref) / span;
+            let t = if profile.height_contrast_k > 0.0 {
+                0.5 + 0.5 * (((t_lin - 0.5) * profile.height_contrast_k).tanh() / contrast_denom)
+            } else {
+                t_lin
+            };
+            let h_mapped = (profile.height_lo + height_range * t)
+                .clamp(profile.height_clamp_lo, profile.height_clamp_hi);
             height_norm[i] = h_mapped;
             height_r16[i] = (h_mapped * 65535.0 + 0.5) as u16;
         }
@@ -351,7 +574,7 @@ impl ProceduralColdPressSupport {
                 let dh_dx = (height_norm[row + xp as usize] - height_norm[row + xm as usize]) * 0.5;
                 let dh_dy =
                     (height_norm[row_p + x as usize] - height_norm[row_m + x as usize]) * 0.5;
-                let slope = dh_dx.hypot(dh_dy) * (6.5 / slope_scale);
+                let slope = dh_dx.hypot(dh_dy) * (profile.slope_gain / slope_scale);
 
                 let fiber = fiber_field[idx];
                 let micro = micro_field[idx];
@@ -359,16 +582,18 @@ impl ProceduralColdPressSupport {
                 // Deep valleys have uncompressed open cotton fibers -> higher capillary absorbency;
                 // compressed crests have tighter gelatin sizing -> lower absorbency.
                 let abs_val = (base_abs
-                    + (0.5 - h_c) * 0.36 * sizing_mod
-                    + (fiber - 0.5) * 0.14
-                    + (micro - 0.5) * 0.08)
+                    + (0.5 - h_c) * profile.abs_valley_gain * sizing_mod
+                    + (fiber - 0.5) * profile.abs_fiber_gain
+                    + (micro - 0.5) * profile.abs_micro_gain)
                     .clamp(0.12, 0.98);
 
                 // Micro-roughness rises on valley flanks (high slope), fiber edges, and fine tooth.
                 let fiber_edge = ((fiber - 0.5).abs() * 2.0).clamp(0.0, 1.0);
-                let rough_val =
-                    (0.14 + 0.44 * slope.clamp(0.0, 1.0) + 0.26 * micro + 0.16 * fiber_edge)
-                        .clamp(0.05, 0.98);
+                let rough_val = (profile.rough_base
+                    + profile.rough_slope * slope.clamp(0.0, 1.0)
+                    + profile.rough_micro * micro
+                    + profile.rough_fiber * fiber_edge)
+                    .clamp(profile.rough_min, profile.rough_max);
 
                 aux_rg8[idx] = [
                     (abs_val * 255.0 + 0.5) as u8,
@@ -567,12 +792,20 @@ impl PeriodicWorleyGrid {
 }
 
 /// Generate a seamlessly wrapped field of interlaced curved cotton cellulose micro-fibers.
-fn generate_periodic_cotton_fibers(w: u32, h: u32, rng: &mut SplitMix64) -> Vec<f32> {
+fn generate_periodic_cotton_fibers(
+    w: u32,
+    h: u32,
+    density_div: f32,
+    len_min: f32,
+    len_span: f32,
+    amp_scale: f32,
+    rng: &mut SplitMix64,
+) -> Vec<f32> {
     let len = (w as usize) * (h as usize);
     let mut accum = vec![0.0f32; len];
 
     let scale = (w as f32 / 1024.0).max(0.25);
-    let fiber_count = ((len as f32) / 160.0).round().max(96.0) as usize;
+    let fiber_count = ((len as f32) / density_div).round().max(96.0) as usize;
     let wi = w as i32;
     let hi = h as i32;
 
@@ -585,14 +818,14 @@ fn generate_periodic_cotton_fibers(w: u32, h: u32, rng: &mut SplitMix64) -> Vec<
         let perp_x = -dir_y;
         let perp_y = dir_x;
 
-        let fiber_len = (14.0 + 30.0 * rng.next_f32()) * scale;
+        let fiber_len = (len_min + len_span * rng.next_f32()) * scale;
         let curl = (rng.next_f32() - 0.5) * 0.34 * fiber_len;
-        let amp = if rng.next_f32() < 0.72 {
+        let amp = (if rng.next_f32() < 0.72 {
             0.45 + 0.55 * rng.next_f32()
         } else {
             // Subtle recessed fiber impressions alongside raised strands.
             -(0.30 + 0.40 * rng.next_f32())
-        };
+        }) * amp_scale;
         let steps = (fiber_len * 1.15).ceil().max(6.0) as usize;
         let inv_steps = 1.0 / (steps - 1) as f32;
 
@@ -836,5 +1069,190 @@ mod tests {
         .expect("valid 2x2 CC0 map");
         assert_eq!(map.sample(1, 0), map.sample(3, 2));
         assert!((map.sample(1, 0).height - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn all_four_cotton_supports_are_deterministic_seamless_and_measurably_distinct() {
+        let seed = 0xCAFE_BABE_1357_2468u64;
+        let px_per_mm = 2048.0 / 260.0;
+
+        struct Stats {
+            std_h: f64,
+            mean_rough: f64,
+            std_abs: f64,
+            pearson_ha: f64,
+            blue_refl: f32,
+            red_refl: f32,
+        }
+
+        let measure = |paper: &ProceduralCottonSupport| -> Stats {
+            let w = paper.width();
+            let h = paper.height();
+            let n = (w as usize) * (h as usize);
+            let mut sum_h = 0.0f64;
+            let mut sum_h2 = 0.0f64;
+            let mut sum_a = 0.0f64;
+            let mut sum_a2 = 0.0f64;
+            let mut sum_ha = 0.0f64;
+            let mut sum_r = 0.0f64;
+            for i in 0..n {
+                let hv = paper.height_r16_unorm()[i] as f64 / 65535.0;
+                let av = paper.aux_rg8_unorm()[i][0] as f64 / 255.0;
+                let rv = paper.aux_rg8_unorm()[i][1] as f64 / 255.0;
+                sum_h += hv;
+                sum_h2 += hv * hv;
+                sum_a += av;
+                sum_a2 += av * av;
+                sum_ha += hv * av;
+                sum_r += rv;
+            }
+            let nf = n as f64;
+            let mean_h = sum_h / nf;
+            let mean_a = sum_a / nf;
+            let var_h = (sum_h2 / nf - mean_h * mean_h).max(1e-12);
+            let var_a = (sum_a2 / nf - mean_a * mean_a).max(1e-12);
+            let cov_ha = sum_ha / nf - mean_h * mean_a;
+
+            // Verify toroidal seamlessness across horizontal & vertical wrap boundaries.
+            let mut h_seam = 0.0f64;
+            let mut h_mid = 0.0f64;
+            let mut aux_seam = 0.0f64;
+            let mut aux_mid = 0.0f64;
+            for y in 0..h {
+                let ea = paper.sample(w - 1, y);
+                let eb = paper.sample(0, y);
+                let ma = paper.sample(w / 2 - 1, y);
+                let mb = paper.sample(w / 2, y);
+                h_seam += (ea.height - eb.height).abs() as f64;
+                h_mid += (ma.height - mb.height).abs() as f64;
+                aux_seam += (ea.absorbency - eb.absorbency).abs() as f64
+                    + (ea.micro_roughness - eb.micro_roughness).abs() as f64;
+                aux_mid += (ma.absorbency - mb.absorbency).abs() as f64
+                    + (ma.micro_roughness - mb.micro_roughness).abs() as f64;
+            }
+            let mut v_seam = 0.0f64;
+            let mut v_mid = 0.0f64;
+            for x in 0..w {
+                let ea = paper.sample(x, h - 1);
+                let eb = paper.sample(x, 0);
+                let ma = paper.sample(x, h / 2 - 1);
+                let mb = paper.sample(x, h / 2);
+                v_seam += (ea.height - eb.height).abs() as f64;
+                v_mid += (ma.height - mb.height).abs() as f64;
+            }
+            let hr = h_seam / h_mid.max(1e-6);
+            let vr = v_seam / v_mid.max(1e-6);
+            let ar = aux_seam / aux_mid.max(1e-6);
+            let kind = paper.descriptor().kind;
+            assert!(
+                (0.75..=1.25).contains(&hr)
+                    && (0.75..=1.25).contains(&vr)
+                    && (0.75..=1.25).contains(&ar),
+                "{kind:?} wrap seam discontinuity: h={hr:.3}, v={vr:.3}, aux={ar:.3}"
+            );
+
+            Stats {
+                std_h: var_h.sqrt(),
+                mean_rough: sum_r / nf,
+                std_abs: var_a.sqrt(),
+                pearson_ha: cov_ha / (var_h.sqrt() * var_a.sqrt()),
+                blue_refl: paper.descriptor().paper_reflectance.bands[0],
+                red_refl: paper.descriptor().paper_reflectance.bands[6],
+            }
+        };
+
+        let gen = |kind: SupportKind, size: u32| {
+            let desc = SupportDescriptor::for_kind(kind, px_per_mm, kind.default_warmth(), seed);
+            ProceduralCottonSupport::generate(size, desc)
+        };
+
+        // Determinism on all 4 kinds (fast 128x128 repeatability check).
+        for kind in SupportKind::ALL {
+            let a = gen(kind, 128);
+            let b = gen(kind, 128);
+            assert_eq!(a.height_r16_unorm(), b.height_r16_unorm());
+            assert_eq!(a.aux_rg8_unorm(), b.aux_rg8_unorm());
+        }
+
+        // Full canonical 1024x1024 physical differentiation across all 4 curated papers.
+        let cold = gen(SupportKind::ColdPressCotton, SUPPORT_TEXTURE_SIZE);
+        let rough = gen(SupportKind::RoughCotton, SUPPORT_TEXTURE_SIZE);
+        let hot = gen(SupportKind::HotPressCotton, SUPPORT_TEXTURE_SIZE);
+        let warm = gen(SupportKind::WarmCreamCotton, SUPPORT_TEXTURE_SIZE);
+
+        let sc = measure(&cold);
+        let sr = measure(&rough);
+        let sh = measure(&hot);
+        let sw = measure(&warm);
+
+        // Distinct height relief variance ordering: Rough > ColdPress > WarmCream > HotPress.
+        assert!(
+            sr.std_h > sc.std_h + 0.03,
+            "Rough ({:.3}) must have bolder height relief than ColdPress ({:.3})",
+            sr.std_h,
+            sc.std_h
+        );
+        assert!(
+            sc.std_h > sw.std_h + 0.015,
+            "ColdPress ({:.3}) must have deeper tooth than soft archival WarmCream ({:.3})",
+            sc.std_h,
+            sw.std_h
+        );
+        assert!(
+            sw.std_h > sh.std_h + 0.02,
+            "WarmCream ({:.3}) must have more tooth than silky HotPress ({:.3})",
+            sw.std_h,
+            sh.std_h
+        );
+
+        // Distinct micro-roughness ordering: Rough > ColdPress > WarmCream > HotPress.
+        assert!(
+            sr.mean_rough > sc.mean_rough + 0.05
+                && sc.mean_rough > sw.mean_rough + 0.02
+                && sw.mean_rough > sh.mean_rough + 0.08,
+            "mean micro-roughness ordering failed: rough={:.3}, cold={:.3}, warm={:.3}, hot={:.3}",
+            sr.mean_rough,
+            sc.mean_rough,
+            sw.mean_rough,
+            sh.mean_rough
+        );
+
+        // Rough has deeper valley absorbency contrast than ColdPress and HotPress.
+        assert!(
+            sr.std_abs > sc.std_abs + 0.02 && sc.std_abs > sh.std_abs + 0.02,
+            "absorbency contrast ordering failed: rough={:.3}, cold={:.3}, hot={:.3}",
+            sr.std_abs,
+            sc.std_abs,
+            sh.std_abs
+        );
+
+        // All 4 papers have physically negative height-absorbency correlation (valleys absorb more).
+        for (label, r) in [
+            ("ColdPress", sc.pearson_ha),
+            ("Rough", sr.pearson_ha),
+            ("HotPress", sh.pearson_ha),
+            ("WarmCream", sw.pearson_ha),
+        ] {
+            assert!(
+                r < -0.50,
+                "{label} valleys must be more absorbent than crests (got r={r:.3})"
+            );
+        }
+
+        // WarmCream has noticeably warmer reflectance spectrum (lower short-wave blue reflectance).
+        assert!(
+            sw.blue_refl < sc.blue_refl - 0.05 && sw.blue_refl < sh.blue_refl - 0.06,
+            "WarmCream blue reflectance ({:.3}) should be distinctly warmer than ColdPress ({:.3}) and HotPress ({:.3})",
+            sw.blue_refl,
+            sc.blue_refl,
+            sh.blue_refl
+        );
+        assert!(sw.red_refl - sw.blue_refl > 0.10);
+
+        // paper_reflectance_for_warmth modulates smoothly from cool bright white to warm cream.
+        let r_cool = paper_reflectance_for_warmth(0.0);
+        let r_mid = paper_reflectance_for_warmth(0.5);
+        let r_warm = paper_reflectance_for_warmth(1.0);
+        assert!(r_cool.bands[0] > r_mid.bands[0] && r_mid.bands[0] > r_warm.bands[0]);
     }
 }
