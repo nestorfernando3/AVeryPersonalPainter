@@ -20,7 +20,11 @@ struct ViewportUniformsGpu {
     direct_canvas_mode: u32,
     scale_factor: f32,
     studio_theme: u32,
+    /// `[top, left, bottom, right]` safe viewport margins in physical pixels (`safe_insets * scale_factor`).
+    safe_insets: [f32; 4],
 }
+
+const _: () = assert!(core::mem::size_of::<ViewportUniformsGpu>() == 64);
 
 /// Renders the Linear Display P3 composite texture into either an interactive `CAMetalLayer`
 /// swapchain (`Bgra8UnormSrgb`) with studio desk surround, or an offscreen RGBA8 export texture.
@@ -46,13 +50,13 @@ impl ViewportRenderer {
         });
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("viewport_linear_sampler"),
+            label: Some("viewport_trilinear_sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
             address_mode_v: wgpu::AddressMode::ClampToEdge,
             address_mode_w: wgpu::AddressMode::ClampToEdge,
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
 
@@ -209,6 +213,8 @@ impl ViewportRenderer {
         let Some(bg) = self.bind_group.as_ref() else {
             return;
         };
+        let sf = scale_factor.max(1.0);
+        let insets = viewport.safe_insets.sanitized();
         let u = ViewportUniformsGpu {
             view_size: [view_width.max(1) as f32, view_height.max(1) as f32],
             canvas_size: [canvas_width.max(1) as f32, canvas_height.max(1) as f32],
@@ -217,22 +223,28 @@ impl ViewportRenderer {
             rotation_rad: viewport.rotation_rad,
             flip_x: u32::from(viewport.flip_x),
             direct_canvas_mode: u32::from(direct_canvas_mode),
-            scale_factor: scale_factor.max(1.0),
+            scale_factor: sf,
             studio_theme: studio_theme as u32,
+            safe_insets: [
+                insets.top * sf,
+                insets.left * sf,
+                insets.bottom * sf,
+                insets.right * sf,
+            ],
         };
         queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&u));
 
         let clear_color = match studio_theme {
             StudioTheme::LightStone => wgpu::Color {
-                r: 0.640,
-                g: 0.625,
-                b: 0.600,
+                r: 0.700,
+                g: 0.678,
+                b: 0.642,
                 a: 1.0,
             },
             StudioTheme::DarkNeutral => wgpu::Color {
-                r: 0.070,
-                g: 0.066,
-                b: 0.061,
+                r: 0.068,
+                g: 0.064,
+                b: 0.060,
                 a: 1.0,
             },
         };

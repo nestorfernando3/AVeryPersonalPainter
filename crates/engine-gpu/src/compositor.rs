@@ -16,8 +16,29 @@ use crate::{EngineError, RenderMode};
 const COMPOSITE_WGSL: &str = include_str!("shaders/composite_dirty_tiles.wgsl");
 const BAKE_LEVEL_CACHE_WGSL: &str = include_str!("shaders/bake_level_cache.wgsl");
 const MERGE_LAYERS_WGSL: &str = include_str!("shaders/merge_layers.wgsl");
+const DOWNSAMPLE_MIP_WGSL: &str = r#"
+@group(0) @binding(0) var src_mip: texture_2d<f32>;
+@group(0) @binding(1) var dst_mip: texture_storage_2d<rgba16float, write>;
+
+@compute @workgroup_size(8, 8, 1)
+fn downsample_composite_mip(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let dst_dims = textureDimensions(dst_mip);
+    if (gid.x >= dst_dims.x || gid.y >= dst_dims.y) {
+        return;
+    }
+    let src_dims = textureDimensions(src_mip);
+    let max_src = vec2<i32>(i32(src_dims.x) - 1, i32(src_dims.y) - 1);
+    let base = vec2<i32>(i32(gid.x * 2u), i32(gid.y * 2u));
+    let c00 = textureLoad(src_mip, clamp(base, vec2<i32>(0), max_src), 0);
+    let c10 = textureLoad(src_mip, clamp(base + vec2<i32>(1, 0), vec2<i32>(0), max_src), 0);
+    let c01 = textureLoad(src_mip, clamp(base + vec2<i32>(0, 1), vec2<i32>(0), max_src), 0);
+    let c11 = textureLoad(src_mip, clamp(base + vec2<i32>(1, 1), vec2<i32>(0), max_src), 0);
+    textureStore(dst_mip, vec2<i32>(i32(gid.x), i32(gid.y)), 0.25 * (c00 + c10 + c01 + c11));
+}
+"#;
 
 const LEVEL_CACHE_SLICES: u32 = 5;
+const MAX_COMPOSITE_MIPS: u32 = 6;
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
@@ -121,12 +142,19 @@ impl LevelCacheTexture {
 
 type CompCacheKey = (u64, u64, usize, usize, [usize; 4], u64);
 
-/// Incremental 3-level dirty-tile spectral compositor outputting Linear Display P3 `Rgba16Float`.
+/// Incremental 3-level dirty-tile spectral compositor outputting Linear Display P3 `Rgba16Float`
+/// with a GPU-generated mipmap pyramid (`<= 6` levels) for zero-moiré trilinear viewport sampling.
 pub struct SpectralCompositor {
     canvas_width: u32,
     canvas_height: u32,
     composite_texture: wgpu::Texture,
-    composite_view: wgpu::TextureView,
+    composite_mip_count: u32,
+    composite_full_view: wgpu::TextureView,
+    composite_mip_views: Vec<wgpu::TextureView>,
+
+    downsample_bgl: wgpu::BindGroupLayout,
+    downsample_pipeline: wgpu::ComputePipeline,
+    downsample_bgs: Vec<wgpu::BindGroup>,
 
     below_cache: Option<LevelCacheTexture>,
     above_cache: Option<LevelCacheTexture>,
@@ -156,8 +184,57 @@ pub struct SpectralCompositor {
 
 impl SpectralCompositor {
     pub fn new(device: &wgpu::Device, canvas_width: u32, canvas_height: u32) -> Self {
-        let (composite_texture, composite_view) =
-            Self::create_composite_texture(device, canvas_width, canvas_height);
+        let downsample_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("composite_downsample_bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::StorageTexture {
+                        access: wgpu::StorageTextureAccess::WriteOnly,
+                        format: wgpu::TextureFormat::Rgba16Float,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let downsample_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("composite_downsample_pl"),
+            bind_group_layouts: &[Some(&downsample_bgl)],
+            immediate_size: 0,
+        });
+        let downsample_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("downsample_composite_mip_shader"),
+            source: wgpu::ShaderSource::Wgsl(DOWNSAMPLE_MIP_WGSL.into()),
+        });
+        let downsample_pipeline =
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("downsample_composite_mip"),
+                layout: Some(&downsample_pl),
+                module: &downsample_module,
+                entry_point: Some("downsample_composite_mip"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                cache: None,
+            });
+
+        let (
+            composite_texture,
+            composite_mip_count,
+            composite_full_view,
+            composite_mip_views,
+            downsample_bgs,
+        ) = Self::create_mipmapped_composite(device, &downsample_bgl, canvas_width, canvas_height);
         let dummy_cache = LevelCacheTexture::new(device, "dummy_level_cache_rt", 1, 1);
 
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -344,7 +421,12 @@ impl SpectralCompositor {
             canvas_width,
             canvas_height,
             composite_texture,
-            composite_view,
+            composite_mip_count,
+            composite_full_view,
+            composite_mip_views,
+            downsample_bgl,
+            downsample_pipeline,
+            downsample_bgs,
             below_cache: None,
             above_cache: None,
             dummy_cache,
@@ -368,13 +450,89 @@ impl SpectralCompositor {
         }
     }
 
-    fn create_composite_texture(
+    fn max_mips(width: u32, height: u32) -> u32 {
+        let max_dim = width.max(height).max(1);
+        (u32::BITS - max_dim.leading_zeros()).clamp(1, MAX_COMPOSITE_MIPS)
+    }
+
+    fn create_mipmapped_composite(
+        device: &wgpu::Device,
+        downsample_bgl: &wgpu::BindGroupLayout,
+        width: u32,
+        height: u32,
+    ) -> (
+        wgpu::Texture,
+        u32,
+        wgpu::TextureView,
+        Vec<wgpu::TextureView>,
+        Vec<wgpu::BindGroup>,
+    ) {
+        let w = width.max(1);
+        let h = height.max(1);
+        let mip_count = Self::max_mips(w, h);
+        let tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("canvas_composite_linear_p3"),
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: mip_count,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::STORAGE_BINDING
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let full_view = tex.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("canvas_composite_full_mips_view"),
+            base_mip_level: 0,
+            mip_level_count: None,
+            ..Default::default()
+        });
+        let mip_views: Vec<wgpu::TextureView> = (0..mip_count)
+            .map(|lvl| {
+                tex.create_view(&wgpu::TextureViewDescriptor {
+                    label: Some("canvas_composite_single_mip_view"),
+                    base_mip_level: lvl,
+                    mip_level_count: Some(1),
+                    ..Default::default()
+                })
+            })
+            .collect();
+        let downsample_bgs: Vec<wgpu::BindGroup> = (1..mip_count)
+            .map(|lvl| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("composite_downsample_bg"),
+                    layout: downsample_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(
+                                &mip_views[(lvl - 1) as usize],
+                            ),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(&mip_views[lvl as usize]),
+                        },
+                    ],
+                })
+            })
+            .collect();
+        (tex, mip_count, full_view, mip_views, downsample_bgs)
+    }
+
+    fn create_single_mip_texture(
         device: &wgpu::Device,
         width: u32,
         height: u32,
     ) -> (wgpu::Texture, wgpu::TextureView) {
         let tex = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("canvas_composite_linear_p3"),
+            label: Some("preview_composite_linear_p3"),
             size: wgpu::Extent3d {
                 width: width.max(1),
                 height: height.max(1),
@@ -397,9 +555,13 @@ impl SpectralCompositor {
     pub fn resize_canvas(&mut self, device: &wgpu::Device, width: u32, height: u32) {
         self.canvas_width = width;
         self.canvas_height = height;
-        let (tex, view) = Self::create_composite_texture(device, width, height);
+        let (tex, mip_count, full_view, mip_views, downsample_bgs) =
+            Self::create_mipmapped_composite(device, &self.downsample_bgl, width, height);
         self.composite_texture = tex;
-        self.composite_view = view;
+        self.composite_mip_count = mip_count;
+        self.composite_full_view = full_view;
+        self.composite_mip_views = mip_views;
+        self.downsample_bgs = downsample_bgs;
         self.below_cache = None;
         self.above_cache = None;
         self.has_below = false;
@@ -409,11 +571,20 @@ impl SpectralCompositor {
     }
 
     pub fn composite_view(&self) -> &wgpu::TextureView {
-        &self.composite_view
+        &self.composite_full_view
+    }
+
+    pub fn composite_mip_count(&self) -> u32 {
+        self.composite_mip_count
     }
 
     pub fn vram_bytes(&self) -> u64 {
-        let mut bytes = (self.canvas_width as u64) * (self.canvas_height as u64) * 8;
+        let mut bytes = 0u64;
+        for lvl in 0..self.composite_mip_count {
+            let mw = (self.canvas_width >> lvl).max(1) as u64;
+            let mh = (self.canvas_height >> lvl).max(1) as u64;
+            bytes += mw * mh * 8;
+        }
         if let Some(b) = self.below_cache.as_ref() {
             bytes += b.vram_bytes;
         }
@@ -844,7 +1015,7 @@ impl SpectralCompositor {
                     },
                     wgpu::BindGroupEntry {
                         binding: 24,
-                        resource: wgpu::BindingResource::TextureView(&self.composite_view),
+                        resource: wgpu::BindingResource::TextureView(&self.composite_mip_views[0]),
                     },
                 ],
             });
@@ -853,13 +1024,29 @@ impl SpectralCompositor {
         }
 
         let bg = self.cached_bg.as_ref().unwrap();
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("composite_dirty_tiles_pass"),
-            timestamp_writes: None,
-        });
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, bg, &[]);
-        pass.dispatch_workgroups(TILE_SIZE / 8, TILE_SIZE / 8, dirty_count);
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("composite_dirty_tiles_pass"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, bg, &[]);
+            pass.dispatch_workgroups(TILE_SIZE / 8, TILE_SIZE / 8, dirty_count);
+        }
+
+        // Fast GPU 2x2 box mipmap pyramid update (`1..mip_count`) immediately after dirty-tile compositing
+        // so zoomed-out studio viewport sampling is 100% moiré- and shimmer-free!
+        for lvl in 1..self.composite_mip_count {
+            let dst_w = (self.canvas_width >> lvl).max(1);
+            let dst_h = (self.canvas_height >> lvl).max(1);
+            let mut mip_pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("downsample_composite_mip_pass"),
+                timestamp_writes: None,
+            });
+            mip_pass.set_pipeline(&self.downsample_pipeline);
+            mip_pass.set_bind_group(0, &self.downsample_bgs[(lvl - 1) as usize], &[]);
+            mip_pass.dispatch_workgroups(dst_w.div_ceil(8), dst_h.div_ceil(8), 1);
+        }
 
         dirty_count
     }
@@ -1161,7 +1348,7 @@ impl SpectralCompositor {
         });
         queue.write_buffer(&uniform_buf, 0, bytemuck::bytes_of(&u));
 
-        let (out_tex, out_view) = Self::create_composite_texture(device, cw, ch);
+        let (out_tex, out_view) = Self::create_single_mip_texture(device, cw, ch);
         let slabs = medium.dry_rt_slab_buffers();
         let support = medium.support_gpu();
 

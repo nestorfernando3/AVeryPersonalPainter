@@ -420,6 +420,7 @@ impl WatercolorEngine {
             sim_params,
         );
         layer0_medium.set_active_recipe(Some(brush.recipe));
+        layer0_medium.set_active_dynamics(brush.dynamics);
 
         let mixing_tray = CeramicMixingTray::new(&device, Arc::clone(&pigment_uniform_buffer));
         let mut compositor = SpectralCompositor::new(&device, cw, ch);
@@ -587,6 +588,7 @@ impl WatercolorEngine {
             self.current_sim_params(),
         );
         medium.set_active_recipe(Some(self.brush.recipe));
+        medium.set_active_dynamics(self.brush.dynamics);
         medium.set_drying_mode(if self.drying_paused {
             DryingMode::Paused
         } else {
@@ -611,6 +613,7 @@ impl WatercolorEngine {
         };
         let speed = self.drying_speed;
         let recipe = self.brush.recipe;
+        let dynamics = self.brush.dynamics;
         for (i, layer) in self.layers.iter_mut().enumerate() {
             layer
                 .medium
@@ -621,6 +624,7 @@ impl WatercolorEngine {
         active.medium.set_gravity(gravity.x, gravity.y);
         active.medium.set_drying_mode(drying_mode);
         active.medium.set_active_recipe(Some(recipe));
+        active.medium.set_active_dynamics(dynamics);
     }
 
     fn rebuild_level_caches(&mut self) {
@@ -958,7 +962,11 @@ impl WatercolorEngine {
     }
 
     pub fn set_brush_dynamics(&mut self, dynamics: BrushDynamics) {
-        self.brush.dynamics = dynamics.sanitized();
+        let sanitized = dynamics.sanitized();
+        self.brush.dynamics = sanitized;
+        self.layers[self.active_layer_index]
+            .medium
+            .set_active_dynamics(sanitized);
     }
 
     pub fn brush_dynamics(&self) -> BrushDynamics {
@@ -1482,6 +1490,21 @@ impl WatercolorEngine {
         out_height: u32,
     ) -> Result<Vec<u8>, EngineError> {
         self.render_offscreen_rgba8(out_width, out_height, true)
+    }
+
+    /// Render the full studio viewport (desk surround, safe-inset framing, scale-invariant shadows,
+    /// and trilinear mipmapped cotton sheet) offscreen into Display P3 RGBA8 bytes.
+    pub fn render_viewport_rgba8_display_p3(
+        &mut self,
+        out_width: u32,
+        out_height: u32,
+    ) -> Result<Vec<u8>, EngineError> {
+        self.render_offscreen_rgba8(out_width, out_height, false)
+    }
+
+    /// Number of mipmap levels currently allocated on the GPU composite texture (`<= 6`).
+    pub fn composite_mip_count(&self) -> u32 {
+        self.compositor.composite_mip_count()
     }
 
     fn render_offscreen_rgba8(
@@ -2177,23 +2200,34 @@ impl WatercolorEngine {
     }
 
     /// Render a real-media GPU stroke preview strip (`width * height * 4` Display P3 RGBA8 bytes)
-    /// for any of the 18 studio instruments on natural cotton paper without mutating document state.
+    /// for any of the 18 studio instruments on the active cotton paper support without mutating document state.
+    /// - Watercolor & Gouache instruments tint naturally with `self.brush.recipe` when pigmented,
+    ///   falling back to curated studio defaults when clean/unpigmented.
+    /// - Retina requests (`width > 256`) render natively at `448x96` internally for zero upscaling softness!
     pub fn render_brush_preview_rgba8(
         &self,
         tool: ToolKind,
         width: u32,
         height: u32,
     ) -> Result<Vec<u8>, EngineError> {
-        const PREVIEW_W: u32 = 256;
-        const PREVIEW_H: u32 = 64;
-
         let out_w = width.clamp(64, 512);
         let out_h = height.clamp(24, 256);
+
+        let (preview_w, preview_h) = if out_w > 256 {
+            (448u32, out_h.clamp(96, 128))
+        } else if out_h > 64 {
+            (256u32, out_h.clamp(64, 128))
+        } else {
+            (256u32, 64u32)
+        };
+        let sx = preview_w as f32 / 256.0;
+        let sy = preview_h as f32 / 64.0;
+        let size_scale = sy;
 
         let sim_params = WatercolorSimParams {
             drying_rate: 1.0,
             gravity: [0.0, 0.0],
-            paper_px_per_mm: 7.8,
+            paper_px_per_mm: self.support_gpu.descriptor.px_per_mm,
             paper_seed: self.config.paper_seed as u32,
             ..WatercolorSimParams::default()
         };
@@ -2201,8 +2235,8 @@ impl WatercolorEngine {
         let mut medium = WatercolorMedium::new_shared(
             &self.device,
             &self.queue,
-            PREVIEW_W,
-            PREVIEW_H,
+            preview_w,
+            preview_h,
             Arc::clone(&self.support_gpu),
             Arc::clone(&self.pigment_uniform_buffer),
             Arc::clone(&self.pipelines),
@@ -2224,6 +2258,7 @@ impl WatercolorEngine {
             let mut dabs = Vec::with_capacity(samples.len() * 3);
             pipe.process_samples(samples, brush, &mut dabs);
             med.set_active_recipe(Some(brush.recipe));
+            med.set_active_dynamics(brush.dynamics);
             let mut enc = self
                 .device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -2254,14 +2289,18 @@ impl WatercolorEngine {
                              dt_end: f64,
                              t_cursor: &mut f64|
          -> Vec<StrokeSample> {
+            let x0s = x0 * sx;
+            let x1s = x1 * sx;
+            let y_mids = y_mid * sy;
+            let amps = amp * sy;
             let mut samples = Vec::with_capacity(steps + 1);
             let n = steps.max(2) as f32;
             for i in 0..=steps {
                 let u = i as f32 / n;
-                let x = x0 + (x1 - x0) * u;
-                let y = y_mid - amp * (u * core::f32::consts::TAU).sin();
-                let dx = x1 - x0;
-                let dy = -amp * core::f32::consts::TAU * (u * core::f32::consts::TAU).cos();
+                let x = x0s + (x1s - x0s) * u;
+                let y = y_mids - amps * (u * core::f32::consts::TAU).sin();
+                let dx = x1s - x0s;
+                let dy = -amps * core::f32::consts::TAU * (u * core::f32::consts::TAU).cos();
                 let azimuth = az_override.unwrap_or_else(|| dy.atan2(dx));
                 let bell = (u * core::f32::consts::PI).sin().max(0.0).powf(0.85);
                 let edge_p = p_start + (p_end - p_start) * u;
@@ -2302,9 +2341,13 @@ impl WatercolorEngine {
                           az_override: Option<f32>,
                           t_cursor: &mut f64|
          -> Vec<StrokeSample> {
+            let x0s = x0 * sx;
+            let x1s = x1 * sx;
+            let y0s = y0 * sy;
+            let y1s = y1 * sy;
             let mut samples = Vec::with_capacity(steps + 1);
             let n = steps.max(2) as f32;
-            let az = az_override.unwrap_or_else(|| (y1 - y0).atan2(x1 - x0));
+            let az = az_override.unwrap_or_else(|| (y1s - y0s).atan2(x1s - x0s));
             for i in 0..=steps {
                 let u = i as f32 / n;
                 *t_cursor += 0.012;
@@ -2316,8 +2359,8 @@ impl WatercolorEngine {
                     StrokePhase::Move
                 };
                 samples.push(StrokeSample {
-                    x: x0 + (x1 - x0) * u,
-                    y: y0 + (y1 - y0) * u,
+                    x: x0s + (x1s - x0s) * u,
+                    y: y0s + (y1s - y0s) * u,
                     pressure,
                     altitude,
                     azimuth: az,
@@ -2331,21 +2374,41 @@ impl WatercolorEngine {
             samples
         };
 
-        let make_brush =
-            |tk: ToolKind, pigment: PigmentId, size_px: f32, water: f32, load: f32| BrushConfig {
+        let has_active_pigment =
+            self.brush.recipe.total_weight() > 0.05 && self.brush.recipe.load > 0.05;
+        let make_brush = |tk: ToolKind,
+                          default_pigment: PigmentId,
+                          size_px: f32,
+                          water: f32,
+                          load: f32,
+                          use_active_tint: bool|
+         -> BrushConfig {
+            let (pigment, recipe) = if use_active_tint && has_active_pigment {
+                let mut r = self.brush.recipe;
+                r.water = water;
+                r.load = load;
+                (self.brush.pigment, r)
+            } else {
+                (
+                    default_pigment,
+                    PigmentRecipe::single(default_pigment, water, load),
+                )
+            };
+            BrushConfig {
                 tool: tk,
                 pigment,
-                size_px,
+                size_px: size_px * size_scale,
                 water,
                 load,
-                recipe: PigmentRecipe::single(pigment, water, load),
+                recipe,
                 dynamics: BrushDynamics::default(),
-            };
+            }
+        };
 
         let mut t = 0.0f64;
         match tool {
             ToolKind::WatercolorRound => {
-                let b = make_brush(tool, PigmentId::UltramarineBlue, 22.0, 0.74, 0.82);
+                let b = make_brush(tool, PigmentId::UltramarineBlue, 22.0, 0.74, 0.82, true);
                 let s = build_s_curve(
                     24.0, 232.0, 32.0, 13.0, 36, 0.22, 0.95, 0.18, 1.32, 1.15, None, 0.012, 0.012,
                     &mut t,
@@ -2353,7 +2416,7 @@ impl WatercolorEngine {
                 apply_and_step(&mut medium, &mut stroke_pipe, &b, &s, 10);
             }
             ToolKind::WatercolorMop => {
-                let b = make_brush(tool, PigmentId::CobaltBlue, 36.0, 0.86, 0.70);
+                let b = make_brush(tool, PigmentId::CobaltBlue, 36.0, 0.86, 0.70, true);
                 let s = build_s_curve(
                     24.0, 232.0, 32.0, 10.0, 34, 0.30, 0.94, 0.24, 1.28, 1.18, None, 0.014, 0.014,
                     &mut t,
@@ -2361,7 +2424,7 @@ impl WatercolorEngine {
                 apply_and_step(&mut medium, &mut stroke_pipe, &b, &s, 12);
             }
             ToolKind::WatercolorFlat => {
-                let b = make_brush(tool, PigmentId::ViridianGreen, 28.0, 0.62, 0.86);
+                let b = make_brush(tool, PigmentId::ViridianGreen, 28.0, 0.62, 0.86, true);
                 let s = build_s_curve(
                     24.0,
                     232.0,
@@ -2381,7 +2444,7 @@ impl WatercolorEngine {
                 apply_and_step(&mut medium, &mut stroke_pipe, &b, &s, 8);
             }
             ToolKind::WatercolorLiner => {
-                let b = make_brush(tool, PigmentId::BurntSienna, 12.0, 0.56, 0.92);
+                let b = make_brush(tool, PigmentId::BurntSienna, 12.0, 0.56, 0.92, true);
                 let s = build_s_curve(
                     22.0, 234.0, 32.0, 15.0, 44, 0.18, 0.95, 0.14, 1.44, 1.38, None, 0.010, 0.010,
                     &mut t,
@@ -2389,7 +2452,7 @@ impl WatercolorEngine {
                 apply_and_step(&mut medium, &mut stroke_pipe, &b, &s, 8);
             }
             ToolKind::WatercolorFilbert => {
-                let b = make_brush(tool, PigmentId::AlizarinCrimson, 28.0, 0.70, 0.82);
+                let b = make_brush(tool, PigmentId::AlizarinCrimson, 28.0, 0.70, 0.82, true);
                 let s = build_s_curve(
                     24.0, 232.0, 32.0, 12.5, 36, 0.26, 0.95, 0.20, 1.24, 1.05, None, 0.012, 0.012,
                     &mut t,
@@ -2397,7 +2460,7 @@ impl WatercolorEngine {
                 apply_and_step(&mut medium, &mut stroke_pipe, &b, &s, 10);
             }
             ToolKind::WatercolorFan => {
-                let b = make_brush(tool, PigmentId::ViridianGreen, 44.0, 0.44, 0.88);
+                let b = make_brush(tool, PigmentId::ViridianGreen, 44.0, 0.44, 0.88, true);
                 let s = build_s_curve(
                     22.0, 234.0, 32.0, 10.5, 38, 0.46, 0.96, 0.42, 1.30, 1.25, None, 0.012, 0.012,
                     &mut t,
@@ -2405,7 +2468,7 @@ impl WatercolorEngine {
                 apply_and_step(&mut medium, &mut stroke_pipe, &b, &s, 6);
             }
             ToolKind::WatercolorDryBristle => {
-                let b = make_brush(tool, PigmentId::BurntUmber, 34.0, 0.12, 0.92);
+                let b = make_brush(tool, PigmentId::BurntUmber, 34.0, 0.12, 0.92, true);
                 let s = build_s_curve(
                     22.0, 234.0, 32.0, 10.5, 38, 0.42, 0.92, 0.34, 0.92, 0.78, None, 0.010, 0.010,
                     &mut t,
@@ -2413,7 +2476,7 @@ impl WatercolorEngine {
                 apply_and_step(&mut medium, &mut stroke_pipe, &b, &s, 4);
             }
             ToolKind::WatercolorSplatter => {
-                let b = make_brush(tool, PigmentId::PyrrolRed, 42.0, 0.84, 0.88);
+                let b = make_brush(tool, PigmentId::PyrrolRed, 42.0, 0.84, 0.88, true);
                 let s = build_s_curve(
                     34.0, 222.0, 32.0, 9.0, 24, 0.42, 0.95, 0.38, 1.35, 1.25, None, 0.014, 0.014,
                     &mut t,
@@ -2421,13 +2484,14 @@ impl WatercolorEngine {
                 apply_and_step(&mut medium, &mut stroke_pipe, &b, &s, 10);
             }
             ToolKind::WaterBrush => {
-                // Semi-wet Ultramarine wash band -> generous WaterBrush drop + sweep creating a dramatic luminous bloom!
+                // Iconic contrast setup: semi-wet Ultramarine wash -> luminous WaterBrush bloom!
                 let wash_b = make_brush(
                     ToolKind::WatercolorMop,
                     PigmentId::UltramarineBlue,
                     38.0,
                     0.70,
                     0.88,
+                    false,
                 );
                 let wash_s = build_band(20.0, 236.0, 32.0, 32.0, 26, 0.88, 1.30, None, &mut t);
                 apply_and_step(&mut medium, &mut stroke_pipe, &wash_b, &wash_s, 28);
@@ -2438,6 +2502,7 @@ impl WatercolorEngine {
                     30.0,
                     1.0,
                     0.0,
+                    false,
                 );
                 let ws = build_s_curve(
                     54.0, 202.0, 32.0, 7.0, 32, 0.85, 1.0, 0.78, 1.28, 1.20, None, 0.012, 0.012,
@@ -2446,13 +2511,14 @@ impl WatercolorEngine {
                 apply_and_step(&mut medium, &mut stroke_pipe, &wb, &ws, 24);
             }
             ToolKind::AbsorbentSponge => {
-                // Rich Ultramarine wash -> porous natural sea sponge lifts crisp cloudy pores!
+                // Iconic contrast setup: rich Ultramarine wash -> porous sea-sponge lift!
                 let wash_b = make_brush(
                     ToolKind::WatercolorMop,
                     PigmentId::UltramarineBlue,
                     40.0,
                     0.76,
                     0.86,
+                    false,
                 );
                 let wash_s = build_band(20.0, 236.0, 32.0, 32.0, 28, 0.88, 1.30, None, &mut t);
                 apply_and_step(&mut medium, &mut stroke_pipe, &wash_b, &wash_s, 8);
@@ -2463,6 +2529,7 @@ impl WatercolorEngine {
                     34.0,
                     0.0,
                     0.0,
+                    false,
                 );
                 let ss = build_s_curve(
                     52.0, 204.0, 32.0, 8.0, 22, 0.68, 0.94, 0.62, 1.25, 1.25, None, 0.016, 0.016,
@@ -2471,13 +2538,20 @@ impl WatercolorEngine {
                 apply_and_step(&mut medium, &mut stroke_pipe, &sb, &ss, 4);
             }
             ToolKind::GouacheOpaque => {
-                // Deep dried Ultramarine underwash on left half -> creamy Yellow Ochre gouache covers right over it!
+                // Pick contrasting dried underwash so active-tinted gouache always reads clearly!
+                let dom = self.brush.recipe.dominant_slot();
+                let under_pigment = if has_active_pigment && matches!(dom, 0 | 7 | 8 | 11 | 12) {
+                    PigmentId::YellowOchre
+                } else {
+                    PigmentId::UltramarineBlue
+                };
                 let under_b = make_brush(
                     ToolKind::WatercolorMop,
-                    PigmentId::UltramarineBlue,
+                    under_pigment,
                     38.0,
                     0.72,
                     0.88,
+                    false,
                 );
                 let under_s = build_band(22.0, 142.0, 32.0, 32.0, 20, 0.88, 1.30, None, &mut t);
                 apply_and_step(&mut medium, &mut stroke_pipe, &under_b, &under_s, 8);
@@ -2489,6 +2563,7 @@ impl WatercolorEngine {
                     24.0,
                     0.30,
                     0.96,
+                    true,
                 );
                 let gs = build_s_curve(
                     24.0, 232.0, 32.0, 11.0, 38, 0.48, 0.96, 0.40, 1.25, 1.15, None, 0.012, 0.012,
@@ -2498,7 +2573,7 @@ impl WatercolorEngine {
             }
             ToolKind::SumiCalligraphy => {
                 // Expressive Eastern ink: plush dark slow start -> fast flying-white ("feibai") split across right half!
-                let b = make_brush(tool, PigmentId::PaynesGrey, 28.0, 0.58, 0.98);
+                let b = make_brush(tool, PigmentId::PaynesGrey, 28.0, 0.58, 0.98, false);
                 let s = build_s_curve(
                     24.0, 234.0, 32.0, 13.0, 34, 0.28, 0.98, 0.48, 1.36, 1.02, None, 0.036, 0.0018,
                     &mut t,
@@ -2506,7 +2581,7 @@ impl WatercolorEngine {
                 apply_and_step(&mut medium, &mut stroke_pipe, &b, &s, 6);
             }
             ToolKind::DipPenInk => {
-                let b = make_brush(tool, PigmentId::PaynesGrey, 7.5, 0.34, 0.98);
+                let b = make_brush(tool, PigmentId::PaynesGrey, 7.5, 0.34, 0.98, false);
                 let s = build_s_curve(
                     22.0, 234.0, 32.0, 15.0, 48, 0.24, 0.92, 0.20, 1.46, 1.42, None, 0.010, 0.010,
                     &mut t,
@@ -2514,7 +2589,7 @@ impl WatercolorEngine {
                 apply_and_step(&mut medium, &mut stroke_pipe, &b, &s, 4);
             }
             ToolKind::Graphite2H => {
-                let b = make_brush(tool, PigmentId::PaynesGrey, 9.0, 0.0, 0.52);
+                let b = make_brush(tool, PigmentId::PaynesGrey, 9.0, 0.0, 0.52, false);
                 let s = build_s_curve(
                     22.0, 234.0, 32.0, 14.0, 44, 0.28, 0.88, 0.22, 1.42, 1.32, None, 0.010, 0.010,
                     &mut t,
@@ -2522,7 +2597,7 @@ impl WatercolorEngine {
                 apply_and_step(&mut medium, &mut stroke_pipe, &b, &s, 0);
             }
             ToolKind::Graphite2B => {
-                let b = make_brush(tool, PigmentId::PaynesGrey, 14.0, 0.0, 0.74);
+                let b = make_brush(tool, PigmentId::PaynesGrey, 14.0, 0.0, 0.74, false);
                 let s = build_s_curve(
                     22.0, 234.0, 32.0, 13.5, 42, 0.26, 0.92, 0.22, 1.32, 0.72, None, 0.010, 0.010,
                     &mut t,
@@ -2530,7 +2605,7 @@ impl WatercolorEngine {
                 apply_and_step(&mut medium, &mut stroke_pipe, &b, &s, 0);
             }
             ToolKind::Graphite6B => {
-                let b = make_brush(tool, PigmentId::PaynesGrey, 22.0, 0.0, 0.92);
+                let b = make_brush(tool, PigmentId::PaynesGrey, 22.0, 0.0, 0.92, false);
                 let s1 = build_s_curve(
                     22.0, 234.0, 32.0, 12.0, 42, 0.30, 0.98, 0.24, 1.18, 0.38, None, 0.010, 0.010,
                     &mut t,
@@ -2544,7 +2619,7 @@ impl WatercolorEngine {
                 apply_and_step(&mut medium, &mut stroke_pipe, &b, &s2, 0);
             }
             ToolKind::WillowCharcoal => {
-                let b = make_brush(tool, PigmentId::PaynesGrey, 26.0, 0.0, 0.98);
+                let b = make_brush(tool, PigmentId::PaynesGrey, 26.0, 0.0, 0.98, false);
                 let s = build_s_curve(
                     22.0, 234.0, 32.0, 11.5, 42, 0.36, 0.96, 0.28, 0.68, 0.44, None, 0.010, 0.010,
                     &mut t,
@@ -2552,8 +2627,15 @@ impl WatercolorEngine {
                 apply_and_step(&mut medium, &mut stroke_pipe, &b, &s, 0);
             }
             ToolKind::KneadedEraser => {
-                // Broad tilted 6B graphite shading band -> kneaded eraser lifts crisp clean cotton diagonal!
-                let g6 = make_brush(ToolKind::Graphite6B, PigmentId::PaynesGrey, 36.0, 0.0, 0.92);
+                // Broad tilted 6B graphite shading band -> tactile kneaded eraser lifts soft cotton diagonal!
+                let g6 = make_brush(
+                    ToolKind::Graphite6B,
+                    PigmentId::PaynesGrey,
+                    36.0,
+                    0.0,
+                    0.92,
+                    false,
+                );
                 for pass_y in [24.0f32, 32.0, 40.0] {
                     let gs = build_band(
                         22.0,
@@ -2574,9 +2656,10 @@ impl WatercolorEngine {
                     28.0,
                     0.0,
                     0.0,
+                    false,
                 );
                 for _ in 0..2 {
-                    let es = build_band(54.0, 202.0, 46.0, 18.0, 24, 0.95, 1.30, None, &mut t);
+                    let es = build_band(54.0, 202.0, 46.0, 18.0, 24, 0.78, 1.30, None, &mut t);
                     apply_and_step(&mut medium, &mut stroke_pipe, &eb, &es, 0);
                 }
             }
@@ -2590,7 +2673,7 @@ impl WatercolorEngine {
         )?;
 
         let mut rgba = vec![0u8; (out_w as usize) * (out_h as usize) * 4];
-        if out_w == PREVIEW_W && out_h == PREVIEW_H {
+        if out_w == preview_w && out_h == preview_h {
             for (dst, src) in rgba
                 .as_chunks_mut::<4>()
                 .0
@@ -2609,8 +2692,8 @@ impl WatercolorEngine {
             }
         } else {
             // Colorimetrically exact bilinear resampling in linear Display P3 space!
-            let src_w = PREVIEW_W as usize;
-            let src_h = PREVIEW_H as usize;
+            let src_w = preview_w as usize;
+            let src_h = preview_h as usize;
             let sx_scale = src_w as f32 / out_w as f32;
             let sy_scale = src_h as f32 / out_h as f32;
             for oy in 0..out_h as usize {

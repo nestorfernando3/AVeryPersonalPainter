@@ -134,7 +134,7 @@ fn pigment_face_flux(
 
     let valley_slope = (h_p - h_q) * (0.34 * sim.granulation_strength * film_link * wet_link);
     let is_tilted = length(sim.gravity) > 0.10;
-    let base_cap = select(0.22, 0.13, is_tilted);
+    let base_cap = select(0.185, 0.13, is_tilted);
     let cap_out = select(base_cap, 0.36, grav_align > 0.15);
     let cap_in = select(base_cap, 0.36, grav_align < -0.15);
     let v_slot = clamp(vec4<f32>(v_base) + gran_drift_rates * valley_slope, vec4<f32>(-cap_in), vec4<f32>(cap_out));
@@ -143,11 +143,11 @@ fn pigment_face_flux(
     let adv_in = min(v_slot, vec4<f32>(0.0)) * c_q;
     let adv = adv_out + adv_in;
 
-    // Enhanced luminous wet-on-wet inter-bloom diffusion inside deep wet puddles (`ff.x > 0.25`)
-    // while keeping crisp capillary edges near dry boundaries.
+    // Smooth wet-on-wet inter-bloom diffusion strictly capped <= 0.135 to prevent 2D Nyquist
+    // checkerboard/halftone oscillations while keeping organic capillary edges!
     let deep_wet = min(smoothstep(0.20, 0.52, ff_p.x), smoothstep(0.20, 0.52, ff_q.x));
-    let diff_base = mix(0.14, 0.185, deep_wet);
-    let d_coeff = clamp(diff_rates * (diff_base * film_link * wet_link), vec4<f32>(0.0), vec4<f32>(0.19));
+    let diff_base = mix(0.105, 0.135, deep_wet);
+    let d_coeff = clamp(diff_rates * (diff_base * film_link * wet_link), vec4<f32>(0.0), vec4<f32>(0.135));
     let diff = d_coeff * (c_p - c_q);
 
     return clamp(adv + diff, -cap_in * c_q, cap_out * c_p);

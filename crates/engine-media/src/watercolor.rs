@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
 use engine_core::{
-    LayerWetState, PigmentCatalog, PigmentGpuData, PigmentRecipe, SupportMap, ToolKind,
-    HALF_TILE_SIZE, MAX_PIGMENT_SLOTS, MAX_SLOT_BANKS, TILE_SIZE,
+    BrushDynamics, LayerWetState, PigmentCatalog, PigmentGpuData, PigmentRecipe, SupportMap,
+    ToolKind, HALF_TILE_SIZE, MAX_PIGMENT_SLOTS, MAX_SLOT_BANKS, TILE_SIZE,
 };
 use engine_stroke::{
     FootprintDab, DAB_FLAG_DRY_MEDIA, DAB_FLAG_ERASE_GRAPHITE, DAB_FLAG_GOUACHE_BODY,
@@ -81,9 +81,11 @@ struct DabDispatchUniformGpu {
     wet_amount_override: f32,
     _pad2: u32,
     recipe: [f32; MAX_PIGMENT_SLOTS],
+    /// `[opacity, flow, granulation_boost, 0.0]`
+    dynamics: [f32; 4],
 }
 
-const _: () = assert!(core::mem::size_of::<DabDispatchUniformGpu>() == 144);
+const _: () = assert!(core::mem::size_of::<DabDispatchUniformGpu>() == 160);
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
@@ -449,6 +451,7 @@ pub struct WatercolorMedium {
     pipelines: Arc<WatercolorPipelines>,
 
     active_recipe: Option<PigmentRecipe>,
+    active_dynamics: BrushDynamics,
     params: WatercolorSimParams,
     drying_mode: DryingMode,
     paused_inactive: bool,
@@ -596,6 +599,7 @@ impl WatercolorMedium {
             pigment_uniform_buffer,
             pipelines,
             active_recipe: None,
+            active_dynamics: BrushDynamics::default(),
             params,
             drying_mode: DryingMode::Normal,
             paused_inactive: false,
@@ -655,6 +659,11 @@ impl WatercolorMedium {
     /// Set the active 16-slot pigment recipe driven into subsequent watercolor strokes.
     pub fn set_active_recipe(&mut self, recipe: Option<PigmentRecipe>) {
         self.active_recipe = recipe;
+    }
+
+    /// Set active per-brush dynamics (`opacity`, `flow`, `granulation_boost`) passed to GPU dab shaders.
+    pub fn set_active_dynamics(&mut self, dynamics: BrushDynamics) {
+        self.active_dynamics = dynamics.sanitized();
     }
 
     /// Reset GPU brush reservoir cleanly after rinsing in the water jar (`rinse_brush`).
@@ -1357,6 +1366,7 @@ impl WatercolorMedium {
             wet_amount_override: amount.clamp(0.05, 1.2),
             _pad2: 0,
             recipe: [0.0; MAX_PIGMENT_SLOTS],
+            dynamics: [1.0, 1.0, 0.0, 0.0],
         };
         queue.write_buffer(&self.dab_dispatch_buffer, 0, bytemuck::bytes_of(&disp));
         queue.write_buffer(&self.dab_tiles_buffer, 0, bytemuck::cast_slice(&all_tiles));
@@ -1809,7 +1819,6 @@ impl MediumModule for WatercolorMedium {
                         | (1u8 << ((dab.pigment_slot as usize).min(15) / 4))
                         | self.tiles.active_wet_banks_mask()
                         | self.tiles.active_settled_banks_mask()
-                        | (1u8 << 3)
                 } else {
                     recipe_bank_mask | (1u8 << ((dab.pigment_slot as usize).min(15) / 4))
                 };
@@ -1834,6 +1843,7 @@ impl MediumModule for WatercolorMedium {
             }
 
             let tile_count = flat_dab_tiles.len() as u32 - tile_offset;
+            let dyn_cfg = self.active_dynamics.sanitized();
             dispatch_list.push((
                 is_dry,
                 DabDispatchUniformGpu {
@@ -1843,6 +1853,12 @@ impl MediumModule for WatercolorMedium {
                     wet_amount_override: 0.0,
                     _pad2: 0,
                     recipe: recipe_slots,
+                    dynamics: [
+                        dyn_cfg.opacity,
+                        dyn_cfg.flow,
+                        dyn_cfg.granulation_boost,
+                        0.0,
+                    ],
                 },
             ));
         }

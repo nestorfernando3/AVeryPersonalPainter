@@ -1,9 +1,9 @@
-//! Dedicated `512x512` GPU Sculpted Glazed-Porcelain Mixing Table running the exact same
+//! Dedicated `672x672` Retina GPU Sculpted Glazed-Porcelain Mixing Table running the exact same
 //! 16-slot 8-band Kubelka-Munk spectral model with zero paper absorption, zero drying,
-//! sculpted porcelain cups + wash terrace, 2-pass smooth surface-tension relaxation,
+//! strict per-well ceramic divider containment, crisp surface-tension watercolor puddles,
 //! all 4 interactive tool modes (MixBrush / WaterDropper / CleanWipe / SampleOnly),
 //! zero-lag single-submit GPU execution, bidirectional recipe pickup, Display P3 RGBA8
-//! porcelain rendering, and LZ4 snapshot/restore for `.avpp` persistence & undo (ADR-0005/0006).
+//! porcelain rendering, and LZ4 snapshot/restore (native `672x672` + legacy `512x512` upsampling).
 
 use std::sync::Arc;
 
@@ -12,7 +12,7 @@ use engine_core::{
     spectral_to_linear_p3_matrix, MixingTrayToolMode, PigmentRecipe, MAX_PIGMENT_SLOTS,
 };
 
-use crate::tile_pool::unpack_f16x2;
+use crate::tile_pool::{pack_f16x2, unpack_f16x2};
 use crate::watercolor::COMMON_WGSL;
 
 const MIXING_TRAY_WGSL: &str = include_str!("shaders/mixing_tray.wgsl");
@@ -22,10 +22,13 @@ const MIXING_TRAY_WGSL: &str = include_str!("shaders/mixing_tray.wgsl");
 pub const MIXING_TRAY_SIZE: u32 = 672;
 /// Logical coordinate span `[0.0, 512.0]` accepted by FFI & API methods (scaled cleanly to `MIXING_TRAY_SIZE`).
 pub const MIXING_TRAY_LOGICAL_SIZE: f32 = 512.0;
+const LEGACY_TRAY_SIZE: u32 = 512;
 const TRAY_STRIDE_U32: usize = 10;
 const TRAY_PIXEL_BYTES: u64 = (TRAY_STRIDE_U32 * 4) as u64;
 const TRAY_BUFFER_BYTES: u64 =
     (MIXING_TRAY_SIZE as u64) * (MIXING_TRAY_SIZE as u64) * TRAY_PIXEL_BYTES;
+const LEGACY_TRAY_BUFFER_BYTES: u64 =
+    (LEGACY_TRAY_SIZE as u64) * (LEGACY_TRAY_SIZE as u64) * TRAY_PIXEL_BYTES;
 const TRAY_RGBA8_BYTES: u64 = (MIXING_TRAY_SIZE as u64) * (MIXING_TRAY_SIZE as u64) * 4;
 const SAMPLE_TAP_COUNT: usize = 5;
 
@@ -341,11 +344,9 @@ impl CeramicMixingTray {
         water: f32,
         load: f32,
     ) -> PigmentRecipe {
-        let mut recipe = PigmentRecipe::default();
         let idx = (slot as usize).min(MAX_PIGMENT_SLOTS - 1);
-        recipe.slots[idx] = 1.0;
-        recipe.water = water.clamp(0.25, 0.95);
-        recipe.load = load.clamp(0.35, 1.0);
+        let recipe =
+            PigmentRecipe::single_slot(idx, water.clamp(0.25, 0.95), load.clamp(0.35, 1.0));
         self.stroke_with_mode(
             device,
             queue,
@@ -493,10 +494,11 @@ impl CeramicMixingTray {
         )
     }
 
-    /// Mode-aware zero-lag single-submit stroke on the `512x512` sculpted porcelain mixing table:
-    /// - `MixBrush`: swirl + luminous watercolor equilibrium + 2x smooth surface-tension relaxation + bidirectional pickup
+    /// Mode-aware zero-lag single-submit stroke on the `672x672` sculpted porcelain mixing table
+    /// (accepting logical coordinates in `[0.0, 512.0]` scaled cleanly to `672x672`):
+    /// - `MixBrush`: swirl + luminous watercolor equilibrium + 2x wet-only relaxation + bidirectional pickup
     /// - `WaterDropper`: drop glistening clean water that softly dilutes & radially expands puddles + 2x relaxation
-    /// - `CleanWipe`: wipe touched porcelain area cleanly back to pristine bright white glaze
+    /// - `CleanWipe`: wipe touched porcelain well cleanly back to pristine white glaze (skips relaxation!)
     /// - `SampleOnly`: pure eyedropper pickup without modifying tray pixels
     #[allow(clippy::too_many_arguments)]
     pub fn stroke_with_mode(
@@ -515,42 +517,42 @@ impl CeramicMixingTray {
         if mode == MixingTrayToolMode::SampleOnly {
             return self.sample(device, queue, x, y, active_recipe);
         }
+        let scale = (MIXING_TRAY_SIZE as f32) / MIXING_TRAY_LOGICAL_SIZE;
         let max_c = (MIXING_TRAY_SIZE - 1) as f32;
-        let cx = if x.is_finite() {
-            x.clamp(0.0, max_c)
+        let lx = if x.is_finite() {
+            x.clamp(0.0, MIXING_TRAY_LOGICAL_SIZE)
         } else {
-            256.0
+            MIXING_TRAY_LOGICAL_SIZE * 0.5
         };
-        let cy = if y.is_finite() {
-            y.clamp(0.0, max_c)
+        let ly = if y.is_finite() {
+            y.clamp(0.0, MIXING_TRAY_LOGICAL_SIZE)
         } else {
-            256.0
+            MIXING_TRAY_LOGICAL_SIZE * 0.5
         };
+        let cx = (lx * scale).clamp(0.0, max_c);
+        let cy = (ly * scale).clamp(0.0, max_c);
         let px = if is_start || !prev_x.is_finite() {
             cx
         } else {
-            prev_x.clamp(0.0, max_c)
+            (prev_x.clamp(0.0, MIXING_TRAY_LOGICAL_SIZE) * scale).clamp(0.0, max_c)
         };
         let py = if is_start || !prev_y.is_finite() {
             cy
         } else {
-            prev_y.clamp(0.0, max_c)
+            (prev_y.clamp(0.0, MIXING_TRAY_LOGICAL_SIZE) * scale).clamp(0.0, max_c)
         };
         let press = if pressure.is_finite() {
             pressure.clamp(0.10, 1.0)
         } else {
-            0.75
+            0.68
         };
 
-        let radius = match mode {
-            MixingTrayToolMode::WaterDropper => 28.0 + 18.0 * press,
-            MixingTrayToolMode::CleanWipe => 28.0 + 22.0 * press,
-            _ => 24.0 + 18.0 * press,
-        };
+        // Exact 1:1 radius shared between the macOS hover cursor ring and the WGSL mixing kernel.
+        let radius = Self::brush_radius_normalized(press, mode) * (MIXING_TRAY_SIZE as f32);
         let u = self.build_uniform([cx, cy], [px, py], radius, press, mode, active_recipe);
         queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&u));
 
-        // Combine tray_stroke_pass + 2x tray_relax_pass + optional 5-pixel sample copy
+        // Combine tray_stroke_pass + optional 2x tray_relax_pass + optional 5-pixel sample copy
         // into ONE single CommandEncoder and ONE queue.submit!
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("mixing_tray_stroke_and_relax"),
@@ -568,22 +570,25 @@ impl CeramicMixingTray {
         }
         self.read_idx = 1 - self.read_idx;
 
-        // Passes 2 & 3: 2x smooth surface-tension leveling guided by sculpted porcelain ridges
-        for _ in 0..2 {
-            {
-                let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("tray_relax_pass"),
-                    timestamp_writes: None,
-                });
-                pass.set_pipeline(&self.relax_pipeline);
-                pass.set_bind_group(0, &self.bind_groups[self.read_idx], &[]);
-                pass.dispatch_workgroups(MIXING_TRAY_SIZE / 8, MIXING_TRAY_SIZE / 8, 1);
+        // Passes 2 & 3: wet-only surface-tension leveling strictly within wells.
+        // SKIP completely for CleanWipe so damp sponge edges stay silky clean with zero jagged artifacts!
+        if mode != MixingTrayToolMode::CleanWipe {
+            for _ in 0..2 {
+                {
+                    let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("tray_relax_pass"),
+                        timestamp_writes: None,
+                    });
+                    pass.set_pipeline(&self.relax_pipeline);
+                    pass.set_bind_group(0, &self.bind_groups[self.read_idx], &[]);
+                    pass.dispatch_workgroups(MIXING_TRAY_SIZE / 8, MIXING_TRAY_SIZE / 8, 1);
+                }
+                self.read_idx = 1 - self.read_idx;
             }
-            self.read_idx = 1 - self.read_idx;
         }
 
         if mode == MixingTrayToolMode::MixBrush {
-            self.encode_sample_taps(&mut enc, cx, cy);
+            self.encode_sample_taps(&mut enc, lx, ly);
         }
         queue.submit(Some(enc.finish()));
 
@@ -736,6 +741,8 @@ impl CeramicMixingTray {
     }
 
     /// Restore a previously captured LZ4-compressed ceramic tray snapshot back to GPU.
+    /// Accepts BOTH native `672x672` snapshots AND legacy `512x512` snapshots (bilinearly upsampled
+    /// to `672x672` for seamless backward compatibility with older `.avpp` files).
     pub fn restore_lz4_snapshot(
         &mut self,
         device: &wgpu::Device,
@@ -748,15 +755,99 @@ impl CeramicMixingTray {
         }
         let raw = lz4_flex::decompress_size_prepended(lz4_bytes)
             .map_err(|e| format!("mixing tray lz4 decompress failed: {e}"))?;
-        if raw.len() as u64 != TRAY_BUFFER_BYTES {
+        let uploaded: std::borrow::Cow<'_, [u8]> = if raw.len() as u64 == TRAY_BUFFER_BYTES {
+            std::borrow::Cow::Borrowed(&raw)
+        } else if raw.len() as u64 == LEGACY_TRAY_BUFFER_BYTES {
+            std::borrow::Cow::Owned(Self::upsample_legacy_512_to_672(&raw))
+        } else {
             return Err(format!(
-                "mixing tray snapshot size mismatch: got {}, expected {}",
+                "mixing tray snapshot size mismatch: got {}, expected {} (672x672) or {} (legacy 512x512)",
                 raw.len(),
-                TRAY_BUFFER_BYTES
+                TRAY_BUFFER_BYTES,
+                LEGACY_TRAY_BUFFER_BYTES
             ));
-        }
-        queue.write_buffer(&self.tray_buffers[0], 0, &raw);
-        queue.write_buffer(&self.tray_buffers[1], 0, &raw);
+        };
+        queue.write_buffer(&self.tray_buffers[0], 0, &uploaded);
+        queue.write_buffer(&self.tray_buffers[1], 0, &uploaded);
         Ok(())
+    }
+
+    fn upsample_legacy_512_to_672(raw_512: &[u8]) -> Vec<u8> {
+        let src_u32: &[u32] = bytemuck::cast_slice(raw_512);
+        let src_dim = LEGACY_TRAY_SIZE as usize;
+        let dst_dim = MIXING_TRAY_SIZE as usize;
+        let mut dst_u32 = vec![0u32; dst_dim * dst_dim * TRAY_STRIDE_U32];
+
+        let scale = (src_dim as f32) / (dst_dim as f32);
+        let read_pair = |x: usize, y: usize, word: usize| -> [f32; 2] {
+            let base = (y * src_dim + x) * TRAY_STRIDE_U32;
+            unpack_f16x2(src_u32[base + word])
+        };
+
+        for dy in 0..dst_dim {
+            let fy = ((dy as f32 + 0.5) * scale - 0.5).clamp(0.0, (src_dim - 1) as f32);
+            let y0 = fy.floor() as usize;
+            let y1 = (y0 + 1).min(src_dim - 1);
+            let wy = fy - y0 as f32;
+            for dx in 0..dst_dim {
+                let fx = ((dx as f32 + 0.5) * scale - 0.5).clamp(0.0, (src_dim - 1) as f32);
+                let x0 = fx.floor() as usize;
+                let x1 = (x0 + 1).min(src_dim - 1);
+                let wx = fx - x0 as f32;
+                let dst_base = (dy * dst_dim + dx) * TRAY_STRIDE_U32;
+
+                for word in 0..TRAY_STRIDE_U32 {
+                    let p00 = read_pair(x0, y0, word);
+                    let p10 = read_pair(x1, y0, word);
+                    let p01 = read_pair(x0, y1, word);
+                    let p11 = read_pair(x1, y1, word);
+                    let a = (p00[0] * (1.0 - wx) + p10[0] * wx) * (1.0 - wy)
+                        + (p01[0] * (1.0 - wx) + p11[0] * wx) * wy;
+                    let b = (p00[1] * (1.0 - wx) + p10[1] * wx) * (1.0 - wy)
+                        + (p01[1] * (1.0 - wx) + p11[1] * wx) * wy;
+                    dst_u32[dst_base + word] = pack_f16x2(a.max(0.0), b.max(0.0));
+                }
+            }
+        }
+        bytemuck::cast_slice(&dst_u32).to_vec()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_512_snapshot_upsamples_cleanly_to_672() {
+        let src_dim = LEGACY_TRAY_SIZE as usize;
+        let mut src_u32 = vec![0u32; src_dim * src_dim * TRAY_STRIDE_U32];
+        // Fill center region of legacy 512x512 tray with slot 5 (PyrrolRed: bank 1 lane 1 -> word 2 high) + water.
+        for y in 200..300 {
+            for x in 200..300 {
+                let base = (y * src_dim + x) * TRAY_STRIDE_U32;
+                src_u32[base + 2] = pack_f16x2(0.0, 0.75);
+                src_u32[base + 8] = pack_f16x2(0.85, 0.0);
+            }
+        }
+        let upsampled =
+            CeramicMixingTray::upsample_legacy_512_to_672(bytemuck::cast_slice(&src_u32));
+        assert_eq!(upsampled.len() as u64, TRAY_BUFFER_BYTES);
+
+        let dst_u32: &[u32] = bytemuck::cast_slice(&upsampled);
+        let cx = (MIXING_TRAY_SIZE / 2) as usize;
+        let cy = (MIXING_TRAY_SIZE / 2) as usize;
+        let base = (cy * MIXING_TRAY_SIZE as usize + cx) * TRAY_STRIDE_U32;
+        let [s4, s5] = unpack_f16x2(dst_u32[base + 2]);
+        let [w, _] = unpack_f16x2(dst_u32[base + 8]);
+        assert!(s4.abs() < 1e-3);
+        assert!((s5 - 0.75).abs() < 1e-2, "expected 0.75, got {s5}");
+        assert!((w - 0.85).abs() < 1e-2, "expected 0.85, got {w}");
+    }
+
+    #[test]
+    fn brush_radius_normalized_scales_monotonically_with_pressure() {
+        let r_lo = CeramicMixingTray::brush_radius_normalized(0.2, MixingTrayToolMode::MixBrush);
+        let r_hi = CeramicMixingTray::brush_radius_normalized(0.9, MixingTrayToolMode::MixBrush);
+        assert!(r_hi > r_lo && r_lo > 0.02 && r_hi < 0.12);
     }
 }

@@ -131,10 +131,10 @@ fn water_face_flux(
     let v_non_grav = select(v_face + v_slope, v_slope, wet_both < 0.20 && grav_pos < 0.15 && grav_neg < 0.15);
     let v_eff = v_non_grav + v_grav_out - v_grav_in;
 
-    // Strictly mass-conserving CFL face caps for ANY gravity direction:
-    // flat board: 4 * 0.22 = 0.88 <= 1.0; tilted board: max 2 downhill (2 * 0.36) + 2 other (2 * 0.13) = 0.98 <= 1.0!
+    // Strictly mass-conserving CFL face caps for ANY gravity direction with zero Nyquist checkerboard:
+    // flat board: 4 * 0.19 = 0.76 <= 1.0; tilted board: max 2 downhill (2 * 0.36) + 2 other (2 * 0.13) = 0.98 <= 1.0!
     let is_tilted = grav_mag > 0.10;
-    let base_cap = select(0.22, 0.13, is_tilted);
+    let base_cap = select(0.19, 0.13, is_tilted);
     let cap_out = select(base_cap, 0.36, grav_pos > 0.15);
     let cap_in = select(base_cap, 0.36, grav_neg > 0.15);
     var adv = 0.0;
@@ -146,19 +146,23 @@ fn water_face_flux(
         adv = max(v_eff * gate, -cap_in) * w_nb;
     }
 
-    // Diffusive water leveling strictly inside wet regions (zero sideways bloat into dry paper!).
+    // Diffusive water leveling strictly inside wet regions (capped <= 0.165 to prevent 2D Nyquist
+    // checkerboard / halftone instability and zero sideways bloat into dry paper!).
     let diff_w = w_c - w_nb;
     var diff_rate = 0.0;
     if (diff_w > 0.0) {
-        let semi_wet_boost = select(1.0, 1.0 + 1.40 * sim.backrun_strength, m_nb > 0.15 && w_c > w_nb * 1.40);
-        diff_rate = 0.125 * semi_wet_boost * wet_both;
+        let semi_wet_boost = select(1.0, 1.0 + 0.45 * sim.backrun_strength, m_nb > 0.15 && w_c > w_nb * 1.40);
+        diff_rate = min(0.115 * semi_wet_boost * wet_both, 0.165);
     } else {
-        let semi_wet_boost = select(1.0, 1.0 + 1.40 * sim.backrun_strength, m_c > 0.15 && w_nb > w_c * 1.40);
-        diff_rate = 0.125 * semi_wet_boost * wet_both;
+        let semi_wet_boost = select(1.0, 1.0 + 0.45 * sim.backrun_strength, m_c > 0.15 && w_nb > w_c * 1.40);
+        diff_rate = min(0.115 * semi_wet_boost * wet_both, 0.165);
     }
     let diff = diff_rate * diff_w;
 
-    return clamp(adv + diff, -cap_in * w_nb, cap_out * w_c);
+    let flux_cap = 0.19 * max(w_c, w_nb);
+    let hi_lim = select(min(cap_out * w_c, flux_cap), cap_out * w_c, is_tilted && grav_pos > 0.15);
+    let lo_lim = select(min(cap_in * w_nb, flux_cap), cap_in * w_nb, is_tilted && grav_neg > 0.15);
+    return clamp(adv + diff, -lo_lim, hi_lim);
 }
 
 @compute @workgroup_size(8, 8, 1)
