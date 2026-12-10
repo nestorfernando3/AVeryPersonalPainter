@@ -706,121 +706,126 @@ struct AboutView: View {
             StudioGlassBackdropView(theme: model.studioTheme, intensity: .utilityPanel)
                 .ignoresSafeArea()
 
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .center, spacing: 16) {
-                    // 64×64 App Icon with subtle crystal specular bevel highlight ring
-                    ZStack {
-                        Image(nsImage: NSApplication.shared.applicationIconImage)
-                            .resizable()
-                            .interpolation(.high)
-                            .frame(width: 64, height: 64)
-                            .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+            GeometryReader { proxy in
+                let resolvedTopPadding = max(36 - proxy.safeAreaInsets.top, 10)
 
-                        RoundedRectangle(cornerRadius: 15, style: .continuous)
-                            .inset(by: 0.9)
-                            .strokeBorder(
-                                LiquidGlassTokens.innerBevelCatchlight(for: colorScheme),
-                                lineWidth: 0.85
-                            )
-                            .allowsHitTesting(false)
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(alignment: .center, spacing: 16) {
+                        // 64×64 App Icon with subtle crystal specular bevel highlight ring
+                        ZStack {
+                            Image(nsImage: NSApplication.shared.applicationIconImage)
+                                .resizable()
+                                .interpolation(.high)
+                                .frame(width: 64, height: 64)
+                                .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
 
-                        RoundedRectangle(cornerRadius: 15, style: .continuous)
-                            .strokeBorder(
-                                LiquidGlassTokens.bezelRim(for: colorScheme),
-                                lineWidth: 1.15
-                            )
-                            .allowsHitTesting(false)
-                    }
-                    .frame(width: 64, height: 64)
-                    .shadow(
-                        color: Color.black.opacity(colorScheme == .dark ? 0.36 : 0.18),
-                        radius: 10,
-                        y: 4
-                    )
-
-                    VStack(alignment: .leading, spacing: 4.5) {
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text("AVeryPersonalPainter")
-                                .font(.system(size: 19, weight: .semibold))
-                                .tracking(-0.2)
-                                .foregroundStyle(.primary)
-
-                            Text("v\(appVersion)")
-                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                                .monospacedDigit()
-                                .foregroundStyle(accentForeground)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 2)
-                                .background(
-                                    Capsule(style: .continuous)
-                                        .fill(accentForeground.opacity(colorScheme == .dark ? 0.18 : 0.11))
+                            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                                .inset(by: 0.9)
+                                .strokeBorder(
+                                    LiquidGlassTokens.innerBevelCatchlight(for: colorScheme),
+                                    lineWidth: 0.85
                                 )
-                                .overlay(
-                                    Capsule(style: .continuous)
-                                        .strokeBorder(
-                                            accentForeground.opacity(colorScheme == .dark ? 0.42 : 0.30),
-                                            lineWidth: 0.65
-                                        )
+                                .allowsHitTesting(false)
+
+                            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                                .strokeBorder(
+                                    LiquidGlassTokens.bezelRim(for: colorScheme),
+                                    lineWidth: 1.15
                                 )
+                                .allowsHitTesting(false)
                         }
-
-                        Text("macOS Apple Silicon · Metal · Display P3")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.secondary)
-
-                        Text("Estudio pictórico nativo de acuarela física (8 bandas Kubelka-Munk) y grafito seco, bajo licencia Apache-2.0.")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.primary.opacity(colorScheme == .dark ? 0.80 : 0.75))
-                            .lineSpacing(1.5)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-
-                LiquidGlassDivider(.horizontal)
-
-                LiquidGlassSegmentedControl(
-                    options: Array(AboutDocumentTab.allCases),
-                    selection: selectedTabBinding,
-                    cornerRadius: 8.5,
-                    padding: 3,
-                    spacing: 3
-                ) { tab, selected in
-                    Text(tab.label)
-                        .font(.system(size: 11, weight: selected ? .semibold : .medium))
-                        .foregroundStyle(selected ? .primary : .secondary)
-                        .padding(.vertical, 5)
-                }
-
-                ScrollView {
-                    Text(model.aboutShowsLicense ? licenseText : noticeText)
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(.primary.opacity(colorScheme == .dark ? 0.90 : 0.88))
-                        .lineSpacing(2.0)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(13)
-                }
-                .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(
-                            colorScheme == .dark
-                                ? Color.black.opacity(0.16)
-                                : Color.white.opacity(0.36)
+                        .frame(width: 64, height: 64)
+                        .shadow(
+                            color: Color.black.opacity(colorScheme == .dark ? 0.36 : 0.18),
+                            radius: 10,
+                            y: 4
                         )
-                )
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .liquidGlassWell(cornerRadius: 12)
+
+                        VStack(alignment: .leading, spacing: 4.5) {
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text("AVeryPersonalPainter")
+                                    .font(.system(size: 19, weight: .semibold))
+                                    .tracking(-0.2)
+                                    .foregroundStyle(.primary)
+
+                                Text("v\(appVersion)")
+                                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                    .monospacedDigit()
+                                    .foregroundStyle(accentForeground)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(
+                                        Capsule(style: .continuous)
+                                            .fill(accentForeground.opacity(colorScheme == .dark ? 0.18 : 0.11))
+                                    )
+                                    .overlay(
+                                        Capsule(style: .continuous)
+                                            .strokeBorder(
+                                                accentForeground.opacity(colorScheme == .dark ? 0.42 : 0.30),
+                                                lineWidth: 0.65
+                                            )
+                                    )
+                            }
+
+                            Text("macOS Apple Silicon · Metal · Display P3")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.secondary)
+
+                            Text("Estudio pictórico nativo de acuarela física (8 bandas Kubelka-Munk) y grafito seco, bajo licencia Apache-2.0.")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.primary.opacity(colorScheme == .dark ? 0.80 : 0.75))
+                                .lineSpacing(1.5)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+
+                    LiquidGlassDivider(.horizontal)
+
+                    LiquidGlassSegmentedControl(
+                        options: Array(AboutDocumentTab.allCases),
+                        selection: selectedTabBinding,
+                        cornerRadius: 8.5,
+                        padding: 3,
+                        spacing: 3
+                    ) { tab, selected in
+                        Text(tab.label)
+                            .font(.system(size: 11, weight: selected ? .semibold : .medium))
+                            .foregroundStyle(selected ? .primary : .secondary)
+                            .padding(.vertical, 5)
+                    }
+
+                    ScrollView {
+                        Text(model.aboutShowsLicense ? licenseText : noticeText)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.primary.opacity(colorScheme == .dark ? 0.90 : 0.88))
+                            .lineSpacing(2.0)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(13)
+                    }
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(
+                                colorScheme == .dark
+                                    ? Color.black.opacity(0.16)
+                                    : Color.white.opacity(0.36)
+                            )
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .liquidGlassWell(cornerRadius: 12)
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, resolvedTopPadding)
+                .padding(.bottom, 20)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 32)
-            .padding(.bottom, 20)
-            .ignoresSafeArea(.container, edges: .top)
 
             LiquidGlassWindowBezel(cornerRadiusOverride: 14)
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
         }
-        .frame(width: 560, height: 484)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .preferredColorScheme(model.studioTheme.colorScheme)
     }
 
     private func loadBundledText(named resourceName: String) -> String? {
