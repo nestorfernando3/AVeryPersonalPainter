@@ -1,0 +1,305 @@
+// Pass B: Full-resolution (64x64 per tile) free water, capillary absorption,
+// wet-mask fiber-pinning hysteresis, backrun wave fronts, perimeter evaporation (`evap_edge`),
+// agile continuous/paused/instant drying, and workgroup tile-stats reduction.
+
+@group(0) @binding(0) var<uniform> sim: SimUniforms;
+@group(0) @binding(1) var<uniform> support_u: SupportUniform;
+
+@group(0) @binding(2) var<storage, read> tile_table: array<TileEntry>;
+@group(0) @binding(3) var<storage, read> active_tiles: array<u32>;
+@group(0) @binding(4) var<storage, read> fluid_half_src: array<u32>;
+@group(0) @binding(5) var<storage, read> fluid_full_src: array<u32>;
+@group(0) @binding(6) var<storage, read_write> fluid_full_dst: array<u32>;
+@group(0) @binding(7) var<storage, read_write> tile_stats_water: array<atomic<u32>>;
+@group(0) @binding(8) var<storage, read_write> tile_stats_flags: array<atomic<u32>>;
+
+@group(0) @binding(9) var paper_height_tex: texture_2d<f32>;
+@group(0) @binding(10) var paper_aux_tex: texture_2d<f32>;
+@group(0) @binding(11) var paper_sampler: sampler;
+
+var<workgroup> wg_max_water: atomic<u32>;
+var<workgroup> wg_edge_flags: atomic<u32>;
+
+fn read_full(px: i32, py: i32) -> vec4<f32> {
+    if (px < 0 || py < 0 || px >= i32(sim.canvas_w) || py >= i32(sim.canvas_h)) {
+        return vec4<f32>(0.0);
+    }
+    let tx = u32(px) / TILE_SIZE;
+    let ty = u32(py) / TILE_SIZE;
+    let entry = tile_table[ty * sim.grid_w + tx];
+    if (entry.fluid_full_slot == UNALLOCATED_SLOT) {
+        return vec4<f32>(0.0);
+    }
+    let lx = u32(px) % TILE_SIZE;
+    let ly = u32(py) % TILE_SIZE;
+    let idx = full_tile_u32_idx(entry.fluid_full_slot, lx, ly);
+    return unpack_rgba16f(vec2<u32>(fluid_full_src[idx], fluid_full_src[idx + 1u]));
+}
+
+fn read_half_vel(gx: i32, gy: i32) -> vec2<f32> {
+    let half_w = i32(sim.grid_w * HALF_TILE_SIZE);
+    let half_h = i32(sim.grid_h * HALF_TILE_SIZE);
+    if (gx < 0 || gy < 0 || gx >= half_w || gy >= half_h) {
+        return vec2<f32>(0.0);
+    }
+    let tx = u32(gx) / HALF_TILE_SIZE;
+    let ty = u32(gy) / HALF_TILE_SIZE;
+    let entry = tile_table[ty * sim.grid_w + tx];
+    if (entry.fluid_half_slot == UNALLOCATED_SLOT) {
+        return vec2<f32>(0.0);
+    }
+    let hx = u32(gx) % HALF_TILE_SIZE;
+    let hy = u32(gy) % HALF_TILE_SIZE;
+    let idx = half_tile_u32_idx(entry.fluid_half_slot, hx, hy);
+    return unpack_rgba16f(vec2<u32>(fluid_half_src[idx], fluid_half_src[idx + 1u])).xy;
+}
+
+// Bilinearly upsample half-res velocity to full-res pixel center `(px, py)`.
+fn sample_vel_at_pixel(px: i32, py: i32) -> vec2<f32> {
+    let hp = vec2<f32>(f32(px) + 0.5, f32(py) + 0.5) * 0.5 - vec2<f32>(0.5);
+    let i0 = vec2<i32>(floor(hp));
+    let f = fract(hp);
+    let v00 = read_half_vel(i0.x, i0.y);
+    let v10 = read_half_vel(i0.x + 1, i0.y);
+    let v01 = read_half_vel(i0.x, i0.y + 1);
+    let v11 = read_half_vel(i0.x + 1, i0.y + 1);
+    return mix(mix(v00, v10, f.x), mix(v01, v11, f.x), f.y);
+}
+
+// Symmetric conservative upwind + height-leveling + downhill valley-channeled gravity water flux.
+fn water_face_flux(
+    w_c: f32,
+    m_c: f32,
+    w_nb: f32,
+    m_nb: f32,
+    v_face: f32,
+    grav_align: f32,
+    h_c: f32,
+    h_nb: f32,
+    sizing: f32,
+    is_outside_canvas: bool,
+) -> f32 {
+    if (is_outside_canvas) {
+        // Open outer canvas boundary: outward flow drains cleanly off the sheet, zero inflow/bounce!
+        let out_v = max(v_face + max(grav_align, 0.0) * 0.35, 0.0);
+        return min(out_v, 0.28) * w_c;
+    }
+
+    let h_mid = 0.5 * (h_c + h_nb);
+    let grav_mag = length(sim.gravity);
+    let grav_pos = max(grav_align, 0.0);
+    let grav_neg = max(-grav_align, 0.0);
+    let wet_both = min(smoothstep(0.02, 0.14, m_c), smoothstep(0.02, 0.14, m_nb));
+
+    // Downhill paper-valley threshold: only the thick wet belly breaks out along deep paper valleys,
+    // creating natural narrow meandering watercolor drip necks instead of straight vertical bars!
+    let valley_out = pow(clamp(1.0 - h_nb, 0.0, 1.0), 1.45);
+    let valley_in = pow(clamp(1.0 - h_c, 0.0, 1.0), 1.45);
+    let down_pin = 0.30 + 0.52 * h_nb * sizing;
+    let up_pin = 0.30 + 0.52 * h_c * sizing;
+    // Allow subtle lateral meandering strictly into deep cotton valleys when a heavy bead runs downhill.
+    let lat_break_out = select(0.0, smoothstep(0.55 + 0.45 * h_nb, 0.78 + 0.45 * h_nb, w_c) * smoothstep(0.46, 0.18, h_nb), grav_mag > 0.2 && abs(grav_align) < 0.15);
+    let lat_break_in = select(0.0, smoothstep(0.55 + 0.45 * h_c, 0.78 + 0.45 * h_c, w_nb) * smoothstep(0.46, 0.18, h_c), grav_mag > 0.2 && abs(grav_align) < 0.15);
+    let dry_break_out = select(lat_break_out, smoothstep(down_pin, down_pin + 0.18, w_c), grav_pos > 0.15);
+    let dry_break_in = select(lat_break_in, smoothstep(up_pin, up_pin + 0.18, w_nb), grav_neg > 0.15);
+
+    // Valley-channeled downhill gravity velocity + lateral paper-slope steering around cotton hills!
+    let v_grav_out = grav_pos * (0.45 + 2.65 * valley_out) * smoothstep(0.08, 0.32, w_c);
+    let v_grav_in = grav_neg * (0.45 + 2.65 * valley_in) * smoothstep(0.08, 0.32, w_nb);
+    let v_slope = (h_c - h_nb) * (0.55 * grav_mag * smoothstep(0.10, 0.35, max(w_c, w_nb)));
+    let v_non_grav = select(v_face + v_slope, v_slope, wet_both < 0.20 && grav_pos < 0.15 && grav_neg < 0.15);
+    let v_eff = v_non_grav + v_grav_out - v_grav_in;
+
+    // Strictly mass-conserving CFL face caps for ANY gravity direction:
+    // flat board: 4 * 0.22 = 0.88 <= 1.0; tilted board: max 2 downhill (2 * 0.36) + 2 other (2 * 0.13) = 0.98 <= 1.0!
+    let is_tilted = grav_mag > 0.10;
+    let base_cap = select(0.22, 0.13, is_tilted);
+    let cap_out = select(base_cap, 0.36, grav_pos > 0.15);
+    let cap_in = select(base_cap, 0.36, grav_neg > 0.15);
+    var adv = 0.0;
+    if (v_eff > 0.0) {
+        let gate = max(wet_both, dry_break_out);
+        adv = min(v_eff * gate, cap_out) * w_c;
+    } else {
+        let gate = max(wet_both, dry_break_in);
+        adv = max(v_eff * gate, -cap_in) * w_nb;
+    }
+
+    // Diffusive water leveling strictly inside wet regions (zero sideways bloat into dry paper!).
+    let diff_w = w_c - w_nb;
+    var diff_rate = 0.0;
+    if (diff_w > 0.0) {
+        let semi_wet_boost = select(1.0, 1.0 + 1.40 * sim.backrun_strength, m_nb > 0.15 && w_c > w_nb * 1.40);
+        diff_rate = 0.125 * semi_wet_boost * wet_both;
+    } else {
+        let semi_wet_boost = select(1.0, 1.0 + 1.40 * sim.backrun_strength, m_c > 0.15 && w_nb > w_c * 1.40);
+        diff_rate = 0.125 * semi_wet_boost * wet_both;
+    }
+    let _unused_hmid = h_mid;
+    let diff = diff_rate * diff_w;
+
+    return clamp(adv + diff, -cap_in * w_nb, cap_out * w_c);
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn fluid_full_step(
+    @builtin(global_invocation_id) gid: vec3<u32>,
+    @builtin(local_invocation_id) lid: vec3<u32>,
+) {
+    if (lid.x == 0u && lid.y == 0u) {
+        atomicStore(&wg_max_water, 0u);
+        atomicStore(&wg_edge_flags, 0u);
+    }
+    workgroupBarrier();
+
+    var valid_tile = false;
+    var tile_idx = 0u;
+    if (gid.z < sim.active_count) {
+        tile_idx = active_tiles[gid.z];
+        let entry = tile_table[tile_idx];
+        if (entry.fluid_full_slot != UNALLOCATED_SLOT) {
+            valid_tile = true;
+            let tx = tile_idx % sim.grid_w;
+            let ty = tile_idx / sim.grid_w;
+            let lx = gid.x;
+            let ly = gid.y;
+            let px = i32(tx * TILE_SIZE + lx);
+            let py = i32(ty * TILE_SIZE + ly);
+            let dst_idx = full_tile_u32_idx(entry.fluid_full_slot, lx, ly);
+
+            if (px >= i32(sim.canvas_w) || py >= i32(sim.canvas_h)) {
+                let z = pack_rgba16f(vec4<f32>(0.0));
+                fluid_full_dst[dst_idx] = z.x;
+                fluid_full_dst[dst_idx + 1u] = z.y;
+            } else {
+                let c = read_full(px, py);
+                let l = read_full(px - 1, py);
+                let r = read_full(px + 1, py);
+                let u = read_full(px, py - 1);
+                let d = read_full(px, py + 1);
+
+                let pxf = vec2<f32>(f32(px) + 0.5, f32(py) + 0.5);
+                let paper = sample_paper_support(pxf, support_u, sim.paper_seed, paper_height_tex, paper_aux_tex, paper_sampler);
+                let paper_h = paper.x;
+                let paper_abs = paper.y;
+                let sizing = support_u.phys_params.w;
+                let h_r = sample_paper_support(pxf + vec2<f32>(1.0, 0.0), support_u, sim.paper_seed, paper_height_tex, paper_aux_tex, paper_sampler).x;
+                let h_l = sample_paper_support(pxf - vec2<f32>(1.0, 0.0), support_u, sim.paper_seed, paper_height_tex, paper_aux_tex, paper_sampler).x;
+                let h_d = sample_paper_support(pxf + vec2<f32>(0.0, 1.0), support_u, sim.paper_seed, paper_height_tex, paper_aux_tex, paper_sampler).x;
+                let h_u = sample_paper_support(pxf - vec2<f32>(0.0, 1.0), support_u, sim.paper_seed, paper_height_tex, paper_aux_tex, paper_sampler).x;
+
+                let vel_c = sample_vel_at_pixel(px, py);
+                let vel_l = sample_vel_at_pixel(px - 1, py);
+                let vel_r = sample_vel_at_pixel(px + 1, py);
+                let vel_u = sample_vel_at_pixel(px, py - 1);
+                let vel_d = sample_vel_at_pixel(px, py + 1);
+
+                let v_r = 0.5 * (vel_c.x + vel_r.x);
+                let v_l = -0.5 * (vel_c.x + vel_l.x);
+                let v_d = 0.5 * (vel_c.y + vel_d.y);
+                let v_u = -0.5 * (vel_c.y + vel_u.y);
+
+                let flux_r = water_face_flux(c.x, c.z, r.x, r.z, v_r, sim.gravity.x, paper_h, h_r, sizing, px + 1 >= i32(sim.canvas_w));
+                let flux_l = water_face_flux(c.x, c.z, l.x, l.z, v_l, -sim.gravity.x, paper_h, h_l, sizing, px - 1 < 0);
+                let flux_d = water_face_flux(c.x, c.z, d.x, d.z, v_d, sim.gravity.y, paper_h, h_d, sizing, py + 1 >= i32(sim.canvas_h));
+                let flux_u = water_face_flux(c.x, c.z, u.x, u.z, v_u, -sim.gravity.y, paper_h, h_u, sizing, py - 1 < 0);
+
+                var free_w = max(c.x - (flux_r + flux_l + flux_d + flux_u), 0.0);
+
+                // Capillary absorption & gentle cotton fiber wicking (`cap_w`).
+                let dt = clamp(sim.dt_sec, 0.002, 0.05);
+                let cap_capacity = (0.28 + 0.24 * paper_abs) * (1.10 - 0.25 * paper_h);
+                let cap_absorb = max(cap_capacity - c.y, 0.0) * min(free_w * 0.65 * dt * (0.6 + 0.8 * paper_abs), free_w);
+                free_w = max(free_w - cap_absorb, 0.0);
+
+                // Subtle capillary diffusion through cotton paper fibers (strictly bounded near wet pool
+                // so dry gelatin-sized paper never bloats isotropically!).
+                let cap_lap = 0.25 * (l.y + r.y + u.y + d.y) - c.y;
+                let cap_wick_gate = smoothstep(0.01, 0.20, max(c.z, max(max(l.z, r.z), max(u.z, d.z))));
+                let cap_diff = cap_lap * (0.016 * paper_abs * cap_wick_gate);
+                var cap_w = clamp(c.y + cap_absorb + cap_diff, 0.0, 0.55);
+
+                // Wet mask with fiber-pinning hysteresis: advancing meniscus is strictly driven by
+                // surface `free_w` (never bypassed by capillary wicking!), while receding uses total moisture.
+                let advance_thresh = 0.055 + 0.030 * paper_h;
+                let total_w = free_w + cap_w;
+                var wet_m = c.z;
+                if (free_w > advance_thresh) {
+                    wet_m = max(wet_m, smoothstep(advance_thresh * 0.75, advance_thresh + 0.06, free_w));
+                } else if (total_w < 0.012) {
+                    wet_m = 0.0;
+                } else {
+                    wet_m = min(wet_m, smoothstep(0.010, advance_thresh, free_w + 0.35 * cap_w));
+                }
+
+                // Smooth PDE harmonic vapor boundary layer (`evap_edge`):
+                // Exact 1.0 along dry-air perimeter, diffusing isotropically ~14 px inward with ZERO radial streaks!
+                let min_nb_wet = min(min(l.z, r.z), min(u.z, d.z));
+                let on_perimeter = clamp((0.18 - min_nb_wet) * 6.0, 0.0, 1.0) * smoothstep(0.04, 0.25, wet_m);
+                let evap_diffused = 0.25 * (l.w + r.w + u.w + d.w) * 0.962;
+                let evap_target = clamp(max(on_perimeter, evap_diffused), 0.0, 1.0) * smoothstep(0.01, 0.12, wet_m);
+                let evap_e = mix(c.w, evap_target, 0.22);
+
+                // Agile continuous evaporation (~14–22 s for a medium wash at 60 Hz, paused in Paused mode,
+                // ~18x accelerated physical burst in InstantBurst mode!).
+                var evap_scale = sim.drying_rate;
+                if (sim.drying_mode == DRYING_PAUSED) {
+                    evap_scale = 0.0;
+                } else if (sim.drying_mode == DRYING_INSTANT_BURST) {
+                    evap_scale = sim.drying_rate * 18.0;
+                }
+
+                let base_evap = 0.034 * evap_scale * dt;
+                let edge_mult = 1.0 + 1.45 * evap_e * sim.edge_darkening_strength;
+                let crest_mult = 0.84 + 0.32 * paper_h;
+                let evap_loss = base_evap * edge_mult * crest_mult;
+
+                // Evaporate free water first; capillary water evaporates as the free film thins out.
+                let free_evap = min(free_w, evap_loss);
+                free_w = max(free_w - free_evap, 0.0);
+                let rem_evap = max(evap_loss - free_evap, 0.0) + evap_loss * 0.28 * (1.0 - smoothstep(0.02, 0.18, free_w));
+                cap_w = max(cap_w - rem_evap, 0.0);
+
+                // Clean dry cutoff so tiles retire cleanly to zero active overhead.
+                if (free_w < 0.002 && cap_w < 0.002) {
+                    free_w = 0.0;
+                    cap_w = 0.0;
+                    wet_m = 0.0;
+                }
+                let final_evap_e = select(0.0, evap_e, wet_m > 0.01);
+
+                let packed = pack_rgba16f(vec4<f32>(free_w, cap_w, wet_m, final_evap_e));
+                fluid_full_dst[dst_idx] = packed.x;
+                fluid_full_dst[dst_idx + 1u] = packed.y;
+
+                // Reduce tile water max and boundary-wet frontier bits for sparse halo expansion & dry retirement.
+                let w_total_u16 = u32(clamp((free_w + cap_w) * 16384.0, 0.0, 65535.0));
+                if (w_total_u16 > 0u) {
+                    atomicMax(&wg_max_water, w_total_u16);
+                }
+                if (free_w > 0.022 || wet_m > 0.22) {
+                    var ebits = 0u;
+                    if (ly < 4u) { ebits |= TILE_STAT_EDGE_TOP; }
+                    if (lx >= TILE_SIZE - 4u) { ebits |= TILE_STAT_EDGE_RIGHT; }
+                    if (ly >= TILE_SIZE - 4u) { ebits |= TILE_STAT_EDGE_BOTTOM; }
+                    if (lx < 4u) { ebits |= TILE_STAT_EDGE_LEFT; }
+                    if (ebits != 0u) {
+                        atomicOr(&wg_edge_flags, ebits);
+                    }
+                }
+            }
+        }
+    }
+
+    workgroupBarrier();
+    if (valid_tile && lid.x == 0u && lid.y == 0u) {
+        let m = atomicLoad(&wg_max_water);
+        if (m > 0u) {
+            atomicMax(&tile_stats_water[tile_idx], m);
+        }
+        let f = atomicLoad(&wg_edge_flags);
+        if (f != 0u) {
+            atomicOr(&tile_stats_flags[tile_idx], f);
+        }
+    }
+}

@@ -1,0 +1,253 @@
+//! O(1) Full-Screen Triangle Viewport Presenter (60–120 fps) and Direct Canvas Export Blitter.
+
+use bytemuck::{Pod, Zeroable};
+
+use crate::ViewportTransform;
+
+const VIEWPORT_WGSL: &str = include_str!("shaders/viewport.wgsl");
+
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Pod, Zeroable)]
+struct ViewportUniformsGpu {
+    view_size: [f32; 2],
+    canvas_size: [f32; 2],
+    pan: [f32; 2],
+    zoom: f32,
+    rotation_rad: f32,
+    flip_x: u32,
+    direct_canvas_mode: u32,
+    scale_factor: f32,
+    _pad: f32,
+}
+
+/// Renders the Linear Display P3 composite texture into either an interactive `CAMetalLayer`
+/// swapchain (`Bgra8UnormSrgb`) with studio desk surround, or an offscreen RGBA8 export texture.
+pub struct ViewportRenderer {
+    uniform_buffer: wgpu::Buffer,
+    sampler: wgpu::Sampler,
+    bgl: wgpu::BindGroupLayout,
+    pipeline_layout: wgpu::PipelineLayout,
+    shader: wgpu::ShaderModule,
+    surface_pipeline: wgpu::RenderPipeline,
+    surface_format: wgpu::TextureFormat,
+    rgba_export_pipeline: wgpu::RenderPipeline,
+    bind_group: Option<wgpu::BindGroup>,
+}
+
+impl ViewportRenderer {
+    pub fn new(device: &wgpu::Device, surface_format: wgpu::TextureFormat) -> Self {
+        let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("viewport_uniform_buffer"),
+            size: std::mem::size_of::<ViewportUniformsGpu>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("viewport_linear_sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            ..Default::default()
+        });
+
+        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("viewport_bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("viewport_pl"),
+            bind_group_layouts: &[Some(&bgl)],
+            immediate_size: 0,
+        });
+
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("viewport_shader"),
+            source: wgpu::ShaderSource::Wgsl(VIEWPORT_WGSL.into()),
+        });
+
+        let surface_pipeline =
+            Self::build_pipeline(device, &pipeline_layout, &shader, surface_format);
+        let rgba_export_pipeline = Self::build_pipeline(
+            device,
+            &pipeline_layout,
+            &shader,
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+        );
+
+        Self {
+            uniform_buffer,
+            sampler,
+            bgl,
+            pipeline_layout,
+            shader,
+            surface_pipeline,
+            surface_format,
+            rgba_export_pipeline,
+            bind_group: None,
+        }
+    }
+
+    fn build_pipeline(
+        device: &wgpu::Device,
+        layout: &wgpu::PipelineLayout,
+        shader: &wgpu::ShaderModule,
+        format: wgpu::TextureFormat,
+    ) -> wgpu::RenderPipeline {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("viewport_render_pipeline"),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module: shader,
+                entry_point: Some("vs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: shader,
+                entry_point: Some("fs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+
+    pub fn ensure_surface_format(
+        &mut self,
+        device: &wgpu::Device,
+        surface_format: wgpu::TextureFormat,
+    ) {
+        if self.surface_format != surface_format {
+            self.surface_pipeline =
+                Self::build_pipeline(device, &self.pipeline_layout, &self.shader, surface_format);
+            self.surface_format = surface_format;
+        }
+    }
+
+    pub fn bind_composite(&mut self, device: &wgpu::Device, composite_view: &wgpu::TextureView) {
+        self.bind_group = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("viewport_bg"),
+            layout: &self.bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.uniform_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(composite_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        }));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_to_view(
+        &self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        target_view: &wgpu::TextureView,
+        view_width: u32,
+        view_height: u32,
+        canvas_width: u32,
+        canvas_height: u32,
+        viewport: ViewportTransform,
+        scale_factor: f32,
+        direct_canvas_mode: bool,
+        use_rgba_export_pipeline: bool,
+    ) {
+        let Some(bg) = self.bind_group.as_ref() else {
+            return;
+        };
+        let u = ViewportUniformsGpu {
+            view_size: [view_width.max(1) as f32, view_height.max(1) as f32],
+            canvas_size: [canvas_width.max(1) as f32, canvas_height.max(1) as f32],
+            pan: [viewport.pan_x, viewport.pan_y],
+            zoom: viewport.zoom.clamp(0.05, 16.0),
+            rotation_rad: viewport.rotation_rad,
+            flip_x: u32::from(viewport.flip_x),
+            direct_canvas_mode: u32::from(direct_canvas_mode),
+            scale_factor: scale_factor.max(1.0),
+            _pad: 0.0,
+        };
+        queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&u));
+
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("viewport_present_pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color {
+                        r: 0.07,
+                        g: 0.066,
+                        b: 0.061,
+                        a: 1.0,
+                    }),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+
+        let pipeline = if use_rgba_export_pipeline {
+            &self.rgba_export_pipeline
+        } else {
+            &self.surface_pipeline
+        };
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, bg, &[]);
+        pass.draw(0..3, 0..1);
+    }
+}
