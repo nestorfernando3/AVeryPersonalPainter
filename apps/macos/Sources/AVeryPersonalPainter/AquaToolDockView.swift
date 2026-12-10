@@ -197,7 +197,7 @@ struct AquaToolDockView: View {
         )
         .popover(
             isPresented: $model.isBrushDynamicsPopoverOpen,
-            attachmentAnchor: .point(UnitPoint(x: popoverEdge == .trailing ? 1.0 : 0.0, y: 0.62)),
+            attachmentAnchor: .point(UnitPoint(x: popoverEdge == .trailing ? 1.0 : 0.0, y: 0.855)),
             arrowEdge: popoverEdge
         ) {
             BrushDynamicsPopoverView(model: model)
