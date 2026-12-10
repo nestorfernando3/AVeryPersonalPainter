@@ -10,8 +10,9 @@ use std::path::PathBuf;
 
 use engine_core::{
     linear_p3_encode_transfer, CanvasSizePreset, ColorP3, CustomOpacityLevel, EngineTelemetry,
-    ExportFormat, LayerInfo, LayerWetState, PigmentCatalog, PigmentId, PigmentRecipe,
-    PigmentSetKind, SampledRecipeResult, StudioTheme, SupportKind, ToolKind, MAX_PIGMENT_SLOTS,
+    ExportFormat, LayerInfo, LayerWetState, MixingTrayToolMode, PigmentCatalog, PigmentId,
+    PigmentRecipe, PigmentSetKind, SampledRecipeResult, StudioTheme, SupportKind, ToolKind,
+    MAX_PIGMENT_SLOTS,
 };
 use engine_gpu::{EngineConfig, RenderMode, ViewportTransform, WatercolorEngine};
 use engine_stroke::{
@@ -96,7 +97,7 @@ impl From<PointerKind> for AvppPointerKind {
     }
 }
 
-/// Tool kind enum for C ABI (all 10 curated v1 studio instruments).
+/// Tool kind enum for C ABI (all 18 curated physical studio instruments).
 #[repr(u32)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum AvppToolKind {
@@ -110,6 +111,14 @@ pub enum AvppToolKind {
     Graphite2B = 7,
     Graphite6B = 8,
     KneadedEraser = 9,
+    WatercolorFilbert = 10,
+    WatercolorFan = 11,
+    WatercolorDryBristle = 12,
+    WatercolorSplatter = 13,
+    GouacheOpaque = 14,
+    SumiCalligraphy = 15,
+    DipPenInk = 16,
+    WillowCharcoal = 17,
 }
 
 impl From<AvppToolKind> for ToolKind {
@@ -131,6 +140,41 @@ impl From<ToolKind> for AvppToolKind {
             ToolKind::Graphite2B => Self::Graphite2B,
             ToolKind::Graphite6B => Self::Graphite6B,
             ToolKind::KneadedEraser => Self::KneadedEraser,
+            ToolKind::WatercolorFilbert => Self::WatercolorFilbert,
+            ToolKind::WatercolorFan => Self::WatercolorFan,
+            ToolKind::WatercolorDryBristle => Self::WatercolorDryBristle,
+            ToolKind::WatercolorSplatter => Self::WatercolorSplatter,
+            ToolKind::GouacheOpaque => Self::GouacheOpaque,
+            ToolKind::SumiCalligraphy => Self::SumiCalligraphy,
+            ToolKind::DipPenInk => Self::DipPenInk,
+            ToolKind::WillowCharcoal => Self::WillowCharcoal,
+        }
+    }
+}
+
+/// Interactive tool mode for the 512x512 sculpted ceramic mixing table.
+#[repr(u32)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum AvppMixingTrayMode {
+    MixBrush = 0,
+    WaterDropper = 1,
+    CleanWipe = 2,
+    SampleOnly = 3,
+}
+
+impl From<AvppMixingTrayMode> for MixingTrayToolMode {
+    fn from(value: AvppMixingTrayMode) -> Self {
+        MixingTrayToolMode::from_u32(value as u32)
+    }
+}
+
+impl From<MixingTrayToolMode> for AvppMixingTrayMode {
+    fn from(value: MixingTrayToolMode) -> Self {
+        match value {
+            MixingTrayToolMode::MixBrush => Self::MixBrush,
+            MixingTrayToolMode::WaterDropper => Self::WaterDropper,
+            MixingTrayToolMode::CleanWipe => Self::CleanWipe,
+            MixingTrayToolMode::SampleOnly => Self::SampleOnly,
         }
     }
 }
@@ -1615,6 +1659,82 @@ pub unsafe extern "C" fn engine_stroke_mixing_tray(
             eng.inner.stroke_mixing_tray(cx, cy, px, py, p, is_start);
         }
     });
+}
+
+/// Stroke the 512x512 sculpted porcelain mixing tray with an explicit interactive mode
+/// (`MixBrush`, `WaterDropper`, `CleanWipe`, or `SampleOnly`).
+///
+/// # Safety
+/// `engine` must be a valid pointer to `AvppEngine`.
+#[no_mangle]
+pub unsafe extern "C" fn engine_stroke_mixing_tray_mode(
+    engine: *mut AvppEngine,
+    x: f32,
+    y: f32,
+    prev_x: f32,
+    prev_y: f32,
+    pressure: f32,
+    is_start: bool,
+    mode: AvppMixingTrayMode,
+) {
+    ffi_guard("engine_stroke_mixing_tray_mode", (), || {
+        if let Some(eng) = engine.as_mut() {
+            let cx = sanitize_f32(x, 256.0).clamp(0.0, 512.0);
+            let cy = sanitize_f32(y, 256.0).clamp(0.0, 512.0);
+            let px = sanitize_f32(prev_x, cx).clamp(0.0, 512.0);
+            let py = sanitize_f32(prev_y, cy).clamp(0.0, 512.0);
+            let p = sanitize_f32(pressure, 0.6).clamp(0.0, 1.0);
+            eng.inner
+                .stroke_mixing_tray_with_mode(cx, cy, px, py, p, is_start, mode.into());
+        }
+    });
+}
+
+/// Render an authentic GPU real-media stroke preview strip (`width * height * 4` RGBA8 bytes)
+/// for any of the 18 studio brushes on natural cotton paper.
+///
+/// # Safety
+/// `engine` must be a valid pointer to `AvppEngine`, and `out_buf` must point to at least
+/// `buf_len` writable bytes (`buf_len >= width * height * 4`).
+#[no_mangle]
+pub unsafe extern "C" fn engine_render_brush_preview_rgba8(
+    engine: *mut AvppEngine,
+    tool: AvppToolKind,
+    width: u32,
+    height: u32,
+    out_buf: *mut u8,
+    buf_len: usize,
+) -> bool {
+    ffi_guard("engine_render_brush_preview_rgba8", false, || {
+        let Some(eng) = engine.as_ref() else {
+            return false;
+        };
+        let w = width.clamp(64, 512);
+        let h = height.clamp(24, 256);
+        let expected = (w as usize) * (h as usize) * 4;
+        if out_buf.is_null() || buf_len < expected {
+            return false;
+        }
+        match eng.inner.render_brush_preview_rgba8(tool.into(), w, h) {
+            Ok(bytes) if bytes.len() == expected => {
+                let dst = slice::from_raw_parts_mut(out_buf, expected);
+                dst.copy_from_slice(&bytes);
+                true
+            }
+            Ok(bytes) => {
+                log::warn!(
+                    "engine_render_brush_preview_rgba8 unexpected byte length: {} (expected {})",
+                    bytes.len(),
+                    expected
+                );
+                false
+            }
+            Err(err) => {
+                log::warn!("engine_render_brush_preview_rgba8 failed: {err}");
+                false
+            }
+        }
+    })
 }
 
 /// Sample the physical pigment recipe from tray pixel coordinates `[0.0, 512.0]` on the mixing tray.

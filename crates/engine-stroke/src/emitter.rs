@@ -9,8 +9,10 @@ use crate::one_euro::wrap_angle_tau;
 use crate::smoothing::{lerp_angle, ResampledPoint};
 use crate::{
     FootprintDab, PointerKind, PressureCurve, PressureCurvePreset, PressureSpline,
-    DAB_FLAG_CHISEL_FLAT, DAB_FLAG_DRY_MEDIA, DAB_FLAG_ERASE_GRAPHITE, DAB_FLAG_LIFTING,
-    DAB_FLAG_STROKE_END, DAB_FLAG_STROKE_START,
+    DAB_FLAG_CHARCOAL, DAB_FLAG_CHISEL_FLAT, DAB_FLAG_DIP_PEN, DAB_FLAG_DRY_BRISTLE,
+    DAB_FLAG_DRY_MEDIA, DAB_FLAG_ERASE_GRAPHITE, DAB_FLAG_FAN_BRISTLES, DAB_FLAG_FILBERT,
+    DAB_FLAG_GOUACHE_BODY, DAB_FLAG_LIFTING, DAB_FLAG_SPLATTER, DAB_FLAG_STROKE_END,
+    DAB_FLAG_STROKE_START, DAB_FLAG_SUMI_INK,
 };
 
 const GOLDEN_RATIO_CONJUGATE: f64 = 0.618_033_988_749_894_9;
@@ -105,6 +107,34 @@ impl BrushTipEmitter {
                 let nominal = (size_px * 0.5).max(1.0);
                 nominal * (0.14 + 0.86 * p)
             }
+            ToolKind::WatercolorFilbert => {
+                let nominal = (size_px * 0.5).max(2.0);
+                nominal * (0.34 + 0.66 * p)
+            }
+            ToolKind::WatercolorFan => {
+                let nominal = (size_px * 0.5).max(4.0);
+                nominal * (0.52 + 0.48 * p)
+            }
+            ToolKind::WatercolorDryBristle => {
+                let nominal = (size_px * 0.5).max(3.0);
+                nominal * (0.44 + 0.56 * p)
+            }
+            ToolKind::WatercolorSplatter => {
+                let nominal = (size_px * 0.5).max(4.0);
+                nominal * (0.35 + 0.65 * p)
+            }
+            ToolKind::GouacheOpaque => {
+                let nominal = (size_px * 0.5).max(2.0);
+                nominal * (0.42 + 0.58 * p)
+            }
+            ToolKind::SumiCalligraphy => {
+                let nominal = (size_px * 0.5).max(1.5);
+                nominal * (0.10 + 0.94 * p.powf(0.92))
+            }
+            ToolKind::DipPenInk => {
+                let nominal = (size_px * 0.5).max(0.9);
+                nominal * (0.20 + 0.80 * p.powf(1.15))
+            }
             ToolKind::WaterBrush => {
                 let nominal = (size_px * 0.5).max(2.0);
                 nominal * (0.30 + 0.70 * p)
@@ -125,6 +155,10 @@ impl BrushTipEmitter {
                 let nominal = (size_px * 0.5).max(1.5);
                 nominal * (0.32 + 0.68 * p)
             }
+            ToolKind::WillowCharcoal => {
+                let nominal = (size_px * 0.5).max(2.0);
+                nominal * (0.36 + 0.64 * p)
+            }
         }
     }
 
@@ -143,7 +177,11 @@ impl BrushTipEmitter {
         let r = Self::base_radius_for_tool(p, brush.size_px, effective_tool);
         let tool_ratio = (spacing_ratio * (profile.spacing_ratio / 0.18)).clamp(0.05, 1.0);
         let min_step = match effective_tool {
-            ToolKind::WatercolorLiner | ToolKind::Graphite2H | ToolKind::Graphite2B => 0.75,
+            ToolKind::WatercolorLiner
+            | ToolKind::DipPenInk
+            | ToolKind::Graphite2H
+            | ToolKind::Graphite2B => 0.75,
+            ToolKind::WatercolorSplatter => 10.0,
             _ => 1.5,
         };
         (r * tool_ratio).max(min_step)
@@ -174,10 +212,39 @@ impl BrushTipEmitter {
                 let minor = (base_r / profile.base_aspect).max(1.5);
                 (major, minor)
             }
-            ToolKind::WatercolorLiner => {
-                // Fine responsive calligraphic rigger preserving sharp point even under moderate tilt.
+            ToolKind::WatercolorLiner | ToolKind::DipPenInk => {
+                // Fine responsive calligraphic rigger / steel nib preserving sharp point.
                 let major = base_r * (1.0 + 0.35 * tilt_factor);
                 let minor = base_r * (1.0 - 0.18 * tilt_factor).max(0.55);
+                (major, minor)
+            }
+            ToolKind::WatercolorFilbert => {
+                let major = base_r * (1.15 + 0.42 * tilt_factor);
+                let minor = (base_r / profile.base_aspect).max(2.0) * (1.05 - 0.12 * tilt_factor);
+                (major, minor)
+            }
+            ToolKind::WatercolorFan => {
+                let major = base_r * (1.35 + 0.30 * tilt_factor);
+                let minor = (base_r / profile.base_aspect).max(2.2);
+                (major, minor)
+            }
+            ToolKind::WatercolorDryBristle => {
+                let major = base_r * (1.22 + 0.45 * tilt_factor);
+                let minor = (base_r / profile.base_aspect).max(2.2);
+                (major, minor)
+            }
+            ToolKind::WatercolorSplatter => {
+                let r = (base_r * 0.24).clamp(2.2, 22.0);
+                (r * 1.08, r * 0.94)
+            }
+            ToolKind::GouacheOpaque => {
+                let major = base_r * (1.08 + 0.36 * tilt_factor);
+                let minor = base_r * (0.86 - 0.12 * tilt_factor).max(0.55);
+                (major, minor)
+            }
+            ToolKind::SumiCalligraphy => {
+                let major = base_r * (1.12 + 0.52 * tilt_factor);
+                let minor = base_r * (0.94 - 0.22 * tilt_factor).max(0.42);
                 (major, minor)
             }
             ToolKind::AbsorbentSponge | ToolKind::KneadedEraser => {
@@ -185,14 +252,18 @@ impl BrushTipEmitter {
                 let minor = base_r * (0.96 - 0.14 * tilt_factor).max(0.55);
                 (major, minor)
             }
-            ToolKind::Graphite2H | ToolKind::Graphite2B | ToolKind::Graphite6B => {
+            ToolKind::Graphite2H
+            | ToolKind::Graphite2B
+            | ToolKind::Graphite6B
+            | ToolKind::WillowCharcoal => {
                 // Sousa & Buchanan conical-lead tip-to-side-shading ellipse expansion when tilted (< 45°).
                 let t_side = ((tilt_factor - 0.30) / 0.70).clamp(0.0, 1.0);
                 let side_shade = t_side * t_side * (3.0 - 2.0 * t_side);
                 let (major_gain, minor_base, minor_gain) = match effective_tool {
                     ToolKind::Graphite2H => (1.85, 0.90, 0.30),
                     ToolKind::Graphite2B => (2.45, 0.92, 0.45),
-                    _ => (3.20, 0.94, 0.62),
+                    ToolKind::Graphite6B => (3.20, 0.94, 0.62),
+                    _ => (3.85, 0.98, 0.80),
                 };
                 let major = base_r * (1.0 + major_gain * side_shade);
                 let minor = base_r * (minor_base + minor_gain * side_shade);
@@ -240,27 +311,67 @@ impl BrushTipEmitter {
         if effective_tool == ToolKind::WatercolorFlat {
             flags |= DAB_FLAG_CHISEL_FLAT;
         }
+        if effective_tool == ToolKind::WatercolorFilbert {
+            flags |= DAB_FLAG_FILBERT;
+        }
+        if effective_tool == ToolKind::WatercolorFan {
+            flags |= DAB_FLAG_FAN_BRISTLES;
+        }
+        if effective_tool == ToolKind::WatercolorDryBristle {
+            flags |= DAB_FLAG_DRY_BRISTLE;
+        }
+        if effective_tool == ToolKind::WatercolorSplatter {
+            flags |= DAB_FLAG_SPLATTER;
+        }
+        if effective_tool == ToolKind::GouacheOpaque {
+            flags |= DAB_FLAG_GOUACHE_BODY;
+        }
+        if effective_tool == ToolKind::SumiCalligraphy {
+            flags |= DAB_FLAG_SUMI_INK;
+        }
+        if effective_tool == ToolKind::DipPenInk {
+            flags |= DAB_FLAG_DIP_PEN;
+        }
+        if effective_tool == ToolKind::WillowCharcoal {
+            flags |= DAB_FLAG_CHARCOAL;
+        }
 
         let water_amount = match effective_tool {
             ToolKind::WatercolorRound
             | ToolKind::WatercolorMop
             | ToolKind::WatercolorFlat
-            | ToolKind::WatercolorLiner => brush.water.clamp(0.0, 1.0),
+            | ToolKind::WatercolorLiner
+            | ToolKind::WatercolorFilbert
+            | ToolKind::WatercolorFan
+            | ToolKind::WatercolorDryBristle
+            | ToolKind::WatercolorSplatter
+            | ToolKind::GouacheOpaque
+            | ToolKind::SumiCalligraphy
+            | ToolKind::DipPenInk => brush.water.clamp(0.0, 1.0),
             ToolKind::WaterBrush => brush.water.clamp(0.0, 1.0).max(0.45),
             ToolKind::AbsorbentSponge
             | ToolKind::Graphite2H
             | ToolKind::Graphite2B
             | ToolKind::Graphite6B
+            | ToolKind::WillowCharcoal
             | ToolKind::KneadedEraser => 0.0,
         };
         let pigment_load = match effective_tool {
             ToolKind::WatercolorRound
             | ToolKind::WatercolorMop
             | ToolKind::WatercolorFlat
-            | ToolKind::WatercolorLiner => brush.load.clamp(0.0, 1.0),
-            ToolKind::Graphite2H | ToolKind::Graphite2B | ToolKind::Graphite6B => {
-                profile.default_load
-            }
+            | ToolKind::WatercolorLiner
+            | ToolKind::WatercolorFilbert
+            | ToolKind::WatercolorFan
+            | ToolKind::WatercolorDryBristle
+            | ToolKind::WatercolorSplatter
+            | ToolKind::GouacheOpaque
+            | ToolKind::SumiCalligraphy
+            | ToolKind::DipPenInk => brush.load.clamp(0.0, 1.0),
+            ToolKind::Graphite2H
+            | ToolKind::Graphite2B
+            | ToolKind::Graphite6B
+            | ToolKind::WillowCharcoal => profile.default_load,
             ToolKind::WaterBrush | ToolKind::AbsorbentSponge | ToolKind::KneadedEraser => 0.0,
         };
 
@@ -293,6 +404,49 @@ impl BrushTipEmitter {
             tilt_factor,
             bristle_seed,
             tool_param,
+        }
+    }
+
+    /// Emit one or more deformable [`FootprintDab`]s (including organic droplet clusters for Splatter).
+    pub fn emit_into(
+        &mut self,
+        pt: &ResampledPoint,
+        brush: &BrushConfig,
+        out: &mut Vec<FootprintDab>,
+    ) {
+        let primary = self.emit(pt, brush);
+        let effective_tool = Self::resolve_effective_tool(brush.tool, pt.pointer_kind);
+        if effective_tool != ToolKind::WatercolorSplatter {
+            out.push(primary);
+            return;
+        }
+
+        let spread_r = (brush.size_px * 0.55).max(14.0);
+        out.push(primary);
+
+        let drop_count = 4 + ((self.dab_index % 4) as usize);
+        for i in 0..drop_count {
+            let h1 = (((self.dab_index.wrapping_mul(2654435761) ^ ((i as u64 + 1) * 2246822519))
+                & 0xFFFF) as f32)
+                / 65535.0;
+            let h2 = (((self.dab_index.wrapping_mul(3266489917) ^ ((i as u64 + 3) * 668265263))
+                & 0xFFFF) as f32)
+                / 65535.0;
+            let h3 = (((self.dab_index.wrapping_mul(374761393) ^ ((i as u64 + 7) * 1274126177))
+                & 0xFFFF) as f32)
+                / 65535.0;
+
+            let theta = h1 * core::f32::consts::TAU;
+            let dist = spread_r * (0.18 + 0.85 * h2.sqrt());
+            let dr = (primary.radius_major * (0.28 + 0.92 * h3 * h3)).clamp(1.8, 20.0);
+            let mut drop = primary;
+            drop.pos = [pt.pos.x + theta.cos() * dist, pt.pos.y + theta.sin() * dist];
+            drop.radius_major = dr * (1.0 + 0.22 * h1);
+            drop.radius_minor = dr * (0.85 + 0.15 * h2);
+            drop.angle_rad = theta;
+            drop.flags &= !(DAB_FLAG_STROKE_START | DAB_FLAG_STROKE_END);
+            drop.bristle_seed = (primary.bristle_seed + (i as f32 + 1.0) * 0.173).fract();
+            out.push(drop);
         }
     }
 }

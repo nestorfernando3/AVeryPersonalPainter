@@ -302,6 +302,14 @@ pub const DAB_FLAG_LIFTING: u32 = 1 << 2;
 pub const DAB_FLAG_DRY_MEDIA: u32 = 1 << 3;
 pub const DAB_FLAG_ERASE_GRAPHITE: u32 = 1 << 4;
 pub const DAB_FLAG_CHISEL_FLAT: u32 = 1 << 5;
+pub const DAB_FLAG_FILBERT: u32 = 1 << 6;
+pub const DAB_FLAG_FAN_BRISTLES: u32 = 1 << 7;
+pub const DAB_FLAG_DRY_BRISTLE: u32 = 1 << 8;
+pub const DAB_FLAG_SPLATTER: u32 = 1 << 9;
+pub const DAB_FLAG_GOUACHE_BODY: u32 = 1 << 10;
+pub const DAB_FLAG_SUMI_INK: u32 = 1 << 11;
+pub const DAB_FLAG_DIP_PEN: u32 = 1 << 12;
+pub const DAB_FLAG_CHARCOAL: u32 = 1 << 13;
 
 /// Configuration for the CPU stroke pipeline.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -456,7 +464,7 @@ impl StrokePipeline {
             );
 
             for pt in &self.resampled_scratch {
-                out_dabs.push(self.emitter.emit(pt, brush));
+                self.emitter.emit_into(pt, brush, out_dabs);
             }
 
             if effective_phase == StrokePhase::Up {

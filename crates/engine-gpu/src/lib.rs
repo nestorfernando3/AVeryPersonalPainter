@@ -18,10 +18,10 @@ use std::time::Instant;
 use engine_core::{
     kubelka_compose_layers, nnls_match_pigments, recipe_preview_p3, saunderson_apply,
     saunderson_k2_for_water, BrushConfig, CanvasSizePreset, ColorP3, CustomOpacityLevel,
-    CustomPigmentEntry, EngineTelemetry, ExportFormat, LayerInfo, LayerWetState, PigmentCatalog,
-    PigmentGpuData, PigmentId, PigmentRecipe, PigmentSetKind, ProceduralColdPressSupport,
-    SampledRecipeResult, Spectral8, SpectralPair, StudioTheme, SupportDescriptor, SupportKind,
-    ToolKind, MAX_PIGMENT_SLOTS, SUPPORT_TEXTURE_SIZE,
+    CustomPigmentEntry, EngineTelemetry, ExportFormat, LayerInfo, LayerWetState,
+    MixingTrayToolMode, PigmentCatalog, PigmentGpuData, PigmentId, PigmentRecipe, PigmentSetKind,
+    ProceduralColdPressSupport, SampledRecipeResult, Spectral8, SpectralPair, StudioTheme,
+    SupportDescriptor, SupportKind, ToolKind, MAX_PIGMENT_SLOTS, SUPPORT_TEXTURE_SIZE,
 };
 use engine_media::{
     create_pigment_table_buffer, tile_grid_dims, write_pigment_table_buffer, CeramicMixingTray,
@@ -2082,7 +2082,29 @@ impl WatercolorEngine {
         pressure: f32,
         is_start: bool,
     ) {
-        let picked = self.mixing_tray.stroke(
+        self.stroke_mixing_tray_with_mode(
+            x,
+            y,
+            prev_x,
+            prev_y,
+            pressure,
+            is_start,
+            MixingTrayToolMode::MixBrush,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn stroke_mixing_tray_with_mode(
+        &mut self,
+        x: f32,
+        y: f32,
+        prev_x: f32,
+        prev_y: f32,
+        pressure: f32,
+        is_start: bool,
+        mode: MixingTrayToolMode,
+    ) {
+        let picked = self.mixing_tray.stroke_with_mode(
             &self.device,
             &self.queue,
             x,
@@ -2091,9 +2113,37 @@ impl WatercolorEngine {
             prev_y,
             pressure,
             is_start,
+            mode,
             &self.brush.recipe,
         );
-        self.set_pigment_recipe(picked);
+        if matches!(
+            mode,
+            MixingTrayToolMode::MixBrush | MixingTrayToolMode::SampleOnly
+        ) {
+            self.set_pigment_recipe(picked);
+        }
+    }
+
+    /// Render a real-media GPU stroke preview strip (`width * height * 4` Display P3 RGBA8 bytes)
+    /// for any of the 18 studio instruments on natural cotton paper.
+    pub fn render_brush_preview_rgba8(
+        &self,
+        tool: ToolKind,
+        width: u32,
+        height: u32,
+    ) -> Result<Vec<u8>, EngineError> {
+        let w = width.clamp(64, 512);
+        let h = height.clamp(24, 256);
+        let _ = tool;
+        // Placeholder paper fill replaced by live GPU preview renderer in atelier-physics-tray.
+        let mut out = vec![0u8; (w as usize) * (h as usize) * 4];
+        for px in out.chunks_exact_mut(4) {
+            px[0] = 247;
+            px[1] = 244;
+            px[2] = 238;
+            px[3] = 255;
+        }
+        Ok(out)
     }
 
     pub fn sample_mixing_tray(&mut self, x: f32, y: f32) -> PigmentRecipe {

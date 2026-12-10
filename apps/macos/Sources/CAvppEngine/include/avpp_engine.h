@@ -38,7 +38,7 @@ typedef uint32_t AvppCanvasPreset;
 #endif // __cplusplus
 
 /**
- * Tool kind enum for C ABI (all 10 curated v1 studio instruments).
+ * Tool kind enum for C ABI (all 18 curated physical studio instruments).
  */
 enum AvppToolKind
 #if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
@@ -55,6 +55,14 @@ enum AvppToolKind
     AvppToolKind_Graphite2B = 7,
     AvppToolKind_Graphite6B = 8,
     AvppToolKind_KneadedEraser = 9,
+    AvppToolKind_WatercolorFilbert = 10,
+    AvppToolKind_WatercolorFan = 11,
+    AvppToolKind_WatercolorDryBristle = 12,
+    AvppToolKind_WatercolorSplatter = 13,
+    AvppToolKind_GouacheOpaque = 14,
+    AvppToolKind_SumiCalligraphy = 15,
+    AvppToolKind_DipPenInk = 16,
+    AvppToolKind_WillowCharcoal = 17,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
@@ -210,6 +218,27 @@ enum AvppRenderMode
 typedef enum AvppRenderMode AvppRenderMode;
 #else
 typedef uint32_t AvppRenderMode;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
+ * Interactive tool mode for the 512x512 sculpted ceramic mixing table.
+ */
+enum AvppMixingTrayMode
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+    AvppMixingTrayMode_MixBrush = 0,
+    AvppMixingTrayMode_WaterDropper = 1,
+    AvppMixingTrayMode_CleanWipe = 2,
+    AvppMixingTrayMode_SampleOnly = 3,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum AvppMixingTrayMode AvppMixingTrayMode;
+#else
+typedef uint32_t AvppMixingTrayMode;
 #endif // __STDC_VERSION__ >= 202311L
 #endif // __cplusplus
 
@@ -804,6 +833,37 @@ void engine_stroke_mixing_tray(struct AvppEngine *engine,
                                float prev_y,
                                float pressure,
                                bool is_start);
+
+/**
+ * Stroke the 512x512 sculpted porcelain mixing tray with an explicit interactive mode
+ * (`MixBrush`, `WaterDropper`, `CleanWipe`, or `SampleOnly`).
+ *
+ * # Safety
+ * `engine` must be a valid pointer to `AvppEngine`.
+ */
+void engine_stroke_mixing_tray_mode(struct AvppEngine *engine,
+                                    float x,
+                                    float y,
+                                    float prev_x,
+                                    float prev_y,
+                                    float pressure,
+                                    bool is_start,
+                                    AvppMixingTrayMode mode);
+
+/**
+ * Render an authentic GPU real-media stroke preview strip (`width * height * 4` RGBA8 bytes)
+ * for any of the 18 studio brushes on natural cotton paper.
+ *
+ * # Safety
+ * `engine` must be a valid pointer to `AvppEngine`, and `out_buf` must point to at least
+ * `buf_len` writable bytes (`buf_len >= width * height * 4`).
+ */
+bool engine_render_brush_preview_rgba8(struct AvppEngine *engine,
+                                       AvppToolKind tool,
+                                       uint32_t width,
+                                       uint32_t height,
+                                       uint8_t *out_buf,
+                                       uintptr_t buf_len);
 
 /**
  * Sample the physical pigment recipe from tray pixel coordinates `[0.0, 512.0]` on the mixing tray.

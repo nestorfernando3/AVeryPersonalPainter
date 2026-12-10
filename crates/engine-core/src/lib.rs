@@ -51,19 +51,67 @@ pub enum MediumKind {
     Graphite = 1,
 }
 
-/// All 10 curated factory painting instruments in AVeryPersonalPainter v1 (Issue #7):
-/// 6 watercolor tools (`0..=5`) + 4 dry graphite tools (`6..=9`).
+/// High-level studio brush category for the visual Atelier Brush Gallery.
+#[repr(u32)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum ToolCategory {
+    #[default]
+    Watercolor = 0,
+    GouacheInk = 1,
+    DryMedia = 2,
+}
+
+impl ToolCategory {
+    pub fn from_u32(v: u32) -> Self {
+        match v {
+            1 => Self::GouacheInk,
+            2 => Self::DryMedia,
+            _ => Self::Watercolor,
+        }
+    }
+}
+
+/// Interactive tool mode for the live 512x512 sculpted porcelain mixing table.
+#[repr(u32)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum MixingTrayToolMode {
+    /// Swirl & mix active brush recipe on porcelain with bidirectional pickup.
+    #[default]
+    MixBrush = 0,
+    /// Drop clean glistening water onto porcelain to dilute and expand washes softly.
+    WaterDropper = 1,
+    /// Wipe a localized porcelain area cleanly back to bright white glaze.
+    CleanWipe = 2,
+    /// Pure eyedropper pickup without altering the porcelain mixture.
+    SampleOnly = 3,
+}
+
+impl MixingTrayToolMode {
+    pub fn from_u32(v: u32) -> Self {
+        match v {
+            1 => Self::WaterDropper,
+            2 => Self::CleanWipe,
+            3 => Self::SampleOnly,
+            _ => Self::MixBrush,
+        }
+    }
+}
+
+/// All 18 curated physical studio instruments in AVeryPersonalPainter:
+/// 10 watercolor brushes (`0..=5`, `10..=13`), 3 gouache/ink brushes (`14..=16`),
+/// and 5 dry graphite/charcoal tools (`6..=9`, `17`).
+/// IDs `0..=9` are preserved verbatim for `.avpp` compatibility.
 #[repr(u32)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum ToolKind {
-    /// Traditional round watercolor brush with balanced reservoir.
+    /// Traditional sable round watercolor brush with balanced reservoir.
     #[default]
     WatercolorRound = 0,
     /// Clean water brush for pre-wetting, softening, blooms, and gentle lifting.
     WaterBrush = 1,
-    /// Absorbent sponge / thirsty brush for lifting puddles and opening highlights.
+    /// Porous natural sea sponge for lifting puddles, clouds, and soft highlights.
     AbsorbentSponge = 2,
-    /// Large soft wash mop with generous water reservoir for skies and glazes.
+    /// Large soft squirrel wash mop with generous water reservoir for skies and glazes.
     WatercolorMop = 3,
     /// Flat chisel brush oriented by azimuth/stroke direction for crisp edges.
     WatercolorFlat = 4,
@@ -75,21 +123,45 @@ pub enum ToolKind {
     Graphite2B = 7,
     /// Soft dark 6B graphite pencil with rich side-shading and satin burnish (`bruñido`).
     Graphite6B = 8,
-    /// Kneaded rubber eraser acting exclusively on dry graphite (never alters watercolor).
+    /// Kneaded rubber eraser acting exclusively on dry graphite/charcoal (never alters watercolor).
     KneadedEraser = 9,
+    /// Almond-tipped filbert watercolor brush for organic petals and soft feathered blends.
+    WatercolorFilbert = 10,
+    /// Multi-tuft splayed fan brush for foliage, grasses, ripples, and dry feathering.
+    WatercolorFan = 11,
+    /// Coarse hog/sable dry bristle rake catching cotton paper crests for broken-color texture.
+    WatercolorDryBristle = 12,
+    /// Organic watercolor splatter & droplet spray creating wet-in-wet blooms and edge darkening.
+    WatercolorSplatter = 13,
+    /// Creamy, high-body semi-opaque gouache brush for velvety luminous coverage over dry washes.
+    GouacheOpaque = 14,
+    /// Expressive Eastern Sumi calligraphy brush with dramatic taper and fast flying-white split.
+    SumiCalligraphy = 15,
+    /// Fine steel dip pen for crisp botanical & architectural ink linework with subtle fiber bite.
+    DipPenInk = 16,
+    /// Natural willow charcoal stick with deep matte velvety carbon bite into cotton paper tooth.
+    WillowCharcoal = 17,
 }
 
 impl ToolKind {
-    pub const ALL: [ToolKind; 10] = [
+    pub const ALL: [ToolKind; 18] = [
         ToolKind::WatercolorRound,
         ToolKind::WatercolorMop,
         ToolKind::WatercolorFlat,
         ToolKind::WatercolorLiner,
+        ToolKind::WatercolorFilbert,
+        ToolKind::WatercolorFan,
+        ToolKind::WatercolorDryBristle,
+        ToolKind::WatercolorSplatter,
         ToolKind::WaterBrush,
         ToolKind::AbsorbentSponge,
+        ToolKind::GouacheOpaque,
+        ToolKind::SumiCalligraphy,
+        ToolKind::DipPenInk,
         ToolKind::Graphite2H,
         ToolKind::Graphite2B,
         ToolKind::Graphite6B,
+        ToolKind::WillowCharcoal,
         ToolKind::KneadedEraser,
     ];
 
@@ -104,16 +176,40 @@ impl ToolKind {
             7 => Self::Graphite2B,
             8 => Self::Graphite6B,
             9 => Self::KneadedEraser,
+            10 => Self::WatercolorFilbert,
+            11 => Self::WatercolorFan,
+            12 => Self::WatercolorDryBristle,
+            13 => Self::WatercolorSplatter,
+            14 => Self::GouacheOpaque,
+            15 => Self::SumiCalligraphy,
+            16 => Self::DipPenInk,
+            17 => Self::WillowCharcoal,
             _ => Self::WatercolorRound,
         }
     }
 
     pub const fn medium(self) -> MediumKind {
         match self {
-            Self::Graphite2H | Self::Graphite2B | Self::Graphite6B | Self::KneadedEraser => {
-                MediumKind::Graphite
-            }
+            Self::Graphite2H
+            | Self::Graphite2B
+            | Self::Graphite6B
+            | Self::WillowCharcoal
+            | Self::KneadedEraser => MediumKind::Graphite,
             _ => MediumKind::Watercolor,
+        }
+    }
+
+    pub const fn category(self) -> ToolCategory {
+        match self {
+            Self::GouacheOpaque | Self::SumiCalligraphy | Self::DipPenInk => {
+                ToolCategory::GouacheInk
+            }
+            Self::Graphite2H
+            | Self::Graphite2B
+            | Self::Graphite6B
+            | Self::WillowCharcoal
+            | Self::KneadedEraser => ToolCategory::DryMedia,
+            _ => ToolCategory::Watercolor,
         }
     }
 
@@ -135,7 +231,9 @@ impl ToolKind {
 pub struct ToolProfile {
     pub kind: ToolKind,
     pub name: &'static str,
+    pub subtitle: &'static str,
     pub medium: MediumKind,
+    pub category: ToolCategory,
     pub default_size_px: f32,
     pub min_size_px: f32,
     pub max_size_px: f32,
@@ -147,11 +245,11 @@ pub struct ToolProfile {
     pub reservoir_capacity: f32,
     /// Dab arc-length spacing ratio relative to radius.
     pub spacing_ratio: f32,
-    /// Graphite pencil composition `(graphite, clay, wax)` summing to ~1.0 (zero for watercolor).
+    /// Graphite/charcoal composition `(carbon, clay, wax)` summing to ~1.0 (zero for wet media).
     pub graphite_mix: [f32; 3],
     /// Burnishing rate (`bruñido`) on paper crests (`0.0..1.0`).
     pub burnish_rate: f32,
-    /// Edge crispness / hardness (`0.0 = soft mop`, `1.0 = sharp liner/2H`).
+    /// Edge crispness / hardness (`0.0 = soft mop`, `1.0 = sharp dip pen/2H`).
     pub hardness: f32,
 }
 
@@ -160,8 +258,10 @@ impl ToolProfile {
         match kind {
             ToolKind::WatercolorRound => Self {
                 kind,
-                name: "Redondo",
+                name: "Pincel Redondo",
+                subtitle: "Marta natural · punta fina y vientre equilibrado",
                 medium: MediumKind::Watercolor,
+                category: ToolCategory::Watercolor,
                 default_size_px: 48.0,
                 min_size_px: 6.0,
                 max_size_px: 260.0,
@@ -177,7 +277,9 @@ impl ToolProfile {
             ToolKind::WatercolorMop => Self {
                 kind,
                 name: "Mopa / Aguada",
+                subtitle: "Pelo de ardilla · gran carga para cielos y lavados",
                 medium: MediumKind::Watercolor,
+                category: ToolCategory::Watercolor,
                 default_size_px: 120.0,
                 min_size_px: 24.0,
                 max_size_px: 320.0,
@@ -192,8 +294,10 @@ impl ToolProfile {
             },
             ToolKind::WatercolorFlat => Self {
                 kind,
-                name: "Plano",
+                name: "Pincel Plano",
+                subtitle: "Cincel angular · aristas nítidas y arquitectura",
                 medium: MediumKind::Watercolor,
+                category: ToolCategory::Watercolor,
                 default_size_px: 64.0,
                 min_size_px: 10.0,
                 max_size_px: 280.0,
@@ -209,7 +313,9 @@ impl ToolProfile {
             ToolKind::WatercolorLiner => Self {
                 kind,
                 name: "Delineador",
+                subtitle: "Rigger largo · líneas finas y detalles botánicos",
                 medium: MediumKind::Watercolor,
+                category: ToolCategory::Watercolor,
                 default_size_px: 14.0,
                 min_size_px: 3.0,
                 max_size_px: 72.0,
@@ -222,10 +328,84 @@ impl ToolProfile {
                 burnish_rate: 0.0,
                 hardness: 0.88,
             },
+            ToolKind::WatercolorFilbert => Self {
+                kind,
+                name: "Lengua de Gato",
+                subtitle: "Punta almendrada · pétalos y veladuras suaves",
+                medium: MediumKind::Watercolor,
+                category: ToolCategory::Watercolor,
+                default_size_px: 56.0,
+                min_size_px: 10.0,
+                max_size_px: 260.0,
+                default_water: 0.68,
+                default_load: 0.68,
+                base_aspect: 1.85,
+                reservoir_capacity: 1.25,
+                spacing_ratio: 0.16,
+                graphite_mix: [0.0, 0.0, 0.0],
+                burnish_rate: 0.0,
+                hardness: 0.42,
+            },
+            ToolKind::WatercolorFan => Self {
+                kind,
+                name: "Abanico",
+                subtitle: "Cerdas separadas · follaje, hierba y reflejos",
+                medium: MediumKind::Watercolor,
+                category: ToolCategory::Watercolor,
+                default_size_px: 92.0,
+                min_size_px: 22.0,
+                max_size_px: 300.0,
+                default_water: 0.48,
+                default_load: 0.78,
+                base_aspect: 3.6,
+                reservoir_capacity: 0.85,
+                spacing_ratio: 0.13,
+                graphite_mix: [0.0, 0.0, 0.0],
+                burnish_rate: 0.0,
+                hardness: 0.65,
+            },
+            ToolKind::WatercolorDryBristle => Self {
+                kind,
+                name: "Cerda Seca",
+                subtitle: "Pincel seco rugoso · atrapa las crestas del algodón",
+                medium: MediumKind::Watercolor,
+                category: ToolCategory::Watercolor,
+                default_size_px: 68.0,
+                min_size_px: 14.0,
+                max_size_px: 280.0,
+                default_water: 0.14,
+                default_load: 0.82,
+                base_aspect: 2.1,
+                reservoir_capacity: 0.72,
+                spacing_ratio: 0.15,
+                graphite_mix: [0.0, 0.0, 0.0],
+                burnish_rate: 0.0,
+                hardness: 0.72,
+            },
+            ToolKind::WatercolorSplatter => Self {
+                kind,
+                name: "Salpicadura",
+                subtitle: "Gotas y rocío húmedo · textura orgánica libre",
+                medium: MediumKind::Watercolor,
+                category: ToolCategory::Watercolor,
+                default_size_px: 96.0,
+                min_size_px: 24.0,
+                max_size_px: 320.0,
+                default_water: 0.82,
+                default_load: 0.76,
+                base_aspect: 1.0,
+                reservoir_capacity: 1.60,
+                spacing_ratio: 0.55,
+                graphite_mix: [0.0, 0.0, 0.0],
+                burnish_rate: 0.0,
+                hardness: 0.60,
+            },
             ToolKind::WaterBrush => Self {
                 kind,
                 name: "Pincel de Agua",
+                subtitle: "Agua limpia · rehumedece, funde y crea floraciones",
                 medium: MediumKind::Watercolor,
+                category: ToolCategory::Watercolor,
                 default_size_px: 60.0,
                 min_size_px: 8.0,
                 max_size_px: 300.0,
@@ -240,8 +420,10 @@ impl ToolProfile {
             },
             ToolKind::AbsorbentSponge => Self {
                 kind,
-                name: "Esponja Secante",
+                name: "Esponja Porosa",
+                subtitle: "Esponja marina · levanta charcos, nubes y luces",
                 medium: MediumKind::Watercolor,
+                category: ToolCategory::Watercolor,
                 default_size_px: 84.0,
                 min_size_px: 14.0,
                 max_size_px: 300.0,
@@ -254,10 +436,66 @@ impl ToolProfile {
                 burnish_rate: 0.0,
                 hardness: 0.30,
             },
+            ToolKind::GouacheOpaque => Self {
+                kind,
+                name: "Gouache Cubriente",
+                subtitle: "Cuerpo cremoso y mate · cubre sobre veladuras secas",
+                medium: MediumKind::Watercolor,
+                category: ToolCategory::GouacheInk,
+                default_size_px: 52.0,
+                min_size_px: 8.0,
+                max_size_px: 260.0,
+                default_water: 0.32,
+                default_load: 0.94,
+                base_aspect: 1.35,
+                reservoir_capacity: 1.10,
+                spacing_ratio: 0.14,
+                graphite_mix: [0.0, 0.0, 0.0],
+                burnish_rate: 0.0,
+                hardness: 0.78,
+            },
+            ToolKind::SumiCalligraphy => Self {
+                kind,
+                name: "Pincel Sumi",
+                subtitle: "Tinta oriental · gran contraste y barrido seco veloz",
+                medium: MediumKind::Watercolor,
+                category: ToolCategory::GouacheInk,
+                default_size_px: 38.0,
+                min_size_px: 6.0,
+                max_size_px: 220.0,
+                default_water: 0.56,
+                default_load: 0.96,
+                base_aspect: 1.25,
+                reservoir_capacity: 0.88,
+                spacing_ratio: 0.12,
+                graphite_mix: [0.0, 0.0, 0.0],
+                burnish_rate: 0.0,
+                hardness: 0.82,
+            },
+            ToolKind::DipPenInk => Self {
+                kind,
+                name: "Plumilla de Tinta",
+                subtitle: "Acero fino · trazo nítido con mordida capilar sutil",
+                medium: MediumKind::Watercolor,
+                category: ToolCategory::GouacheInk,
+                default_size_px: 9.0,
+                min_size_px: 2.0,
+                max_size_px: 36.0,
+                default_water: 0.36,
+                default_load: 0.98,
+                base_aspect: 1.30,
+                reservoir_capacity: 0.55,
+                spacing_ratio: 0.12,
+                graphite_mix: [0.0, 0.0, 0.0],
+                burnish_rate: 0.0,
+                hardness: 0.96,
+            },
             ToolKind::Graphite2H => Self {
                 kind,
                 name: "Lápiz 2H",
+                subtitle: "Mina dura · encaje fino bajo veladuras de acuarela",
                 medium: MediumKind::Graphite,
+                category: ToolCategory::DryMedia,
                 default_size_px: 6.0,
                 min_size_px: 2.0,
                 max_size_px: 48.0,
@@ -273,7 +511,9 @@ impl ToolProfile {
             ToolKind::Graphite2B => Self {
                 kind,
                 name: "Lápiz 2B",
+                subtitle: "Grafito equilibrado · sombreado expresivo y grano",
                 medium: MediumKind::Graphite,
+                category: ToolCategory::DryMedia,
                 default_size_px: 10.0,
                 min_size_px: 2.5,
                 max_size_px: 72.0,
@@ -289,7 +529,9 @@ impl ToolProfile {
             ToolKind::Graphite6B => Self {
                 kind,
                 name: "Lápiz 6B",
+                subtitle: "Mina blanda oscura · bruñido satinado al presionar",
                 medium: MediumKind::Graphite,
+                category: ToolCategory::DryMedia,
                 default_size_px: 18.0,
                 min_size_px: 3.0,
                 max_size_px: 110.0,
@@ -302,10 +544,30 @@ impl ToolProfile {
                 burnish_rate: 0.74,
                 hardness: 0.24,
             },
+            ToolKind::WillowCharcoal => Self {
+                kind,
+                name: "Carboncillo Natural",
+                subtitle: "Sauce carbonizado · negro mate aterciopelado y grano",
+                medium: MediumKind::Graphite,
+                category: ToolCategory::DryMedia,
+                default_size_px: 26.0,
+                min_size_px: 5.0,
+                max_size_px: 160.0,
+                default_water: 0.0,
+                default_load: 0.98,
+                base_aspect: 1.25,
+                reservoir_capacity: 1.0,
+                spacing_ratio: 0.16,
+                graphite_mix: [0.96, 0.02, 0.02],
+                burnish_rate: 0.0,
+                hardness: 0.18,
+            },
             ToolKind::KneadedEraser => Self {
                 kind,
                 name: "Borrador Moldeable",
+                subtitle: "Goma maleable · levanta solo grafito y carboncillo",
                 medium: MediumKind::Graphite,
+                category: ToolCategory::DryMedia,
                 default_size_px: 36.0,
                 min_size_px: 6.0,
                 max_size_px: 160.0,

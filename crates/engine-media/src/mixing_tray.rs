@@ -6,7 +6,9 @@
 use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
-use engine_core::{spectral_to_linear_p3_matrix, PigmentRecipe, MAX_PIGMENT_SLOTS};
+use engine_core::{
+    spectral_to_linear_p3_matrix, MixingTrayToolMode, PigmentRecipe, MAX_PIGMENT_SLOTS,
+};
 
 use crate::tile_pool::unpack_f16x2;
 use crate::watercolor::COMMON_WGSL;
@@ -271,6 +273,42 @@ impl CeramicMixingTray {
         is_start: bool,
         active_recipe: &PigmentRecipe,
     ) -> PigmentRecipe {
+        self.stroke_with_mode(
+            device,
+            queue,
+            x,
+            y,
+            prev_x,
+            prev_y,
+            pressure,
+            is_start,
+            MixingTrayToolMode::MixBrush,
+            active_recipe,
+        )
+    }
+
+    /// Mode-aware stroke on the `512x512` sculpted porcelain mixing tray:
+    /// - `MixBrush`: swirl & mix active recipe with luminous water balance + bidirectional pickup
+    /// - `WaterDropper`: drop glistening clean water that softly dilutes & expands puddles
+    /// - `CleanWipe`: wipe touched porcelain area cleanly back to bright white glaze
+    /// - `SampleOnly`: pure eyedropper pickup without modifying tray pixels
+    #[allow(clippy::too_many_arguments)]
+    pub fn stroke_with_mode(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        x: f32,
+        y: f32,
+        prev_x: f32,
+        prev_y: f32,
+        pressure: f32,
+        is_start: bool,
+        mode: MixingTrayToolMode,
+        active_recipe: &PigmentRecipe,
+    ) -> PigmentRecipe {
+        if mode == MixingTrayToolMode::SampleOnly {
+            return self.sample(device, queue, x, y, active_recipe);
+        }
         let max_c = (MIXING_TRAY_SIZE - 1) as f32;
         let cx = if x.is_finite() {
             x.clamp(0.0, max_c)

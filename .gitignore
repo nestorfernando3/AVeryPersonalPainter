@@ -8,3 +8,4 @@ dist/
 *.dmg
 *.png
 !assets/**/*.png
+!apps/macos/Resources/**/*.png
