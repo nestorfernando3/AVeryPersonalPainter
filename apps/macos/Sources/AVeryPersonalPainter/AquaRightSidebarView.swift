@@ -22,10 +22,16 @@ struct AquaRightSidebarView: View {
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     private var _isGravityPopoverOpen = SwiftUI.State<Bool>(initialValue: false)
+    private var _isDynamicsPopoverOpen = SwiftUI.State<Bool>(initialValue: false)
 
     private var isGravityPopoverOpen: Bool {
         get { _isGravityPopoverOpen.wrappedValue }
         nonmutating set { _isGravityPopoverOpen.wrappedValue = newValue }
+    }
+
+    private var isDynamicsPopoverOpen: Bool {
+        get { _isDynamicsPopoverOpen.wrappedValue }
+        nonmutating set { _isDynamicsPopoverOpen.wrappedValue = newValue }
     }
 
     init(
@@ -67,8 +73,13 @@ struct AquaRightSidebarView: View {
         .frame(maxHeight: .infinity)
         .liquidGlassSidebarPanel(onRight: onRight)
         .onChange(of: model.isActivelyPainting) { _, painting in
-            if painting && isGravityPopoverOpen {
-                isGravityPopoverOpen = false
+            if painting {
+                if isGravityPopoverOpen {
+                    isGravityPopoverOpen = false
+                }
+                if isDynamicsPopoverOpen {
+                    isDynamicsPopoverOpen = false
+                }
             }
         }
     }
@@ -240,7 +251,7 @@ struct AquaRightSidebarView: View {
     private var studioPhysicsHeader: some View {
         let accent = LiquidGlassTokens.accentForeground(for: colorScheme)
         let gravityHighlighted = isGravityPopoverOpen || isGravityActive
-        let dynamicsHighlighted = model.isBrushDynamicsPopoverOpen || isToolModified
+        let dynamicsHighlighted = isDynamicsPopoverOpen || isToolModified
 
         return HStack(alignment: .center, spacing: 6) {
             VStack(alignment: .leading, spacing: 1.5) {
@@ -261,6 +272,9 @@ struct AquaRightSidebarView: View {
             // Discreet 360° spirit-level directional tilt popover button
             Button {
                 NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+                if !isGravityPopoverOpen {
+                    isDynamicsPopoverOpen = false
+                }
                 isGravityPopoverOpen.toggle()
             } label: {
                 headerIconBadge(
@@ -287,10 +301,14 @@ struct AquaRightSidebarView: View {
             .help("Nivel esférico 360° de inclinación y gravedad del soporte")
             .accessibilityLabel("Nivel de inclinación 360 grados")
 
-            // Discreet brush dynamics / pressure curve popover trigger
+            // Discreet brush dynamics / pressure curve local popover anchored beside the right sidebar
             Button {
                 NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
-                model.isBrushDynamicsPopoverOpen.toggle()
+                if !isDynamicsPopoverOpen {
+                    isGravityPopoverOpen = false
+                    model.isBrushDynamicsPopoverOpen = false
+                }
+                isDynamicsPopoverOpen.toggle()
             } label: {
                 headerIconBadge(
                     systemName: "slider.vertical.3",
@@ -300,6 +318,9 @@ struct AquaRightSidebarView: View {
                 )
             }
             .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.92))
+            .popover(isPresented: _isDynamicsPopoverOpen.projectedValue, arrowEdge: onRight ? .leading : .trailing) {
+                BrushDynamicsPopoverView(model: model)
+            }
             .help("Dinámica avanzada y curva de presión del útil")
             .accessibilityLabel("Dinámica del útil")
         }

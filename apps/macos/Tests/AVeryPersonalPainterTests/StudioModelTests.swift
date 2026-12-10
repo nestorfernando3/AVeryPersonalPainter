@@ -516,6 +516,8 @@ struct StudioModelTests {
         #expect(ToolChoice.watercolorMop.symbolName != "drop.triangle.fill")
         #expect(ToolChoice.willowCharcoal.compactChipLabel == "Carbón")
         #expect(ToolChoice.kneadedEraser.compactChipLabel == "Borrador")
+        #expect(HandednessChoice.rightHanded.label == "Diestro")
+        #expect(HandednessChoice.leftHanded.label == "Zurdo")
 
         // Reference physical pigment matcher maps Ultramarine blue P3 sample cleanly
         if let pb29 = model.factoryPigments.first {

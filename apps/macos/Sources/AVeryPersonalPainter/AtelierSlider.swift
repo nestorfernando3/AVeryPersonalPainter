@@ -82,28 +82,30 @@ struct CottonPaperSwatchView: View {
 
     var body: some View {
         let resolvedWarmth = warmth ?? kind.defaultWarmth
-        ZStack {
-            kind.swatchTint
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
 
-            if let nsImage = PaperTextureCache.shared.image(for: kind) {
-                Image(nsImage: nsImage)
-                    .resizable()
-                    .interpolation(.high)
-                    .aspectRatio(contentMode: .fill)
+        kind.swatchTint
+            .overlay {
+                if let nsImage = PaperTextureCache.shared.image(for: kind) {
+                    Image(nsImage: nsImage)
+                        .resizable()
+                        .interpolation(.high)
+                        .aspectRatio(contentMode: .fill)
+                }
             }
-
-            // Subtle warmth tint glaze so live warmth adjustments reflect tactually
-            if resolvedWarmth > 0.35 {
-                Color(.displayP3, red: 0.94, green: 0.80, blue: 0.56, opacity: Double((resolvedWarmth - 0.35) * 0.24))
-            } else if resolvedWarmth < 0.25 {
-                Color(.displayP3, red: 0.90, green: 0.95, blue: 1.0, opacity: Double((0.25 - resolvedWarmth) * 0.22))
+            .overlay {
+                // Subtle warmth tint glaze so live warmth adjustments reflect tactually
+                if resolvedWarmth > 0.35 {
+                    Color(.displayP3, red: 0.94, green: 0.80, blue: 0.56, opacity: Double((resolvedWarmth - 0.35) * 0.24))
+                } else if resolvedWarmth < 0.25 {
+                    Color(.displayP3, red: 0.90, green: 0.95, blue: 1.0, opacity: Double((0.25 - resolvedWarmth) * 0.22))
+                }
             }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .strokeBorder(Color.black.opacity(0.12), lineWidth: 0.7)
-        )
+            .clipped()
+            .clipShape(shape)
+            .overlay(
+                shape.strokeBorder(Color.black.opacity(0.12), lineWidth: 0.7)
+            )
     }
 }
 

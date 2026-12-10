@@ -27,47 +27,66 @@ struct BrushDynamicsPopoverView: View {
         model.isToolModifiedFromDefault(model.selectedTool)
     }
 
+    private var accentForeground: Color {
+        LiquidGlassTokens.accentForeground(for: colorScheme)
+    }
+
     var body: some View {
-        ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 9) {
-                headerSection
+        ViewThatFits(in: .vertical) {
+            popoverContent
+                .fixedSize(horizontal: false, vertical: true)
 
-                LiquidGlassDivider(.horizontal)
+            ScrollView(.vertical, showsIndicators: false) {
+                popoverContent
+            }
+            .frame(maxHeight: 452)
+        }
+        .frame(width: 300)
+        .frame(maxHeight: 452)
+        .liquidGlassPopoverSurface()
+    }
 
-                VStack(alignment: .leading, spacing: 7.5) {
-                    AtelierSlider(
-                        title: "Opacidad / Cuerpo",
-                        valueText: "\(Int((model.brushDynamics.opacity * 100.0).rounded()))%",
-                        value: Binding(
-                            get: { Double(model.brushDynamics.opacity) },
-                            set: { model.brushDynamics.opacity = Float($0) }
-                        ),
-                        range: 0.05...1.0,
-                        style: .ink
-                    )
+    private var popoverContent: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            headerSection
 
-                    AtelierSlider(
-                        title: "Flujo",
-                        valueText: "\(Int((model.brushDynamics.flow * 100.0).rounded()))%",
-                        value: Binding(
-                            get: { Double(model.brushDynamics.flow) },
-                            set: { model.brushDynamics.flow = Float($0) }
-                        ),
-                        range: 0.10...1.0,
-                        style: .water
-                    )
+            LiquidGlassDivider(.horizontal)
 
-                    AtelierSlider(
-                        title: "Granulación extra",
-                        valueText: "\(Int((model.brushDynamics.granulationBoost * 100.0).rounded()))%",
-                        value: Binding(
-                            get: { Double(model.brushDynamics.granulationBoost) },
-                            set: { model.brushDynamics.granulationBoost = Float($0) }
-                        ),
-                        range: 0.0...1.0,
-                        style: .pigment(model.activeDisplayRecipeColor)
-                    )
+            VStack(alignment: .leading, spacing: 4.5) {
+                AtelierSlider(
+                    title: "Opacidad / Cuerpo",
+                    valueText: "\(Int((model.brushDynamics.opacity * 100.0).rounded()))%",
+                    value: Binding(
+                        get: { Double(model.brushDynamics.opacity) },
+                        set: { model.brushDynamics.opacity = Float($0) }
+                    ),
+                    range: 0.05...1.0,
+                    style: .ink
+                )
 
+                AtelierSlider(
+                    title: "Flujo",
+                    valueText: "\(Int((model.brushDynamics.flow * 100.0).rounded()))%",
+                    value: Binding(
+                        get: { Double(model.brushDynamics.flow) },
+                        set: { model.brushDynamics.flow = Float($0) }
+                    ),
+                    range: 0.10...1.0,
+                    style: .water
+                )
+
+                AtelierSlider(
+                    title: "Granulación extra",
+                    valueText: "\(Int((model.brushDynamics.granulationBoost * 100.0).rounded()))%",
+                    value: Binding(
+                        get: { Double(model.brushDynamics.granulationBoost) },
+                        set: { model.brushDynamics.granulationBoost = Float($0) }
+                    ),
+                    range: 0.0...1.0,
+                    style: .pigment(model.activeDisplayRecipeColor)
+                )
+
+                HStack(spacing: 12) {
                     AtelierSlider(
                         title: "Espaciado",
                         valueText: String(format: "%.2f×", model.brushDynamics.spacingScale),
@@ -90,53 +109,51 @@ struct BrushDynamicsPopoverView: View {
                         style: .ink
                     )
                 }
-
-                LiquidGlassDivider(.horizontal)
-
-                pressureCurveSection
-
-                LiquidGlassDivider(.horizontal)
-
-                Button {
-                    NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
-                    model.resetActiveToolToDefaults()
-                } label: {
-                    Label("Restablecer útil", systemImage: "arrow.counterclockwise")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 7)
-                        .liquidGlassCard(cornerRadius: 9.5, isSelected: isToolModified, accent: .accentColor)
-                        .foregroundStyle(isToolModified ? Color.accentColor : .secondary)
-                }
-                .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.97))
-                .disabled(!isToolModified)
-                .opacity(isToolModified ? 1.0 : 0.48)
-                .help("Restablece tamaño, agua, carga y dinámica de \(model.selectedTool.name) a sus valores de taller")
             }
-            .padding(13)
+
+            LiquidGlassDivider(.horizontal)
+
+            pressureCurveSection
+
+            LiquidGlassDivider(.horizontal)
+
+            Button {
+                NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+                model.resetActiveToolToDefaults()
+            } label: {
+                Label("Restablecer útil", systemImage: "arrow.counterclockwise")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 5.5)
+                    .liquidGlassCard(cornerRadius: 9, isSelected: isToolModified, accent: .accentColor)
+                    .foregroundStyle(isToolModified ? accentForeground : .secondary)
+            }
+            .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.97))
+            .disabled(!isToolModified)
+            .opacity(isToolModified ? 1.0 : 0.48)
+            .help("Restablece tamaño, agua, carga y dinámica de \(model.selectedTool.name) a sus valores de taller")
         }
-        .frame(width: 294)
-        .frame(maxHeight: 540)
-        .liquidGlassPopoverSurface()
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
     }
 
     private var headerSection: some View {
         HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 1) {
                 Text("DINÁMICA DEL ÚTIL")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.system(size: 9.5, weight: .semibold))
                     .tracking(0.85)
                     .foregroundStyle(.secondary)
                 Text(model.selectedTool.name)
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
             }
 
             Spacer()
 
-            ToolGlyph(tool: model.selectedTool, size: 17, tint: Color.accentColor)
-                .frame(width: 29, height: 29)
+            ToolGlyph(tool: model.selectedTool, size: 16, tint: accentForeground)
+                .frame(width: 27, height: 27)
                 .background(
                     Circle()
                         .fill(
@@ -158,10 +175,10 @@ struct BrushDynamicsPopoverView: View {
     }
 
     private var pressureCurveSection: some View {
-        VStack(alignment: .leading, spacing: 7.5) {
+        VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
                 Text("Curva de presión")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(.primary)
 
                 Spacer()
@@ -169,13 +186,13 @@ struct BrushDynamicsPopoverView: View {
                 if activeMatchingPreset == nil {
                     Text("Personalizada")
                         .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(accentForeground)
                         .padding(.horizontal, 6.5)
                         .padding(.vertical, 2)
-                        .background(Color.accentColor.opacity(colorScheme == .dark ? 0.24 : 0.14), in: Capsule())
+                        .background(Color.accentColor.opacity(colorScheme == .dark ? 0.26 : 0.14), in: Capsule())
                         .overlay(
                             Capsule()
-                                .strokeBorder(Color.accentColor.opacity(0.42), lineWidth: 0.65)
+                                .strokeBorder(accentForeground.opacity(0.48), lineWidth: 0.65)
                         )
                 }
             }
@@ -191,17 +208,17 @@ struct BrushDynamicsPopoverView: View {
                         }
                     } label: {
                         Text(preset.label)
-                            .font(.system(size: 10.5, weight: isSelected ? .semibold : .medium))
+                            .font(.system(size: 10, weight: isSelected ? .semibold : .medium))
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 5.5)
-                            .liquidGlassCard(cornerRadius: 8.5, isSelected: isSelected, accent: .accentColor)
-                            .foregroundStyle(isSelected ? Color.accentColor : .primary)
+                            .padding(.vertical, 4.5)
+                            .liquidGlassCard(cornerRadius: 8, isSelected: isSelected, accent: .accentColor)
+                            .foregroundStyle(isSelected ? accentForeground : .primary)
                     }
                     .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.95))
                 }
             }
 
-            // Interactive 2-Handle Draggable Cubic Bézier Pressure Curve Editor (~138 pt)
+            // Interactive 2-Handle Draggable Cubic Bézier Pressure Curve Editor (112 pt)
             DynamicsPressureCurveEditorView(
                 spline: Binding(
                     get: { model.pressureSpline },
@@ -209,7 +226,7 @@ struct BrushDynamicsPopoverView: View {
                 ),
                 liveStylusPressure: model.liveStylusPressure
             )
-            .frame(height: 138)
+            .frame(height: 112)
         }
     }
 }
@@ -223,7 +240,7 @@ private struct DynamicsPressureCurveEditorView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @GestureState private var activeDragHandle: Int? = nil
 
-    private let inset: CGFloat = 14
+    private let inset: CGFloat = 12
 
     private var curveAccentP3: Color {
         colorScheme == .dark

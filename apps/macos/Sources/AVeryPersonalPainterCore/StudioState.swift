@@ -61,8 +61,8 @@ public enum HandednessChoice: String, CaseIterable, Identifiable, Sendable {
 
     public var label: String {
         switch self {
-        case .rightHanded: "Diestro (izq.)"
-        case .leftHanded: "Zurdo (der.)"
+        case .rightHanded: "Diestro"
+        case .leftHanded: "Zurdo"
         }
     }
 

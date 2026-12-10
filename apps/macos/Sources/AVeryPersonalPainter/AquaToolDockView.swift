@@ -179,12 +179,12 @@ struct AquaToolDockView: View {
     // MARK: - Subviews
 
     private var dynamicsDockButton: some View {
-        let active = model.isBrushDynamicsPopoverOpen || isToolModified
+        let isPopoverOpen = model.isBrushDynamicsPopoverOpen
         let accentFg = LiquidGlassTokens.accentForeground(for: colorScheme)
 
         return dockButton(
             id: "dynamicsSliders",
-            isActive: active,
+            isActive: isPopoverOpen,
             help: isToolModified
                 ? "Dinámica del útil (útil ajustado · clic para afinar o restablecer)"
                 : "Dinámica del útil y curva de presión",

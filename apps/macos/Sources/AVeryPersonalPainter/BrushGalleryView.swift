@@ -193,7 +193,11 @@ struct BrushGalleryView: View {
             : Color(.displayP3, red: 0.72, green: 0.42, blue: 0.06, opacity: 1.0)
 
         return HStack(spacing: 10) {
-            ToolGlyph(tool: model.selectedTool, size: 18, tint: Color.accentColor)
+            ToolGlyph(
+                tool: model.selectedTool,
+                size: 18,
+                tint: LiquidGlassTokens.accentForeground(for: colorScheme)
+            )
                 .frame(width: 30, height: 30)
                 .liquidGlassCard(cornerRadius: 9.5, isSelected: true, accent: .accentColor)
 
@@ -367,7 +371,7 @@ struct BrushGalleryView: View {
 
                         Text(tool.subtitle)
                             .font(.system(size: 9.5))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle((isSelected && colorScheme == .dark) ? Color.primary.opacity(0.80) : Color.secondary)
                             .lineLimit(2)
                             .fixedSize(horizontal: false, vertical: true)
                     }
