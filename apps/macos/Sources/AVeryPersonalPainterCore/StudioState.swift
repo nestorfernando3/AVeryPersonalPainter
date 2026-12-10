@@ -6,7 +6,7 @@ import Observation
 import SwiftUI
 
 /// Safely decodes a fixed-size null-terminated UTF-8 byte tuple imported from C.
-func decodeCUTF8<T>(_ tuple: T) -> String {
+public func decodeCUTF8<T>(_ tuple: T) -> String {
     withUnsafeBytes(of: tuple) { raw in
         let bytes = raw.prefix { $0 != 0 }
         return String(decoding: bytes, as: UTF8.self)
@@ -15,27 +15,27 @@ func decodeCUTF8<T>(_ tuple: T) -> String {
 
 // MARK: - Studio Appearance, Handedness & Cursor Preferences
 
-enum StudioThemeChoice: UInt32, CaseIterable, Identifiable, Sendable {
+public enum StudioThemeChoice: UInt32, CaseIterable, Identifiable, Sendable {
     case lightStone = 0
     case darkNeutral = 1
 
-    var id: UInt32 { rawValue }
+    public var id: UInt32 { rawValue }
 
-    var label: String {
+    public var label: String {
         switch self {
         case .lightStone: "Claro piedra"
         case .darkNeutral: "Oscuro neutro"
         }
     }
 
-    var colorScheme: ColorScheme {
+    public var colorScheme: ColorScheme {
         switch self {
         case .lightStone: .light
         case .darkNeutral: .dark
         }
     }
 
-    var windowBackgroundColor: NSColor {
+    public var windowBackgroundColor: NSColor {
         switch self {
         case .lightStone:
             NSColor(displayP3Red: 0.905, green: 0.896, blue: 0.878, alpha: 1.0)
@@ -44,7 +44,7 @@ enum StudioThemeChoice: UInt32, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    var ffiValue: UInt32 {
+    public var ffiValue: UInt32 {
         switch self {
         case .lightStone: UInt32(AvppStudioTheme_LightStone.rawValue)
         case .darkNeutral: UInt32(AvppStudioTheme_DarkNeutral.rawValue)
@@ -52,31 +52,31 @@ enum StudioThemeChoice: UInt32, CaseIterable, Identifiable, Sendable {
     }
 }
 
-enum HandednessChoice: String, CaseIterable, Identifiable, Sendable {
+public enum HandednessChoice: String, CaseIterable, Identifiable, Sendable {
     case rightHanded = "right"
     case leftHanded = "left"
 
-    var id: String { rawValue }
+    public var id: String { rawValue }
 
-    var label: String {
+    public var label: String {
         switch self {
         case .rightHanded: "Diestro (izq.)"
         case .leftHanded: "Zurdo (der.)"
         }
     }
 
-    var isRailOnRight: Bool {
+    public var isRailOnRight: Bool {
         self == .leftHanded
     }
 }
 
-enum CursorStyleChoice: String, CaseIterable, Identifiable, Sendable {
+public enum CursorStyleChoice: String, CaseIterable, Identifiable, Sendable {
     case brushContour = "contour"
     case fineDot = "dot"
 
-    var id: String { rawValue }
+    public var id: String { rawValue }
 
-    var label: String {
+    public var label: String {
         switch self {
         case .brushContour: "Contorno del útil"
         case .fineDot: "Punto fino"
@@ -86,13 +86,13 @@ enum CursorStyleChoice: String, CaseIterable, Identifiable, Sendable {
 
 // MARK: - Curated 10-Instrument Medium & Tool Catalog
 
-enum MediumFamily: String, CaseIterable, Identifiable, Sendable {
+public enum MediumFamily: String, CaseIterable, Identifiable, Sendable {
     case watercolor
     case graphite
 
-    var id: String { rawValue }
+    public var id: String { rawValue }
 
-    var label: String {
+    public var label: String {
         switch self {
         case .watercolor: "Acuarela"
         case .graphite: "Grafito"
@@ -100,7 +100,7 @@ enum MediumFamily: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-enum ToolChoice: UInt32, CaseIterable, Identifiable, Sendable {
+public enum ToolChoice: UInt32, CaseIterable, Identifiable, Sendable {
     case watercolorRound = 0
     case waterBrush = 1
     case absorbentSponge = 2
@@ -112,7 +112,7 @@ enum ToolChoice: UInt32, CaseIterable, Identifiable, Sendable {
     case graphite6B = 8
     case kneadedEraser = 9
 
-    static let watercolorTools: [ToolChoice] = [
+    public static let watercolorTools: [ToolChoice] = [
         .watercolorRound,
         .watercolorMop,
         .watercolorFlat,
@@ -121,16 +121,16 @@ enum ToolChoice: UInt32, CaseIterable, Identifiable, Sendable {
         .absorbentSponge,
     ]
 
-    static let graphiteTools: [ToolChoice] = [
+    public static let graphiteTools: [ToolChoice] = [
         .graphite2H,
         .graphite2B,
         .graphite6B,
         .kneadedEraser,
     ]
 
-    var id: UInt32 { rawValue }
+    public var id: UInt32 { rawValue }
 
-    var medium: MediumFamily {
+    public var medium: MediumFamily {
         switch self {
         case .graphite2H, .graphite2B, .graphite6B, .kneadedEraser:
             .graphite
@@ -139,13 +139,13 @@ enum ToolChoice: UInt32, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    var isGraphite: Bool { medium == .graphite }
+    public var isGraphite: Bool { medium == .graphite }
 
-    var usesWater: Bool {
+    public var usesWater: Bool {
         medium == .watercolor && self != .absorbentSponge
     }
 
-    var usesPigmentLoad: Bool {
+    public var usesPigmentLoad: Bool {
         switch self {
         case .watercolorRound, .watercolorMop, .watercolorFlat, .watercolorLiner:
             true
@@ -154,7 +154,7 @@ enum ToolChoice: UInt32, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    var name: String {
+    public var name: String {
         switch self {
         case .watercolorRound: "Pincel Redondo"
         case .watercolorMop: "Mopa / Aguada"
@@ -169,7 +169,7 @@ enum ToolChoice: UInt32, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    var shortName: String {
+    public var shortName: String {
         switch self {
         case .watercolorRound: "Redondo"
         case .watercolorMop: "Mopa"
@@ -184,7 +184,7 @@ enum ToolChoice: UInt32, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    var symbolName: String {
+    public var symbolName: String {
         switch self {
         case .watercolorRound: "paintbrush.pointed.fill"
         case .watercolorMop: "drop.triangle.fill"
@@ -199,7 +199,7 @@ enum ToolChoice: UInt32, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    var defaultSize: Float {
+    public var defaultSize: Float {
         switch self {
         case .watercolorRound: 48.0
         case .watercolorMop: 120.0
@@ -214,7 +214,7 @@ enum ToolChoice: UInt32, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    var minSize: Float {
+    public var minSize: Float {
         switch self {
         case .watercolorRound: 6.0
         case .watercolorMop: 24.0
@@ -229,7 +229,7 @@ enum ToolChoice: UInt32, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    var maxSize: Float {
+    public var maxSize: Float {
         switch self {
         case .watercolorRound: 260.0
         case .watercolorMop: 320.0
@@ -244,7 +244,7 @@ enum ToolChoice: UInt32, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    var defaultWater: Float {
+    public var defaultWater: Float {
         switch self {
         case .watercolorRound: 0.65
         case .watercolorMop: 0.84
@@ -256,7 +256,7 @@ enum ToolChoice: UInt32, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    var defaultLoad: Float {
+    public var defaultLoad: Float {
         switch self {
         case .watercolorRound: 0.72
         case .watercolorMop: 0.58
@@ -271,7 +271,7 @@ enum ToolChoice: UInt32, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    var cursorBaseAspect: Double {
+    public var cursorBaseAspect: Double {
         switch self {
         case .watercolorFlat: 2.6
         case .watercolorLiner: 1.15
@@ -280,7 +280,7 @@ enum ToolChoice: UInt32, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    var ffiValue: UInt32 {
+    public var ffiValue: UInt32 {
         switch self {
         case .watercolorRound: UInt32(AvppToolKind_WatercolorRound.rawValue)
         case .waterBrush: UInt32(AvppToolKind_WaterBrush.rawValue)
@@ -296,22 +296,28 @@ enum ToolChoice: UInt32, CaseIterable, Identifiable, Sendable {
     }
 }
 
-struct ToolMemory: Equatable, Sendable {
-    var size: Float
-    var water: Float
-    var load: Float
+public struct ToolMemory: Equatable, Sendable {
+    public var size: Float
+    public var water: Float
+    public var load: Float
+
+    public init(size: Float, water: Float, load: Float) {
+        self.size = size
+        self.water = water
+        self.load = load
+    }
 }
 
 // MARK: - Pigments, Factory Sets, Custom Pigments & Recipes
 
-enum PigmentSetChoice: UInt32, CaseIterable, Identifiable, Sendable {
+public enum PigmentSetChoice: UInt32, CaseIterable, Identifiable, Sendable {
     case classic14 = 0
     case limitedTriad = 1
     case earthBotanical = 2
 
-    var id: UInt32 { rawValue }
+    public var id: UInt32 { rawValue }
 
-    var label: String {
+    public var label: String {
         switch self {
         case .classic14: "Acuarela clásica 14"
         case .limitedTriad: "Tríada limitada"
@@ -319,7 +325,7 @@ enum PigmentSetChoice: UInt32, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    var pigmentIndices: [Int] {
+    public var pigmentIndices: [Int] {
         switch self {
         case .classic14:
             Array(0..<14)
@@ -331,14 +337,14 @@ enum PigmentSetChoice: UInt32, CaseIterable, Identifiable, Sendable {
     }
 }
 
-enum CustomOpacityChoice: UInt32, CaseIterable, Identifiable, Sendable {
+public enum CustomOpacityChoice: UInt32, CaseIterable, Identifiable, Sendable {
     case transparent = 0
     case semiOpaque = 1
     case opaque = 2
 
-    var id: UInt32 { rawValue }
+    public var id: UInt32 { rawValue }
 
-    var label: String {
+    public var label: String {
         switch self {
         case .transparent: "Transparente"
         case .semiOpaque: "Semiopaco"
@@ -346,7 +352,7 @@ enum CustomOpacityChoice: UInt32, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    var ffiValue: UInt32 {
+    public var ffiValue: UInt32 {
         switch self {
         case .transparent: UInt32(AvppCustomOpacityLevel_Transparent.rawValue)
         case .semiOpaque: UInt32(AvppCustomOpacityLevel_SemiOpaque.rawValue)
@@ -355,23 +361,49 @@ enum CustomOpacityChoice: UInt32, CaseIterable, Identifiable, Sendable {
     }
 }
 
-struct PigmentMetadata: Identifiable, Equatable, Sendable {
-    let id: Int
-    let name: String
-    let code: String
-    let previewR: Float
-    let previewG: Float
-    let previewB: Float
-    let granulation: Float
-    let staining: Float
-    let transparency: Float
-    let isCustom: Bool
-    let customOpacity: CustomOpacityChoice?
+public struct PigmentMetadata: Identifiable, Equatable, Sendable {
+    public let id: Int
+    public let name: String
+    public let code: String
+    public let previewR: Float
+    public let previewG: Float
+    public let previewB: Float
+    public let granulation: Float
+    public let staining: Float
+    public let transparency: Float
+    public let isCustom: Bool
+    public let customOpacity: CustomOpacityChoice?
 
-    var isGranulating: Bool { granulation >= 0.50 }
-    var isHighStaining: Bool { staining >= 0.65 }
+    public init(
+        id: Int,
+        name: String,
+        code: String,
+        previewR: Float,
+        previewG: Float,
+        previewB: Float,
+        granulation: Float,
+        staining: Float,
+        transparency: Float,
+        isCustom: Bool,
+        customOpacity: CustomOpacityChoice?
+    ) {
+        self.id = id
+        self.name = name
+        self.code = code
+        self.previewR = previewR
+        self.previewG = previewG
+        self.previewB = previewB
+        self.granulation = granulation
+        self.staining = staining
+        self.transparency = transparency
+        self.isCustom = isCustom
+        self.customOpacity = customOpacity
+    }
 
-    var swatchColor: Color {
+    public var isGranulating: Bool { granulation >= 0.50 }
+    public var isHighStaining: Bool { staining >= 0.65 }
+
+    public var swatchColor: Color {
         Color(
             .displayP3,
             red: Double(min(max(previewR, 0), 1)),
@@ -381,7 +413,7 @@ struct PigmentMetadata: Identifiable, Equatable, Sendable {
         )
     }
 
-    var swatchHighlight: Color {
+    public var swatchHighlight: Color {
         Color(
             .displayP3,
             red: Double(min(previewR * 1.18 + 0.08, 1.0)),
@@ -391,7 +423,7 @@ struct PigmentMetadata: Identifiable, Equatable, Sendable {
         )
     }
 
-    var swatchDeep: Color {
+    public var swatchDeep: Color {
         Color(
             .displayP3,
             red: Double(max(previewR * 0.62, 0.02)),
@@ -401,7 +433,7 @@ struct PigmentMetadata: Identifiable, Equatable, Sendable {
         )
     }
 
-    var traitCaption: String {
+    public var traitCaption: String {
         var parts: [String] = []
         if isGranulating {
             parts.append("Granulación")
@@ -421,7 +453,7 @@ struct PigmentMetadata: Identifiable, Equatable, Sendable {
         return parts.joined(separator: " · ")
     }
 
-    static func loadFactoryCatalog() -> [PigmentMetadata] {
+    public static func loadFactoryCatalog() -> [PigmentMetadata] {
         (0..<14).compactMap { idx in
             let c = engine_get_pigment_meta(UInt32(idx))
             guard c.valid else { return nil }
@@ -442,14 +474,14 @@ struct PigmentMetadata: Identifiable, Equatable, Sendable {
     }
 }
 
-struct PigmentRecipeModel: Equatable, Sendable {
-    static let slotCount = 16
+public struct PigmentRecipeModel: Equatable, Sendable {
+    public static let slotCount = 16
 
-    var slots: [Float]
-    var water: Float
-    var load: Float
+    public var slots: [Float]
+    public var water: Float
+    public var load: Float
 
-    init(slots: [Float], water: Float, load: Float) {
+    public init(slots: [Float], water: Float, load: Float) {
         if slots.count == Self.slotCount {
             self.slots = slots
         } else {
@@ -463,7 +495,7 @@ struct PigmentRecipeModel: Equatable, Sendable {
         self.load = min(max(load.isFinite ? load : 0.72, 0.0), 1.0)
     }
 
-    init(cValue: AvppRecipeC) {
+    public init(cValue: AvppRecipeC) {
         let extracted: [Float] = withUnsafeBytes(of: cValue.slots) { raw in
             let floats = raw.bindMemory(to: Float.self)
             return (0..<Self.slotCount).map { idx in
@@ -474,7 +506,7 @@ struct PigmentRecipeModel: Equatable, Sendable {
         self.init(slots: extracted, water: cValue.water, load: cValue.load)
     }
 
-    static func single(slot: Int, water: Float, load: Float) -> PigmentRecipeModel {
+    public static func single(slot: Int, water: Float, load: Float) -> PigmentRecipeModel {
         var s = Array(repeating: Float(0.0), count: slotCount)
         if slot >= 0 && slot < slotCount {
             s[slot] = 1.0
@@ -482,7 +514,7 @@ struct PigmentRecipeModel: Equatable, Sendable {
         return PigmentRecipeModel(slots: s, water: water, load: load)
     }
 
-    static func cleanWater(water: Float = 0.78) -> PigmentRecipeModel {
+    public static func cleanWater(water: Float = 0.78) -> PigmentRecipeModel {
         PigmentRecipeModel(
             slots: Array(repeating: Float(0.0), count: slotCount),
             water: water,
@@ -490,15 +522,15 @@ struct PigmentRecipeModel: Equatable, Sendable {
         )
     }
 
-    var totalWeight: Float {
+    public var totalWeight: Float {
         slots.reduce(0.0) { $0 + max($1, 0.0) }
     }
 
-    var isCleanWater: Bool {
+    public var isCleanWater: Bool {
         load <= 0.01 || totalWeight <= 0.001
     }
 
-    var topComponents: [(slot: Int, fraction: Float)] {
+    public var topComponents: [(slot: Int, fraction: Float)] {
         let total = totalWeight
         guard total > 1e-4 else { return [] }
         return slots.enumerated()
@@ -508,11 +540,11 @@ struct PigmentRecipeModel: Equatable, Sendable {
             .map { (slot: $0.offset, fraction: $0.element / total) }
     }
 
-    var dominantSlot: Int? {
+    public var dominantSlot: Int? {
         topComponents.first?.slot
     }
 
-    var ffiValue: AvppRecipeC {
+    public var ffiValue: AvppRecipeC {
         var c = AvppRecipeC()
         withUnsafeMutableBytes(of: &c.slots) { raw in
             let floats = raw.bindMemory(to: Float.self)
@@ -526,16 +558,16 @@ struct PigmentRecipeModel: Equatable, Sendable {
     }
 }
 
-struct SampledRecipeResultModel: Equatable, Sendable {
-    let recipe: PigmentRecipeModel
-    let previewR: Float
-    let previewG: Float
-    let previewB: Float
-    let perceptualDelta: Float
-    let exactWetSample: Bool
-    let usedCustomFallback: Bool
+public struct SampledRecipeResultModel: Equatable, Sendable {
+    public let recipe: PigmentRecipeModel
+    public let previewR: Float
+    public let previewG: Float
+    public let previewB: Float
+    public let perceptualDelta: Float
+    public let exactWetSample: Bool
+    public let usedCustomFallback: Bool
 
-    init(cValue: AvppSampledRecipeC) {
+    public init(cValue: AvppSampledRecipeC) {
         self.recipe = PigmentRecipeModel(cValue: cValue.recipe)
         self.previewR = cValue.preview_r.isFinite ? min(max(cValue.preview_r, 0), 1) : 0.94
         self.previewG = cValue.preview_g.isFinite ? min(max(cValue.preview_g, 0), 1) : 0.93
@@ -545,7 +577,7 @@ struct SampledRecipeResultModel: Equatable, Sendable {
         self.usedCustomFallback = cValue.used_custom_fallback
     }
 
-    var previewColor: Color {
+    public var previewColor: Color {
         Color(
             .displayP3,
             red: Double(previewR),
@@ -558,15 +590,15 @@ struct SampledRecipeResultModel: Equatable, Sendable {
 
 // MARK: - Supports, Canvas Formats, Export Formats
 
-enum SupportKindChoice: UInt32, CaseIterable, Identifiable, Sendable {
+public enum SupportKindChoice: UInt32, CaseIterable, Identifiable, Sendable {
     case coldPress = 0
     case rough = 1
     case hotPress = 2
     case warmCream = 3
 
-    var id: UInt32 { rawValue }
+    public var id: UInt32 { rawValue }
 
-    var label: String {
+    public var label: String {
         switch self {
         case .coldPress: "Prensado en frío"
         case .rough: "Grano grueso"
@@ -575,7 +607,7 @@ enum SupportKindChoice: UInt32, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    var shortLabel: String {
+    public var shortLabel: String {
         switch self {
         case .coldPress: "Frío"
         case .rough: "Grueso"
@@ -584,7 +616,7 @@ enum SupportKindChoice: UInt32, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    var caption: String {
+    public var caption: String {
         switch self {
         case .coldPress: "Grano equilibrado · algodón versátil"
         case .rough: "Valles profundos · granulación marcada"
@@ -593,7 +625,7 @@ enum SupportKindChoice: UInt32, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    var defaultWarmth: Float {
+    public var defaultWarmth: Float {
         switch self {
         case .coldPress: 0.35
         case .rough: 0.38
@@ -602,7 +634,7 @@ enum SupportKindChoice: UInt32, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    var swatchTint: Color {
+    public var swatchTint: Color {
         switch self {
         case .coldPress: Color(.displayP3, red: 0.96, green: 0.955, blue: 0.935, opacity: 1.0)
         case .rough: Color(.displayP3, red: 0.95, green: 0.942, blue: 0.92, opacity: 1.0)
@@ -611,7 +643,7 @@ enum SupportKindChoice: UInt32, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    var ffiValue: UInt32 {
+    public var ffiValue: UInt32 {
         switch self {
         case .coldPress: UInt32(AvppSupportKind_ColdPressCotton.rawValue)
         case .rough: UInt32(AvppSupportKind_RoughCotton.rawValue)
@@ -620,7 +652,7 @@ enum SupportKindChoice: UInt32, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    init(ffiRawValue: UInt32) {
+    public init(ffiRawValue: UInt32) {
         switch ffiRawValue {
         case UInt32(AvppSupportKind_RoughCotton.rawValue): self = .rough
         case UInt32(AvppSupportKind_HotPressCotton.rawValue): self = .hotPress
@@ -630,16 +662,16 @@ enum SupportKindChoice: UInt32, CaseIterable, Identifiable, Sendable {
     }
 }
 
-enum CanvasPresetChoice: UInt32, CaseIterable, Identifiable, Sendable {
+public enum CanvasPresetChoice: UInt32, CaseIterable, Identifiable, Sendable {
     case preset2K = 0
     case preset4K = 1
     case a4Portrait = 2
     case a4Landscape = 3
     case ratio3x2 = 4
 
-    var id: UInt32 { rawValue }
+    public var id: UInt32 { rawValue }
 
-    var label: String {
+    public var label: String {
         switch self {
         case .preset2K: "2K Cuadrado"
         case .preset4K: "4K Cuadrado"
@@ -649,7 +681,7 @@ enum CanvasPresetChoice: UInt32, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    var shortLabel: String {
+    public var shortLabel: String {
         switch self {
         case .preset2K: "2K"
         case .preset4K: "4K"
@@ -659,7 +691,7 @@ enum CanvasPresetChoice: UInt32, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    var detailLabel: String {
+    public var detailLabel: String {
         switch self {
         case .preset2K: "2048 × 2048"
         case .preset4K: "4096 × 4096"
@@ -669,7 +701,7 @@ enum CanvasPresetChoice: UInt32, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    var pixelSize: CGSize {
+    public var pixelSize: CGSize {
         switch self {
         case .preset2K: CGSize(width: 2048, height: 2048)
         case .preset4K: CGSize(width: 4096, height: 4096)
@@ -679,7 +711,7 @@ enum CanvasPresetChoice: UInt32, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    var ffiValue: UInt32 {
+    public var ffiValue: UInt32 {
         switch self {
         case .preset2K: UInt32(AvppCanvasPreset_Canvas2K.rawValue)
         case .preset4K: UInt32(AvppCanvasPreset_Canvas4K.rawValue)
@@ -689,23 +721,23 @@ enum CanvasPresetChoice: UInt32, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    static func matchingDimensions(width: UInt32, height: UInt32) -> CanvasPresetChoice? {
+    public static func matchingDimensions(width: UInt32, height: UInt32) -> CanvasPresetChoice? {
         allCases.first {
             UInt32($0.pixelSize.width) == width && UInt32($0.pixelSize.height) == height
         }
     }
 }
 
-enum ExportFormatChoice: UInt32, CaseIterable, Identifiable, Sendable {
+public enum ExportFormatChoice: UInt32, CaseIterable, Identifiable, Sendable {
     case png8DisplayP3 = 0
     case png16DisplayP3 = 1
     case png8Srgb = 2
     case jpegDisplayP3 = 3
     case jpegSrgb = 4
 
-    var id: UInt32 { rawValue }
+    public var id: UInt32 { rawValue }
 
-    var label: String {
+    public var label: String {
         switch self {
         case .png8DisplayP3: "PNG 8-bit · Display P3"
         case .png16DisplayP3: "PNG 16-bit · Display P3"
@@ -715,7 +747,7 @@ enum ExportFormatChoice: UInt32, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    var caption: String {
+    public var caption: String {
         switch self {
         case .png8DisplayP3: "Gama amplia con perfil ICC Display P3 embebido"
         case .png16DisplayP3: "16 bits por canal · ideal para archivo e impresión"
@@ -725,14 +757,14 @@ enum ExportFormatChoice: UInt32, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    var fileExtension: String {
+    public var fileExtension: String {
         switch self {
         case .png8DisplayP3, .png16DisplayP3, .png8Srgb: "png"
         case .jpegDisplayP3, .jpegSrgb: "jpg"
         }
     }
 
-    var ffiValue: UInt32 {
+    public var ffiValue: UInt32 {
         switch self {
         case .png8DisplayP3: UInt32(AvppExportFormat_Png8DisplayP3.rawValue)
         case .png16DisplayP3: UInt32(AvppExportFormat_Png16DisplayP3.rawValue)
@@ -745,20 +777,20 @@ enum ExportFormatChoice: UInt32, CaseIterable, Identifiable, Sendable {
 
 // MARK: - Stabilization, Pressure Spline & Input Enums
 
-enum StabilizationChoice: UInt32, CaseIterable, Identifiable, Sendable {
+public enum StabilizationChoice: UInt32, CaseIterable, Identifiable, Sendable {
     case directOneEuro = 0
     case smoothCircular = 1
 
-    var id: UInt32 { rawValue }
+    public var id: UInt32 { rawValue }
 
-    var label: String {
+    public var label: String {
         switch self {
         case .directOneEuro: "1€ Directo"
         case .smoothCircular: "Suave"
         }
     }
 
-    var ffiValue: UInt32 {
+    public var ffiValue: UInt32 {
         switch self {
         case .directOneEuro: UInt32(AvppStabilizationMode_DirectOneEuro.rawValue)
         case .smoothCircular: UInt32(AvppStabilizationMode_SmoothCircular.rawValue)
@@ -766,14 +798,14 @@ enum StabilizationChoice: UInt32, CaseIterable, Identifiable, Sendable {
     }
 }
 
-enum PressurePresetChoice: UInt32, CaseIterable, Identifiable, Sendable {
+public enum PressurePresetChoice: UInt32, CaseIterable, Identifiable, Sendable {
     case soft = 0
     case balanced = 1
     case firm = 2
 
-    var id: UInt32 { rawValue }
+    public var id: UInt32 { rawValue }
 
-    var label: String {
+    public var label: String {
         switch self {
         case .soft: "Suave"
         case .balanced: "Equilibrada"
@@ -781,7 +813,7 @@ enum PressurePresetChoice: UInt32, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    var ffiValue: UInt32 {
+    public var ffiValue: UInt32 {
         switch self {
         case .soft: UInt32(AvppPressurePreset_Soft.rawValue)
         case .balanced: UInt32(AvppPressurePreset_Balanced.rawValue)
@@ -790,14 +822,28 @@ enum PressurePresetChoice: UInt32, CaseIterable, Identifiable, Sendable {
     }
 }
 
-struct PressureSplineState: Equatable, Sendable {
-    var p1x: Float = 0.33
-    var p1y: Float = 0.33
-    var p2x: Float = 0.66
-    var p2y: Float = 0.66
-    var deadzone: Float = 0.02
+public struct PressureSplineState: Equatable, Sendable {
+    public var p1x: Float
+    public var p1y: Float
+    public var p2x: Float
+    public var p2y: Float
+    public var deadzone: Float
 
-    static func fromPreset(_ preset: PressurePresetChoice, deadzone: Float = 0.02) -> PressureSplineState {
+    public init(
+        p1x: Float = 0.33,
+        p1y: Float = 0.33,
+        p2x: Float = 0.66,
+        p2y: Float = 0.66,
+        deadzone: Float = 0.02
+    ) {
+        self.p1x = p1x
+        self.p1y = p1y
+        self.p2x = p2x
+        self.p2y = p2y
+        self.deadzone = deadzone
+    }
+
+    public static func fromPreset(_ preset: PressurePresetChoice, deadzone: Float = 0.02) -> PressureSplineState {
         switch preset {
         case .soft:
             PressureSplineState(p1x: 0.25, p1y: 0.39, p2x: 0.65, p2y: 0.80, deadzone: deadzone)
@@ -808,7 +854,7 @@ struct PressureSplineState: Equatable, Sendable {
         }
     }
 
-    func evaluate(at raw: Float) -> Float {
+    public func evaluate(at raw: Float) -> Float {
         let p = min(max(raw, 0.0), 1.0)
         if p <= deadzone { return 0.0 }
         let denom = max(1.0 - deadzone, 1e-5)
@@ -836,14 +882,14 @@ struct PressureSplineState: Equatable, Sendable {
     }
 }
 
-enum StrokePhaseChoice: Sendable {
+public enum StrokePhaseChoice: Sendable {
     case down
     case move
     case up
     case hover
     case cancel
 
-    var ffiValue: UInt8 {
+    public var ffiValue: UInt8 {
         switch self {
         case .down: UInt8(AvppStrokePhase_Down.rawValue)
         case .move: UInt8(AvppStrokePhase_Move.rawValue)
@@ -854,17 +900,17 @@ enum StrokePhaseChoice: Sendable {
     }
 }
 
-enum PointerKindChoice: Sendable {
+public enum PointerKindChoice: Sendable {
     case pen
     case eraser
     case mouse
     case trackpad
 
-    var isStylus: Bool {
+    public var isStylus: Bool {
         self == .pen || self == .eraser
     }
 
-    var ffiValue: UInt8 {
+    public var ffiValue: UInt8 {
         switch self {
         case .pen: UInt8(AvppPointerKind_Pen.rawValue)
         case .eraser: UInt8(AvppPointerKind_Eraser.rawValue)
@@ -874,12 +920,12 @@ enum PointerKindChoice: Sendable {
     }
 }
 
-enum WetStatus: UInt32, Sendable {
+public enum WetStatus: UInt32, Sendable {
     case dry = 0
     case wetActive = 1
     case wetPaused = 2
 
-    init(rawEngineValue: UInt32) {
+    public init(rawEngineValue: UInt32) {
         switch rawEngineValue {
         case 1: self = .wetActive
         case 2: self = .wetPaused
@@ -887,7 +933,7 @@ enum WetStatus: UInt32, Sendable {
         }
     }
 
-    var label: String {
+    public var label: String {
         switch self {
         case .dry: "Seco"
         case .wetActive: "Húmedo"
@@ -895,7 +941,7 @@ enum WetStatus: UInt32, Sendable {
         }
     }
 
-    var layerBadgeLabel: String {
+    public var layerBadgeLabel: String {
         switch self {
         case .dry: "Seca"
         case .wetActive: "Húmeda activa"
@@ -906,18 +952,18 @@ enum WetStatus: UInt32, Sendable {
 
 // MARK: - Layers, Viewport, Telemetry & Transient Overlays
 
-struct LayerItem: Identifiable, Equatable, Sendable {
-    let index: Int
-    let id: UInt64
-    var name: String
-    var visible: Bool
-    var opacity: Float
-    var locked: Bool
-    var wetStatus: WetStatus
-    var hasGraphite: Bool
-    var hasPaint: Bool
+public struct LayerItem: Identifiable, Equatable, Sendable {
+    public let index: Int
+    public let id: UInt64
+    public var name: String
+    public var visible: Bool
+    public var opacity: Float
+    public var locked: Bool
+    public var wetStatus: WetStatus
+    public var hasGraphite: Bool
+    public var hasPaint: Bool
 
-    init?(index: Int, cValue: AvppLayerInfoC) {
+    public init?(index: Int, cValue: AvppLayerInfoC) {
         guard cValue.valid else { return nil }
         self.index = index
         self.id = cValue.id
@@ -932,23 +978,37 @@ struct LayerItem: Identifiable, Equatable, Sendable {
     }
 }
 
-struct ViewportCamera: Equatable, Sendable {
-    static let fitMarginFactor: Double = 0.90
-    static let minZoom: Float = 0.15
-    static let maxZoom: Float = 12.0
-    static let rotationSnapThresholdRad: Float = 3.5 * .pi / 180.0
+public struct ViewportCamera: Equatable, Sendable {
+    public static let fitMarginFactor: Double = 0.90
+    public static let minZoom: Float = 0.15
+    public static let maxZoom: Float = 12.0
+    public static let rotationSnapThresholdRad: Float = 3.5 * .pi / 180.0
 
-    var panX: Float = 0.0
-    var panY: Float = 0.0
-    var zoom: Float = 1.0
-    var rotationRad: Float = 0.0
-    var flipX: Bool = false
+    public var panX: Float
+    public var panY: Float
+    public var zoom: Float
+    public var rotationRad: Float
+    public var flipX: Bool
 
-    var isDefault: Bool {
+    public init(
+        panX: Float = 0.0,
+        panY: Float = 0.0,
+        zoom: Float = 1.0,
+        rotationRad: Float = 0.0,
+        flipX: Bool = false
+    ) {
+        self.panX = panX
+        self.panY = panY
+        self.zoom = zoom
+        self.rotationRad = rotationRad
+        self.flipX = flipX
+    }
+
+    public var isDefault: Bool {
         abs(panX) < 0.5 && abs(panY) < 0.5 && abs(zoom - 1.0) < 0.005 && abs(rotationRad) < 0.001 && !flipX
     }
 
-    var rotationDegrees: Double {
+    public var rotationDegrees: Double {
         let deg = Double(rotationRad) * 180.0 / .pi
         var normalized = deg.truncatingRemainder(dividingBy: 360.0)
         if normalized > 180.0 { normalized -= 360.0 }
@@ -956,7 +1016,7 @@ struct ViewportCamera: Equatable, Sendable {
         return normalized
     }
 
-    var ffiState: ViewportStateC {
+    public var ffiState: ViewportStateC {
         ViewportStateC(
             pan_x: panX,
             pan_y: panY,
@@ -967,7 +1027,7 @@ struct ViewportCamera: Equatable, Sendable {
         )
     }
 
-    mutating func reset() {
+    public mutating func reset() {
         panX = 0.0
         panY = 0.0
         zoom = 1.0
@@ -975,7 +1035,7 @@ struct ViewportCamera: Equatable, Sendable {
         flipX = false
     }
 
-    func fitScale(viewSize: CGSize, canvasSize: CGSize) -> Double {
+    public func fitScale(viewSize: CGSize, canvasSize: CGSize) -> Double {
         guard viewSize.width > 0, viewSize.height > 0,
               canvasSize.width > 0, canvasSize.height > 0 else {
             return 1.0
@@ -986,11 +1046,11 @@ struct ViewportCamera: Equatable, Sendable {
         )
     }
 
-    func effectiveScreenScale(viewSize: CGSize, canvasSize: CGSize) -> Double {
+    public func effectiveScreenScale(viewSize: CGSize, canvasSize: CGSize) -> Double {
         max(fitScale(viewSize: viewSize, canvasSize: canvasSize) * Double(zoom), 1e-6)
     }
 
-    func screenToCanvas(
+    public func screenToCanvas(
         screenPointYDown: CGPoint,
         viewSize: CGSize,
         canvasSize: CGSize
@@ -1010,7 +1070,28 @@ struct ViewportCamera: Equatable, Sendable {
         return CGPoint(x: cx, y: cy)
     }
 
-    mutating func anchorCanvasPoint(
+    /// Exact inverse of `screenToCanvas` mapping a canvas pixel coordinate back to Y-down screen points.
+    public func canvasToScreen(
+        canvasPoint: CGPoint,
+        viewSize: CGSize,
+        canvasSize: CGSize
+    ) -> CGPoint {
+        let scale = effectiveScreenScale(viewSize: viewSize, canvasSize: canvasSize)
+        let rx = Double(canvasPoint.x) - Double(canvasSize.width) * 0.5 + Double(panX)
+        let ry = Double(canvasPoint.y) - Double(canvasSize.height) * 0.5 + Double(panY)
+        let c = cos(Double(rotationRad))
+        let s = sin(Double(rotationRad))
+        var dx = rx * c - ry * s
+        let dy = rx * s + ry * c
+        if flipX {
+            dx = -dx
+        }
+        let sx = Double(viewSize.width) * 0.5 + dx * scale
+        let sy = Double(viewSize.height) * 0.5 + dy * scale
+        return CGPoint(x: sx, y: sy)
+    }
+
+    public mutating func anchorCanvasPoint(
         _ canvasPoint: CGPoint,
         at screenPointYDown: CGPoint,
         viewSize: CGSize,
@@ -1030,7 +1111,7 @@ struct ViewportCamera: Equatable, Sendable {
         panY = Float(Double(canvasSize.height) * 0.5 + ry - Double(canvasPoint.y))
     }
 
-    mutating func panByScreenDelta(
+    public mutating func panByScreenDelta(
         dx screenDX: Double,
         dy screenDY: Double,
         viewSize: CGSize,
@@ -1050,7 +1131,7 @@ struct ViewportCamera: Equatable, Sendable {
         panY += Float(ry)
     }
 
-    func azimuthToCanvasSpace(_ screenAzimuthRad: Float) -> Float {
+    public func azimuthToCanvasSpace(_ screenAzimuthRad: Float) -> Float {
         var ux = cos(Double(screenAzimuthRad))
         let uy = sin(Double(screenAzimuthRad))
         if flipX {
@@ -1067,7 +1148,7 @@ struct ViewportCamera: Equatable, Sendable {
         return Float(angle)
     }
 
-    static func normalizedAngle(_ radians: Float) -> Float {
+    public static func normalizedAngle(_ radians: Float) -> Float {
         let twoPi = Float.pi * 2.0
         var r = radians.truncatingRemainder(dividingBy: twoPi)
         if r > .pi { r -= twoPi }
@@ -1076,38 +1157,38 @@ struct ViewportCamera: Equatable, Sendable {
     }
 }
 
-struct TelemetrySnapshot: Equatable, Sendable {
-    var fps: Float = 0.0
-    var gpuFrameMs: Float = 0.0
-    var simHz: Float = 60.0
-    var activeTiles: UInt32 = 0
-    var totalTiles: UInt32 = 1024
-    var wetStatus: WetStatus = .dry
-    var canvasWidth: UInt32 = 2048
-    var canvasHeight: UInt32 = 2048
-    var vramBytes: UInt64 = 0
-    var brushWaterRemaining: Float = 1.0
-    var brushPigmentRemaining: Float = 1.0
-    var layerCount: UInt32 = 1
-    var activeLayerIndex: UInt32 = 0
-    var canUndo: Bool = false
-    var canRedo: Bool = false
-    var undoSteps: UInt32 = 0
-    var redoSteps: UInt32 = 0
-    var undoRamBytes: UInt64 = 0
-    var activeRecipeR: Float = 0.14
-    var activeRecipeG: Float = 0.24
-    var activeRecipeB: Float = 0.65
+public struct TelemetrySnapshot: Equatable, Sendable {
+    public var fps: Float = 0.0
+    public var gpuFrameMs: Float = 0.0
+    public var simHz: Float = 60.0
+    public var activeTiles: UInt32 = 0
+    public var totalTiles: UInt32 = 1024
+    public var wetStatus: WetStatus = .dry
+    public var canvasWidth: UInt32 = 2048
+    public var canvasHeight: UInt32 = 2048
+    public var vramBytes: UInt64 = 0
+    public var brushWaterRemaining: Float = 1.0
+    public var brushPigmentRemaining: Float = 1.0
+    public var layerCount: UInt32 = 1
+    public var activeLayerIndex: UInt32 = 0
+    public var canUndo: Bool = false
+    public var canRedo: Bool = false
+    public var undoSteps: UInt32 = 0
+    public var redoSteps: UInt32 = 0
+    public var undoRamBytes: UInt64 = 0
+    public var activeRecipeR: Float = 0.14
+    public var activeRecipeG: Float = 0.24
+    public var activeRecipeB: Float = 0.65
 
-    var vramMiB: Double {
+    public var vramMiB: Double {
         Double(vramBytes) / (1024.0 * 1024.0)
     }
 
-    var undoRamMiB: Double {
+    public var undoRamMiB: Double {
         Double(undoRamBytes) / (1024.0 * 1024.0)
     }
 
-    var activeRecipeColor: Color {
+    public var activeRecipeColor: Color {
         Color(
             .displayP3,
             red: Double(min(max(activeRecipeR, 0), 1)),
@@ -1117,9 +1198,9 @@ struct TelemetrySnapshot: Equatable, Sendable {
         )
     }
 
-    init() {}
+    public init() {}
 
-    init(cValue: EngineTelemetryC) {
+    public init(cValue: EngineTelemetryC) {
         self.fps = cValue.fps.isFinite ? cValue.fps : 0.0
         self.gpuFrameMs = cValue.gpu_frame_ms.isFinite ? cValue.gpu_frame_ms : 0.0
         self.simHz = cValue.sim_hz.isFinite ? cValue.sim_hz : 0.0
@@ -1148,59 +1229,95 @@ struct TelemetrySnapshot: Equatable, Sendable {
     }
 }
 
-struct StudioToast: Identifiable, Equatable, Sendable {
-    let id = UUID()
-    let message: String
-    let detail: String?
-    let swatchR: Float?
-    let swatchG: Float?
-    let swatchB: Float?
+public struct StudioToast: Identifiable, Equatable, Sendable {
+    public let id = UUID()
+    public let message: String
+    public let detail: String?
+    public let swatchR: Float?
+    public let swatchG: Float?
+    public let swatchB: Float?
 
-    var swatchColor: Color? {
+    public init(
+        message: String,
+        detail: String?,
+        swatchR: Float? = nil,
+        swatchG: Float? = nil,
+        swatchB: Float? = nil
+    ) {
+        self.message = message
+        self.detail = detail
+        self.swatchR = swatchR
+        self.swatchG = swatchG
+        self.swatchB = swatchB
+    }
+
+    public var swatchColor: Color? {
         guard let r = swatchR, let g = swatchG, let b = swatchB else { return nil }
         return Color(.displayP3, red: Double(r), green: Double(g), blue: Double(b), opacity: 1.0)
     }
 }
 
-struct OptionDragHUDState: Equatable, Sendable {
-    var locationYDown: CGPoint
-    var sizePx: Float
-    var water: Float
-    var showWater: Bool
+public struct OptionDragHUDState: Equatable, Sendable {
+    public var locationYDown: CGPoint
+    public var sizePx: Float
+    public var water: Float
+    public var showWater: Bool
+
+    public init(locationYDown: CGPoint, sizePx: Float, water: Float, showWater: Bool) {
+        self.locationYDown = locationYDown
+        self.sizePx = sizePx
+        self.water = water
+        self.showWater = showWater
+    }
 }
 
-struct RadialMenuState: Equatable, Sendable {
-    var isOpen: Bool = false
-    var centerYDown: CGPoint = .zero
-    var hoveredIndex: Int? = nil
+public struct RadialMenuState: Equatable, Sendable {
+    public var isOpen: Bool
+    public var centerYDown: CGPoint
+    public var hoveredIndex: Int?
+
+    public init(isOpen: Bool = false, centerYDown: CGPoint = .zero, hoveredIndex: Int? = nil) {
+        self.isOpen = isOpen
+        self.centerYDown = centerYDown
+        self.hoveredIndex = hoveredIndex
+    }
 }
 
 // MARK: - Main Studio Model
 
 @MainActor
 @Observable
-final class StudioModel {
-    static let minBrushSize: Float = 2.0
-    static let maxBrushSize: Float = 320.0
+public final class StudioModel {
+    public static let minBrushSize: Float = 2.0
+    public static let maxBrushSize: Float = 320.0
+    public static let autosaveIntervalSeconds: Int = 60
 
-    let engineBridge = EngineBridge()
-    let factoryPigments: [PigmentMetadata]
+    public let engineBridge = EngineBridge()
+    public let factoryPigments: [PigmentMetadata]
+    public let recentDocumentsStore: RecentDocumentsStore
+    public let autosaveManager: AutosaveManager
 
-    var customPigments: [Int: PigmentMetadata] = [:]
-    var selectedPigmentSet: PigmentSetChoice = .classic14
+    @ObservationIgnored
+    private let userDefaults: UserDefaults
 
-    var activeRecipe: PigmentRecipeModel = .single(slot: 0, water: 0.65, load: 0.72)
-    var activeRecipeSwatchColor: Color = Color(.displayP3, red: 0.14, green: 0.24, blue: 0.65, opacity: 1.0)
-    var hasCustomSampledSwatch: Bool = false
+    @ObservationIgnored
+    private var suppressCanvasPresetSideEffects: Bool = false
 
-    var selectedTool: ToolChoice = .watercolorRound
-    var lastWatercolorPaintTool: ToolChoice = .watercolorRound
-    var recentTools: [ToolChoice] = [.watercolorRound, .watercolorMop, .graphite2B]
+    public var customPigments: [Int: PigmentMetadata] = [:]
+    public var selectedPigmentSet: PigmentSetChoice = .classic14
+
+    public var activeRecipe: PigmentRecipeModel = .single(slot: 0, water: 0.65, load: 0.72)
+    public var activeRecipeSwatchColor: Color = Color(.displayP3, red: 0.14, green: 0.24, blue: 0.65, opacity: 1.0)
+    public var hasCustomSampledSwatch: Bool = false
+
+    public var selectedTool: ToolChoice = .watercolorRound
+    public var lastWatercolorPaintTool: ToolChoice = .watercolorRound
+    public var recentTools: [ToolChoice] = [.watercolorRound, .watercolorMop, .graphite2B]
     private var toolMemories: [ToolChoice: ToolMemory]
 
-    var stylusEraserActive: Bool = false
+    public var stylusEraserActive: Bool = false
 
-    var brushSize: Float = 48.0 {
+    public var brushSize: Float = 48.0 {
         didSet {
             let lo = selectedTool.minSize
             let hi = selectedTool.maxSize
@@ -1215,7 +1332,7 @@ final class StudioModel {
         }
     }
 
-    var brushWater: Float = 0.65 {
+    public var brushWater: Float = 0.65 {
         didSet {
             let clamped = min(max(brushWater, 0.0), 1.0)
             if clamped != brushWater {
@@ -1228,7 +1345,7 @@ final class StudioModel {
         }
     }
 
-    var brushLoad: Float = 0.72 {
+    public var brushLoad: Float = 0.72 {
         didSet {
             let clamped = min(max(brushLoad, 0.0), 1.0)
             if clamped != brushLoad {
@@ -1241,28 +1358,29 @@ final class StudioModel {
         }
     }
 
-    var canvasPreset: CanvasPresetChoice = .preset2K {
+    public var canvasPreset: CanvasPresetChoice = .preset2K {
         didSet {
-            guard oldValue != canvasPreset else { return }
+            guard oldValue != canvasPreset, !suppressCanvasPresetSideEffects else { return }
             engineBridge.setCanvasPreset(canvasPreset)
             resetCamera()
             refreshLayersFromEngine()
+            markDocumentDirty()
             onBrushVisualChanged?()
         }
     }
 
-    var supportKind: SupportKindChoice = .coldPress
-    var supportWarmth: Float = 0.35
+    public var supportKind: SupportKindChoice = .coldPress
+    public var supportWarmth: Float = 0.35
 
-    var renderMoistureMap: Bool = false {
+    public var renderMoistureMap: Bool = false {
         didSet { engineBridge.setRenderMode(moistureMap: renderMoistureMap) }
     }
 
-    var dryingPaused: Bool = false {
+    public var dryingPaused: Bool = false {
         didSet { engineBridge.setDryingPaused(dryingPaused) }
     }
 
-    var dryingSpeed: Float = 1.0 {
+    public var dryingSpeed: Float = 1.0 {
         didSet {
             let clamped = min(max(dryingSpeed, 0.4), 2.5)
             if clamped != dryingSpeed {
@@ -1273,101 +1391,136 @@ final class StudioModel {
         }
     }
 
-    var stabilization: StabilizationChoice = .directOneEuro {
+    public var stabilization: StabilizationChoice = .directOneEuro {
         didSet { engineBridge.setStabilization(stabilization) }
     }
 
-    var pressurePreset: PressurePresetChoice = .balanced
-    var pressureSpline: PressureSplineState = .fromPreset(.balanced)
+    public var pressurePreset: PressurePresetChoice = .balanced
+    public var pressureSpline: PressureSplineState = .fromPreset(.balanced)
 
-    var studioTheme: StudioThemeChoice {
+    public var studioTheme: StudioThemeChoice {
         didSet {
-            UserDefaults.standard.set(Int(studioTheme.rawValue), forKey: "avpp.studioTheme")
+            userDefaults.set(Int(studioTheme.rawValue), forKey: "avpp.studioTheme")
             engineBridge.setStudioTheme(studioTheme)
             onThemeChanged?(studioTheme)
         }
     }
 
-    var handedness: HandednessChoice {
+    public var handedness: HandednessChoice {
         didSet {
-            UserDefaults.standard.set(handedness.rawValue, forKey: "avpp.handedness")
+            userDefaults.set(handedness.rawValue, forKey: "avpp.handedness")
         }
     }
 
-    var cursorStyle: CursorStyleChoice {
+    public var cursorStyle: CursorStyleChoice {
         didSet {
-            UserDefaults.standard.set(cursorStyle.rawValue, forKey: "avpp.cursorStyle")
+            userDefaults.set(cursorStyle.rawValue, forKey: "avpp.cursorStyle")
             onBrushVisualChanged?()
         }
     }
 
-    var showTelemetryHUD: Bool {
+    public var showTelemetryHUD: Bool {
         didSet {
-            UserDefaults.standard.set(showTelemetryHUD, forKey: "avpp.showTelemetryHUD")
+            userDefaults.set(showTelemetryHUD, forKey: "avpp.showTelemetryHUD")
         }
     }
 
-    var gravityX: Float = 0.0
-    var gravityY: Float = 0.0
-    var isGravityExpanded: Bool = false
+    public var gravityX: Float = 0.0
+    public var gravityY: Float = 0.0
+    public var isGravityExpanded: Bool = false
 
     // Chrome & collapsible palette states
-    var isFocusMode: Bool = false
-    var isActivelyPainting: Bool = false
-    var isPaletteOpen: Bool = false
-    var isPalettePinned: Bool = false
-    var isToolDrawerExpanded: Bool = false
+    public var isFocusMode: Bool = false
+    public var isActivelyPainting: Bool = false
+    public var isPaletteOpen: Bool = false
+    public var isPalettePinned: Bool = false
+    public var isToolDrawerExpanded: Bool = false
 
     // Popovers, Sheets & Transient Dialog Drafts (kept in @Observable for full Swift 6 CLT portability)
-    var isLayersPopoverOpen: Bool = false
-    var isSupportPopoverOpen: Bool = false
-    var isPreferencesPopoverOpen: Bool = false
-    var isNewDocumentSheetOpen: Bool = false
-    var isExportImageSheetOpen: Bool = false
-    var isCustomPigmentPopoverOpen: Bool = false
+    public var isLayersPopoverOpen: Bool = false
+    public var isSupportPopoverOpen: Bool = false
+    public var isPreferencesPopoverOpen: Bool = false
+    public var isNewDocumentSheetOpen: Bool = false
+    public var isExportImageSheetOpen: Bool = false
+    public var isCustomPigmentPopoverOpen: Bool = false
 
-    var customPigmentNameDraft: String = "Tono personal"
-    var customPigmentColorDraft: Color = Color(.displayP3, red: 0.24, green: 0.56, blue: 0.52, opacity: 1.0)
-    var customPigmentOpacityDraft: CustomOpacityChoice = .transparent
-    var customPigmentSlotDraft: Int = 14
+    public var customPigmentNameDraft: String = "Tono personal"
+    public var customPigmentColorDraft: Color = Color(.displayP3, red: 0.24, green: 0.56, blue: 0.52, opacity: 1.0)
+    public var customPigmentOpacityDraft: CustomOpacityChoice = .transparent
+    public var customPigmentSlotDraft: Int = 14
 
-    var renamingLayerID: UInt64? = nil
-    var layerRenameDraft: String = ""
+    public var renamingLayerID: UInt64? = nil
+    public var layerRenameDraft: String = ""
 
-    var newDocPresetDraft: CanvasPresetChoice = .preset2K
-    var newDocSupportDraft: SupportKindChoice = .coldPress
-    var newDocWarmthDraft: Float = 0.35
+    public var newDocPresetDraft: CanvasPresetChoice = .preset2K
+    public var newDocSupportDraft: SupportKindChoice = .coldPress
+    public var newDocWarmthDraft: Float = 0.35
 
-    var exportFormatDraft: ExportFormatChoice = .png8DisplayP3
-    var aboutShowsLicense: Bool = false
+    public var exportFormatDraft: ExportFormatChoice = .png8DisplayP3
+    public var aboutShowsLicense: Bool = false
 
     // Layers & Mixing Tray
-    var layers: [LayerItem] = []
-    var activeLayerIndex: Int = 0
-    var mixingTrayImage: CGImage?
-    var mixingTrayRevision: Int = 0
+    public var layers: [LayerItem] = []
+    public var activeLayerIndex: Int = 0
+    public var mixingTrayImage: CGImage?
+    public var mixingTrayRevision: Int = 0
 
-    // Document & transient overlays
-    var currentDocumentURL: URL?
-    var camera: ViewportCamera = ViewportCamera()
-    var telemetry: TelemetrySnapshot = TelemetrySnapshot()
-    var radialMenu: RadialMenuState = RadialMenuState()
-    var optionDragHUD: OptionDragHUDState?
-    var toast: StudioToast?
+    // Document Lifecycle, Finder Cold-Launch Queue, Recents & Crash Recovery
+    public var currentDocumentURL: URL? {
+        didSet {
+            if oldValue != currentDocumentURL {
+                notifyWindowMetadataChanged()
+            }
+        }
+    }
+
+    public var hasUnsavedChanges: Bool = false {
+        didSet {
+            if oldValue != hasUnsavedChanges {
+                notifyWindowMetadataChanged()
+            }
+        }
+    }
+
+    public var pendingOpenDocumentURLs: [URL] = []
+    public var recentDocumentURLs: [URL] = []
+    public var isRecoveryBannerVisible: Bool = false
+    public var recoveryTimestamp: Date? = nil
+
+    public var camera: ViewportCamera = ViewportCamera()
+    public var telemetry: TelemetrySnapshot = TelemetrySnapshot()
+    public var radialMenu: RadialMenuState = RadialMenuState()
+    public var optionDragHUD: OptionDragHUDState?
+    public var toast: StudioToast?
 
     @ObservationIgnored
     private var toastTask: Task<Void, Never>?
 
     @ObservationIgnored
-    var onBrushVisualChanged: (() -> Void)?
+    private var autosaveTask: Task<Void, Never>?
 
     @ObservationIgnored
-    var onThemeChanged: ((StudioThemeChoice) -> Void)?
+    public var onBrushVisualChanged: (() -> Void)?
 
     @ObservationIgnored
-    var onOpenAboutWindow: (() -> Void)?
+    public var onThemeChanged: ((StudioThemeChoice) -> Void)?
 
-    init() {
+    @ObservationIgnored
+    public var onWindowMetadataChanged: ((_ title: String, _ isEdited: Bool) -> Void)?
+
+    @ObservationIgnored
+    public var onOpenAboutWindow: (() -> Void)?
+
+    public init(
+        userDefaults: UserDefaults = .standard,
+        recentDocumentsStore: RecentDocumentsStore? = nil,
+        autosaveManager: AutosaveManager? = nil
+    ) {
+        self.userDefaults = userDefaults
+        let resolvedRecents = recentDocumentsStore ?? RecentDocumentsStore(defaults: userDefaults)
+        self.recentDocumentsStore = resolvedRecents
+        self.autosaveManager = autosaveManager ?? AutosaveManager()
+
         let catalog = PigmentMetadata.loadFactoryCatalog()
         self.factoryPigments = catalog
 
@@ -1381,20 +1534,22 @@ final class StudioModel {
         }
         self.toolMemories = memories
 
-        let savedTheme = UserDefaults.standard.object(forKey: "avpp.studioTheme") as? Int
+        let savedTheme = userDefaults.object(forKey: "avpp.studioTheme") as? Int
         self.studioTheme = savedTheme.flatMap { StudioThemeChoice(rawValue: UInt32($0)) } ?? .lightStone
 
-        let savedHand = UserDefaults.standard.string(forKey: "avpp.handedness")
+        let savedHand = userDefaults.string(forKey: "avpp.handedness")
         self.handedness = savedHand.flatMap { HandednessChoice(rawValue: $0) } ?? .rightHanded
 
-        let savedCursor = UserDefaults.standard.string(forKey: "avpp.cursorStyle")
+        let savedCursor = userDefaults.string(forKey: "avpp.cursorStyle")
         self.cursorStyle = savedCursor.flatMap { CursorStyleChoice(rawValue: $0) } ?? .brushContour
 
-        if UserDefaults.standard.object(forKey: "avpp.showTelemetryHUD") != nil {
-            self.showTelemetryHUD = UserDefaults.standard.bool(forKey: "avpp.showTelemetryHUD")
+        if userDefaults.object(forKey: "avpp.showTelemetryHUD") != nil {
+            self.showTelemetryHUD = userDefaults.bool(forKey: "avpp.showTelemetryHUD")
         } else {
             self.showTelemetryHUD = true
         }
+
+        self.recentDocumentURLs = resolvedRecents.recentURLs()
 
         if let pb29 = catalog.first {
             self.activeRecipeSwatchColor = pb29.swatchColor
@@ -1403,23 +1558,23 @@ final class StudioModel {
 
     // MARK: - Derived Properties
 
-    var activeCanvasSize: CGSize {
+    public var activeCanvasSize: CGSize {
         if telemetry.canvasWidth > 0 && telemetry.canvasHeight > 0 {
             return CGSize(width: CGFloat(telemetry.canvasWidth), height: CGFloat(telemetry.canvasHeight))
         }
         return canvasPreset.pixelSize
     }
 
-    var gravityAngleDegrees: Double {
+    public var gravityAngleDegrees: Double {
         let mag = min(hypot(Double(gravityX), Double(gravityY)), 1.0)
         return mag * 45.0
     }
 
-    var currentMedium: MediumFamily {
+    public var currentMedium: MediumFamily {
         selectedTool.medium
     }
 
-    var activeDisplayRecipeColor: Color {
+    public var activeDisplayRecipeColor: Color {
         if activeRecipe.isCleanWater {
             return Color(.displayP3, red: 0.78, green: 0.90, blue: 0.98, opacity: 0.85)
         }
@@ -1429,7 +1584,7 @@ final class StudioModel {
         return telemetry.activeRecipeColor
     }
 
-    var activeRecipeTitle: String {
+    public var activeRecipeTitle: String {
         if activeRecipe.isCleanWater {
             return "Agua limpia"
         }
@@ -1444,7 +1599,7 @@ final class StudioModel {
         return names.isEmpty ? "Mezcla activa" : "Mezcla · " + names.joined(separator: " + ")
     }
 
-    var activeRecipeSubtitle: String {
+    public var activeRecipeSubtitle: String {
         if activeRecipe.isCleanWater {
             return "Vaso de agua · \(Int((brushWater * 100).rounded()))% humedad"
         }
@@ -1458,34 +1613,159 @@ final class StudioModel {
         }.joined(separator: " · ")
     }
 
-    var pausedWetLayerCount: Int {
+    public var pausedWetLayerCount: Int {
         layers.filter { $0.wetStatus == .wetPaused }.count
     }
 
-    var showsLayerMemoryAdvisory: Bool {
+    public var showsLayerMemoryAdvisory: Bool {
         layers.count > 12 || pausedWetLayerCount > 3
     }
 
-    var documentDisplayTitle: String {
-        currentDocumentURL?.deletingPathExtension().lastPathComponent ?? "Sin título"
+    public var documentDisplayTitle: String {
+        currentDocumentURL?.deletingPathExtension().lastPathComponent ?? "Obra sin título"
     }
 
-    func pigmentMetadata(forSlot slot: Int) -> PigmentMetadata? {
+    public func pigmentMetadata(forSlot slot: Int) -> PigmentMetadata? {
         if slot >= 0 && slot < factoryPigments.count {
             return factoryPigments[slot]
         }
         return customPigments[slot]
     }
 
-    func visibleFactoryPigments() -> [PigmentMetadata] {
+    public func visibleFactoryPigments() -> [PigmentMetadata] {
         selectedPigmentSet.pigmentIndices.compactMap { idx in
             idx < factoryPigments.count ? factoryPigments[idx] : nil
         }
     }
 
+    // MARK: - Window Metadata & Dirty Tracking
+
+    public func markDocumentDirty() {
+        if !hasUnsavedChanges {
+            hasUnsavedChanges = true
+        }
+    }
+
+    public func notifyWindowMetadataChanged() {
+        onWindowMetadataChanged?(documentDisplayTitle, hasUnsavedChanges)
+    }
+
+    // MARK: - Finder Cold-Launch Queue, Recents & Crash-Safe Autosave
+
+    /// Queues `.avpp` URLs received before the Metal engine is attached (Finder cold launch).
+    public func enqueueOpenDocumentURLs(_ urls: [URL]) {
+        let avppURLs = urls
+            .map(\.standardizedFileURL)
+            .filter { $0.isFileURL && $0.pathExtension.lowercased() == "avpp" }
+        guard !avppURLs.isEmpty else { return }
+        for url in avppURLs where !pendingOpenDocumentURLs.contains(url) {
+            pendingOpenDocumentURLs.append(url)
+        }
+    }
+
+    /// Invoked immediately after `CanvasNSView` attaches the Rust Metal engine and syncs config.
+    /// 1. Drains and loads any Finder cold-launch `.avpp` URLs;
+    /// 2. Otherwise checks for a crash-recovery snapshot and surfaces the recovery banner;
+    /// 3. Arms the 60 s crash-safe periodic autosave loop and syncs window metadata.
+    public func handleEngineAttached() {
+        startAutosaveLoop()
+
+        if !pendingOpenDocumentURLs.isEmpty {
+            let queued = pendingOpenDocumentURLs
+            pendingOpenDocumentURLs.removeAll()
+            for url in queued where url.pathExtension.lowercased() == "avpp" {
+                _ = loadDocument(from: url)
+            }
+        } else if autosaveManager.hasRecoverySnapshot {
+            recoveryTimestamp = autosaveManager.recoveryTimestamp
+            isRecoveryBannerVisible = true
+        }
+
+        notifyWindowMetadataChanged()
+    }
+
+    public func refreshRecentDocuments() {
+        let updated = recentDocumentsStore.recentURLs()
+        if updated != recentDocumentURLs {
+            recentDocumentURLs = updated
+        }
+    }
+
+    public func clearRecentDocuments() {
+        recentDocumentsStore.clear()
+        recentDocumentURLs = []
+    }
+
+    private func startAutosaveLoop() {
+        autosaveTask?.cancel()
+        autosaveTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(StudioModel.autosaveIntervalSeconds))
+                guard !Task.isCancelled, let self else { break }
+                self.performPeriodicAutosaveIfNeeded()
+            }
+        }
+    }
+
+    @discardableResult
+    public func performPeriodicAutosaveIfNeeded() -> Bool {
+        guard hasUnsavedChanges,
+              engineBridge.isAttached,
+              !isActivelyPainting,
+              !isRecoveryBannerVisible else {
+            return false
+        }
+        return autosaveManager.writeRecoveryAtomically { path in
+            engineBridge.saveAvpp(path: path)
+        }
+    }
+
+    @discardableResult
+    public func restoreAutosaveRecovery() -> Bool {
+        guard autosaveManager.hasRecoverySnapshot else {
+            isRecoveryBannerVisible = false
+            recoveryTimestamp = nil
+            return false
+        }
+
+        let ok = engineBridge.loadAvpp(path: autosaveManager.recoveryFileURL.path)
+        if ok {
+            currentDocumentURL = nil
+            syncDocumentStateAfterLoad()
+            isRecoveryBannerVisible = false
+            recoveryTimestamp = nil
+            hasUnsavedChanges = true
+            notifyWindowMetadataChanged()
+            showToast(message: "Recuperación automática restaurada", detail: "Guarda tu obra con ⌘S")
+        } else {
+            autosaveManager.clearRecovery()
+            isRecoveryBannerVisible = false
+            recoveryTimestamp = nil
+            showToast(message: "No se pudo restaurar la recuperación automática", detail: nil)
+        }
+        return ok
+    }
+
+    public func discardAutosaveRecovery() {
+        autosaveManager.clearRecovery()
+        isRecoveryBannerVisible = false
+        recoveryTimestamp = nil
+        showToast(message: "Recuperación automática descartada", detail: nil)
+    }
+
+    /// Cancels periodic autosave and removes `recovery.avpp` on normal clean termination
+    /// so the recovery banner appears only after an unexpected crash or forced kill.
+    public func prepareForCleanTermination() {
+        autosaveTask?.cancel()
+        autosaveTask = nil
+        autosaveManager.clearRecovery()
+        isRecoveryBannerVisible = false
+        recoveryTimestamp = nil
+    }
+
     // MARK: - Tool Selection & Memory
 
-    func selectTool(_ tool: ToolChoice) {
+    public func selectTool(_ tool: ToolChoice) {
         if selectedTool != tool {
             toolMemories[selectedTool] = ToolMemory(size: brushSize, water: brushWater, load: brushLoad)
         }
@@ -1513,12 +1793,12 @@ final class StudioModel {
         onBrushVisualChanged?()
     }
 
-    func toggleRoundAndWaterBrush() {
+    public func toggleRoundAndWaterBrush() {
         let next: ToolChoice = (selectedTool == .waterBrush) ? lastWatercolorPaintTool : .waterBrush
         selectTool(next)
     }
 
-    func adjustBrushSize(byMultiplier multiplier: Float) {
+    public func adjustBrushSize(byMultiplier multiplier: Float) {
         let next = (brushSize * multiplier).rounded()
         let nudged: Float
         if next == brushSize {
@@ -1531,7 +1811,7 @@ final class StudioModel {
 
     // MARK: - Pigments, Recipes, Custom Pigments & Mixing Tray
 
-    func selectPigmentWell(slot: Int) {
+    public func selectPigmentWell(slot: Int) {
         if !selectedTool.usesPigmentLoad {
             selectTool(lastWatercolorPaintTool)
         }
@@ -1544,7 +1824,7 @@ final class StudioModel {
         }
     }
 
-    func applyRecipe(_ recipe: PigmentRecipeModel, customSwatch: Color? = nil) {
+    public func applyRecipe(_ recipe: PigmentRecipeModel, customSwatch: Color? = nil) {
         activeRecipe = recipe
         if let swatch = customSwatch {
             activeRecipeSwatchColor = swatch
@@ -1560,7 +1840,7 @@ final class StudioModel {
         }
     }
 
-    func defineCustomPigment(
+    public func defineCustomPigment(
         slot: Int,
         displayP3Red r: Float,
         green g: Float,
@@ -1600,10 +1880,11 @@ final class StudioModel {
         )
         customPigments[slot] = meta
         selectPigmentWell(slot: slot)
+        markDocumentDirty()
         showToast(message: "Pigmento personalizado añadido", detail: "\(finalName) (\(opacity.label))", swatch: (r, g, b))
     }
 
-    func rinseBrush() {
+    public func rinseBrush() {
         engineBridge.rinseBrush()
         activeRecipe = .cleanWater(water: 0.78)
         hasCustomSampledSwatch = false
@@ -1612,7 +1893,7 @@ final class StudioModel {
         showToast(message: "Útil enjuagado en vaso de agua", detail: "Carga 0% · agua limpia")
     }
 
-    func strokeMixingTray(
+    public func strokeMixingTray(
         x: Float,
         y: Float,
         prevX: Float,
@@ -1635,29 +1916,31 @@ final class StudioModel {
             brushWater = sampled.water
             brushLoad = sampled.load
         }
+        markDocumentDirty()
         refreshMixingTrayImage()
     }
 
-    func sampleMixingTrayOnly(x: Float, y: Float) {
+    public func sampleMixingTrayOnly(x: Float, y: Float) {
         let sampled = engineBridge.sampleMixingTray(x: x, y: y)
         applyRecipe(sampled)
         showToast(message: "Receta tomada de la bandeja", detail: activeRecipeSubtitle)
     }
 
-    func clearMixingTray() {
+    public func clearMixingTray() {
         engineBridge.clearMixingTray()
+        markDocumentDirty()
         refreshMixingTrayImage()
         showToast(message: "Bandeja cerámica limpia", detail: nil)
     }
 
-    func refreshMixingTrayImage() {
+    public func refreshMixingTrayImage() {
         if let image = engineBridge.renderMixingTrayImage() {
             mixingTrayImage = image
             mixingTrayRevision += 1
         }
     }
 
-    func sampleCanvasPhysical(canvasPoint: CGPoint) {
+    public func sampleCanvasPhysical(canvasPoint: CGPoint) {
         let result = engineBridge.sampleCanvasPhysical(x: Float(canvasPoint.x), y: Float(canvasPoint.y))
         if !selectedTool.usesPigmentLoad {
             selectTool(lastWatercolorPaintTool)
@@ -1677,20 +1960,22 @@ final class StudioModel {
 
     // MARK: - Support, Gravity, Drying & Pressure
 
-    func setSupport(kind: SupportKindChoice, warmth: Float? = nil) {
+    public func setSupport(kind: SupportKindChoice, warmth: Float? = nil) {
         supportKind = kind
         let resolvedWarmth = min(max(warmth ?? kind.defaultWarmth, 0.0), 1.0)
         supportWarmth = resolvedWarmth
         engineBridge.setSupport(kind: kind, warmth: resolvedWarmth)
+        markDocumentDirty()
     }
 
-    func setSupportWarmth(_ warmth: Float) {
+    public func setSupportWarmth(_ warmth: Float) {
         let clamped = min(max(warmth, 0.0), 1.0)
         supportWarmth = clamped
         engineBridge.setSupport(kind: supportKind, warmth: clamped)
+        markDocumentDirty()
     }
 
-    func applyPressurePreset(_ preset: PressurePresetChoice) {
+    public func applyPressurePreset(_ preset: PressurePresetChoice) {
         pressurePreset = preset
         let spline = PressureSplineState.fromPreset(preset, deadzone: pressureSpline.deadzone)
         pressureSpline = spline
@@ -1698,12 +1983,12 @@ final class StudioModel {
         engineBridge.setPressureSpline(spline)
     }
 
-    func updatePressureSpline(_ spline: PressureSplineState) {
+    public func updatePressureSpline(_ spline: PressureSplineState) {
         pressureSpline = spline
         engineBridge.setPressureSpline(spline)
     }
 
-    func setGravity(x: Float, y: Float) {
+    public func setGravity(x: Float, y: Float) {
         let mag = hypot(x, y)
         let clampedX: Float
         let clampedY: Float
@@ -1719,47 +2004,50 @@ final class StudioModel {
         engineBridge.setGravity(x: clampedX, y: clampedY)
     }
 
-    func resetGravity() {
+    public func resetGravity() {
         setGravity(x: 0.0, y: 0.0)
     }
 
-    func wetEntireSupport(amount: Float = 0.65) {
+    public func wetEntireSupport(amount: Float = 0.65) {
         engineBridge.wetEntireSupport(amount: amount)
+        markDocumentDirty()
         refreshLayersFromEngine()
     }
 
-    func dryInstantly() {
+    public func dryInstantly() {
         engineBridge.dryInstantly()
+        markDocumentDirty()
         refreshLayersFromEngine()
         showToast(message: "Secado físico completado", detail: nil)
     }
 
-    func clearCanvas() {
+    public func clearCanvas() {
         engineBridge.clearCanvas()
+        markDocumentDirty()
         refreshLayersFromEngine()
     }
 
     // MARK: - Camera & Focus / Palette Chrome
 
-    func updateCamera(_ newCamera: ViewportCamera) {
+    public func updateCamera(_ newCamera: ViewportCamera) {
         camera = newCamera
         engineBridge.setViewport(newCamera)
         onBrushVisualChanged?()
     }
 
-    func resetCamera() {
+    public func resetCamera() {
         var next = camera
         next.reset()
         updateCamera(next)
     }
 
-    func toggleFlipX() {
+    public func toggleFlipX() {
         var next = camera
         next.flipX.toggle()
         updateCamera(next)
     }
 
-    func toggleFocusMode() {
+    public func toggleFocusMode() {
         withAnimation(.easeInOut(duration: 0.2)) {
             isFocusMode.toggle()
             if isFocusMode {
@@ -1769,7 +2057,7 @@ final class StudioModel {
         }
     }
 
-    func togglePalette() {
+    public func togglePalette() {
         withAnimation(.snappy(duration: 0.20)) {
             isPaletteOpen.toggle()
             if isPaletteOpen {
@@ -1779,7 +2067,7 @@ final class StudioModel {
         }
     }
 
-    func handleCanvasTouchDown() {
+    public func handleCanvasTouchDown() {
         if radialMenu.isOpen {
             radialMenu.isOpen = false
         }
@@ -1792,7 +2080,7 @@ final class StudioModel {
 
     // MARK: - Layers Management
 
-    func refreshLayersFromEngine() {
+    public func refreshLayersFromEngine() {
         guard engineBridge.isAttached else { return }
         let count = Int(engineBridge.layerCount())
         let active = Int(engineBridge.activeLayerIndex())
@@ -1809,65 +2097,76 @@ final class StudioModel {
         activeLayerIndex = min(active, max(list.count - 1, 0))
     }
 
-    func addLayer() {
+    public func addLayer() {
         let nextNumber = layers.count + 1
-        _ = engineBridge.addLayer(name: "Capa \(nextNumber)")
+        let created = engineBridge.addLayer(name: "Capa \(nextNumber)")
+        if created != UInt32.max {
+            markDocumentDirty()
+        }
         refreshLayersFromEngine()
     }
 
-    func selectLayer(at index: Int) {
+    public func selectLayer(at index: Int) {
         if engineBridge.selectLayer(at: UInt32(index)) {
             refreshLayersFromEngine()
         }
     }
 
-    func duplicateLayer(at index: Int) {
+    public func duplicateLayer(at index: Int) {
         if engineBridge.duplicateLayer(at: UInt32(index)) >= 0 {
+            markDocumentDirty()
             refreshLayersFromEngine()
         }
     }
 
-    func deleteLayer(at index: Int) {
+    public func deleteLayer(at index: Int) {
         guard layers.count > 1 else { return }
         if engineBridge.deleteLayer(at: UInt32(index)) {
+            markDocumentDirty()
             refreshLayersFromEngine()
         }
     }
 
-    func moveLayer(from: Int, to: Int) {
+    public func moveLayer(from: Int, to: Int) {
         guard from != to, to >= 0, to < layers.count else { return }
         if engineBridge.moveLayer(from: UInt32(from), to: UInt32(to)) {
+            markDocumentDirty()
             refreshLayersFromEngine()
         }
     }
 
-    func setLayerVisibility(at index: Int, visible: Bool) {
+    public func setLayerVisibility(at index: Int, visible: Bool) {
         engineBridge.setLayerVisibility(at: UInt32(index), visible: visible)
+        markDocumentDirty()
         refreshLayersFromEngine()
     }
 
-    func setLayerOpacity(at index: Int, opacity: Float) {
+    public func setLayerOpacity(at index: Int, opacity: Float) {
         engineBridge.setLayerOpacity(at: UInt32(index), opacity: opacity)
         if index < layers.count {
             layers[index].opacity = opacity
         }
+        markDocumentDirty()
     }
 
-    func setLayerLocked(at index: Int, locked: Bool) {
+    public func setLayerLocked(at index: Int, locked: Bool) {
         engineBridge.setLayerLocked(at: UInt32(index), locked: locked)
+        markDocumentDirty()
         refreshLayersFromEngine()
     }
 
-    func renameLayer(at index: Int, name: String) {
+    public func renameLayer(at index: Int, name: String) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         engineBridge.renameLayer(at: UInt32(index), name: trimmed)
+        markDocumentDirty()
         refreshLayersFromEngine()
     }
 
-    func mergeLayerDown(at index: Int) {
+    public func mergeLayerDown(at index: Int) {
         guard index > 0 else { return }
         if engineBridge.mergeLayerDown(at: UInt32(index)) {
+            markDocumentDirty()
             refreshLayersFromEngine()
             showToast(message: "Capa fusionada hacia abajo", detail: nil)
         }
@@ -1875,16 +2174,18 @@ final class StudioModel {
 
     // MARK: - Undo / Redo
 
-    func undo() {
+    public func undo() {
         if engineBridge.undo() {
+            markDocumentDirty()
             refreshLayersFromEngine()
             refreshMixingTrayImage()
             showToast(message: "Deshecho", detail: nil)
         }
     }
 
-    func redo() {
+    public func redo() {
         if engineBridge.redo() {
+            markDocumentDirty()
             refreshLayersFromEngine()
             refreshMixingTrayImage()
             showToast(message: "Rehecho", detail: nil)
@@ -1893,59 +2194,92 @@ final class StudioModel {
 
     // MARK: - Document Lifecycle (.avpp) & Image Export
 
-    func createNewDocument(preset: CanvasPresetChoice, support: SupportKindChoice, warmth: Float) {
-        engineBridge.newDocument(preset: preset, support: support, warmth: warmth)
+    private func setCanvasPresetSilently(_ preset: CanvasPresetChoice) {
+        suppressCanvasPresetSideEffects = true
         canvasPreset = preset
-        supportKind = support
-        supportWarmth = warmth
-        currentDocumentURL = nil
+        suppressCanvasPresetSideEffects = false
+    }
+
+    private func syncDocumentStateAfterLoad() {
+        let t = engineBridge.pollTelemetry()
+        telemetry = t
+        if let matched = CanvasPresetChoice.matchingDimensions(width: t.canvasWidth, height: t.canvasHeight) {
+            setCanvasPresetSilently(matched)
+        }
+        supportKind = engineBridge.supportKind()
+        supportWarmth = engineBridge.supportWarmth()
+        let recipe = engineBridge.activePigmentRecipe()
+        activeRecipe = recipe
+        brushWater = recipe.water
+        brushLoad = recipe.load
+        hasCustomSampledSwatch = false
         resetCamera()
         refreshLayersFromEngine()
         refreshMixingTrayImage()
+        onBrushVisualChanged?()
+    }
+
+    public func createNewDocument(preset: CanvasPresetChoice, support: SupportKindChoice, warmth: Float) {
+        engineBridge.newDocument(preset: preset, support: support, warmth: warmth)
+        setCanvasPresetSilently(preset)
+        supportKind = support
+        supportWarmth = warmth
+        currentDocumentURL = nil
+        hasUnsavedChanges = false
+        autosaveManager.clearRecovery()
+        isRecoveryBannerVisible = false
+        recoveryTimestamp = nil
+        resetCamera()
+        refreshLayersFromEngine()
+        refreshMixingTrayImage()
+        onBrushVisualChanged?()
+        notifyWindowMetadataChanged()
         showToast(message: "Nuevo pliego listo", detail: "\(preset.label) · \(support.label)")
     }
 
     @discardableResult
-    func saveDocument(to url: URL) -> Bool {
-        let ok = engineBridge.saveAvpp(path: url.path)
+    public func saveDocument(to url: URL) -> Bool {
+        let standardized = url.standardizedFileURL
+        let ok = engineBridge.saveAvpp(path: standardized.path)
         if ok {
-            currentDocumentURL = url
-            showToast(message: "Obra guardada", detail: url.lastPathComponent)
+            currentDocumentURL = standardized
+            hasUnsavedChanges = false
+            autosaveManager.clearRecovery()
+            isRecoveryBannerVisible = false
+            recoveryTimestamp = nil
+            recentDocumentURLs = recentDocumentsStore.record(standardized)
+            notifyWindowMetadataChanged()
+            showToast(message: "Obra guardada", detail: standardized.lastPathComponent)
         } else {
-            showToast(message: "No se pudo guardar el documento", detail: url.lastPathComponent)
+            showToast(message: "No se pudo guardar el documento", detail: standardized.lastPathComponent)
         }
         return ok
     }
 
     @discardableResult
-    func loadDocument(from url: URL) -> Bool {
-        let ok = engineBridge.loadAvpp(path: url.path)
+    public func loadDocument(from url: URL) -> Bool {
+        let standardized = url.standardizedFileURL
+        let ok = engineBridge.loadAvpp(path: standardized.path)
         if ok {
-            currentDocumentURL = url
-            let t = engineBridge.pollTelemetry()
-            telemetry = t
-            if let matched = CanvasPresetChoice.matchingDimensions(width: t.canvasWidth, height: t.canvasHeight) {
-                canvasPreset = matched
+            currentDocumentURL = standardized
+            syncDocumentStateAfterLoad()
+            hasUnsavedChanges = false
+            isRecoveryBannerVisible = false
+            recoveryTimestamp = nil
+            recentDocumentURLs = recentDocumentsStore.record(standardized)
+            notifyWindowMetadataChanged()
+            showToast(message: "Obra abierta", detail: standardized.lastPathComponent)
+        } else {
+            if !FileManager.default.fileExists(atPath: standardized.path) {
+                recentDocumentURLs = recentDocumentsStore.remove(standardized)
             }
-            supportKind = engineBridge.supportKind()
-            supportWarmth = engineBridge.supportWarmth()
-            let recipe = engineBridge.activePigmentRecipe()
-            activeRecipe = recipe
-            brushWater = recipe.water
-            brushLoad = recipe.load
-            hasCustomSampledSwatch = false
-            resetCamera()
-            refreshLayersFromEngine()
-            refreshMixingTrayImage()
-            showToast(message: "Obra abierta", detail: url.lastPathComponent)
-        } else {
-            showToast(message: "No se pudo abrir el archivo .avpp", detail: url.lastPathComponent)
+            showToast(message: "No se pudo abrir el archivo .avpp", detail: standardized.lastPathComponent)
         }
         return ok
     }
 
     @discardableResult
-    func exportImage(to url: URL, format: ExportFormatChoice) -> Bool {
+    public func exportImage(to url: URL, format: ExportFormatChoice) -> Bool {
         let ok = engineBridge.exportImage(path: url.path, format: format)
         if ok {
             showToast(message: "Imagen exportada", detail: "\(url.lastPathComponent) · \(format.label)")
@@ -1957,7 +2291,7 @@ final class StudioModel {
 
     // MARK: - Telemetry & Engine Sync
 
-    func handlePolledTelemetry(_ snapshot: TelemetrySnapshot) {
+    public func handlePolledTelemetry(_ snapshot: TelemetrySnapshot) {
         let layerMetaChanged = snapshot.layerCount != telemetry.layerCount
             || snapshot.activeLayerIndex != telemetry.activeLayerIndex
             || snapshot.wetStatus != telemetry.wetStatus
@@ -1969,7 +2303,7 @@ final class StudioModel {
         }
     }
 
-    func syncEngineConfiguration() {
+    public func syncEngineConfiguration() {
         engineBridge.setStudioTheme(studioTheme)
         engineBridge.setSupport(kind: supportKind, warmth: supportWarmth)
         engineBridge.setTool(selectedTool)
@@ -1991,7 +2325,7 @@ final class StudioModel {
 
     // MARK: - Quiet Toast Feedback
 
-    func showToast(message: String, detail: String?, swatch: (Float, Float, Float)? = nil) {
+    public func showToast(message: String, detail: String?, swatch: (Float, Float, Float)? = nil) {
         toastTask?.cancel()
         let next = StudioToast(
             message: message,

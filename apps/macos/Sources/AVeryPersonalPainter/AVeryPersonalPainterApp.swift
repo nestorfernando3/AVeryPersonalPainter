@@ -1,33 +1,55 @@
+import AVeryPersonalPainterCore
 import AppKit
 import SwiftUI
 
 @MainActor
 final class StudioAppDelegate: NSObject, NSApplicationDelegate {
-    weak var studioModel: StudioModel?
-    private var pendingOpenURLs: [URL] = []
+    weak var studioModel: StudioModel? {
+        didSet {
+            flushEarlyOpenURLsIntoModel()
+        }
+    }
+
+    /// Holds `.avpp` URLs only if macOS delivers `application(_:open:)` before `studioModel` is attached.
+    private var earlyOpenURLs: [URL] = []
+
+    private func flushEarlyOpenURLsIntoModel() {
+        guard !earlyOpenURLs.isEmpty, let model = studioModel else { return }
+        let queued = earlyOpenURLs
+        earlyOpenURLs.removeAll()
+        model.enqueueOpenDocumentURLs(queued)
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApplication.shared.setActivationPolicy(.regular)
         NSApplication.shared.activate(ignoringOtherApps: true)
+        flushEarlyOpenURLsIntoModel()
 
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.configureMainWindow(theme: self.studioModel?.studioTheme ?? .lightStone)
-            if !self.pendingOpenURLs.isEmpty, let model = self.studioModel {
-                for url in self.pendingOpenURLs where url.pathExtension.lowercased() == "avpp" {
-                    model.loadDocument(from: url)
-                }
-                self.pendingOpenURLs.removeAll()
-            }
         }
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        guard let model = studioModel, model.engineBridge.isAttached else {
-            pendingOpenURLs.append(contentsOf: urls)
+        let avppURLs = urls.filter { $0.isFileURL && $0.pathExtension.lowercased() == "avpp" }
+        guard !avppURLs.isEmpty else { return }
+
+        guard let model = studioModel else {
+            earlyOpenURLs.append(contentsOf: avppURLs)
             return
         }
-        for url in urls where url.pathExtension.lowercased() == "avpp" {
+
+        guard model.engineBridge.isAttached else {
+            model.enqueueOpenDocumentURLs(avppURLs)
+            return
+        }
+
+        // Warm open while engine is already attached: guard unsaved changes first.
+        guard StudioFilePanels.confirmDiscardOrSaveIfNeeded(model: model) else {
+            return
+        }
+        for url in avppURLs {
             model.loadDocument(from: url)
         }
     }
@@ -39,8 +61,57 @@ final class StudioAppDelegate: NSObject, NSApplicationDelegate {
             window.isMovableByWindowBackground = false
             window.backgroundColor = theme.windowBackgroundColor
             window.appearance = NSAppearance(named: theme == .lightStone ? .aqua : .darkAqua)
+            if let closeButton = window.standardWindowButton(.closeButton) {
+                closeButton.target = self
+                closeButton.action = #selector(handleMainWindowCloseButton(_:))
+            }
+        }
+        if let model = studioModel {
+            updateMainWindowMetadata(
+                title: model.documentDisplayTitle,
+                isEdited: model.hasUnsavedChanges,
+                representedURL: model.currentDocumentURL
+            )
         }
         NSApplication.shared.windows.first?.makeKeyAndOrderFront(nil)
+    }
+
+    @objc private func handleMainWindowCloseButton(_ sender: Any?) {
+        let targetWindow = (sender as? NSButton)?.window
+            ?? NSApplication.shared.windows.first { $0.identifier?.rawValue != "about" }
+        guard let window = targetWindow else { return }
+
+        if let model = studioModel {
+            guard StudioFilePanels.confirmDiscardOrSaveIfNeeded(model: model) else {
+                return
+            }
+            model.hasUnsavedChanges = false
+            model.prepareForCleanTermination()
+        }
+        window.close()
+    }
+
+    func updateMainWindowMetadata(title: String, isEdited: Bool, representedURL: URL?) {
+        for window in NSApplication.shared.windows where window.identifier?.rawValue != "about" {
+            window.title = title
+            window.isDocumentEdited = isEdited
+            window.representedURL = representedURL
+        }
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let model = studioModel else {
+            return .terminateNow
+        }
+        guard StudioFilePanels.confirmDiscardOrSaveIfNeeded(model: model) else {
+            return .terminateCancel
+        }
+        model.prepareForCleanTermination()
+        return .terminateNow
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        studioModel?.prepareForCleanTermination()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -58,6 +129,13 @@ struct AVeryPersonalPainterApp: App {
         appDelegate.studioModel = model
         model.onThemeChanged = { [weak appDelegate] theme in
             appDelegate?.configureMainWindow(theme: theme)
+        }
+        model.onWindowMetadataChanged = { [weak appDelegate, weak model] title, isEdited in
+            appDelegate?.updateMainWindowMetadata(
+                title: title,
+                isEdited: isEdited,
+                representedURL: model?.currentDocumentURL
+            )
         }
     }
 
@@ -88,6 +166,23 @@ struct AVeryPersonalPainterApp: App {
                     StudioFilePanels.openAvppDocument(model: model)
                 }
                 .keyboardShortcut("o", modifiers: [.command])
+
+                Menu("Abrir reciente") {
+                    if model.recentDocumentURLs.isEmpty {
+                        Button("Sin obras recientes") {}
+                            .disabled(true)
+                    } else {
+                        ForEach(model.recentDocumentURLs, id: \.self) { url in
+                            Button(url.deletingPathExtension().lastPathComponent) {
+                                StudioFilePanels.openRecentDocument(url: url, model: model)
+                            }
+                        }
+                        Divider()
+                        Button("Limpiar recientes") {
+                            model.clearRecentDocuments()
+                        }
+                    }
+                }
             }
 
             CommandGroup(replacing: .saveItem) {

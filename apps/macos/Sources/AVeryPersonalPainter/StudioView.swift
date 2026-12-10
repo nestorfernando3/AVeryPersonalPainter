@@ -1,3 +1,4 @@
+import AVeryPersonalPainterCore
 import SwiftUI
 
 /// Museum-calm, uncluttered native macOS Studio UI built around *ligereza* (Issue #7):
@@ -50,15 +51,27 @@ struct StudioView: View {
                     .animation(.easeOut(duration: 0.16), value: model.isActivelyPainting)
                 }
 
-                // Quiet top-center toast feedback (physical sampling, rinse, save/export)
-                if let toast = model.toast {
-                    VStack {
-                        toastPill(toast)
-                            .padding(.top, 14)
+                // Top-center studio recovery banner & quiet toast feedback
+                if model.isRecoveryBannerVisible || model.toast != nil {
+                    VStack(spacing: 8) {
+                        if model.isRecoveryBannerVisible {
+                            recoveryBanner
+                                .opacity(model.isActivelyPainting ? 0.30 : 1.0)
+                                .allowsHitTesting(!model.isActivelyPainting)
+                                .transition(.move(edge: .top).combined(with: .opacity))
+                        }
+
+                        if let toast = model.toast {
+                            toastPill(toast)
+                                .allowsHitTesting(false)
+                                .transition(.move(edge: .top).combined(with: .opacity))
+                        }
+
                         Spacer()
                     }
-                    .allowsHitTesting(false)
-                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .padding(.top, 14)
+                    .animation(.easeOut(duration: 0.18), value: model.isRecoveryBannerVisible)
+                    .animation(.easeOut(duration: 0.16), value: model.isActivelyPainting)
                 }
 
                 // Spring-loaded Option+drag live Size & Water HUD pill
@@ -760,5 +773,56 @@ struct StudioView: View {
                 .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.8)
         )
         .shadow(color: .black.opacity(0.12), radius: 10, y: 3)
+    }
+
+    private var recoveryBanner: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "clock.arrow.circlepath")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Color.accentColor)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Se encontró una recuperación automática")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.primary)
+                if let date = model.recoveryTimestamp {
+                    Text("Guardado automático del \(date.formatted(date: .abbreviated, time: .shortened))")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Button {
+                model.restoreAutosaveRecovery()
+            } label: {
+                Text("Restaurar recuperación automática")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4.5)
+                    .background(Color.accentColor.opacity(0.18), in: Capsule())
+                    .foregroundStyle(Color.accentColor)
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                model.discardAutosaveRecovery()
+            } label: {
+                Text("Descartar")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4.5)
+                    .background(Color.primary.opacity(0.06), in: Capsule())
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 13)
+        .padding(.vertical, 8)
+        .background(.regularMaterial, in: Capsule())
+        .overlay(
+            Capsule()
+                .strokeBorder(Color.accentColor.opacity(0.28), lineWidth: 0.9)
+        )
+        .shadow(color: .black.opacity(0.14), radius: 12, y: 4)
     }
 }

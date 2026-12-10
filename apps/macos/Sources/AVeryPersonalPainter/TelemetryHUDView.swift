@@ -1,3 +1,4 @@
+import AVeryPersonalPainterCore
 import SwiftUI
 
 /// Discreet bottom telemetry strip with wet status, live brush reservoir meters, and engine stats.

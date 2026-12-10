@@ -33,14 +33,14 @@ private final class EngineHandleBox {
 }
 
 /// Preallocated 1024-entry contiguous circular buffer for zero-allocation stroke sample ingestion.
-private final class StrokeSampleRingBuffer {
-    static let capacity: Int = 1024
+public final class StrokeSampleRingBuffer {
+    public static let capacity: Int = 1024
 
     private let storage: UnsafeMutableBufferPointer<StrokeSampleC>
     private var head: Int = 0
     private var count: Int = 0
 
-    init() {
+    public init() {
         let ptr = UnsafeMutablePointer<StrokeSampleC>.allocate(capacity: Self.capacity)
         storage = UnsafeMutableBufferPointer(start: ptr, count: Self.capacity)
     }
@@ -49,10 +49,11 @@ private final class StrokeSampleRingBuffer {
         storage.baseAddress?.deallocate()
     }
 
-    var isEmpty: Bool { count == 0 }
-    var isFull: Bool { count == Self.capacity }
+    public var bufferedCount: Int { count }
+    public var isEmpty: Bool { count == 0 }
+    public var isFull: Bool { count == Self.capacity }
 
-    func append(_ sample: StrokeSampleC) {
+    public func append(_ sample: StrokeSampleC) {
         let writeIndex = (head + count) % Self.capacity
         storage[writeIndex] = sample
         if count == Self.capacity {
@@ -62,13 +63,13 @@ private final class StrokeSampleRingBuffer {
         }
     }
 
-    func clear() {
+    public func clear() {
         head = 0
         count = 0
     }
 
     /// Drains all buffered samples in at most two contiguous zero-copy slices.
-    func drain(into consumer: (UnsafePointer<StrokeSampleC>, Int) -> Void) {
+    public func drain(into consumer: (UnsafePointer<StrokeSampleC>, Int) -> Void) {
         guard count > 0, let base = storage.baseAddress else { return }
         let firstCount = min(count, Self.capacity - head)
         consumer(base.advanced(by: head), firstCount)
@@ -84,7 +85,7 @@ private final class StrokeSampleRingBuffer {
 
 /// Clean `@MainActor` Swift 6 wrapper around the opaque Rust `AvppEngine` handle.
 @MainActor
-final class EngineBridge {
+public final class EngineBridge {
     private static let mixingTrayDim = 512
     private static let mixingTrayByteCount = 512 * 512 * 4
 
@@ -93,12 +94,14 @@ final class EngineBridge {
     private var mixingTrayScratch = Data(count: EngineBridge.mixingTrayByteCount)
     private let displayP3Space = CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
 
-    var isAttached: Bool {
+    public init() {}
+
+    public var isAttached: Bool {
         handleBox?.raw != nil
     }
 
     @discardableResult
-    func attach(
+    public func attach(
         metalLayer: CAMetalLayer,
         surfaceWidth: UInt32,
         surfaceHeight: UInt32,
@@ -122,7 +125,7 @@ final class EngineBridge {
         return true
     }
 
-    func shutdown() {
+    public func shutdown() {
         sampleRing.clear()
         handleBox?.destroyNow()
         handleBox = nil
@@ -130,28 +133,28 @@ final class EngineBridge {
 
     // MARK: - Surface & Viewport
 
-    func resizeSurface(width: UInt32, height: UInt32, scaleFactor: Float) {
+    public func resizeSurface(width: UInt32, height: UInt32, scaleFactor: Float) {
         guard let handle = handleBox?.raw else { return }
         engine_resize_surface(handle, max(width, 1), max(height, 1), max(scaleFactor, 1.0))
     }
 
-    func setCanvasPreset(_ preset: CanvasPresetChoice) {
+    public func setCanvasPreset(_ preset: CanvasPresetChoice) {
         guard let handle = handleBox?.raw else { return }
         sampleRing.clear()
         engine_set_canvas_preset(handle, preset.ffiValue)
     }
 
-    func setViewport(_ camera: ViewportCamera) {
+    public func setViewport(_ camera: ViewportCamera) {
         guard let handle = handleBox?.raw else { return }
         engine_set_viewport(handle, camera.ffiState)
     }
 
-    func setStudioTheme(_ theme: StudioThemeChoice) {
+    public func setStudioTheme(_ theme: StudioThemeChoice) {
         guard let handle = handleBox?.raw else { return }
         engine_set_studio_theme(handle, theme.ffiValue)
     }
 
-    func setRenderMode(moistureMap: Bool) {
+    public func setRenderMode(moistureMap: Bool) {
         guard let handle = handleBox?.raw else { return }
         let mode = moistureMap
             ? UInt32(AvppRenderMode_MoistureMap.rawValue)
@@ -161,28 +164,28 @@ final class EngineBridge {
 
     // MARK: - Tools, Pigments & Recipes
 
-    func setTool(_ tool: ToolChoice) {
+    public func setTool(_ tool: ToolChoice) {
         guard let handle = handleBox?.raw else { return }
         engine_set_tool(handle, tool.ffiValue)
     }
 
-    func setPigmentIndex(_ index: UInt32) {
+    public func setPigmentIndex(_ index: UInt32) {
         guard let handle = handleBox?.raw else { return }
         engine_set_pigment(handle, index)
     }
 
-    func setPigmentRecipe(_ recipe: PigmentRecipeModel) {
+    public func setPigmentRecipe(_ recipe: PigmentRecipeModel) {
         guard let handle = handleBox?.raw else { return }
         engine_set_pigment_recipe(handle, recipe.ffiValue)
     }
 
-    func activePigmentRecipe() -> PigmentRecipeModel {
+    public func activePigmentRecipe() -> PigmentRecipeModel {
         guard let handle = handleBox?.raw else { return .single(slot: 0, water: 0.65, load: 0.72) }
         return PigmentRecipeModel(cValue: engine_get_pigment_recipe(handle))
     }
 
     @discardableResult
-    func setCustomPigment(
+    public func setCustomPigment(
         slot: UInt32,
         r: Float,
         g: Float,
@@ -196,39 +199,39 @@ final class EngineBridge {
         }
     }
 
-    func rinseBrush() {
+    public func rinseBrush() {
         guard let handle = handleBox?.raw else { return }
         engine_rinse_brush(handle)
     }
 
-    func setBrushSize(_ sizePx: Float) {
+    public func setBrushSize(_ sizePx: Float) {
         guard let handle = handleBox?.raw else { return }
         engine_set_brush_size(handle, sizePx)
     }
 
-    func setBrushWater(_ water: Float) {
+    public func setBrushWater(_ water: Float) {
         guard let handle = handleBox?.raw else { return }
         engine_set_brush_water(handle, water)
     }
 
-    func setBrushLoad(_ load: Float) {
+    public func setBrushLoad(_ load: Float) {
         guard let handle = handleBox?.raw else { return }
         engine_set_brush_load(handle, load)
     }
 
     // MARK: - Input Curves, Support & Physics
 
-    func setStabilization(_ mode: StabilizationChoice) {
+    public func setStabilization(_ mode: StabilizationChoice) {
         guard let handle = handleBox?.raw else { return }
         engine_set_stabilization(handle, mode.ffiValue)
     }
 
-    func setPressurePreset(_ preset: PressurePresetChoice) {
+    public func setPressurePreset(_ preset: PressurePresetChoice) {
         guard let handle = handleBox?.raw else { return }
         engine_set_pressure_preset(handle, preset.ffiValue)
     }
 
-    func setPressureSpline(_ spline: PressureSplineState) {
+    public func setPressureSpline(_ spline: PressureSplineState) {
         guard let handle = handleBox?.raw else { return }
         engine_set_pressure_spline(
             handle,
@@ -240,46 +243,46 @@ final class EngineBridge {
         )
     }
 
-    func setSupport(kind: SupportKindChoice, warmth: Float) {
+    public func setSupport(kind: SupportKindChoice, warmth: Float) {
         guard let handle = handleBox?.raw else { return }
         engine_set_support(handle, kind.ffiValue, warmth)
     }
 
-    func supportKind() -> SupportKindChoice {
+    public func supportKind() -> SupportKindChoice {
         guard let handle = handleBox?.raw else { return .coldPress }
         return SupportKindChoice(ffiRawValue: engine_get_support_kind(handle))
     }
 
-    func supportWarmth() -> Float {
+    public func supportWarmth() -> Float {
         guard let handle = handleBox?.raw else { return 0.35 }
         return engine_get_support_warmth(handle)
     }
 
-    func setGravity(x: Float, y: Float) {
+    public func setGravity(x: Float, y: Float) {
         guard let handle = handleBox?.raw else { return }
         engine_set_gravity(handle, x, y)
     }
 
-    func setDryingPaused(_ paused: Bool) {
+    public func setDryingPaused(_ paused: Bool) {
         guard let handle = handleBox?.raw else { return }
         engine_set_drying_paused(handle, paused)
     }
 
-    func setDryingSpeed(_ speed: Float) {
+    public func setDryingSpeed(_ speed: Float) {
         guard let handle = handleBox?.raw else { return }
         engine_set_drying_speed(handle, speed)
     }
 
     // MARK: - Stroke Samples & Canvas Actions
 
-    func enqueueStrokeSample(_ sample: StrokeSampleC) {
+    public func enqueueStrokeSample(_ sample: StrokeSampleC) {
         if sampleRing.isFull {
             drainStrokeSamples()
         }
         sampleRing.append(sample)
     }
 
-    func drainStrokeSamples() {
+    public func drainStrokeSamples() {
         guard let handle = handleBox?.raw else {
             sampleRing.clear()
             return
@@ -289,17 +292,17 @@ final class EngineBridge {
         }
     }
 
-    func wetEntireSupport(amount: Float) {
+    public func wetEntireSupport(amount: Float) {
         guard let handle = handleBox?.raw else { return }
         engine_wet_entire_support(handle, amount)
     }
 
-    func dryInstantly() {
+    public func dryInstantly() {
         guard let handle = handleBox?.raw else { return }
         engine_dry_instantly(handle)
     }
 
-    func clearCanvas() {
+    public func clearCanvas() {
         guard let handle = handleBox?.raw else { return }
         sampleRing.clear()
         engine_clear_canvas(handle)
@@ -307,24 +310,24 @@ final class EngineBridge {
 
     // MARK: - Layers
 
-    func layerCount() -> UInt32 {
+    public func layerCount() -> UInt32 {
         guard let handle = handleBox?.raw else { return 0 }
         return engine_layer_count(handle)
     }
 
-    func activeLayerIndex() -> UInt32 {
+    public func activeLayerIndex() -> UInt32 {
         guard let handle = handleBox?.raw else { return 0 }
         return engine_active_layer_index(handle)
     }
 
-    func layerInfo(at index: UInt32) -> LayerItem? {
+    public func layerInfo(at index: UInt32) -> LayerItem? {
         guard let handle = handleBox?.raw else { return nil }
         let c = engine_get_layer_info(handle, index)
         return LayerItem(index: Int(index), cValue: c)
     }
 
     @discardableResult
-    func addLayer(name: String) -> UInt32 {
+    public func addLayer(name: String) -> UInt32 {
         guard let handle = handleBox?.raw else { return UInt32.max }
         return name.withCString { cStr in
             engine_add_layer(handle, cStr)
@@ -332,45 +335,45 @@ final class EngineBridge {
     }
 
     @discardableResult
-    func duplicateLayer(at index: UInt32) -> Int32 {
+    public func duplicateLayer(at index: UInt32) -> Int32 {
         guard let handle = handleBox?.raw else { return -1 }
         return engine_duplicate_layer(handle, index)
     }
 
     @discardableResult
-    func deleteLayer(at index: UInt32) -> Bool {
+    public func deleteLayer(at index: UInt32) -> Bool {
         guard let handle = handleBox?.raw else { return false }
         return engine_delete_layer(handle, index)
     }
 
     @discardableResult
-    func selectLayer(at index: UInt32) -> Bool {
+    public func selectLayer(at index: UInt32) -> Bool {
         guard let handle = handleBox?.raw else { return false }
         return engine_select_layer(handle, index)
     }
 
     @discardableResult
-    func moveLayer(from: UInt32, to: UInt32) -> Bool {
+    public func moveLayer(from: UInt32, to: UInt32) -> Bool {
         guard let handle = handleBox?.raw else { return false }
         return engine_move_layer(handle, from, to)
     }
 
-    func setLayerVisibility(at index: UInt32, visible: Bool) {
+    public func setLayerVisibility(at index: UInt32, visible: Bool) {
         guard let handle = handleBox?.raw else { return }
         engine_set_layer_visibility(handle, index, visible)
     }
 
-    func setLayerOpacity(at index: UInt32, opacity: Float) {
+    public func setLayerOpacity(at index: UInt32, opacity: Float) {
         guard let handle = handleBox?.raw else { return }
         engine_set_layer_opacity(handle, index, opacity)
     }
 
-    func setLayerLocked(at index: UInt32, locked: Bool) {
+    public func setLayerLocked(at index: UInt32, locked: Bool) {
         guard let handle = handleBox?.raw else { return }
         engine_set_layer_locked(handle, index, locked)
     }
 
-    func renameLayer(at index: UInt32, name: String) {
+    public func renameLayer(at index: UInt32, name: String) {
         guard let handle = handleBox?.raw else { return }
         name.withCString { cStr in
             engine_rename_layer(handle, index, cStr)
@@ -378,14 +381,14 @@ final class EngineBridge {
     }
 
     @discardableResult
-    func mergeLayerDown(at index: UInt32) -> Bool {
+    public func mergeLayerDown(at index: UInt32) -> Bool {
         guard let handle = handleBox?.raw else { return false }
         return engine_merge_layer_down(handle, index)
     }
 
     // MARK: - Mixing Tray & Physical Sampling
 
-    func strokeMixingTray(
+    public func strokeMixingTray(
         x: Float,
         y: Float,
         prevX: Float,
@@ -397,17 +400,17 @@ final class EngineBridge {
         engine_stroke_mixing_tray(handle, x, y, prevX, prevY, pressure, isStart)
     }
 
-    func sampleMixingTray(x: Float, y: Float) -> PigmentRecipeModel {
+    public func sampleMixingTray(x: Float, y: Float) -> PigmentRecipeModel {
         guard let handle = handleBox?.raw else { return .cleanWater() }
         return PigmentRecipeModel(cValue: engine_sample_mixing_tray(handle, x, y))
     }
 
-    func clearMixingTray() {
+    public func clearMixingTray() {
         guard let handle = handleBox?.raw else { return }
         engine_clear_mixing_tray(handle)
     }
 
-    func renderMixingTrayImage() -> CGImage? {
+    public func renderMixingTrayImage() -> CGImage? {
         guard let handle = handleBox?.raw else { return nil }
         if mixingTrayScratch.count != Self.mixingTrayByteCount {
             mixingTrayScratch = Data(count: Self.mixingTrayByteCount)
@@ -437,7 +440,7 @@ final class EngineBridge {
         )
     }
 
-    func sampleCanvasPhysical(x: Float, y: Float) -> SampledRecipeResultModel {
+    public func sampleCanvasPhysical(x: Float, y: Float) -> SampledRecipeResultModel {
         guard let handle = handleBox?.raw else {
             return SampledRecipeResultModel(cValue: AvppSampledRecipeC())
         }
@@ -447,25 +450,25 @@ final class EngineBridge {
     // MARK: - Undo / Redo & Documents
 
     @discardableResult
-    func undo() -> Bool {
+    public func undo() -> Bool {
         guard let handle = handleBox?.raw else { return false }
         return engine_undo(handle)
     }
 
     @discardableResult
-    func redo() -> Bool {
+    public func redo() -> Bool {
         guard let handle = handleBox?.raw else { return false }
         return engine_redo(handle)
     }
 
-    func newDocument(preset: CanvasPresetChoice, support: SupportKindChoice, warmth: Float) {
+    public func newDocument(preset: CanvasPresetChoice, support: SupportKindChoice, warmth: Float) {
         guard let handle = handleBox?.raw else { return }
         sampleRing.clear()
         engine_new_document(handle, preset.ffiValue, support.ffiValue, warmth)
     }
 
     @discardableResult
-    func saveAvpp(path: String) -> Bool {
+    public func saveAvpp(path: String) -> Bool {
         guard let handle = handleBox?.raw else { return false }
         return path.withCString { cStr in
             engine_save_avpp(handle, cStr)
@@ -473,7 +476,7 @@ final class EngineBridge {
     }
 
     @discardableResult
-    func loadAvpp(path: String) -> Bool {
+    public func loadAvpp(path: String) -> Bool {
         guard let handle = handleBox?.raw else { return false }
         sampleRing.clear()
         return path.withCString { cStr in
@@ -482,7 +485,7 @@ final class EngineBridge {
     }
 
     @discardableResult
-    func exportImage(path: String, format: ExportFormatChoice) -> Bool {
+    public func exportImage(path: String, format: ExportFormatChoice) -> Bool {
         guard let handle = handleBox?.raw else { return false }
         return path.withCString { cStr in
             engine_export_image(handle, cStr, format.ffiValue)
@@ -492,13 +495,13 @@ final class EngineBridge {
     // MARK: - Frame Loop & Telemetry
 
     @discardableResult
-    func tickAndRender(dtSec: Float) -> Bool {
+    public func tickAndRender(dtSec: Float) -> Bool {
         guard let handle = handleBox?.raw else { return false }
         drainStrokeSamples()
         return engine_tick_and_render(handle, dtSec)
     }
 
-    func pollTelemetry() -> TelemetrySnapshot {
+    public func pollTelemetry() -> TelemetrySnapshot {
         guard let handle = handleBox?.raw else { return TelemetrySnapshot() }
         return TelemetrySnapshot(cValue: engine_get_telemetry(handle))
     }

@@ -1,3 +1,4 @@
+import AVeryPersonalPainterCore
 import SwiftUI
 
 /// Compact Layers Popover implementing ADR-0003 & Issue #12:

@@ -1,3 +1,4 @@
+import AVeryPersonalPainterCore
 import SwiftUI
 
 /// Support & Physics Popover exposing all 4 curated cotton papers, live paper warmth,

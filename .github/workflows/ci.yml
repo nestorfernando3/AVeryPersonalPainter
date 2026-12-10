@@ -52,6 +52,9 @@ jobs:
       - name: Package macOS .app bundle
         run: ./scripts/package-macos.sh --release
 
+      - name: Run macOS Swift 6 unit tests
+        run: swift test --package-path apps/macos
+
       - name: Verify AppIcon and .avpp metadata inside .app
         run: |
           test -f dist/AVeryPersonalPainter.app/Contents/Resources/AppIcon.icns
