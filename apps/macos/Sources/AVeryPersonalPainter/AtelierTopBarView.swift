@@ -67,7 +67,9 @@ struct AtelierTopBarView: View {
                 .foregroundStyle(.primary)
                 .lineLimit(1)
 
-            LiquidGlassDivider(.vertical(height: 11))
+            Rectangle()
+                .fill(Color.primary.opacity(colorScheme == .dark ? 0.34 : 0.28))
+                .frame(width: 1.0, height: 12)
                 .padding(.leading, 10)
                 .padding(.trailing, 4)
 

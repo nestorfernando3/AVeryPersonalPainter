@@ -120,12 +120,12 @@ final class ReferencePanelController: NSObject, NSWindowDelegate {
             x = sidebarOnRight
                 ? mainFrame.maxX - width - sidebarClearance
                 : mainFrame.minX + sidebarClearance
-            y = mainFrame.maxY - height - 76
+            y = mainFrame.maxY - height - 108
         } else if let visible {
             x = sidebarOnRight
                 ? visible.maxX - width - sidebarClearance
                 : visible.minX + sidebarClearance
-            y = visible.maxY - height - 76
+            y = visible.maxY - height - 108
         } else {
             return NSRect(x: 780, y: 260, width: width, height: height)
         }
