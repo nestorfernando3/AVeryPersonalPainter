@@ -286,12 +286,28 @@ pub fn centripetal_catmull_rom_segment(p0: Vec2, p1: Vec2, p2: Vec2, p3: Vec2) -
 ///
 /// Uses a 1-sample lookahead so every emitted span `[p1, p2]` has exact `C^1` centripetal
 /// tangents from `[p0, p1, p2, p3]`, flushing cleanly on `StrokePhase::Up`.
-#[derive(Clone, Debug, Default)]
+/// Defers emitting dab 0 on `StrokePhase::Down` until the first displacement (`Move`) or
+/// lift-off (`Up`) arrives so directional brushes receive a valid forward chord tangent
+/// from dab 0 and stationary taps emit one clean centered `STROKE_START | STROKE_END` dab.
+#[derive(Clone, Debug)]
 pub struct CatmullRomArcResampler {
     history: VecDeque<FilteredControlPoint>,
     arc_carry: f64,
     last_tangent: Vec2,
     active: bool,
+    start_emitted: bool,
+}
+
+impl Default for CatmullRomArcResampler {
+    fn default() -> Self {
+        Self {
+            history: VecDeque::new(),
+            arc_carry: 0.0,
+            last_tangent: Vec2::X,
+            active: false,
+            start_emitted: false,
+        }
+    }
 }
 
 impl CatmullRomArcResampler {
@@ -304,6 +320,7 @@ impl CatmullRomArcResampler {
         self.arc_carry = 0.0;
         self.last_tangent = Vec2::X;
         self.active = false;
+        self.start_emitted = false;
     }
 
     pub fn is_active(&self) -> bool {
@@ -324,19 +341,20 @@ impl CatmullRomArcResampler {
             self.reset();
             self.active = true;
             self.history.push_back(point);
-            out.push(ResampledPoint {
-                pos: point.pos,
-                vel: Vec2::ZERO,
-                tangent: self.last_tangent,
-                pressure: point.pressure,
-                altitude: point.altitude,
-                azimuth: point.azimuth,
-                barrel_rotation: point.barrel_rotation,
-                pointer_kind: point.pointer_kind,
-                is_start: true,
-                is_end: phase == StrokePhase::Up,
-            });
             if phase == StrokePhase::Up {
+                self.start_emitted = true;
+                out.push(ResampledPoint {
+                    pos: point.pos,
+                    vel: Vec2::ZERO,
+                    tangent: self.last_tangent,
+                    pressure: point.pressure,
+                    altitude: point.altitude,
+                    azimuth: point.azimuth,
+                    barrel_rotation: point.barrel_rotation,
+                    pointer_kind: point.pointer_kind,
+                    is_start: true,
+                    is_end: true,
+                });
                 self.reset();
             }
             return;
@@ -344,11 +362,67 @@ impl CatmullRomArcResampler {
 
         // Ignore duplicate zero-displacement Move samples unless lifting up.
         if phase != StrokePhase::Up {
-            if let Some(prev) = self.history.back() {
+            if let Some(prev) = self.history.back_mut() {
                 if prev.pos.distance(point.pos) < 1e-3 {
+                    if !self.start_emitted {
+                        prev.pressure = prev.pressure.max(point.pressure);
+                    }
                     return;
                 }
             }
+        }
+
+        // Emit dab 0 once the initial stroke direction arrives (or immediately as a centered
+        // single-tap dab on stationary Down -> Up with zero movement).
+        if !self.start_emitted {
+            let p0 = self.history[0];
+            let delta = point.pos - p0.pos;
+            let dist = delta.length();
+            if !dist.is_finite() || dist < 1e-3 {
+                self.start_emitted = true;
+                out.push(ResampledPoint {
+                    pos: p0.pos,
+                    vel: Vec2::ZERO,
+                    tangent: self.last_tangent,
+                    pressure: p0.pressure.max(point.pressure),
+                    altitude: p0.altitude,
+                    azimuth: p0.azimuth,
+                    barrel_rotation: p0.barrel_rotation,
+                    pointer_kind: p0.pointer_kind,
+                    is_start: true,
+                    is_end: true,
+                });
+                if phase == StrokePhase::Up {
+                    self.reset();
+                }
+                return;
+            }
+
+            let raw_dir = delta / dist;
+            let chord_dir = if raw_dir.x.is_finite()
+                && raw_dir.y.is_finite()
+                && raw_dir.length_squared() > 1e-6
+            {
+                raw_dir
+            } else {
+                self.last_tangent
+            };
+            let dt = ((point.time_sec - p0.time_sec) as f32).clamp(1e-4, 0.25);
+            let speed = (dist / dt).min(MAX_VELOCITY_PX_PER_SEC);
+            self.last_tangent = chord_dir;
+            self.start_emitted = true;
+            out.push(ResampledPoint {
+                pos: p0.pos,
+                vel: chord_dir * speed,
+                tangent: chord_dir,
+                pressure: p0.pressure,
+                altitude: p0.altitude,
+                azimuth: p0.azimuth,
+                barrel_rotation: p0.barrel_rotation,
+                pointer_kind: p0.pointer_kind,
+                is_start: true,
+                is_end: false,
+            });
         }
 
         self.history.push_back(point);
@@ -379,13 +453,19 @@ impl CatmullRomArcResampler {
                 let p1 = self.history[1];
                 let p2 = self.history[2];
                 let virtual_prev = mirror_point(p0, p1);
-                let _ = self.resample_span(virtual_prev, p0, p1, p2, &spacing_for_pressure, out);
+                let first_dist =
+                    self.resample_span(virtual_prev, p0, p1, p2, &spacing_for_pressure, out);
 
                 if phase == StrokePhase::Up {
                     let virtual_next = mirror_point(p2, p1);
                     let last_dist =
                         self.resample_span(p0, p1, p2, virtual_next, &spacing_for_pressure, out);
-                    self.finalize_stroke_end(p1, p2, last_dist, &spacing_for_pressure, out);
+                    let effective_rem = if p1.pos.distance(p2.pos) < 1e-3 {
+                        last_dist.or(first_dist)
+                    } else {
+                        last_dist
+                    };
+                    self.finalize_stroke_end(p1, p2, effective_rem, &spacing_for_pressure, out);
                     self.reset();
                 }
             }
@@ -398,13 +478,18 @@ impl CatmullRomArcResampler {
                 let p1 = self.history[1];
                 let p2 = self.history[2];
                 let p3 = self.history[3];
-                let _ = self.resample_span(p0, p1, p2, p3, &spacing_for_pressure, out);
+                let prev_dist = self.resample_span(p0, p1, p2, p3, &spacing_for_pressure, out);
 
                 if phase == StrokePhase::Up {
                     let virtual_next = mirror_point(p3, p2);
                     let last_dist =
                         self.resample_span(p1, p2, p3, virtual_next, &spacing_for_pressure, out);
-                    self.finalize_stroke_end(p2, p3, last_dist, &spacing_for_pressure, out);
+                    let effective_rem = if p2.pos.distance(p3.pos) < 1e-3 {
+                        last_dist.or(prev_dist)
+                    } else {
+                        last_dist
+                    };
+                    self.finalize_stroke_end(p2, p3, effective_rem, &spacing_for_pressure, out);
                     self.reset();
                 }
             }
@@ -712,5 +797,70 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn resampler_emits_oriented_dab0_on_first_move_and_single_tap_on_stationary_up() {
+        let spacing = |_: f32, _: PointerKind| 6.0f32;
+        let mk_pt = |x: f32, y: f32, pressure: f32, time_sec: f64| FilteredControlPoint {
+            pos: Vec2::new(x, y),
+            pressure,
+            altitude: FRAC_PI_2,
+            azimuth: 0.0,
+            barrel_rotation: 0.0,
+            time_sec,
+            pointer_kind: PointerKind::Pen,
+        };
+
+        // 1. Stationary single-tap (Down -> zero-move Move -> Up with 0.0 pressure) emits 1 centered point.
+        let mut r = CatmullRomArcResampler::new();
+        let mut pts = Vec::new();
+        r.push_point(
+            mk_pt(80.0, 90.0, 0.45, 0.00),
+            StrokePhase::Down,
+            spacing,
+            &mut pts,
+        );
+        assert!(pts.is_empty());
+        r.push_point(
+            mk_pt(80.0, 90.0, 0.72, 0.01),
+            StrokePhase::Move,
+            spacing,
+            &mut pts,
+        );
+        assert!(pts.is_empty());
+        r.push_point(
+            mk_pt(80.0, 90.0, 0.00, 0.02),
+            StrokePhase::Up,
+            spacing,
+            &mut pts,
+        );
+        assert_eq!(pts.len(), 1);
+        assert!(pts[0].is_start && pts[0].is_end);
+        assert_eq!(pts[0].pos, Vec2::new(80.0, 90.0));
+        assert_eq!(pts[0].vel, Vec2::ZERO);
+        assert!((pts[0].pressure - 0.72).abs() < 1e-6);
+
+        // 2. Diagonal stroke starts emitting at dab 0 with exact forward chord tangent & velocity on Move 1.
+        pts.clear();
+        r.push_point(
+            mk_pt(10.0, 20.0, 0.6, 0.00),
+            StrokePhase::Down,
+            spacing,
+            &mut pts,
+        );
+        assert!(pts.is_empty());
+        r.push_point(
+            mk_pt(40.0, 60.0, 0.6, 0.02),
+            StrokePhase::Move,
+            spacing,
+            &mut pts,
+        );
+        assert_eq!(pts.len(), 1);
+        assert!(pts[0].is_start && !pts[0].is_end);
+        assert_eq!(pts[0].pos, Vec2::new(10.0, 20.0));
+        let want_dir = Vec2::new(30.0, 40.0).normalize();
+        assert!((pts[0].tangent - want_dir).length() < 1e-5);
+        assert!(pts[0].vel.length() > 100.0);
     }
 }

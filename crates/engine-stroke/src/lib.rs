@@ -385,6 +385,7 @@ impl StrokePipeline {
         self.one_euro.reset();
         self.circular_window.reset();
         self.resampler.reset();
+        self.emitter.reset_stroke_state();
         self.resampled_scratch.clear();
     }
 
@@ -684,7 +685,7 @@ mod tests {
             ..BrushConfig::default()
         };
 
-        // Hover produces zero dabs; Cancel resets cleanly.
+        // Hover produces zero dabs; Cancel before movement discards uncommitted Down cleanly.
         let mut pipe = StrokePipeline::new(StrokePipelineConfig::default());
         let mut dabs = Vec::new();
         pipe.process_samples(
@@ -723,7 +724,45 @@ mod tests {
             &brush,
             &mut dabs,
         );
-        // Only the initial Down dab was emitted before Cancel reset the stroke.
+        assert_eq!(dabs.len(), 0);
+
+        // Down -> Move -> Cancel emits the oriented start dab before Cancel resets cleanly.
+        pipe.process_samples(
+            &[
+                mk_sample(
+                    20.0,
+                    10.0,
+                    0.6,
+                    FRAC_PI_2,
+                    0.0,
+                    0.03,
+                    StrokePhase::Down,
+                    PointerKind::Pen,
+                ),
+                mk_sample(
+                    32.0,
+                    10.0,
+                    0.6,
+                    FRAC_PI_2,
+                    0.0,
+                    0.04,
+                    StrokePhase::Move,
+                    PointerKind::Pen,
+                ),
+                mk_sample(
+                    40.0,
+                    10.0,
+                    0.6,
+                    FRAC_PI_2,
+                    0.0,
+                    0.05,
+                    StrokePhase::Cancel,
+                    PointerKind::Pen,
+                ),
+            ],
+            &brush,
+            &mut dabs,
+        );
         assert_eq!(dabs.len(), 1);
 
         // Eraser tip switches to AbsorbentSponge + DAB_FLAG_LIFTING.
@@ -834,16 +873,28 @@ mod tests {
             });
             let mut out = Vec::new();
             p.process_samples(
-                &[mk_sample(
-                    0.0,
-                    0.0,
-                    0.45,
-                    FRAC_PI_2,
-                    0.0,
-                    0.0,
-                    StrokePhase::Down,
-                    PointerKind::Pen,
-                )],
+                &[
+                    mk_sample(
+                        0.0,
+                        0.0,
+                        0.45,
+                        FRAC_PI_2,
+                        0.0,
+                        0.0,
+                        StrokePhase::Down,
+                        PointerKind::Pen,
+                    ),
+                    mk_sample(
+                        0.0,
+                        0.0,
+                        0.45,
+                        FRAC_PI_2,
+                        0.0,
+                        0.01,
+                        StrokePhase::Up,
+                        PointerKind::Pen,
+                    ),
+                ],
                 &brush,
                 &mut out,
             );
@@ -872,16 +923,28 @@ mod tests {
         let eval_down_pressure = |pipe: &mut StrokePipeline, raw_p: f32| {
             let mut out = Vec::new();
             pipe.process_samples(
-                &[mk_sample(
-                    10.0,
-                    10.0,
-                    raw_p,
-                    FRAC_PI_2,
-                    0.0,
-                    0.0,
-                    StrokePhase::Down,
-                    PointerKind::Pen,
-                )],
+                &[
+                    mk_sample(
+                        10.0,
+                        10.0,
+                        raw_p,
+                        FRAC_PI_2,
+                        0.0,
+                        0.0,
+                        StrokePhase::Down,
+                        PointerKind::Pen,
+                    ),
+                    mk_sample(
+                        10.0,
+                        10.0,
+                        raw_p,
+                        FRAC_PI_2,
+                        0.0,
+                        0.01,
+                        StrokePhase::Up,
+                        PointerKind::Pen,
+                    ),
+                ],
                 &brush,
                 &mut out,
             );
@@ -1123,9 +1186,9 @@ mod tests {
             &mut fan_dabs,
         );
         assert!(fan_dabs.len() >= 10);
-        for d in &fan_dabs[1..] {
+        for d in &fan_dabs {
             assert_ne!(d.flags & DAB_FLAG_FAN_BRISTLES, 0);
-            assert!(d.radius_major / d.radius_minor >= 3.0);
+            assert!(d.radius_major / d.radius_minor >= 3.5);
             assert!(
                 wrap_signed_pi(d.angle_rad - FRAC_PI_2).abs() < 0.05,
                 "upright horizontal Fan dab should align perpendicular (~PI/2), got {}",
@@ -1375,6 +1438,371 @@ mod tests {
                     assert!(d.tilt_factor.is_finite());
                     assert!(d.bristle_seed.is_finite());
                     assert!(d.tool_param.is_finite());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pipeline_brush_dynamics_spacing_density_flow_and_jitter_end_to_end() {
+        use engine_core::BrushDynamics;
+
+        let mut samples = Vec::new();
+        for i in 0..=24 {
+            let t = i as f32 / 24.0;
+            let phase = if i == 0 {
+                StrokePhase::Down
+            } else if i == 24 {
+                StrokePhase::Up
+            } else {
+                StrokePhase::Move
+            };
+            samples.push(mk_sample(
+                20.0 + 300.0 * t,
+                140.0 + 30.0 * (t * TAU).sin(),
+                0.75,
+                FRAC_PI_2,
+                0.0,
+                i as f64 * 0.01,
+                phase,
+                PointerKind::Pen,
+            ));
+        }
+
+        // 1. Increasing spacing_scale strictly reduces dab density (monotonic dab count).
+        let scales = [0.45f32, 0.75, 1.0, 1.5, 2.2];
+        let mut counts = Vec::new();
+        for scale in scales {
+            let mut pipe = StrokePipeline::new(StrokePipelineConfig::default());
+            let brush = BrushConfig {
+                tool: ToolKind::WatercolorRound,
+                size_px: 56.0,
+                water: 0.70,
+                load: 0.80,
+                dynamics: BrushDynamics {
+                    spacing_scale: scale,
+                    ..BrushDynamics::default()
+                },
+                ..BrushConfig::default()
+            };
+            let mut dabs = Vec::new();
+            pipe.process_samples(&samples, &brush, &mut dabs);
+            counts.push(dabs.len());
+        }
+        for win in counts.windows(2) {
+            assert!(
+                win[0] > win[1],
+                "larger spacing_scale must decrease dab count monotonically: counts={counts:?}"
+            );
+        }
+
+        // 2. flow scales water_amount & pigment_load on every emitted dab; jitter is deterministic & finite.
+        let dyn_brush = BrushConfig {
+            tool: ToolKind::WatercolorRound,
+            size_px: 56.0,
+            water: 0.70,
+            load: 0.80,
+            dynamics: BrushDynamics {
+                flow: 0.50,
+                jitter: 0.80,
+                ..BrushDynamics::default()
+            },
+            ..BrushConfig::default()
+        };
+        for mode in [
+            StabilizationMode::DirectOneEuro,
+            StabilizationMode::SmoothCircular,
+        ] {
+            let mut p_batch = StrokePipeline::new(StrokePipelineConfig {
+                stabilization: mode,
+                ..StrokePipelineConfig::default()
+            });
+            let mut d_batch = Vec::new();
+            p_batch.process_samples(&samples, &dyn_brush, &mut d_batch);
+
+            let mut p_stream = StrokePipeline::new(StrokePipelineConfig {
+                stabilization: mode,
+                ..StrokePipelineConfig::default()
+            });
+            let mut d_stream = Vec::new();
+            for s in &samples {
+                p_stream.process_samples(&[*s], &dyn_brush, &mut d_stream);
+            }
+            assert_eq!(d_batch, d_stream);
+            assert!(d_batch.len() > 20);
+            for d in &d_batch {
+                assert!((d.water_amount - 0.35).abs() < 1e-5);
+                assert!((d.pigment_load - 0.40).abs() < 1e-5);
+                assert!(d.pos[0].is_finite() && d.pos[1].is_finite());
+                assert!(d.radius_major >= 0.65 && d.radius_minor >= 0.50);
+                assert!(d.angle_rad.is_finite());
+            }
+        }
+    }
+
+    #[test]
+    fn pipeline_watercolor_fan_starts_cleanly_at_dab0_and_smooths_sharp_curve_inertia() {
+        use core::f32::consts::PI;
+
+        let fan_brush = BrushConfig {
+            tool: ToolKind::WatercolorFan,
+            size_px: 92.0,
+            water: 0.48,
+            load: 0.78,
+            ..BrushConfig::default()
+        };
+
+        // 1. Vertical downward Fan stroke: dab 0 MUST carry downward chord velocity (> 8 px/s)
+        //    and perpendicular orientation (~PI) right at the start point so GPU never skips dab 0!
+        for mode in [
+            StabilizationMode::DirectOneEuro,
+            StabilizationMode::SmoothCircular,
+        ] {
+            let mut pipe = StrokePipeline::new(StrokePipelineConfig {
+                stabilization: mode,
+                ..StrokePipelineConfig::default()
+            });
+            let mut dabs = Vec::new();
+            pipe.process_samples(
+                &[
+                    mk_sample(
+                        100.0,
+                        100.0,
+                        0.7,
+                        FRAC_PI_2,
+                        0.0,
+                        0.00,
+                        StrokePhase::Down,
+                        PointerKind::Pen,
+                    ),
+                    mk_sample(
+                        100.0,
+                        145.0,
+                        0.7,
+                        FRAC_PI_2,
+                        0.0,
+                        0.01,
+                        StrokePhase::Move,
+                        PointerKind::Pen,
+                    ),
+                    mk_sample(
+                        100.0,
+                        190.0,
+                        0.7,
+                        FRAC_PI_2,
+                        0.0,
+                        0.02,
+                        StrokePhase::Up,
+                        PointerKind::Pen,
+                    ),
+                ],
+                &fan_brush,
+                &mut dabs,
+            );
+            assert!(dabs.len() >= 10);
+            let dab0 = dabs[0];
+            assert_ne!(dab0.flags & DAB_FLAG_STROKE_START, 0);
+            assert!((dab0.pos[0] - 100.0).abs() < 1e-3 && (dab0.pos[1] - 100.0).abs() < 1e-3);
+            let speed0 = dab0.vel[0].hypot(dab0.vel[1]);
+            assert!(
+                speed0 > 8.0 && dab0.vel[1] > 8.0 && dab0.vel[0].abs() < 1e-2,
+                "{mode:?}: Fan dab 0 must carry forward downward velocity, got {:?}",
+                dab0.vel
+            );
+            assert!(
+                wrap_signed_pi(dab0.angle_rad - PI).abs() < 0.05,
+                "{mode:?}: Fan dab 0 on vertical drag should align perpendicular (~PI), got {}",
+                dab0.angle_rad
+            );
+        }
+
+        // 2. Sharp 90° L-turn: angular inertia prevents brittle sudden jumps across the corner.
+        let mut corner_samples = Vec::new();
+        let mut t = 0.0f64;
+        for i in 0..=8 {
+            corner_samples.push(mk_sample(
+                50.0 + i as f32 * 16.0,
+                80.0,
+                0.75,
+                FRAC_PI_2,
+                0.0,
+                t,
+                if i == 0 {
+                    StrokePhase::Down
+                } else {
+                    StrokePhase::Move
+                },
+                PointerKind::Pen,
+            ));
+            t += 0.01;
+        }
+        for i in 1..=10 {
+            corner_samples.push(mk_sample(
+                178.0,
+                80.0 + i as f32 * 16.0,
+                0.75,
+                FRAC_PI_2,
+                0.0,
+                t,
+                if i == 10 {
+                    StrokePhase::Up
+                } else {
+                    StrokePhase::Move
+                },
+                PointerKind::Pen,
+            ));
+            t += 0.01;
+        }
+        let mut pipe = StrokePipeline::new(StrokePipelineConfig::default());
+        let mut corner_dabs = Vec::new();
+        pipe.process_samples(&corner_samples, &fan_brush, &mut corner_dabs);
+        assert!(corner_dabs.len() > 25);
+
+        let max_step_jump = corner_dabs
+            .windows(2)
+            .map(|w| wrap_signed_pi(w[1].angle_rad - w[0].angle_rad).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            max_step_jump < 0.65,
+            "Fan angular inertia should prevent sharp brittle jumps through a 90° corner, got max jump {max_step_jump:.3} rad"
+        );
+        assert!(wrap_signed_pi(corner_dabs.first().unwrap().angle_rad - FRAC_PI_2).abs() < 0.05);
+        assert!(wrap_signed_pi(corner_dabs.last().unwrap().angle_rad - PI).abs() < 0.10);
+        for d in &corner_dabs {
+            assert!(d.radius_major / d.radius_minor >= 3.5);
+        }
+    }
+
+    #[test]
+    fn pipeline_kneaded_eraser_and_all_tools_emit_clean_single_tap_dab_lift() {
+        // Stationary single tap (Down -> Up at identical position, with realistic 0.0 lift pressure).
+        let tap_samples = [
+            mk_sample(
+                124.0,
+                256.0,
+                0.68,
+                FRAC_PI_2,
+                0.4,
+                1.00,
+                StrokePhase::Down,
+                PointerKind::Pen,
+            ),
+            mk_sample(
+                124.0,
+                256.0,
+                0.0,
+                FRAC_PI_2,
+                0.4,
+                1.04,
+                StrokePhase::Up,
+                PointerKind::Pen,
+            ),
+        ];
+
+        let kneaded_brush = BrushConfig {
+            tool: ToolKind::KneadedEraser,
+            size_px: 36.0,
+            water: 0.0,
+            load: 0.0,
+            ..BrushConfig::default()
+        };
+
+        for mode in [
+            StabilizationMode::DirectOneEuro,
+            StabilizationMode::SmoothCircular,
+        ] {
+            let mut p_batch = StrokePipeline::new(StrokePipelineConfig {
+                stabilization: mode,
+                ..StrokePipelineConfig::default()
+            });
+            let mut d_batch = Vec::new();
+            p_batch.process_samples(&tap_samples, &kneaded_brush, &mut d_batch);
+
+            let mut p_stream = StrokePipeline::new(StrokePipelineConfig {
+                stabilization: mode,
+                ..StrokePipelineConfig::default()
+            });
+            let mut d_stream = Vec::new();
+            for s in &tap_samples {
+                p_stream.process_samples(&[*s], &kneaded_brush, &mut d_stream);
+            }
+
+            assert_eq!(
+                d_batch, d_stream,
+                "{mode:?}: batched and streamed tap must match"
+            );
+            assert_eq!(
+                d_batch.len(),
+                1,
+                "{mode:?}: stationary KneadedEraser dab-lift must emit exactly 1 dab"
+            );
+            let dab = d_batch[0];
+            assert_eq!(dab.tool_kind, ToolKind::KneadedEraser as u32);
+            assert_eq!(
+                dab.flags,
+                DAB_FLAG_STROKE_START
+                    | DAB_FLAG_STROKE_END
+                    | DAB_FLAG_DRY_MEDIA
+                    | DAB_FLAG_ERASE_GRAPHITE
+            );
+            assert!((dab.pos[0] - 124.0).abs() < 1e-4 && (dab.pos[1] - 256.0).abs() < 1e-4);
+            assert_eq!(dab.vel, [0.0, 0.0]);
+            assert!(dab.angle_rad.is_finite());
+            assert!(
+                dab.pressure > 0.5,
+                "tap pressure from Down must be preserved on Up"
+            );
+            assert_eq!(dab.water_amount, 0.0);
+            assert_eq!(dab.pigment_load, 0.0);
+        }
+
+        // Verify ALL 18 tools emit clean stationary single-tap dabs with START & END and zero NaNs.
+        for mode in [
+            StabilizationMode::DirectOneEuro,
+            StabilizationMode::SmoothCircular,
+        ] {
+            let mut pipe = StrokePipeline::new(StrokePipelineConfig {
+                stabilization: mode,
+                ..StrokePipelineConfig::default()
+            });
+            for tool in ToolKind::ALL {
+                let prof = tool.profile();
+                let b = BrushConfig {
+                    tool,
+                    size_px: prof.default_size_px,
+                    water: prof.default_water,
+                    load: prof.default_load,
+                    ..BrushConfig::default()
+                };
+                let mut out = Vec::new();
+                pipe.process_samples(&tap_samples, &b, &mut out);
+                assert!(!out.is_empty(), "{mode:?}/{tool:?} dropped stationary tap");
+                if tool == ToolKind::WatercolorSplatter {
+                    assert_ne!(out.first().unwrap().flags & DAB_FLAG_STROKE_START, 0);
+                    assert_ne!(out.last().unwrap().flags & DAB_FLAG_STROKE_END, 0);
+                } else {
+                    assert_eq!(
+                        out.len(),
+                        1,
+                        "{mode:?}/{tool:?} stationary tap must emit exactly 1 dab"
+                    );
+                    assert_eq!(
+                        out[0].flags & (DAB_FLAG_STROKE_START | DAB_FLAG_STROKE_END),
+                        DAB_FLAG_STROKE_START | DAB_FLAG_STROKE_END
+                    );
+                    assert!((out[0].pos[0] - 124.0).abs() < 1e-4);
+                    assert!((out[0].pos[1] - 256.0).abs() < 1e-4);
+                    assert_eq!(out[0].vel, [0.0, 0.0]);
+                }
+                for d in &out {
+                    assert!(d.pos[0].is_finite() && d.pos[1].is_finite());
+                    assert!(d.vel[0].is_finite() && d.vel[1].is_finite());
+                    assert!(d.radius_major.is_finite() && d.radius_major > 0.0);
+                    assert!(d.radius_minor.is_finite() && d.radius_minor > 0.0);
+                    assert!(d.angle_rad.is_finite());
+                    assert!(d.pressure.is_finite());
+                    assert!(d.water_amount.is_finite());
+                    assert!(d.pigment_load.is_finite());
                 }
             }
         }
