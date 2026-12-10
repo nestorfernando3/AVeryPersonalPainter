@@ -9,21 +9,24 @@ private struct ShortcutRow: Identifiable {
 /// Calm, museum-grade 2-column Liquid Glass Atelier Shortcuts & Gestures reference sheet (`⌘/`).
 struct ShortcutsGuideView: View {
     @Binding var isPresented: Bool
+    @Environment(\.colorScheme) private var colorScheme
 
     private let brushShortcuts: [ShortcutRow] = [
         ShortcutRow(keys: "B", label: "Abrir o cerrar la Galería de 18 útiles"),
         ShortcutRow(keys: "1 – 6", label: "Cambiar entre los 6 útiles favoritos"),
         ShortcutRow(keys: "[  /  ]", label: "Reducir o aumentar tamaño del útil"),
+        ShortcutRow(keys: "Arrastrar S–L", label: "Deslizar tamaño en la cinta inferior"),
         ShortcutRow(keys: "⌥ + Arrastrar", label: "Ajustar Tamaño y Agua / Humedad en vivo"),
-        ShortcutRow(keys: "Clic derecho", label: "Menú radial rápido bajo el cursor"),
-        ShortcutRow(keys: "Doble toque Pencil", label: "Alternar entre útil activo y Pincel de Agua"),
+        ShortcutRow(keys: "Clic derecho", label: "Menú radial brújula de cristal"),
+        ShortcutRow(keys: "Doble toque Pencil", label: "Alternar útil activo y Pincel de Agua"),
     ]
 
     private let paletteShortcuts: [ShortcutRow] = [
         ShortcutRow(keys: "P", label: "Mostrar u ocultar la Paleta física y porcelana"),
         ShortcutRow(keys: "W", label: "Vaso de agua · enjuagar el útil (carga 0 %)"),
+        ShortcutRow(keys: "⌥ + Clic en Vaso", label: "Secar al instante (o tecla D / ⌘D)"),
+        ShortcutRow(keys: "Clic en Inclinación", label: "Nivel esférico de gravedad 360°"),
         ShortcutRow(keys: "I  /  ⌥⌘I", label: "Muestreo físico de receta sobre el soporte"),
-        ShortcutRow(keys: "D  /  ⌘D", label: "Secar la capa activa al instante"),
         ShortcutRow(keys: "Arrastrar pastilla", label: "Depositar pigmento directo sobre la porcelana"),
         ShortcutRow(keys: "⌥ + Clic / Clic der.", label: "Muestrear porcelana sin alterar los charcos"),
     ]
@@ -49,16 +52,18 @@ struct ShortcutsGuideView: View {
     ]
 
     var body: some View {
+        let accentForeground = LiquidGlassTokens.accentForeground(for: colorScheme)
+
         VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .center, spacing: 10) {
+            HStack(alignment: .center, spacing: 11) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 11, style: .continuous)
                         .fill(Color.clear)
                         .frame(width: 36, height: 36)
-                        .liquidGlassCard(cornerRadius: 11, isSelected: true, accent: AtelierPalette.ceruleanWet)
+                        .liquidGlassCard(cornerRadius: 11, isSelected: true, accent: accentForeground)
                     Image(systemName: "paintbrush.pointed.fill")
                         .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(AtelierPalette.ceruleanWet)
+                        .foregroundStyle(accentForeground)
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
@@ -89,7 +94,7 @@ struct ShortcutsGuideView: View {
                         rows: brushShortcuts
                     )
                     shortcutSection(
-                        title: "PALETA Y PORCELANA",
+                        title: "PALETA, AGUA Y FÍSICA",
                         symbol: "paintpalette.fill",
                         rows: paletteShortcuts
                     )
@@ -112,7 +117,7 @@ struct ShortcutsGuideView: View {
             }
         }
         .padding(20)
-        .frame(width: 668)
+        .frame(width: 680)
         .liquidGlassPopoverSurface()
     }
 
