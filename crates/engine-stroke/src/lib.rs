@@ -125,11 +125,56 @@ impl PressureCurvePreset {
     }
 }
 
-/// Monotone pressure transfer curve with anti-ghosting deadzone.
+/// Monotone custom pressure spline control points (`(p1_x, p1_y)`, `(p2_x, p2_y)`) + deadzone.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct PressureSpline {
+    pub p1_x: f32,
+    pub p1_y: f32,
+    pub p2_x: f32,
+    pub p2_y: f32,
+    pub deadzone: f32,
+}
+
+impl Default for PressureSpline {
+    fn default() -> Self {
+        Self::from_preset(PressureCurvePreset::Balanced)
+    }
+}
+
+impl PressureSpline {
+    pub const fn from_preset(preset: PressureCurvePreset) -> Self {
+        match preset {
+            PressureCurvePreset::Soft => Self {
+                p1_x: 0.25,
+                p1_y: 0.37,
+                p2_x: 0.65,
+                p2_y: 0.78,
+                deadzone: 0.02,
+            },
+            PressureCurvePreset::Balanced => Self {
+                p1_x: 0.33,
+                p1_y: 0.33,
+                p2_x: 0.66,
+                p2_y: 0.66,
+                deadzone: 0.02,
+            },
+            PressureCurvePreset::Firm => Self {
+                p1_x: 0.42,
+                p1_y: 0.24,
+                p2_x: 0.76,
+                p2_y: 0.62,
+                deadzone: 0.02,
+            },
+        }
+    }
+}
+
+/// Monotone pressure transfer curve with anti-ghosting deadzone and optional custom spline.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct PressureCurve {
     pub preset: PressureCurvePreset,
     pub deadzone: f32,
+    pub custom_spline: Option<PressureSpline>,
 }
 
 impl Default for PressureCurve {
@@ -137,6 +182,7 @@ impl Default for PressureCurve {
         Self {
             preset: PressureCurvePreset::Balanced,
             deadzone: 0.02,
+            custom_spline: None,
         }
     }
 }
@@ -146,6 +192,15 @@ impl PressureCurve {
         Self {
             preset,
             deadzone: 0.02,
+            custom_spline: None,
+        }
+    }
+
+    pub fn from_spline(spline: PressureSpline) -> Self {
+        Self {
+            preset: PressureCurvePreset::Balanced,
+            deadzone: spline.deadzone.clamp(0.0, 0.20),
+            custom_spline: Some(spline),
         }
     }
 
@@ -159,6 +214,28 @@ impl PressureCurve {
         }
         let denom = (1.0 - self.deadzone).max(1e-5);
         let norm = ((p - self.deadzone) / denom).clamp(0.0, 1.0);
+        if let Some(sp) = self.custom_spline {
+            // Monotone piecewise cubic Bezier evaluation y(x) by binary search on t in [0, 1].
+            let x1 = sp.p1_x.clamp(0.02, 0.90);
+            let y1 = sp.p1_y.clamp(0.0, 1.0);
+            let x2 = sp.p2_x.clamp(x1 + 0.02, 0.98);
+            let y2 = sp.p2_y.clamp(0.0, 1.0);
+            let mut lo = 0.0f32;
+            let mut hi = 1.0f32;
+            for _ in 0..12 {
+                let t = 0.5 * (lo + hi);
+                let mt = 1.0 - t;
+                let x = 3.0 * mt * mt * t * x1 + 3.0 * mt * t * t * x2 + t * t * t;
+                if x < norm {
+                    lo = t;
+                } else {
+                    hi = t;
+                }
+            }
+            let t = 0.5 * (lo + hi);
+            let mt = 1.0 - t;
+            return (3.0 * mt * mt * t * y1 + 3.0 * mt * t * t * y2 + t * t * t).clamp(0.0, 1.0);
+        }
         match self.preset {
             PressureCurvePreset::Soft => norm.powf(0.72),
             PressureCurvePreset::Balanced => norm,
@@ -181,11 +258,13 @@ pub struct FootprintDab {
     pub pigment_load: f32,
     pub pigment_slot: u32,
     pub tool_kind: u32,
-    /// Bit 0 = stroke start (reload reservoir), Bit 1 = stroke end, Bit 2 = lifting/eraser.
+    /// Bit 0 = stroke start, Bit 1 = stroke end, Bit 2 = watercolor lifting,
+    /// Bit 3 = dry media (graphite), Bit 4 = kneaded eraser (graphite only), Bit 5 = chisel flat.
     pub flags: u32,
     pub tilt_factor: f32,
     pub bristle_seed: f32,
-    pub _pad: f32,
+    /// Tool-specific physical scalar (hardness/burnish for graphite, reservoir scale for watercolor).
+    pub tool_param: f32,
 }
 
 const _: () = assert!(core::mem::size_of::<FootprintDab>() == 64);
@@ -193,6 +272,9 @@ const _: () = assert!(core::mem::size_of::<FootprintDab>() == 64);
 pub const DAB_FLAG_STROKE_START: u32 = 1 << 0;
 pub const DAB_FLAG_STROKE_END: u32 = 1 << 1;
 pub const DAB_FLAG_LIFTING: u32 = 1 << 2;
+pub const DAB_FLAG_DRY_MEDIA: u32 = 1 << 3;
+pub const DAB_FLAG_ERASE_GRAPHITE: u32 = 1 << 4;
+pub const DAB_FLAG_CHISEL_FLAT: u32 = 1 << 5;
 
 /// Configuration for the CPU stroke pipeline.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -249,6 +331,10 @@ impl StrokePipeline {
     pub fn set_pressure_preset(&mut self, preset: PressureCurvePreset) {
         self.config.pressure_preset = preset;
         self.emitter.set_pressure_preset(preset);
+    }
+
+    pub fn set_pressure_spline(&mut self, spline: PressureSpline) {
+        self.emitter.set_pressure_spline(spline);
     }
 
     pub fn reset(&mut self) {

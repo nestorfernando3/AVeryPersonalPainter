@@ -88,13 +88,20 @@ impl From<PointerKind> for AvppPointerKind {
     }
 }
 
-/// Tool kind enum for C ABI.
+/// Tool kind enum for C ABI (all 10 curated v1 studio instruments).
 #[repr(u32)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum AvppToolKind {
     WatercolorRound = 0,
     WaterBrush = 1,
     AbsorbentSponge = 2,
+    WatercolorMop = 3,
+    WatercolorFlat = 4,
+    WatercolorLiner = 5,
+    Graphite2H = 6,
+    Graphite2B = 7,
+    Graphite6B = 8,
+    KneadedEraser = 9,
 }
 
 impl From<AvppToolKind> for ToolKind {
@@ -109,17 +116,35 @@ impl From<ToolKind> for AvppToolKind {
             ToolKind::WatercolorRound => Self::WatercolorRound,
             ToolKind::WaterBrush => Self::WaterBrush,
             ToolKind::AbsorbentSponge => Self::AbsorbentSponge,
+            ToolKind::WatercolorMop => Self::WatercolorMop,
+            ToolKind::WatercolorFlat => Self::WatercolorFlat,
+            ToolKind::WatercolorLiner => Self::WatercolorLiner,
+            ToolKind::Graphite2H => Self::Graphite2H,
+            ToolKind::Graphite2B => Self::Graphite2B,
+            ToolKind::Graphite6B => Self::Graphite6B,
+            ToolKind::KneadedEraser => Self::KneadedEraser,
         }
     }
 }
 
-/// Pigment identifier enum for C ABI.
+/// Pigment identifier enum for C ABI (all 14 traditional v1 pigments).
 #[repr(u32)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum AvppPigmentId {
     UltramarineBlue = 0,
     IndianYellow = 1,
     BurntUmber = 2,
+    LemonYellow = 3,
+    YellowOchre = 4,
+    PyrrolRed = 5,
+    AlizarinCrimson = 6,
+    CobaltBlue = 7,
+    PhthaloBlue = 8,
+    ViridianGreen = 9,
+    BurntSienna = 10,
+    PaynesGrey = 11,
+    DioxazineViolet = 12,
+    TitaniumWhite = 13,
 }
 
 impl From<AvppPigmentId> for PigmentId {
@@ -134,6 +159,17 @@ impl From<PigmentId> for AvppPigmentId {
             PigmentId::UltramarineBlue => Self::UltramarineBlue,
             PigmentId::IndianYellow => Self::IndianYellow,
             PigmentId::BurntUmber => Self::BurntUmber,
+            PigmentId::LemonYellow => Self::LemonYellow,
+            PigmentId::YellowOchre => Self::YellowOchre,
+            PigmentId::PyrrolRed => Self::PyrrolRed,
+            PigmentId::AlizarinCrimson => Self::AlizarinCrimson,
+            PigmentId::CobaltBlue => Self::CobaltBlue,
+            PigmentId::PhthaloBlue => Self::PhthaloBlue,
+            PigmentId::ViridianGreen => Self::ViridianGreen,
+            PigmentId::BurntSienna => Self::BurntSienna,
+            PigmentId::PaynesGrey => Self::PaynesGrey,
+            PigmentId::DioxazineViolet => Self::DioxazineViolet,
+            PigmentId::TitaniumWhite => Self::TitaniumWhite,
         }
     }
 }
@@ -144,6 +180,9 @@ impl From<PigmentId> for AvppPigmentId {
 pub enum AvppCanvasPreset {
     Canvas2K = 0,
     Canvas4K = 1,
+    CanvasA4Portrait = 2,
+    CanvasA4Landscape = 3,
+    Canvas3x2Landscape = 4,
 }
 
 impl From<AvppCanvasPreset> for CanvasSizePreset {
@@ -157,6 +196,9 @@ impl From<CanvasSizePreset> for AvppCanvasPreset {
         match value {
             CanvasSizePreset::Canvas2K => Self::Canvas2K,
             CanvasSizePreset::Canvas4K => Self::Canvas4K,
+            CanvasSizePreset::CanvasA4Portrait => Self::CanvasA4Portrait,
+            CanvasSizePreset::CanvasA4Landscape => Self::CanvasA4Landscape,
+            CanvasSizePreset::Canvas3x2Landscape => Self::Canvas3x2Landscape,
         }
     }
 }

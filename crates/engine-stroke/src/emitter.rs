@@ -8,7 +8,8 @@ use engine_core::{BrushConfig, ToolKind};
 use crate::one_euro::wrap_angle_tau;
 use crate::smoothing::{lerp_angle, ResampledPoint};
 use crate::{
-    FootprintDab, PointerKind, PressureCurve, PressureCurvePreset, DAB_FLAG_LIFTING,
+    FootprintDab, PointerKind, PressureCurve, PressureCurvePreset, PressureSpline,
+    DAB_FLAG_CHISEL_FLAT, DAB_FLAG_DRY_MEDIA, DAB_FLAG_ERASE_GRAPHITE, DAB_FLAG_LIFTING,
     DAB_FLAG_STROKE_END, DAB_FLAG_STROKE_START,
 };
 
@@ -41,6 +42,10 @@ impl BrushTipEmitter {
 
     pub fn set_pressure_preset(&mut self, preset: PressureCurvePreset) {
         self.pressure_curve = PressureCurve::new(preset);
+    }
+
+    pub fn set_pressure_spline(&mut self, spline: PressureSpline) {
+        self.pressure_curve = PressureCurve::from_spline(spline);
     }
 
     pub fn reset(&mut self) {
@@ -83,10 +88,15 @@ impl BrushTipEmitter {
     pub fn emit(&mut self, pt: &ResampledPoint, brush: &BrushConfig) -> FootprintDab {
         let is_eraser = pt.pointer_kind == PointerKind::Eraser;
         let effective_tool = if is_eraser {
-            ToolKind::AbsorbentSponge
+            if brush.tool.is_dry_media() {
+                ToolKind::KneadedEraser
+            } else {
+                ToolKind::AbsorbentSponge
+            }
         } else {
             brush.tool
         };
+        let profile = effective_tool.profile();
 
         let pressure = self.effective_pressure(pt.pressure, pt.pointer_kind);
         let base_r = self.base_radius(pressure, brush);
@@ -95,10 +105,25 @@ impl BrushTipEmitter {
         let altitude = pt.altitude.clamp(0.0, FRAC_PI_2);
         let tilt_factor = (1.0 - (altitude / FRAC_PI_2)).clamp(0.0, 1.0);
 
-        // Tilting a watercolor round brush lays down its belly along the azimuth axis
-        // (aspect ratio grows smoothly from 1.0 upright up to ~2.0 at shallow tilt).
-        let radius_major = base_r * (1.0 + 0.55 * tilt_factor);
-        let radius_minor = base_r * (1.0 - 0.22 * tilt_factor).max(0.38);
+        let (radius_major, radius_minor) = match effective_tool {
+            ToolKind::WatercolorFlat => {
+                let major = base_r * (1.25 + 0.35 * tilt_factor);
+                let minor = (base_r / profile.base_aspect).max(1.8);
+                (major, minor)
+            }
+            ToolKind::Graphite2H | ToolKind::Graphite2B | ToolKind::Graphite6B => {
+                // Fine point upright -> wide side-shading ellipse when tilted (< 45°)
+                let side_shade = ((tilt_factor - 0.35) / 0.65).clamp(0.0, 1.0);
+                let major = base_r * (1.0 + 2.2 * side_shade);
+                let minor = base_r * (0.75 + 0.55 * side_shade);
+                (major, minor)
+            }
+            _ => {
+                let major = base_r * (1.0 + 0.55 * tilt_factor);
+                let minor = base_r * (1.0 - 0.22 * tilt_factor).max(0.38);
+                (major, minor)
+            }
+        };
 
         // Smoothly orient along stroke tangent when upright, transitioning to stylus azimuth
         // plus integer-periodic barrel rotation (0.0 when unsupported) as tilt increases.
@@ -121,19 +146,46 @@ impl BrushTipEmitter {
         if effective_tool == ToolKind::AbsorbentSponge {
             flags |= DAB_FLAG_LIFTING;
         }
+        if effective_tool.is_dry_media() {
+            flags |= DAB_FLAG_DRY_MEDIA;
+        }
+        if effective_tool == ToolKind::KneadedEraser {
+            flags |= DAB_FLAG_ERASE_GRAPHITE;
+        }
+        if effective_tool == ToolKind::WatercolorFlat {
+            flags |= DAB_FLAG_CHISEL_FLAT;
+        }
 
         let water_amount = match effective_tool {
-            ToolKind::WatercolorRound => brush.water.clamp(0.0, 1.0),
+            ToolKind::WatercolorRound
+            | ToolKind::WatercolorMop
+            | ToolKind::WatercolorFlat
+            | ToolKind::WatercolorLiner => brush.water.clamp(0.0, 1.0),
             ToolKind::WaterBrush => brush.water.clamp(0.0, 1.0).max(0.45),
-            ToolKind::AbsorbentSponge => 0.0,
+            ToolKind::AbsorbentSponge
+            | ToolKind::Graphite2H
+            | ToolKind::Graphite2B
+            | ToolKind::Graphite6B
+            | ToolKind::KneadedEraser => 0.0,
         };
         let pigment_load = match effective_tool {
-            ToolKind::WatercolorRound => brush.load.clamp(0.0, 1.0),
-            ToolKind::WaterBrush | ToolKind::AbsorbentSponge => 0.0,
+            ToolKind::WatercolorRound
+            | ToolKind::WatercolorMop
+            | ToolKind::WatercolorFlat
+            | ToolKind::WatercolorLiner => brush.load.clamp(0.0, 1.0),
+            ToolKind::Graphite2H | ToolKind::Graphite2B | ToolKind::Graphite6B => {
+                profile.default_load
+            }
+            ToolKind::WaterBrush | ToolKind::AbsorbentSponge | ToolKind::KneadedEraser => 0.0,
         };
 
         self.dab_index = self.dab_index.wrapping_add(1);
         let bristle_seed = ((self.dab_index as f64) * GOLDEN_RATIO_CONJUGATE).fract() as f32;
+        let tool_param = if effective_tool.is_dry_media() {
+            profile.burnish_rate
+        } else {
+            profile.reservoir_capacity
+        };
 
         FootprintDab {
             pos: [pt.pos.x, pt.pos.y],
@@ -149,7 +201,7 @@ impl BrushTipEmitter {
             flags,
             tilt_factor,
             bristle_seed,
-            _pad: 0.0,
+            tool_param,
         }
     }
 }

@@ -4,6 +4,7 @@
 
 use bytemuck::{Pod, Zeroable};
 use half::f16;
+use serde::{Deserialize, Serialize};
 
 /// Canonical spectral band count (ADR-0004).
 pub const CANONICAL_BAND_COUNT: usize = 8;
@@ -15,7 +16,7 @@ pub const BAND_WAVELENGTHS_NM: [f32; CANONICAL_BAND_COUNT] = [
 
 /// 8-band spectral vector (reflectance, transmittance, K, or S).
 #[repr(C)]
-#[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
+#[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable, Serialize, Deserialize)]
 pub struct Spectral8 {
     pub bands: [f32; CANONICAL_BAND_COUNT],
 }
@@ -64,7 +65,7 @@ impl Spectral8 {
 
 /// Kubelka (1948) optical reflectance and transmittance pair `(R(λ), T(λ))`.
 #[repr(C)]
-#[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
+#[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable, Serialize, Deserialize)]
 pub struct SpectralPair {
     pub r: Spectral8,
     pub t: Spectral8,
@@ -87,7 +88,7 @@ impl SpectralPair {
 
 /// Linear Display P3 tristimulus color.
 #[repr(C)]
-#[derive(Copy, Clone, Debug, PartialEq, Default, Pod, Zeroable)]
+#[derive(Copy, Clone, Debug, PartialEq, Default, Pod, Zeroable, Serialize, Deserialize)]
 pub struct ColorP3 {
     pub r: f32,
     pub g: f32,

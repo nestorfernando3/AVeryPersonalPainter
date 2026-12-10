@@ -11,10 +11,13 @@ engine-media.workspace = true
 engine-stroke.workspace = true
 glam.workspace = true
 half.workspace = true
+jpeg-rusturbo.workspace = true
 log.workspace = true
+lz4_flex.workspace = true
+png.workspace = true
 pollster.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 wgpu.workspace = true
-
-[dev-dependencies]
-png.workspace = true
+zip.workspace = true

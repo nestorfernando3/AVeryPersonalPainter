@@ -11,4 +11,5 @@ engine-stroke.workspace = true
 glam.workspace = true
 half.workspace = true
 log.workspace = true
+lz4_flex.workspace = true
 wgpu.workspace = true

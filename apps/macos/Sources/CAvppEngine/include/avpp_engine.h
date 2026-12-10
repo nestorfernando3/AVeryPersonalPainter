@@ -20,6 +20,9 @@ enum AvppCanvasPreset
  {
     AvppCanvasPreset_Canvas2K = 0,
     AvppCanvasPreset_Canvas4K = 1,
+    AvppCanvasPreset_CanvasA4Portrait = 2,
+    AvppCanvasPreset_CanvasA4Landscape = 3,
+    AvppCanvasPreset_Canvas3x2Landscape = 4,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
@@ -30,7 +33,7 @@ typedef uint32_t AvppCanvasPreset;
 #endif // __cplusplus
 
 /**
- * Tool kind enum for C ABI.
+ * Tool kind enum for C ABI (all 10 curated v1 studio instruments).
  */
 enum AvppToolKind
 #if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
@@ -40,6 +43,13 @@ enum AvppToolKind
     AvppToolKind_WatercolorRound = 0,
     AvppToolKind_WaterBrush = 1,
     AvppToolKind_AbsorbentSponge = 2,
+    AvppToolKind_WatercolorMop = 3,
+    AvppToolKind_WatercolorFlat = 4,
+    AvppToolKind_WatercolorLiner = 5,
+    AvppToolKind_Graphite2H = 6,
+    AvppToolKind_Graphite2B = 7,
+    AvppToolKind_Graphite6B = 8,
+    AvppToolKind_KneadedEraser = 9,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
@@ -50,7 +60,7 @@ typedef uint32_t AvppToolKind;
 #endif // __cplusplus
 
 /**
- * Pigment identifier enum for C ABI.
+ * Pigment identifier enum for C ABI (all 14 traditional v1 pigments).
  */
 enum AvppPigmentId
 #if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
@@ -60,6 +70,17 @@ enum AvppPigmentId
     AvppPigmentId_UltramarineBlue = 0,
     AvppPigmentId_IndianYellow = 1,
     AvppPigmentId_BurntUmber = 2,
+    AvppPigmentId_LemonYellow = 3,
+    AvppPigmentId_YellowOchre = 4,
+    AvppPigmentId_PyrrolRed = 5,
+    AvppPigmentId_AlizarinCrimson = 6,
+    AvppPigmentId_CobaltBlue = 7,
+    AvppPigmentId_PhthaloBlue = 8,
+    AvppPigmentId_ViridianGreen = 9,
+    AvppPigmentId_BurntSienna = 10,
+    AvppPigmentId_PaynesGrey = 11,
+    AvppPigmentId_DioxazineViolet = 12,
+    AvppPigmentId_TitaniumWhite = 13,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L

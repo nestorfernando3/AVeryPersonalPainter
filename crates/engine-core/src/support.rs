@@ -4,17 +4,78 @@
 
 use core::f32::consts::{PI, SQRT_2, TAU};
 
+use serde::{Deserialize, Serialize};
+
 use crate::spectral::Spectral8;
 
 /// Default tileable support texture resolution (1024x1024 per ADR-0005).
 pub const SUPPORT_TEXTURE_SIZE: u32 = 1024;
 
-/// Curated studio paper support kinds.
+/// Curated studio paper support kinds (all 4 v1 cotton supports from Issue #7).
 #[repr(u32)]
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum SupportKind {
+    /// Algodón Prensado en Frío (Cold Press) — balanced organic tooth (default).
     #[default]
     ColdPressCotton = 0,
+    /// Algodón Grano Grueso (Rough) — deep valleys for dramatic granulation & dry-brush.
+    RoughCotton = 1,
+    /// Algodón Prensado en Caliente (Hot Press) — silky fine surface for crisp detail & glazes.
+    HotPressCotton = 2,
+    /// Algodón Crema Cálido — warm archival ivory cotton reflectance + soft cold-press tooth.
+    WarmCreamCotton = 3,
+}
+
+impl SupportKind {
+    pub const ALL: [SupportKind; 4] = [
+        SupportKind::ColdPressCotton,
+        SupportKind::RoughCotton,
+        SupportKind::HotPressCotton,
+        SupportKind::WarmCreamCotton,
+    ];
+
+    pub fn from_u32(v: u32) -> Self {
+        match v {
+            1 => Self::RoughCotton,
+            2 => Self::HotPressCotton,
+            3 => Self::WarmCreamCotton,
+            _ => Self::ColdPressCotton,
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::ColdPressCotton => "Algodón Prensado en Frío",
+            Self::RoughCotton => "Algodón Grano Grueso",
+            Self::HotPressCotton => "Algodón Prensado en Caliente",
+            Self::WarmCreamCotton => "Algodón Crema Cálido",
+        }
+    }
+
+    pub fn default_warmth(self) -> f32 {
+        match self {
+            Self::ColdPressCotton => 0.35,
+            Self::RoughCotton => 0.38,
+            Self::HotPressCotton => 0.24,
+            Self::WarmCreamCotton => 0.80,
+        }
+    }
+}
+
+/// Alias matching multi-paper v1 support generation.
+pub type ProceduralCottonSupport = ProceduralColdPressSupport;
+
+/// Compute bare 8-band cotton paper reflectance modulated smoothly by `warmth` (`0.0..1.0`).
+pub fn paper_reflectance_for_warmth(warmth: f32) -> Spectral8 {
+    let w = warmth.clamp(0.0, 1.0);
+    // Cool bright cotton (~0.0) <-> warm archival cream cotton (~1.0)
+    const COOL: [f32; 8] = [0.942, 0.952, 0.958, 0.962, 0.964, 0.964, 0.962, 0.958];
+    const WARM: [f32; 8] = [0.805, 0.855, 0.895, 0.928, 0.948, 0.958, 0.958, 0.952];
+    let mut out = [0.0f32; 8];
+    for i in 0..8 {
+        out[i] = COOL[i] + (WARM[i] - COOL[i]) * w;
+    }
+    Spectral8::new(out)
 }
 
 /// Physical metadata describing a paper support sheet.
@@ -39,19 +100,32 @@ pub struct SupportDescriptor {
 
 impl SupportDescriptor {
     pub fn cold_press_cotton(px_per_mm: f32, seed: u64) -> Self {
+        Self::for_kind(SupportKind::ColdPressCotton, px_per_mm, 0.35, seed)
+    }
+
+    pub fn for_kind(kind: SupportKind, px_per_mm: f32, warmth: f32, seed: u64) -> Self {
+        let w = warmth.clamp(0.0, 1.0);
+        let (tile_physical_mm, absorbency, sizing) = match kind {
+            SupportKind::ColdPressCotton => (52.0, 0.62, 0.58),
+            SupportKind::RoughCotton => (64.0, 0.68, 0.52),
+            SupportKind::HotPressCotton => (36.0, 0.48, 0.72),
+            SupportKind::WarmCreamCotton => (50.0, 0.64, 0.56),
+        };
+        let paper_reflectance = if kind == SupportKind::ColdPressCotton && (w - 0.35).abs() < 1e-4 {
+            Spectral8::new([0.905, 0.928, 0.942, 0.952, 0.958, 0.962, 0.960, 0.954])
+        } else {
+            paper_reflectance_for_warmth(w)
+        };
         Self {
-            kind: SupportKind::ColdPressCotton,
-            name: "Algodón Prensado en Frío",
+            kind,
+            name: kind.display_name(),
             px_per_mm,
-            tile_physical_mm: 52.0,
-            absorbency: 0.62,
-            sizing: 0.58,
-            warmth: 0.35,
+            tile_physical_mm,
+            absorbency,
+            sizing,
+            warmth: w,
             seed,
-            // Warm natural cotton paper (~94% reflectance, slightly warmer in yellow/red)
-            paper_reflectance: Spectral8::new([
-                0.905, 0.928, 0.942, 0.952, 0.958, 0.962, 0.960, 0.954,
-            ]),
+            paper_reflectance,
         }
     }
 }

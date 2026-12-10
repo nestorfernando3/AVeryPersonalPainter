@@ -7,3 +7,4 @@ license.workspace = true
 [dependencies]
 bytemuck.workspace = true
 half.workspace = true
+serde.workspace = true

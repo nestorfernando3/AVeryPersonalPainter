@@ -2,21 +2,27 @@
 //! compositor, and 60–120 fps viewport presenter.
 
 mod compositor;
+pub mod document;
+pub mod history;
+pub mod snapshot;
 mod viewport;
 
 use core::ffi::c_void;
+use std::path::Path;
 use std::time::Instant;
 
 use engine_core::{
-    BrushConfig, CanvasSizePreset, EngineTelemetry, LayerWetState, PigmentCatalog, PigmentId,
-    ProceduralColdPressSupport, SupportDescriptor, ToolKind, SUPPORT_TEXTURE_SIZE,
+    BrushConfig, CanvasSizePreset, ColorP3, CustomOpacityLevel, EngineTelemetry, ExportFormat,
+    LayerInfo, LayerWetState, PigmentCatalog, PigmentGpuData, PigmentId, PigmentRecipe,
+    ProceduralColdPressSupport, SampledRecipeResult, StudioTheme, SupportDescriptor, SupportKind,
+    ToolKind, SUPPORT_TEXTURE_SIZE,
 };
 use engine_media::{
     tile_grid_dims, DryingMode, MediumModule, WatercolorMedium, WatercolorSimParams,
 };
 use engine_stroke::{
-    FootprintDab, PressureCurvePreset, StabilizationMode, StrokePipeline, StrokePipelineConfig,
-    StrokeSample,
+    FootprintDab, PressureCurvePreset, PressureSpline, StabilizationMode, StrokePipeline,
+    StrokePipelineConfig, StrokeSample,
 };
 use glam::Vec2;
 use half::f16;
@@ -118,6 +124,8 @@ pub enum EngineError {
     NullLayerPointer,
     #[error("failed to read back rendered frame: {0}")]
     Readback(String),
+    #[error("document or image I/O error: {0}")]
+    Io(String),
 }
 
 struct SurfaceContext {
@@ -339,6 +347,9 @@ impl WatercolorEngine {
                 canvas_height: ch,
                 brush_water_remaining: 1.0,
                 brush_pigment_remaining: 1.0,
+                layer_count: 1,
+                active_layer_index: 0,
+                ..Default::default()
             },
             _instance: instance,
             device,
@@ -911,7 +922,213 @@ impl WatercolorEngine {
             canvas_height: ch,
             brush_water_remaining: res.water_remaining,
             brush_pigment_remaining: res.pigment_remaining,
+            layer_count: 1,
+            active_layer_index: 0,
+            can_undo: false,
+            can_redo: false,
+            undo_steps: 0,
+            redo_steps: 0,
+            undo_ram_bytes: 0,
+            active_recipe_p3: PigmentCatalog::default().get(self.brush.pigment).preview_p3,
         };
+    }
+
+    // ---- Frozen v1 Studio Public API (implemented by v1-media-gpu & v1-doc-history) ----
+
+    pub fn set_pigment_recipe(&mut self, recipe: PigmentRecipe) {
+        self.brush.recipe = recipe;
+        self.brush.pigment = PigmentId::from_u32(recipe.dominant_slot() as u32);
+        self.brush.water = recipe.water.clamp(0.0, 1.0);
+        self.brush.load = recipe.load.clamp(0.0, 1.0);
+    }
+
+    pub fn active_recipe(&self) -> PigmentRecipe {
+        self.brush.recipe
+    }
+
+    pub fn set_custom_pigment(
+        &mut self,
+        _slot: usize,
+        color_p3: ColorP3,
+        opacity: CustomOpacityLevel,
+        _name: &str,
+    ) -> Result<PigmentGpuData, EngineError> {
+        let (k, s) = engine_core::upsample_p3_to_pigment_ks(color_p3, opacity);
+        let entry = engine_core::CustomPigmentEntry {
+            slot: 14,
+            name: "Personalizado".to_string(),
+            k,
+            s,
+            opacity,
+            preview_p3: color_p3,
+        };
+        Ok(entry.to_gpu_data())
+    }
+
+    pub fn rinse_brush(&mut self) {
+        self.brush.load = 0.0;
+        self.brush.water = 0.78;
+        self.brush.recipe = PigmentRecipe {
+            slots: [0.0; engine_core::MAX_PIGMENT_SLOTS],
+            water: 0.78,
+            load: 0.0,
+        };
+    }
+
+    pub fn set_drying_speed(&mut self, _speed: f32) {}
+
+    pub fn set_pressure_spline(
+        &mut self,
+        p1_x: f32,
+        p1_y: f32,
+        p2_x: f32,
+        p2_y: f32,
+        deadzone: f32,
+    ) {
+        self.stroke_pipeline.set_pressure_spline(PressureSpline {
+            p1_x,
+            p1_y,
+            p2_x,
+            p2_y,
+            deadzone,
+        });
+    }
+
+    pub fn set_studio_theme(&mut self, _theme: StudioTheme) {}
+
+    pub fn set_support(&mut self, _kind: SupportKind, _warmth: f32) {}
+
+    pub fn support_kind(&self) -> SupportKind {
+        SupportKind::ColdPressCotton
+    }
+
+    pub fn support_warmth(&self) -> f32 {
+        0.35
+    }
+
+    pub fn layer_count(&self) -> usize {
+        1
+    }
+
+    pub fn active_layer_index(&self) -> usize {
+        0
+    }
+
+    pub fn layer_info(&self, idx: usize) -> Option<LayerInfo> {
+        if idx == 0 {
+            Some(LayerInfo {
+                id: 1,
+                name: "Capa 1".to_string(),
+                visible: true,
+                opacity: 1.0,
+                locked: false,
+                wet_state: self.medium.wet_state(),
+                has_graphite: false,
+                has_paint: self.medium.active_tile_count() > 0,
+            })
+        } else {
+            None
+        }
+    }
+
+    pub fn add_layer(&mut self, _name: &str) -> usize {
+        0
+    }
+
+    pub fn duplicate_layer(&mut self, _idx: usize) -> Option<usize> {
+        None
+    }
+
+    pub fn delete_layer(&mut self, _idx: usize) -> bool {
+        false
+    }
+
+    pub fn select_layer(&mut self, idx: usize) -> bool {
+        idx == 0
+    }
+
+    pub fn move_layer(&mut self, _from: usize, _to: usize) -> bool {
+        false
+    }
+
+    pub fn set_layer_visibility(&mut self, _idx: usize, _visible: bool) {}
+
+    pub fn set_layer_opacity(&mut self, _idx: usize, _opacity: f32) {}
+
+    pub fn set_layer_locked(&mut self, _idx: usize, _locked: bool) {}
+
+    pub fn rename_layer(&mut self, _idx: usize, _name: &str) {}
+
+    pub fn merge_layer_down(&mut self, _idx: usize) -> bool {
+        false
+    }
+
+    pub fn stroke_mixing_tray(
+        &mut self,
+        _x: f32,
+        _y: f32,
+        _prev_x: f32,
+        _prev_y: f32,
+        _pressure: f32,
+        _is_start: bool,
+    ) {
+    }
+
+    pub fn sample_mixing_tray(&mut self, _x: f32, _y: f32) -> PigmentRecipe {
+        self.brush.recipe
+    }
+
+    pub fn clear_mixing_tray(&mut self) {}
+
+    pub fn render_mixing_tray_rgba8(&mut self) -> Result<Vec<u8>, EngineError> {
+        Ok(vec![246u8; 512 * 512 * 4])
+    }
+
+    pub fn sample_canvas_physical(&mut self, _x: f32, _y: f32) -> SampledRecipeResult {
+        SampledRecipeResult {
+            recipe: self.brush.recipe,
+            preview_p3: PigmentCatalog::default().get(self.brush.pigment).preview_p3,
+            exact_wet_sample: false,
+            used_custom_fallback: false,
+            perceptual_delta: 0.0,
+            fallback_ks: None,
+        }
+    }
+
+    pub fn undo(&mut self) -> bool {
+        false
+    }
+
+    pub fn redo(&mut self) -> bool {
+        false
+    }
+
+    pub fn can_undo(&self) -> bool {
+        false
+    }
+
+    pub fn can_redo(&self) -> bool {
+        false
+    }
+
+    pub fn save_avpp(&mut self, path: &Path) -> Result<(), EngineError> {
+        let _ = path;
+        Err(EngineError::Io("save_avpp stub".to_string()))
+    }
+
+    pub fn load_avpp(&mut self, path: &Path) -> Result<(), EngineError> {
+        let _ = path;
+        Err(EngineError::Io("load_avpp stub".to_string()))
+    }
+
+    pub fn export_image(&mut self, path: &Path, format: ExportFormat) -> Result<(), EngineError> {
+        let _ = (path, format);
+        Err(EngineError::Io("export_image stub".to_string()))
+    }
+
+    pub fn new_document(&mut self, preset: CanvasSizePreset, _support: SupportKind, _warmth: f32) {
+        self.set_canvas_preset(preset);
+        self.clear_canvas();
     }
 }
 

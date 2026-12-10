@@ -2,6 +2,7 @@
 //! with calibrated 8-band Kubelka-Munk (K, S) spectra and physical behavior metadata.
 
 use bytemuck::{Pod, Zeroable};
+use serde::{Deserialize, Serialize};
 
 use crate::spectral::{
     kubelka_compose_layers, kubelka_munk_layer, mix_kubelka_munk_ks, saunderson_apply,
@@ -13,30 +14,172 @@ use crate::MAX_PIGMENT_SLOTS;
 const PREVIEW_PAPER_REFLECTANCE: Spectral8 =
     Spectral8::new([0.905, 0.928, 0.942, 0.952, 0.958, 0.962, 0.960, 0.954]);
 
-/// The 3 contrasting traditional watercolor pigments in the ticket #11 prototype.
+/// Traditional watercolor pigments available in the v1 curated factory studio (14 pigments).
+/// First 3 indices (`0..=2`) preserve exact backward compatibility with the prototype triad.
 #[repr(u32)]
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum PigmentId {
     /// Azul Ultramar (PB29) — granulating, low staining, deep warm blue.
     #[default]
     UltramarineBlue = 0,
-    /// Amarillo Indio (PY110/PY153) — transparent, luminous golden yellow.
+    /// Amarillo Indio (PY110) — transparent, luminous warm golden yellow.
     IndianYellow = 1,
     /// Tierra Sombra Tostada (PBr7) — semi-opaque warm dark earth.
     BurntUmber = 2,
+    /// Amarillo Limón (PY3) — cool bright transparent yellow.
+    LemonYellow = 3,
+    /// Ocre Amarillo (PY43) — warm semi-opaque granulating yellow earth.
+    YellowOchre = 4,
+    /// Rojo Pirrol (PR254) — luminous warm bright scarlet red.
+    PyrrolRed = 5,
+    /// Carmín de Alizarina (PR177) — deep cool high-staining crimson.
+    AlizarinCrimson = 6,
+    /// Azul Cobalto (PB28) — balanced classic granulating mid-blue.
+    CobaltBlue = 7,
+    /// Azul Ftalo (PB15:3) — intensely staining transparent cool cyan-blue.
+    PhthaloBlue = 8,
+    /// Verde Viridian (PG18) — cool transparent granulating emerald green.
+    ViridianGreen = 9,
+    /// Siena Tostada (PBr7) — warm granulating transparent orange-brown earth.
+    BurntSienna = 10,
+    /// Gris de Payne (PB29+PBk9) — cool luminous blue-slate shadow wash.
+    PaynesGrey = 11,
+    /// Violeta Dioxazina (PV23) — rich staining transparent deep violet.
+    DioxazineViolet = 12,
+    /// Blanco de Titanio (PW6) — opaque gouache highlight & pastel mixer (high scattering S).
+    TitaniumWhite = 13,
+}
+
+/// Curated factory pigment sets offered in the physical palette (Issue #7).
+#[repr(u32)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum PigmentSetKind {
+    #[default]
+    Classic14 = 0,
+    LimitedTriad = 1,
+    EarthBotanical = 2,
+}
+
+impl PigmentSetKind {
+    pub fn from_u32(v: u32) -> Self {
+        match v {
+            1 => Self::LimitedTriad,
+            2 => Self::EarthBotanical,
+            _ => Self::Classic14,
+        }
+    }
+
+    pub fn pigment_ids(self) -> &'static [PigmentId] {
+        match self {
+            Self::Classic14 => &PigmentId::ALL_V1,
+            Self::LimitedTriad => &[
+                PigmentId::UltramarineBlue,
+                PigmentId::IndianYellow,
+                PigmentId::AlizarinCrimson,
+                PigmentId::BurntUmber,
+            ],
+            Self::EarthBotanical => &[
+                PigmentId::YellowOchre,
+                PigmentId::BurntSienna,
+                PigmentId::BurntUmber,
+                PigmentId::ViridianGreen,
+                PigmentId::IndianYellow,
+                PigmentId::UltramarineBlue,
+                PigmentId::AlizarinCrimson,
+                PigmentId::PaynesGrey,
+            ],
+        }
+    }
+}
+
+/// Discreet 3-level opacity selector for custom `+` pigments (Issue #9).
+#[repr(u32)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum CustomOpacityLevel {
+    #[default]
+    Transparent = 0,
+    SemiOpaque = 1,
+    Opaque = 2,
+}
+
+impl CustomOpacityLevel {
+    pub fn from_u32(v: u32) -> Self {
+        match v {
+            1 => Self::SemiOpaque,
+            2 => Self::Opaque,
+            _ => Self::Transparent,
+        }
+    }
+}
+
+/// Serializable custom `+` pigment stored in the document manifest (slots 14..15).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CustomPigmentEntry {
+    pub slot: u32,
+    pub name: String,
+    pub k: Spectral8,
+    pub s: Spectral8,
+    pub opacity: CustomOpacityLevel,
+    pub preview_p3: ColorP3,
+}
+
+impl CustomPigmentEntry {
+    pub fn to_gpu_data(&self) -> PigmentGpuData {
+        let (granulation, staining, transparency, density_weight) = match self.opacity {
+            CustomOpacityLevel::Transparent => (0.18, 0.55, 0.90, 0.42),
+            CustomOpacityLevel::SemiOpaque => (0.42, 0.58, 0.50, 0.70),
+            CustomOpacityLevel::Opaque => (0.30, 0.50, 0.14, 0.85),
+        };
+        PigmentGpuData {
+            k: self.k.bands,
+            s: self.s.bands,
+            phys_a: [granulation, staining, transparency, density_weight],
+            phys_b: [0.74, 0.0, 0.0, 0.0],
+        }
+    }
 }
 
 impl PigmentId {
+    /// Original 3-pigment validation triad (kept for backward compatibility).
     pub const ALL: [PigmentId; 3] = [
         PigmentId::UltramarineBlue,
         PigmentId::IndianYellow,
         PigmentId::BurntUmber,
     ];
 
+    /// Full 14-pigment v1 curated studio collection.
+    pub const ALL_V1: [PigmentId; 14] = [
+        PigmentId::UltramarineBlue,
+        PigmentId::IndianYellow,
+        PigmentId::BurntUmber,
+        PigmentId::LemonYellow,
+        PigmentId::YellowOchre,
+        PigmentId::PyrrolRed,
+        PigmentId::AlizarinCrimson,
+        PigmentId::CobaltBlue,
+        PigmentId::PhthaloBlue,
+        PigmentId::ViridianGreen,
+        PigmentId::BurntSienna,
+        PigmentId::PaynesGrey,
+        PigmentId::DioxazineViolet,
+        PigmentId::TitaniumWhite,
+    ];
+
     pub fn from_u32(v: u32) -> Self {
         match v {
             1 => Self::IndianYellow,
             2 => Self::BurntUmber,
+            3 => Self::LemonYellow,
+            4 => Self::YellowOchre,
+            5 => Self::PyrrolRed,
+            6 => Self::AlizarinCrimson,
+            7 => Self::CobaltBlue,
+            8 => Self::PhthaloBlue,
+            9 => Self::ViridianGreen,
+            10 => Self::BurntSienna,
+            11 => Self::PaynesGrey,
+            12 => Self::DioxazineViolet,
+            13 => Self::TitaniumWhite,
             _ => Self::UltramarineBlue,
         }
     }
@@ -100,11 +243,51 @@ impl From<&PigmentProfile> for PigmentGpuData {
 }
 
 /// Pigment recipe holding concentration proportions across active slots and water ratio.
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PigmentRecipe {
     pub slots: [f32; MAX_PIGMENT_SLOTS],
     pub water: f32,
     pub load: f32,
+}
+
+impl PigmentRecipe {
+    pub fn single(id: PigmentId, water: f32, load: f32) -> Self {
+        let mut slots = [0.0; MAX_PIGMENT_SLOTS];
+        slots[id.as_index().min(MAX_PIGMENT_SLOTS - 1)] = 1.0;
+        Self {
+            slots,
+            water: water.clamp(0.0, 1.0),
+            load: load.clamp(0.0, 1.0),
+        }
+    }
+
+    pub fn single_slot(slot: usize, water: f32, load: f32) -> Self {
+        let mut slots = [0.0; MAX_PIGMENT_SLOTS];
+        if slot < MAX_PIGMENT_SLOTS {
+            slots[slot] = 1.0;
+        }
+        Self {
+            slots,
+            water: water.clamp(0.0, 1.0),
+            load: load.clamp(0.0, 1.0),
+        }
+    }
+
+    pub fn dominant_slot(&self) -> usize {
+        let mut best_idx = 0usize;
+        let mut best_val = 0.0f32;
+        for (i, &w) in self.slots.iter().enumerate() {
+            if w > best_val {
+                best_val = w;
+                best_idx = i;
+            }
+        }
+        best_idx
+    }
+
+    pub fn total_weight(&self) -> f32 {
+        self.slots.iter().copied().filter(|w| *w > 0.0).sum()
+    }
 }
 
 impl Default for PigmentRecipe {
@@ -119,24 +302,26 @@ impl Default for PigmentRecipe {
     }
 }
 
-/// Built-in calibrated catalog of the 3 prototype watercolor pigments.
+/// Built-in calibrated catalog of the 14 traditional v1 watercolor pigments.
 #[derive(Clone, Debug)]
 pub struct PigmentCatalog {
-    pigments: [PigmentProfile; 3],
+    pigments: [PigmentProfile; 14],
 }
 
 impl Default for PigmentCatalog {
     fn default() -> Self {
-        Self::prototype_triad()
+        Self::v1_full()
     }
 }
 
 impl PigmentCatalog {
-    /// Calibrated 3-pigment traditional triad:
-    /// - Azul Ultramar (`PB29`): strongly granulating, low staining, transparent-leaning deep warm blue.
-    /// - Amarillo Indio (`PY110`): low granulation, medium staining, highly transparent luminous golden yellow.
-    /// - Tierra Sombra Tostada (`PBr7`): medium granulation, medium-high staining, semi-opaque rich warm dark earth.
+    /// Backward-compatible constructor returning the full catalog (first 3 slots are the triad).
     pub fn prototype_triad() -> Self {
+        Self::v1_full()
+    }
+
+    /// Full 14-pigment v1 traditional studio catalog (Worker 1 refines & verifies all 14 spectra).
+    pub fn v1_full() -> Self {
         let paper_pair = SpectralPair::opaque(PREVIEW_PAPER_REFLECTANCE);
         let dry_k2 = saunderson_k2_for_water(0.0);
 
@@ -174,55 +359,205 @@ impl PigmentCatalog {
             PigmentId::UltramarineBlue,
             "Azul Ultramar",
             "PB29",
-            // French Ultramarine (PB29): low absorption in violet/blue (418–456 nm),
-            // controlled green window (531 nm) for natural olive/leaf greens with yellow,
-            // deep yellow/orange absorption (568–643 nm), subtle warm far-red tail (681 nm).
             [0.08, 0.06, 0.52, 0.92, 2.35, 3.10, 2.35, 1.15],
             [0.065, 0.075, 0.055, 0.040, 0.030, 0.030, 0.035, 0.045],
-            0.84, // high granulation
-            0.22, // low staining (lifts cleanly)
-            0.74, // transparent-leaning
-            0.88, // heavier flocculating particles
+            0.84,
+            0.22,
+            0.74,
+            0.88,
             0.68,
         );
-
         let indian_yellow = make(
             PigmentId::IndianYellow,
             "Amarillo Indio",
             "PY110",
-            // Indian Yellow (PY110): strong absorption in violet/blue/cyan (418–493 nm),
-            // glass-clear golden transmission across green/yellow/orange/red (531–681 nm).
             [4.30, 3.70, 1.95, 0.18, 0.04, 0.03, 0.03, 0.04],
             [0.018, 0.020, 0.024, 0.028, 0.034, 0.036, 0.032, 0.026],
-            0.12, // minimal granulation
-            0.52, // medium staining
-            0.93, // highly transparent & luminous
-            0.35, // light fine particles
-            0.92, // lively wet-in-wet spread
+            0.12,
+            0.52,
+            0.93,
+            0.35,
+            0.92,
         );
-
         let burnt_umber = make(
             PigmentId::BurntUmber,
             "Tierra Sombra Tostada",
             "PBr7",
-            // Burnt Umber (PBr7): deep absorption across blue/green, warm chestnut red-orange tail,
-            // substantially higher scattering S(λ) for semi-opaque body and earthy veil.
             [4.45, 4.15, 3.70, 3.05, 2.15, 1.25, 0.85, 0.72],
             [0.11, 0.13, 0.16, 0.20, 0.26, 0.31, 0.33, 0.30],
-            0.50, // medium granulation
-            0.66, // medium-high staining
-            0.40, // semi-opaque earth
-            0.78, // earthy settling weight
+            0.50,
+            0.66,
+            0.40,
+            0.78,
             0.58,
+        );
+        let lemon_yellow = make(
+            PigmentId::LemonYellow,
+            "Amarillo Limón",
+            "PY3",
+            [4.10, 3.40, 0.85, 0.05, 0.03, 0.04, 0.05, 0.06],
+            [0.05, 0.06, 0.08, 0.11, 0.12, 0.11, 0.10, 0.09],
+            0.10,
+            0.38,
+            0.82,
+            0.36,
+            0.86,
+        );
+        let yellow_ochre = make(
+            PigmentId::YellowOchre,
+            "Ocre Amarillo",
+            "PY43",
+            [3.85, 3.30, 2.25, 0.95, 0.36, 0.22, 0.24, 0.28],
+            [0.14, 0.18, 0.24, 0.34, 0.46, 0.50, 0.46, 0.40],
+            0.62,
+            0.32,
+            0.44,
+            0.82,
+            0.56,
+        );
+        let pyrrol_red = make(
+            PigmentId::PyrrolRed,
+            "Rojo Pirrol",
+            "PR254",
+            [3.65, 3.90, 3.80, 3.25, 1.55, 0.14, 0.05, 0.04],
+            [0.04, 0.04, 0.05, 0.07, 0.12, 0.18, 0.20, 0.18],
+            0.18,
+            0.72,
+            0.68,
+            0.52,
+            0.80,
+        );
+        let alizarin_crimson = make(
+            PigmentId::AlizarinCrimson,
+            "Carmín de Alizarina",
+            "PR177",
+            [1.65, 2.70, 3.65, 3.85, 2.65, 0.38, 0.07, 0.05],
+            [0.025, 0.025, 0.022, 0.022, 0.028, 0.038, 0.042, 0.038],
+            0.14,
+            0.88,
+            0.88,
+            0.40,
+            0.88,
+        );
+        let cobalt_blue = make(
+            PigmentId::CobaltBlue,
+            "Azul Cobalto",
+            "PB28",
+            [0.16, 0.10, 0.28, 0.78, 1.95, 2.45, 1.90, 0.95],
+            [0.14, 0.16, 0.14, 0.10, 0.08, 0.07, 0.08, 0.10],
+            0.76,
+            0.26,
+            0.66,
+            0.84,
+            0.66,
+        );
+        let phthalo_blue = make(
+            PigmentId::PhthaloBlue,
+            "Azul Ftalo",
+            "PB15:3",
+            [0.42, 0.10, 0.12, 0.62, 2.65, 4.10, 4.30, 3.85],
+            [0.020, 0.025, 0.025, 0.020, 0.015, 0.014, 0.014, 0.015],
+            0.08,
+            0.94,
+            0.94,
+            0.32,
+            0.95,
+        );
+        let viridian_green = make(
+            PigmentId::ViridianGreen,
+            "Verde Viridian",
+            "PG18",
+            [1.45, 0.68, 0.24, 0.18, 0.82, 2.35, 3.10, 2.65],
+            [0.05, 0.06, 0.08, 0.08, 0.05, 0.04, 0.04, 0.04],
+            0.78,
+            0.30,
+            0.78,
+            0.80,
+            0.66,
+        );
+        let burnt_sienna = make(
+            PigmentId::BurntSienna,
+            "Siena Tostada",
+            "PBr7",
+            [3.95, 3.60, 2.95, 1.95, 0.82, 0.24, 0.14, 0.12],
+            [0.06, 0.07, 0.09, 0.12, 0.17, 0.21, 0.22, 0.20],
+            0.64,
+            0.42,
+            0.72,
+            0.76,
+            0.72,
+        );
+        let paynes_grey = make(
+            PigmentId::PaynesGrey,
+            "Gris de Payne",
+            "PB29+PBk9",
+            [1.55, 1.40, 1.75, 2.25, 2.85, 3.25, 3.15, 2.80],
+            [0.05, 0.06, 0.05, 0.045, 0.04, 0.04, 0.04, 0.045],
+            0.42,
+            0.70,
+            0.62,
+            0.65,
+            0.74,
+        );
+        let dioxazine_violet = make(
+            PigmentId::DioxazineViolet,
+            "Violeta Dioxazina",
+            "PV23",
+            [0.24, 0.65, 2.15, 3.65, 3.85, 2.65, 0.95, 0.36],
+            [0.03, 0.025, 0.02, 0.018, 0.018, 0.022, 0.028, 0.03],
+            0.22,
+            0.90,
+            0.86,
+            0.44,
+            0.86,
+        );
+        let titanium_white = make(
+            PigmentId::TitaniumWhite,
+            "Blanco de Titanio",
+            "PW6",
+            [0.03, 0.02, 0.015, 0.012, 0.012, 0.012, 0.014, 0.018],
+            [1.65, 1.85, 1.95, 2.00, 1.98, 1.94, 1.88, 1.80],
+            0.28,
+            0.24,
+            0.08,
+            0.86,
+            0.52,
         );
 
         Self {
-            pigments: [ultramarine, indian_yellow, burnt_umber],
+            pigments: [
+                ultramarine,
+                indian_yellow,
+                burnt_umber,
+                lemon_yellow,
+                yellow_ochre,
+                pyrrol_red,
+                alizarin_crimson,
+                cobalt_blue,
+                phthalo_blue,
+                viridian_green,
+                burnt_sienna,
+                paynes_grey,
+                dioxazine_violet,
+                titanium_white,
+            ],
         }
     }
 
+    /// Original 3-pigment slice accessor (preserves backward compatibility).
     pub fn pigments(&self) -> &[PigmentProfile; 3] {
+        self.pigments[..3]
+            .try_into()
+            .expect("catalog always has at least 3 pigments")
+    }
+
+    /// Full 14-pigment v1 studio collection.
+    pub fn all_pigments(&self) -> &[PigmentProfile; 14] {
         &self.pigments
+    }
+
+    pub fn set_profiles(&self, set: PigmentSetKind) -> Vec<PigmentProfile> {
+        set.pigment_ids().iter().map(|&id| *self.get(id)).collect()
     }
 
     pub fn get(&self, id: PigmentId) -> &PigmentProfile {
@@ -240,11 +575,22 @@ impl PigmentCatalog {
         kubelka_munk_layer(&k_mix, &s_mix, thickness)
     }
 
-    /// Build the full 16-slot GPU pigment table (first 3 populated with the triad).
+    /// Build the full 16-slot GPU pigment table (slots 0..14 populated with traditional pigments).
     pub fn to_gpu_slot_table(&self) -> [PigmentGpuData; MAX_PIGMENT_SLOTS] {
+        self.to_gpu_slot_table_with_custom(&[])
+    }
+
+    /// Build the 16-slot GPU pigment table with up to 2 custom `+` pigments in slots 14..16.
+    pub fn to_gpu_slot_table_with_custom(
+        &self,
+        custom_slots: &[PigmentGpuData],
+    ) -> [PigmentGpuData; MAX_PIGMENT_SLOTS] {
         let mut table = [PigmentGpuData::default(); MAX_PIGMENT_SLOTS];
         for (i, p) in self.pigments.iter().enumerate() {
             table[i] = PigmentGpuData::from(p);
+        }
+        for (offset, custom) in custom_slots.iter().take(2).enumerate() {
+            table[14 + offset] = *custom;
         }
         table
     }

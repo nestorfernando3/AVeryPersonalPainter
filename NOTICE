@@ -13,7 +13,11 @@ Third-Party Open Source Components (Permissive OSI / CC0-1.0, per ADR-0002):
 - thiserror (MIT OR Apache-2.0): https://github.com/dtolnay/thiserror
 - log (MIT OR Apache-2.0): https://github.com/rust-lang/log
 - env_logger (MIT OR Apache-2.0): https://github.com/rust-cli/env_logger
-- png (MIT OR Apache-2.0, dev-dependency): https://github.com/image-rs/image-png
+- png (MIT OR Apache-2.0): https://github.com/image-rs/image-png
+- jpeg-rusturbo (MIT OR Apache-2.0): https://github.com/naoto256/jpeg-rusturbo
+- lz4_flex (MIT): https://github.com/PSeitz/lz4_flex
+- serde & serde_json (MIT OR Apache-2.0): https://github.com/serde-rs/serde
+- zip (MIT): https://github.com/zip-rs/zip2
 
 Build-time code generation tools (not linked into the final binary):
 - cbindgen (MPL-2.0): https://github.com/mozilla/cbindgen
@@ -21,5 +25,6 @@ Build-time code generation tools (not linked into the final binary):
 Algorithmic & physical references (clean-room implementations):
 - Kubelka & Munk (1931), Kubelka (1948/1954), Saunderson (1942)
 - Curtis, Anderson, Seims, Fleischer & Salesin (1997), "Computer-Generated Watercolor"
+- Sousa & Buchanan (1999/2000), "Computer-Generated Graphite Pencil Rendering of 3D Polygonal Models"
 - Casiez, Roussel & Vogel (2012), "1€ Filter"
 - Chu & Tai (2005), "MoXi: Real-Time Ink Dispersion in Absorbent Paper"
