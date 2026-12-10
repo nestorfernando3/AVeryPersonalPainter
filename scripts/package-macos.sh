@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export PATH="$HOME/.cargo/bin:$PATH"
+if [[ -n "${SSL_CERT_FILE:-}" && -z "${CARGO_HTTP_CAINFO:-}" ]]; then
+    export CARGO_HTTP_CAINFO="$SSL_CERT_FILE"
+fi
+
+CONFIG="release"
+RUST_ARG="--release"
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --release)
+            CONFIG="release"
+            RUST_ARG="--release"
+            shift
+            ;;
+        --debug)
+            CONFIG="debug"
+            RUST_ARG="--debug"
+            shift
+            ;;
+        -h|--help)
+            echo "Usage: $0 [--release | --debug]"
+            exit 0
+            ;;
+        *)
+            echo "Unknown argument: $1" >&2
+            echo "Usage: $0 [--release | --debug]" >&2
+            exit 1
+            ;;
+    esac
+done
+
+"$ROOT_DIR/scripts/build-rust.sh" "$RUST_ARG"
+
+echo "==> Building SwiftPM macOS app ($CONFIG)..."
+swift build -c "$CONFIG" --package-path "$ROOT_DIR/apps/macos"
+
+BIN_DIR="$(swift build -c "$CONFIG" --package-path "$ROOT_DIR/apps/macos" --show-bin-path)"
+EXECUTABLE="$BIN_DIR/AVeryPersonalPainter"
+if [[ ! -f "$EXECUTABLE" ]]; then
+    echo "Error: Swift executable not found at $EXECUTABLE" >&2
+    exit 1
+fi
+
+DIST_DIR="$ROOT_DIR/dist"
+APP_DIR="$DIST_DIR/AVeryPersonalPainter.app"
+CONTENTS_DIR="$APP_DIR/Contents"
+MACOS_DIR="$CONTENTS_DIR/MacOS"
+RESOURCES_DIR="$CONTENTS_DIR/Resources"
+
+echo "==> Assembling $APP_DIR..."
+rm -rf "$APP_DIR"
+mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
+
+cp "$EXECUTABLE" "$MACOS_DIR/AVeryPersonalPainter"
+chmod +x "$MACOS_DIR/AVeryPersonalPainter"
+cp "$ROOT_DIR/apps/macos/Resources/Info.plist" "$CONTENTS_DIR/Info.plist"
+printf 'APPL????' > "$CONTENTS_DIR/PkgInfo"
+
+if [[ -f "$ROOT_DIR/LICENSE" ]]; then
+    cp "$ROOT_DIR/LICENSE" "$RESOURCES_DIR/LICENSE"
+fi
+if [[ -f "$ROOT_DIR/NOTICE" ]]; then
+    cp "$ROOT_DIR/NOTICE" "$RESOURCES_DIR/NOTICE"
+fi
+
+echo "==> Ad-hoc codesigning $APP_DIR..."
+codesign --force --deep --sign - "$APP_DIR"
+codesign --verify --deep --strict "$APP_DIR"
+
+echo "==> Packaged cleanly: $APP_DIR ($(du -sh "$APP_DIR" | awk '{print $1}'))"
