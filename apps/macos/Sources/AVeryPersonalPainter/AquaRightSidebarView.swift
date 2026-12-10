@@ -55,7 +55,11 @@ struct AquaRightSidebarView: View {
     }
 
     private var topBasePadding: CGFloat {
-        maxAvailableHeight < 800 ? 14 : 20
+        if !onRight {
+            // Clear macOS top-left traffic lights cleanly when mirrored to LEFT in Left-Handed mode
+            return 36
+        }
+        return maxAvailableHeight < 800 ? 14 : 20
     }
 
     private var bottomBasePadding: CGFloat {
@@ -188,7 +192,8 @@ struct AquaRightSidebarView: View {
                 style: .water,
                 isDisabled: false,
                 thumbStyle: .waterDroplet,
-                showValueReadoutOnHoverOnly: true
+                showValueReadoutOnHoverOnly: true,
+                detentValue: 1.0
             )
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -290,7 +295,7 @@ struct AquaRightSidebarView: View {
             if reduceMotion {
                 isHoveringCard = hovering
             } else {
-                withAnimation(.easeOut(duration: 0.16)) {
+                withAnimation(LiquidGlassMotion.hoverEase) {
                     isHoveringCard = hovering
                 }
             }
@@ -316,8 +321,9 @@ struct AquaRightSidebarView: View {
 
             Spacer(minLength: 4)
 
-            // Ultra-discreet neutral ghost trigger for local Brush Dynamics popover
-            // Invisible at rest (or subtle 4pt dot if tool modified); reveals cleanly on card hover or while open.
+            // Ultra-discreet neutral ghost trigger for local Brush Dynamics popover:
+            // 100% hidden at rest so the resting FÍSICA DEL ESTUDIO card stays pristine;
+            // reveals cleanly (with its modified dot if applicable) on card hover or while open.
             Button {
                 NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
                 if !isDynamicsPopoverOpen {
@@ -336,27 +342,25 @@ struct AquaRightSidebarView: View {
                     Image(systemName: "slider.vertical.3")
                         .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(isDynamicsPopoverOpen ? .primary : .secondary)
-                        .opacity(showGhostTrigger ? 0.72 : 0.0)
+                        .opacity(0.72)
 
                     if isToolModified {
                         Circle()
                             .fill(
                                 colorScheme == .dark
-                                    ? Color.white.opacity(showGhostTrigger ? 0.68 : 0.45)
-                                    : Color.primary.opacity(showGhostTrigger ? 0.50 : 0.32)
+                                    ? Color.white.opacity(0.68)
+                                    : Color.primary.opacity(0.50)
                             )
                             .frame(width: 4, height: 4)
-                            .offset(
-                                x: showGhostTrigger ? 7.5 : 0,
-                                y: showGhostTrigger ? -7.5 : 0
-                            )
+                            .offset(x: 7.5, y: -7.5)
                     }
                 }
+                .opacity(showGhostTrigger ? 1.0 : 0.0)
                 .frame(width: 22, height: 22)
                 .contentShape(Circle())
             }
             .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.92))
-            .animation(reduceMotion ? .none : .easeOut(duration: 0.16), value: showGhostTrigger)
+            .animation(reduceMotion ? .none : LiquidGlassMotion.hoverEase, value: showGhostTrigger)
             .popover(isPresented: _isDynamicsPopoverOpen.projectedValue, arrowEdge: onRight ? .leading : .trailing) {
                 BrushDynamicsPopoverView(model: model)
             }

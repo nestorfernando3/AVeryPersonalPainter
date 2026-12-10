@@ -7,6 +7,12 @@ private final class AquaRibbonHoverState: ObservableObject {
     @Published var hoveredID: String?
 }
 
+/// Reference box tracking active S/M/L tier crossings during horizontal sphere scrub for crisp haptics.
+@MainActor
+private final class RibbonScrubTierTracker {
+    var lastTier: Int? = nil
+}
+
 /// Sculptural molten organic Liquid Glass bottom ribbon (`height: 60 pt`) centered directly beneath
 /// the cotton canvas safe area, accented by delicate floating crystal micro-droplets around its outer edges.
 /// Houses the exact 8-item AQUA • Atelier rhythm across 3 harmonious clusters:
@@ -18,10 +24,53 @@ struct AquaBottomRibbonView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var strokeNamespace
     @GestureState private var isScrubbingSize: Bool = false
     @StateObject private var hoverState = AquaRibbonHoverState()
 
+    private var _rinsePulseCount = SwiftUI.State<Int>(initialValue: 0)
+    private var _rinseRippleVisible = SwiftUI.State<Bool>(initialValue: false)
+    private var _rinseRippleExpanded = SwiftUI.State<Bool>(initialValue: false)
+    private var _rinseGlassBouncing = SwiftUI.State<Bool>(initialValue: false)
+    private var _scrubTierTracker = SwiftUI.State<RibbonScrubTierTracker>(initialValue: RibbonScrubTierTracker())
+
+    private var rinsePulseCount: Int {
+        get { _rinsePulseCount.wrappedValue }
+        nonmutating set { _rinsePulseCount.wrappedValue = newValue }
+    }
+
+    private var rinseRippleVisible: Bool {
+        get { _rinseRippleVisible.wrappedValue }
+        nonmutating set { _rinseRippleVisible.wrappedValue = newValue }
+    }
+
+    private var rinseRippleExpanded: Bool {
+        get { _rinseRippleExpanded.wrappedValue }
+        nonmutating set { _rinseRippleExpanded.wrappedValue = newValue }
+    }
+
+    private var rinseGlassBouncing: Bool {
+        get { _rinseGlassBouncing.wrappedValue }
+        nonmutating set { _rinseGlassBouncing.wrappedValue = newValue }
+    }
+
+    init(model: StudioModel) {
+        self.model = model
+    }
+
     private let sizeClusterWidth: CGFloat = 118
+
+    /// Single mutually-exclusive active calligraphic stroke slot so the whisper-soft aqua-crystal
+    /// cushion glides cleanly across all 3 icons (`washCurve`, `dryHatch`, `expressiveBrush`).
+    private var activeStrokeSlotID: String {
+        if model.isBrushGalleryOpen {
+            return "strokeGallery"
+        }
+        if model.selectedTool.isDryMedia || model.selectedTool == .watercolorDryBristle {
+            return "strokeDry"
+        }
+        return "strokeWash"
+    }
 
     var body: some View {
         HStack(spacing: 14) {
@@ -42,7 +91,6 @@ struct AquaBottomRibbonView: View {
         .frame(height: 60)
         .liquidGlassOrganicRibbon(interactive: false)
         .overlay(OrganicRibbonMicroDroplets())
-        .animation(reduceMotion ? .easeOut(duration: 0.12) : LiquidGlassMotion.pressSpring, value: isScrubbingSize)
         .opacity(model.isActivelyPainting ? 0.22 : 1.0)
         .allowsHitTesting(!model.isActivelyPainting)
         .animation(LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
@@ -61,12 +109,16 @@ struct AquaBottomRibbonView: View {
         .frame(width: sizeClusterWidth, height: 44)
         .contentShape(Rectangle())
         .overlay(alignment: .top) {
-            if isScrubbingSize {
-                scrubSizeBadge
-                    .offset(y: -40)
-                    .transition(.scale(scale: 0.90).combined(with: .opacity))
-                    .allowsHitTesting(false)
-            }
+            scrubSizeBadge
+                .fixedSize()
+                .opacity(isScrubbingSize ? 1.0 : 0.0)
+                .scaleEffect(isScrubbingSize || reduceMotion ? 1.0 : 0.88)
+                .offset(y: isScrubbingSize || reduceMotion ? -42 : -36)
+                .animation(
+                    reduceMotion ? .easeOut(duration: 0.12) : LiquidGlassMotion.sliderSwell,
+                    value: isScrubbingSize
+                )
+                .allowsHitTesting(false)
         }
         .gesture(
             DragGesture(minimumDistance: 0, coordinateSpace: .local)
@@ -83,8 +135,16 @@ struct AquaBottomRibbonView: View {
                     let lo = model.selectedTool.minSize
                     let hi = model.selectedTool.maxSize
                     model.brushSize = lo + (hi - lo) * fraction
+
+                    let tier = model.activeBrushSizeTier
+                    let tracker = _scrubTierTracker.wrappedValue
+                    if let prev = tracker.lastTier, prev != tier {
+                        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+                    }
+                    tracker.lastTier = tier
                 }
                 .onEnded { value in
+                    _scrubTierTracker.wrappedValue.lastTier = nil
                     guard abs(value.translation.width) < 5 else { return }
                     let tier: Int = if value.location.x < 32 {
                         0
@@ -97,6 +157,11 @@ struct AquaBottomRibbonView: View {
                     model.selectBrushSizeTier(tier)
                 }
         )
+        .onChange(of: isScrubbingSize) { _, scrubbing in
+            if !scrubbing {
+                _scrubTierTracker.wrappedValue.lastTier = nil
+            }
+        }
         .help("Tamaño del útil (\(Int(model.brushSize.rounded())) px) · clic en S/M/L o arrastra horizontalmente")
         .accessibilityElement(children: .contain)
     }
@@ -108,11 +173,34 @@ struct AquaBottomRibbonView: View {
         activeTier: Int,
         label: String
     ) -> some View {
+        let sphereID = "sizeSphere-\(tier)"
         let isActive = activeTier == tier
+        let isHovered = hoverState.hoveredID == sphereID
+        let microSwell: CGFloat = if reduceMotion {
+            1.0
+        } else if isScrubbingSize {
+            isActive ? 1.07 : 1.02
+        } else if isHovered {
+            1.05
+        } else {
+            1.0
+        }
 
         return AquaGlassSizeSphere(diameter: diameter, isActive: isActive)
+            .scaleEffect(microSwell)
+            .animation(
+                reduceMotion ? .none : (isScrubbingSize ? LiquidGlassMotion.sliderSwell : LiquidGlassMotion.hoverEase),
+                value: microSwell
+            )
             .frame(width: targetWidth, height: 44)
             .contentShape(Rectangle())
+            .onHover { hovering in
+                if hovering {
+                    hoverState.hoveredID = sphereID
+                } else if hoverState.hoveredID == sphereID {
+                    hoverState.hoveredID = nil
+                }
+            }
             .accessibilityElement()
             .accessibilityLabel(label)
             .accessibilityAddTraits(isActive ? [.isButton, .isSelected] : .isButton)
@@ -127,6 +215,7 @@ struct AquaBottomRibbonView: View {
             .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
             .monospacedDigit()
             .foregroundStyle(.primary)
+            .frame(minWidth: 46)
             .padding(.horizontal, 9)
             .padding(.vertical, 4)
             .liquidGlassCapsule(tone: .regular, interactive: false, shadowRadius: 10, shadowY: 3)
@@ -136,6 +225,7 @@ struct AquaBottomRibbonView: View {
 
     private var waterCluster: some View {
         let isWaterBrush = model.selectedTool == .waterBrush && !model.stylusEraserActive
+        let dark = colorScheme == .dark
 
         return HStack(spacing: 8) {
             ribbonIconButton(
@@ -163,9 +253,53 @@ struct AquaBottomRibbonView: View {
                     model.dryInstantly()
                 } else {
                     model.rinseBrush()
+                    triggerWaterRinsePulse()
                 }
             } icon: { _ in
-                AquaDockIcon(.waterTumbler, size: 28, isActive: false)
+                ZStack {
+                    if rinseRippleVisible {
+                        // Expanding soft crystalline cyan meniscus glow + ripple ring
+                        Circle()
+                            .fill(
+                                RadialGradient(
+                                    colors: [
+                                        LiquidGlassTokens.aquaCeruleanLight.opacity(dark ? 0.52 : 0.48),
+                                        AtelierPalette.ceruleanWet.opacity(dark ? 0.24 : 0.16),
+                                        Color.clear,
+                                    ],
+                                    center: .center,
+                                    startRadius: 2,
+                                    endRadius: 18
+                                )
+                            )
+                            .frame(width: 30, height: 30)
+                            .scaleEffect(reduceMotion ? 1.06 : (rinseRippleExpanded ? 1.48 : 0.62))
+                            .opacity(rinseRippleExpanded ? 0.0 : 0.85)
+                            .allowsHitTesting(false)
+
+                        Circle()
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: [
+                                        Color.white.opacity(dark ? 0.92 : 0.98),
+                                        LiquidGlassTokens.aquaCeruleanLight.opacity(0.95),
+                                        AtelierPalette.ceruleanWet.opacity(0.72),
+                                    ],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                ),
+                                lineWidth: rinseRippleExpanded ? 0.65 : 1.85
+                            )
+                            .frame(width: 24, height: 24)
+                            .scaleEffect(reduceMotion ? 1.24 : (rinseRippleExpanded ? 1.84 : 0.72))
+                            .opacity(rinseRippleExpanded ? 0.0 : (dark ? 0.92 : 0.88))
+                            .allowsHitTesting(false)
+                    }
+
+                    AquaDockIcon(.waterTumbler, size: 28, isActive: rinseGlassBouncing)
+                        .scaleEffect(rinseGlassBouncing && !reduceMotion ? 1.09 : 1.0)
+                        .offset(y: rinseGlassBouncing && !reduceMotion ? -1.4 : 0)
+                }
             }
         }
     }
@@ -173,15 +307,14 @@ struct AquaBottomRibbonView: View {
     // MARK: - Right Cluster: 3 Large Sculptural Calligraphic Stroke Icons
 
     private var strokeStyleCluster: some View {
-        let isFluidWash = !model.selectedTool.isDryMedia && model.selectedTool != .watercolorDryBristle
-        let isDryOrBristle = model.selectedTool.isDryMedia || model.selectedTool == .watercolorDryBristle
-        let isGalleryOpen = model.isBrushGalleryOpen
+        let activeID = activeStrokeSlotID
 
         return HStack(spacing: 8) {
             ribbonIconButton(
                 id: "strokeWash",
                 width: 44,
-                isActive: isFluidWash,
+                isActive: activeID == "strokeWash",
+                usesMatchedStrokeCushion: true,
                 help: "Lavado fluido · alternar Mopa y Redondo",
                 accessibilityLabel: "Lavado fluido"
             ) {
@@ -193,7 +326,8 @@ struct AquaBottomRibbonView: View {
             ribbonIconButton(
                 id: "strokeDry",
                 width: 44,
-                isActive: isDryOrBristle,
+                isActive: activeID == "strokeDry",
+                usesMatchedStrokeCushion: true,
                 help: "Textura seca / grafito · alternar Lápiz 2B y Cerda Seca",
                 accessibilityLabel: "Textura seca o grafito"
             ) {
@@ -205,7 +339,8 @@ struct AquaBottomRibbonView: View {
             ribbonIconButton(
                 id: "strokeGallery",
                 width: 44,
-                isActive: isGalleryOpen,
+                isActive: activeID == "strokeGallery",
+                usesMatchedStrokeCushion: true,
                 help: "Galería de 18 útiles (B)",
                 accessibilityLabel: "Galería de 18 útiles"
             ) {
@@ -214,6 +349,10 @@ struct AquaBottomRibbonView: View {
                 AquaDockIcon(.expressiveBrush, size: 32, isActive: active)
             }
         }
+        .animation(
+            reduceMotion ? .easeOut(duration: 0.12) : LiquidGlassMotion.lensSpring,
+            value: activeID
+        )
     }
 
     // MARK: - Molten Organic Ribbon Button Cell (Luminous Glow, Zero Boxy Borders)
@@ -222,6 +361,7 @@ struct AquaBottomRibbonView: View {
         id: String,
         width: CGFloat = 42,
         isActive: Bool,
+        usesMatchedStrokeCushion: Bool = false,
         help: String,
         accessibilityLabel: String,
         action: @escaping () -> Void,
@@ -232,33 +372,25 @@ struct AquaBottomRibbonView: View {
 
         return Button {
             NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
-            action()
+            if usesMatchedStrokeCushion && !reduceMotion {
+                withAnimation(LiquidGlassMotion.lensSpring) {
+                    action()
+                }
+            } else {
+                action()
+            }
         } label: {
             ZStack {
-                // Soft organic internal luminous aqua-crystal glow when active (no heavy boxy borders)
+                // Whisper-soft luminous aqua-crystal active cushion (gliding via matchedGeometryEffect
+                // across the 3 calligraphic stroke icons; zero boxy borders)
                 if isActive {
-                    Ellipse()
-                        .fill(
-                            RadialGradient(
-                                colors: dark
-                                    ? [
-                                        Color(.displayP3, red: 0.44, green: 0.84, blue: 1.0, opacity: 0.34),
-                                        Color(.displayP3, red: 0.22, green: 0.66, blue: 0.96, opacity: 0.14),
-                                        Color.clear,
-                                    ]
-                                    : [
-                                        Color(.displayP3, red: 0.44, green: 0.82, blue: 0.99, opacity: 0.34),
-                                        Color(.displayP3, red: 0.62, green: 0.90, blue: 1.0, opacity: 0.12),
-                                        Color.clear,
-                                    ],
-                                center: .center,
-                                startRadius: 2,
-                                endRadius: max(width * 0.56, 22)
-                            )
-                        )
-                        .frame(width: width + 6, height: 38)
-                        .blur(radius: 2.0)
-                        .transition(.opacity.combined(with: .scale(scale: 0.88)))
+                    if usesMatchedStrokeCushion {
+                        softAquaCrystalCushion(width: width, dark: dark)
+                            .matchedGeometryEffect(id: "aquaStrokeActiveCushion", in: strokeNamespace)
+                    } else {
+                        softAquaCrystalCushion(width: width, dark: dark)
+                            .transition(.opacity.combined(with: .scale(scale: 0.88)))
+                    }
                 }
 
                 // Delicate whisper-soft liquid glass hover shimmer on pointer-over
@@ -286,7 +418,10 @@ struct AquaBottomRibbonView: View {
                 reduceMotion ? .easeOut(duration: 0.12) : LiquidGlassMotion.lensSpring,
                 value: isActive
             )
-            .animation(.easeOut(duration: 0.12), value: isHovered)
+            .animation(
+                reduceMotion ? .none : LiquidGlassMotion.hoverEase,
+                value: isHovered
+            )
         }
         .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.91))
         .onHover { hovering in
@@ -299,5 +434,97 @@ struct AquaBottomRibbonView: View {
         .help(help)
         .accessibilityLabel(accessibilityLabel)
         .accessibilityAddTraits(isActive ? .isSelected : [])
+    }
+
+    private func softAquaCrystalCushion(width: CGFloat, dark: Bool) -> some View {
+        ZStack {
+            Ellipse()
+                .fill(
+                    RadialGradient(
+                        colors: dark
+                            ? [
+                                Color(.displayP3, red: 0.44, green: 0.84, blue: 1.0, opacity: 0.34),
+                                Color(.displayP3, red: 0.22, green: 0.66, blue: 0.96, opacity: 0.14),
+                                Color.clear,
+                            ]
+                            : [
+                                Color(.displayP3, red: 0.44, green: 0.82, blue: 0.99, opacity: 0.34),
+                                Color(.displayP3, red: 0.62, green: 0.90, blue: 1.0, opacity: 0.12),
+                                Color.clear,
+                            ],
+                        center: .center,
+                        startRadius: 2,
+                        endRadius: max(width * 0.56, 22)
+                    )
+                )
+                .frame(width: width + 6, height: 38)
+                .blur(radius: 2.0)
+
+            Capsule(style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: dark
+                            ? [
+                                Color.white.opacity(0.14),
+                                LiquidGlassTokens.aquaCeruleanLight.opacity(0.16),
+                                Color.clear,
+                            ]
+                            : [
+                                Color.white.opacity(0.46),
+                                LiquidGlassTokens.aquaCeruleanLight.opacity(0.20),
+                                Color.clear,
+                            ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .frame(width: width - 2, height: 32)
+                .blur(radius: 0.9)
+        }
+        .allowsHitTesting(false)
+    }
+
+    /// Triggers an expanding crystalline cyan meniscus ripple + gentle buoyant tumbler bounce
+    /// on Water Tumbler rinse (`W`), cleanly respecting `accessibilityReduceMotion`.
+    private func triggerWaterRinsePulse() {
+        let generation = rinsePulseCount &+ 1
+        rinsePulseCount = generation
+
+        rinseRippleExpanded = false
+        rinseRippleVisible = true
+        rinseGlassBouncing = false
+
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(16))
+            guard !Task.isCancelled, rinsePulseCount == generation else { return }
+
+            if reduceMotion {
+                withAnimation(.easeOut(duration: 0.26)) {
+                    rinseRippleExpanded = true
+                }
+                try? await Task.sleep(for: .milliseconds(280))
+                guard !Task.isCancelled, rinsePulseCount == generation else { return }
+                rinseRippleVisible = false
+                rinseRippleExpanded = false
+            } else {
+                withAnimation(.easeOut(duration: 0.44)) {
+                    rinseRippleExpanded = true
+                }
+                withAnimation(.spring(response: 0.22, dampingFraction: 0.56)) {
+                    rinseGlassBouncing = true
+                }
+
+                try? await Task.sleep(for: .milliseconds(140))
+                guard !Task.isCancelled, rinsePulseCount == generation else { return }
+                withAnimation(LiquidGlassMotion.pressSpring) {
+                    rinseGlassBouncing = false
+                }
+
+                try? await Task.sleep(for: .milliseconds(320))
+                guard !Task.isCancelled, rinsePulseCount == generation else { return }
+                rinseRippleVisible = false
+                rinseRippleExpanded = false
+            }
+        }
     }
 }

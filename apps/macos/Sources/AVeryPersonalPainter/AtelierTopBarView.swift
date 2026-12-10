@@ -18,6 +18,7 @@ struct AtelierTopBarView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var topBarNamespace
+    @Namespace private var topHoverNamespace
     @StateObject private var hoverState = AtelierTopBarHoverState()
 
     private var isRotated: Bool {
@@ -32,7 +33,7 @@ struct AtelierTopBarView: View {
                     editorialHeaderRow
                     editorialMenuRow
                 }
-                .padding(.horizontal, 24)
+                .padding(.horizontal, 22)
                 .padding(.vertical, 7)
                 .liquidGlassCapsule(tone: .regular, interactive: false, shadowRadius: 20, shadowY: 7)
                 .overlay(upperSpecularRibbon)
@@ -99,7 +100,7 @@ struct AtelierTopBarView: View {
             }
             .padding(.horizontal, 6)
             .padding(.vertical, 1.5)
-            .background(hoverPillBackground(isActive: false, isHovered: isHovered))
+            .background(documentTitleHoverPill(isHovered: isHovered))
             .contentShape(Capsule(style: .continuous))
         }
         .menuStyle(.button)
@@ -140,7 +141,7 @@ struct AtelierTopBarView: View {
     // MARK: - Line 2: Clean, Evenly Spaced 8-Item Typographic Row
 
     private var editorialMenuRow: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 4) {
             archivoMenu
             lienzoMenu
             pigmentoButton
@@ -150,6 +151,7 @@ struct AtelierTopBarView: View {
             preferenciasButton
             ayudaButton
         }
+        .animation(reduceMotion ? .none : LiquidGlassMotion.hoverEase, value: hoverState.hoveredID)
     }
 
     private var archivoMenu: some View {
@@ -342,9 +344,9 @@ struct AtelierTopBarView: View {
                 .font(.system(size: 11, weight: isActive ? .semibold : .medium))
                 .foregroundStyle(isActive ? accentFg : .primary)
                 .lineLimit(1)
-                .padding(.horizontal, 6)
+                .padding(.horizontal, 8)
                 .padding(.vertical, 2.5)
-                .background(hoverPillBackground(isActive: isActive, isHovered: isHovered))
+                .background(editorialItemBackground(isActive: isActive, isHovered: isHovered))
                 .contentShape(Capsule(style: .continuous))
         }
         .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.96))
@@ -370,9 +372,9 @@ struct AtelierTopBarView: View {
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(.primary)
                 .lineLimit(1)
-                .padding(.horizontal, 6)
+                .padding(.horizontal, 8)
                 .padding(.vertical, 2.5)
-                .background(hoverPillBackground(isActive: false, isHovered: isHovered))
+                .background(editorialItemBackground(isActive: false, isHovered: isHovered))
                 .contentShape(Capsule(style: .continuous))
         }
         .menuStyle(.button)
@@ -409,7 +411,7 @@ struct AtelierTopBarView: View {
         .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.95))
         .liquidGlassCapsule(
             tone: .regular,
-            tint: Color.accentColor.opacity(colorScheme == .dark ? 0.24 : 0.14),
+            tint: LiquidGlassTokens.aquaCeruleanLight.opacity(colorScheme == .dark ? 0.22 : 0.18),
             interactive: true,
             shadowRadius: 14,
             shadowY: 5
@@ -474,30 +476,111 @@ struct AtelierTopBarView: View {
         .allowsHitTesting(false)
     }
 
-    @ViewBuilder
-    private func hoverPillBackground(isActive: Bool, isHovered: Bool) -> some View {
-        if isActive {
-            Capsule(style: .continuous)
-                .fill(
-                    LiquidGlassTokens.innerCardFill(
-                        for: colorScheme,
-                        isSelected: true,
-                        accent: .accentColor
-                    )
-                )
-                .overlay(
-                    Capsule(style: .continuous)
-                        .strokeBorder(
-                            LiquidGlassTokens.bezelRim(
-                                for: colorScheme,
-                                accent: .accentColor,
-                                isSelected: true
-                            ),
-                            lineWidth: 0.85
+    /// Serene icy-cerulean crystal refraction for open Line 2 popovers/panels paired with a
+    /// gliding `matchedGeometryEffect` traveling crystal hover lens across all 8 editorial links.
+    private func editorialItemBackground(isActive: Bool, isHovered: Bool) -> some View {
+        let dark = colorScheme == .dark
+        let accentFg = LiquidGlassTokens.accentForeground(for: colorScheme)
+
+        return ZStack {
+            if isActive {
+                Capsule(style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: dark
+                                ? [
+                                    LiquidGlassTokens.aquaCeruleanLight.opacity(0.24),
+                                    accentFg.opacity(0.14),
+                                ]
+                                : [
+                                    LiquidGlassTokens.aquaCeruleanLight.opacity(0.46),
+                                    accentFg.opacity(0.12),
+                                ],
+                            startPoint: .top,
+                            endPoint: .bottom
                         )
-                        .allowsHitTesting(false)
-                )
-        } else if isHovered {
+                    )
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: dark
+                                        ? [
+                                            Color.white.opacity(0.46),
+                                            LiquidGlassTokens.aquaCeruleanLight.opacity(0.50),
+                                            accentFg.opacity(0.28),
+                                        ]
+                                        : [
+                                            Color.white.opacity(0.96),
+                                            LiquidGlassTokens.aquaCeruleanLight.opacity(0.76),
+                                            accentFg.opacity(0.32),
+                                        ],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                ),
+                                lineWidth: 0.85
+                            )
+                            .allowsHitTesting(false)
+                    )
+                    .shadow(
+                        color: accentFg.opacity(dark ? 0.24 : 0.14),
+                        radius: 4.0,
+                        y: 1.0
+                    )
+            }
+
+            if isHovered {
+                Capsule(style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: dark
+                                ? [
+                                    Color.white.opacity(isActive ? 0.10 : 0.15),
+                                    LiquidGlassTokens.aquaCeruleanLight.opacity(isActive ? 0.08 : 0.09),
+                                ]
+                                : [
+                                    Color.white.opacity(isActive ? 0.34 : 0.72),
+                                    LiquidGlassTokens.aquaCeruleanLight.opacity(isActive ? 0.14 : 0.20),
+                                ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: dark
+                                        ? [
+                                            Color.white.opacity(isActive ? 0.22 : 0.30),
+                                            LiquidGlassTokens.aquaCeruleanLight.opacity(0.24),
+                                        ]
+                                        : [
+                                            Color.white.opacity(isActive ? 0.65 : 0.96),
+                                            LiquidGlassTokens.aquaCeruleanLight.opacity(0.42),
+                                        ],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                ),
+                                lineWidth: 0.7
+                            )
+                            .allowsHitTesting(false)
+                    )
+                    .shadow(
+                        color: Color.black.opacity(dark ? 0.18 : 0.05),
+                        radius: 3.0,
+                        y: 1.0
+                    )
+                    .matchedGeometryEffect(id: "topBarHoverLens", in: topHoverNamespace)
+                    .transition(.opacity)
+            }
+        }
+        .animation(reduceMotion ? .none : LiquidGlassMotion.hoverEase, value: isActive)
+    }
+
+    @ViewBuilder
+    private func documentTitleHoverPill(isHovered: Bool) -> some View {
+        if isHovered {
             Capsule(style: .continuous)
                 .fill(
                     colorScheme == .dark
@@ -514,14 +597,19 @@ struct AtelierTopBarView: View {
                         )
                         .allowsHitTesting(false)
                 )
+                .transition(.opacity)
         }
     }
 
     private func updateHover(id: String, hovering: Bool) {
-        if hovering {
-            hoverState.hoveredID = id
-        } else if hoverState.hoveredID == id {
-            hoverState.hoveredID = nil
+        let nextID: String? = hovering ? id : (hoverState.hoveredID == id ? nil : hoverState.hoveredID)
+        guard hoverState.hoveredID != nextID else { return }
+        if reduceMotion {
+            hoverState.hoveredID = nextID
+        } else {
+            withAnimation(LiquidGlassMotion.hoverEase) {
+                hoverState.hoveredID = nextID
+            }
         }
     }
 }
