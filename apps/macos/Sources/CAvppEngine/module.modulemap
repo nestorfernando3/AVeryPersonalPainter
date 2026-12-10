@@ -1,0 +1,4 @@
+module CAvppEngine [system] {
+    header "include/avpp_engine.h"
+    export *
+}

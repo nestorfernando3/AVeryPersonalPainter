@@ -1,2 +1,10 @@
 .DS_Store
 .scratch/
+target/
+apps/macos/.build/
+apps/macos/.swiftpm/
+dist/
+*.app
+*.dmg
+*.png
+!assets/**/*.png

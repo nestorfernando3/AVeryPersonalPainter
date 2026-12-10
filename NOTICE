@@ -1,0 +1,25 @@
+AVeryPersonalPainter
+Copyright 2026 AVeryPersonalPainter Contributors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Third-Party Open Source Components (Permissive OSI / CC0-1.0, per ADR-0002):
+- wgpu (MIT OR Apache-2.0): https://github.com/gfx-rs/wgpu
+- kurbo (Apache-2.0 OR MIT): https://github.com/linebender/kurbo
+- bytemuck (Zlib OR Apache-2.0 OR MIT): https://github.com/Lokathor/bytemuck
+- half (MIT OR Apache-2.0): https://github.com/VoidStarKat/half-rs
+- glam (MIT OR Apache-2.0): https://github.com/bitshifter/glam-rs
+- pollster (Apache-2.0 OR MIT): https://github.com/zesterer/pollster
+- thiserror (MIT OR Apache-2.0): https://github.com/dtolnay/thiserror
+- log (MIT OR Apache-2.0): https://github.com/rust-lang/log
+- env_logger (MIT OR Apache-2.0): https://github.com/rust-cli/env_logger
+- png (MIT OR Apache-2.0, dev-dependency): https://github.com/image-rs/image-png
+
+Build-time code generation tools (not linked into the final binary):
+- cbindgen (MPL-2.0): https://github.com/mozilla/cbindgen
+
+Algorithmic & physical references (clean-room implementations):
+- Kubelka & Munk (1931), Kubelka (1948/1954), Saunderson (1942)
+- Curtis, Anderson, Seims, Fleischer & Salesin (1997), "Computer-Generated Watercolor"
+- Casiez, Roussel & Vogel (2012), "1€ Filter"
+- Chu & Tai (2005), "MoXi: Real-Time Ink Dispersion in Absorbent Paper"

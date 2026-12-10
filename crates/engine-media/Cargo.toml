@@ -1,0 +1,14 @@
+[package]
+name = "engine-media"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bytemuck.workspace = true
+engine-core.workspace = true
+engine-stroke.workspace = true
+glam.workspace = true
+half.workspace = true
+log.workspace = true
+wgpu.workspace = true
