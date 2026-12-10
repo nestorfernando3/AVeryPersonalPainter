@@ -10,6 +10,7 @@ struct ViewportUniforms {
     zoom: f32,
     rotation_rad: f32,
     flip_x: u32,
+    // Bit 0: direct_canvas_mode, Bit 1: transparent_desk, Bit 2: is_premultiplied_alpha
     direct_canvas_mode: u32,
     scale_factor: f32,
     studio_theme: u32,
@@ -63,7 +64,11 @@ fn smooth_noise_2d(p: vec2<f32>) -> f32 {
 
 @fragment
 fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-    if (u.direct_canvas_mode != 0u) {
+    let is_direct = (u.direct_canvas_mode & 1u) != 0u;
+    let is_transparent_desk = (u.direct_canvas_mode & 2u) != 0u;
+    let is_premul = (u.direct_canvas_mode & 4u) != 0u;
+
+    if (is_direct) {
         let uv = pos.xy / max(u.view_size, vec2<f32>(1.0));
         let col = textureSampleLevel(composite_tex, composite_sampler, uv, 0.0).rgb;
         return vec4<f32>(clamp(col, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
@@ -93,30 +98,8 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let cy = u.canvas_size.y * 0.5 + ry - u.pan.y;
     let uv = vec2<f32>(cx / max(u.canvas_size.x, 1.0), cy / max(u.canvas_size.y, 1.0));
 
-    // Warm architectural studio desk surround (Linear Display P3):
-    //   0 = LightStone (warm travertine/linen stone with subtle weave & overhead north gallery light)
-    //   1 = DarkNeutral (warm museum charcoal slate with velvety micro-grain & quiet radial falloff)
     let view_uv = pos.xy / max(u.view_size, vec2<f32>(1.0));
-    let norm_screen = view_uv * 2.0 - vec2<f32>(1.0);
-    let dist_sq = dot(norm_screen, norm_screen);
     let is_dark = u.studio_theme == 1u;
-
-    let sp = pos.xy / max(u.scale_factor, 1.0);
-    var desk_col = vec3<f32>(0.0);
-    if (is_dark) {
-        let base_dark = vec3<f32>(0.068, 0.064, 0.060);
-        let radial_falloff = clamp(1.0 - 0.12 * dist_sq, 0.80, 1.02);
-        let velvet_n = (smooth_noise_2d(sp * 0.55) * 0.65 + screen_hash(floor(sp)) * 0.35 - 0.5) * 0.006;
-        desk_col = base_dark * radial_falloff + vec3<f32>(velvet_n);
-    } else {
-        let base_light = vec3<f32>(0.700, 0.678, 0.642);
-        let north_grad = clamp(1.0 + 0.036 * (0.38 - view_uv.y) - 0.028 * dist_sq, 0.90, 1.04);
-        let weave_u = sin(sp.x * 1.15 + smooth_noise_2d(sp * 0.09) * 2.2);
-        let weave_v = sin(sp.y * 1.15 + smooth_noise_2d(sp * 0.09 + vec2<f32>(19.3, 7.1)) * 2.2);
-        let linen_fine = smooth_noise_2d(sp * 0.42) - 0.5;
-        let travertine = (0.32 * weave_u * weave_v + 0.68 * linen_fine) * 0.015;
-        desk_col = base_light * north_grad + vec3<f32>(travertine * 1.0, travertine * 0.98, travertine * 0.94);
-    }
 
     // Scale-invariant physical drop & contact shadows cast by the cotton sheet onto the studio desk,
     // anchored strictly to fixed screen-space north-west studio light regardless of canvas rotation or flip_x.
@@ -136,18 +119,54 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let contact_mult = select(0.13, 0.26, is_dark);
     let shadow_alpha = smoothstep(shadow_blur, -6.0 * px_scale, shadow_sdf) * shadow_mult;
     let contact_shadow = smoothstep(5.0 * px_scale, -1.0 * px_scale, sheet_sdf) * contact_mult;
-    desk_col *= (1.0 - max(shadow_alpha, contact_shadow));
-
-    // Triangular-PDF screen-space micro-dithering (±0.5 / 255.0) eliminates 8-bit desk gradient banding.
-    let tpdf = screen_hash(pos.xy) + screen_hash(pos.xy + vec2<f32>(17.0, 31.0)) - 1.0;
-    desk_col = clamp(desk_col + vec3<f32>(tpdf * (0.5 / 255.0)), vec3<f32>(0.0), vec3<f32>(1.0));
 
     // Anti-aliased 1-screen-pixel crisp cotton paper edge.
     let px_in_canvas = 1.0 / eff_scale;
     let paper_cov = smoothstep(px_in_canvas * 0.65, -px_in_canvas * 0.65, sheet_sdf);
 
-    if (paper_cov <= 0.001) {
-        return vec4<f32>(desk_col, 1.0);
+    let sh_a = clamp(max(shadow_alpha, contact_shadow) * select(1.18, 1.30, is_dark), 0.0, 0.72);
+    let sh_rgb = vec3<f32>(0.02, 0.025, 0.035);
+
+    var desk_col = vec3<f32>(0.0);
+    if (is_transparent_desk) {
+        if (paper_cov <= 0.001) {
+            if (sh_a <= 0.0005) {
+                return vec4<f32>(0.0);
+            }
+            let out_sh_rgb = select(sh_rgb, sh_rgb * sh_a, is_premul);
+            return vec4<f32>(out_sh_rgb, sh_a);
+        }
+    } else {
+        // Warm architectural studio desk surround (Linear Display P3):
+        //   0 = LightStone (warm travertine/linen stone with subtle weave & overhead north gallery light)
+        //   1 = DarkNeutral (warm museum charcoal slate with velvety micro-grain & quiet radial falloff)
+        let norm_screen = view_uv * 2.0 - vec2<f32>(1.0);
+        let dist_sq = dot(norm_screen, norm_screen);
+        let sp = pos.xy / max(u.scale_factor, 1.0);
+        if (is_dark) {
+            let base_dark = vec3<f32>(0.068, 0.064, 0.060);
+            let radial_falloff = clamp(1.0 - 0.12 * dist_sq, 0.80, 1.02);
+            let velvet_n = (smooth_noise_2d(sp * 0.55) * 0.65 + screen_hash(floor(sp)) * 0.35 - 0.5) * 0.006;
+            desk_col = base_dark * radial_falloff + vec3<f32>(velvet_n);
+        } else {
+            let base_light = vec3<f32>(0.700, 0.678, 0.642);
+            let north_grad = clamp(1.0 + 0.036 * (0.38 - view_uv.y) - 0.028 * dist_sq, 0.90, 1.04);
+            let weave_u = sin(sp.x * 1.15 + smooth_noise_2d(sp * 0.09) * 2.2);
+            let weave_v = sin(sp.y * 1.15 + smooth_noise_2d(sp * 0.09 + vec2<f32>(19.3, 7.1)) * 2.2);
+            let linen_fine = smooth_noise_2d(sp * 0.42) - 0.5;
+            let travertine = (0.32 * weave_u * weave_v + 0.68 * linen_fine) * 0.015;
+            desk_col = base_light * north_grad + vec3<f32>(travertine * 1.0, travertine * 0.98, travertine * 0.94);
+        }
+
+        desk_col *= (1.0 - max(shadow_alpha, contact_shadow));
+
+        // Triangular-PDF screen-space micro-dithering (±0.5 / 255.0) eliminates 8-bit desk gradient banding.
+        let tpdf = screen_hash(pos.xy) + screen_hash(pos.xy + vec2<f32>(17.0, 31.0)) - 1.0;
+        desk_col = clamp(desk_col + vec3<f32>(tpdf * (0.5 / 255.0)), vec3<f32>(0.0), vec3<f32>(1.0));
+
+        if (paper_cov <= 0.001) {
+            return vec4<f32>(desk_col, 1.0);
+        }
     }
 
     let clamped_uv = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0));
@@ -182,6 +201,21 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         vec3<f32>(0.0),
         vec3<f32>(1.0),
     );
+
+    if (is_transparent_desk) {
+        let out_a = clamp(paper_cov + sh_a * (1.0 - paper_cov), 0.0, 1.0);
+        let premul_rgb = clamp(
+            paper_col * paper_cov + sh_rgb * (sh_a * (1.0 - paper_cov)),
+            vec3<f32>(0.0),
+            vec3<f32>(1.0),
+        );
+        let out_rgb = select(
+            clamp(premul_rgb / max(out_a, 1e-5), vec3<f32>(0.0), vec3<f32>(1.0)),
+            premul_rgb,
+            is_premul,
+        );
+        return vec4<f32>(out_rgb, out_a);
+    }
 
     let final_col = mix(desk_col, paper_col, paper_cov);
     return vec4<f32>(final_col, 1.0);

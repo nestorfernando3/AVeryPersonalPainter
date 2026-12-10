@@ -235,8 +235,9 @@ final class StudioAppDelegate: NSObject, NSApplicationDelegate {
         window.titlebarSeparatorStyle = .none
         window.isMovableByWindowBackground = false
         window.tabbingMode = .disallowed
+        window.isOpaque = false
         window.hasShadow = true
-        window.backgroundColor = theme.windowBackgroundColor
+        window.backgroundColor = .clear
         window.appearance = NSAppearance(named: theme == .lightStone ? .aqua : .darkAqua)
         installMainWindowDelegateIfNeeded(on: window)
         if let model = studioModel {

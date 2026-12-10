@@ -103,7 +103,7 @@ final class CanvasNSView: NSView {
 
     override var acceptsFirstResponder: Bool { true }
     override var wantsUpdateLayer: Bool { false }
-    override var isOpaque: Bool { true }
+    override var isOpaque: Bool { false }
 
     override func makeBackingLayer() -> CALayer {
         let layer = CAMetalLayer()
@@ -114,7 +114,7 @@ final class CanvasNSView: NSView {
         layer.presentsWithTransaction = false
         layer.maximumDrawableCount = 3
         layer.framebufferOnly = true
-        layer.isOpaque = true
+        layer.isOpaque = false
         layer.contentsScale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
 
         let disabledActions: [String: CAAction] = [
@@ -257,6 +257,7 @@ final class CanvasNSView: NSView {
         isSpaceHeld = false
         isRHeld = false
         isIHeld = false
+        isPointerInside = false
         model.optionDragHUD = nil
         model.radialMenu.isOpen = false
         cancelActiveInteractionIfNeeded()
@@ -265,6 +266,8 @@ final class CanvasNSView: NSView {
     }
 
     private func tearDownSession() {
+        isPointerInside = false
+        setHoverCursorVisible(false)
         if let observer = windowResignObserver {
             NotificationCenter.default.removeObserver(observer)
             windowResignObserver = nil
@@ -632,13 +635,34 @@ final class CanvasNSView: NSView {
         CATransaction.commit()
     }
 
+    private func isUnobstructedCanvasPoint(windowLocation: CGPoint) -> Bool {
+        guard let win = window, win.isKeyWindow, win.attachedSheet == nil else {
+            return false
+        }
+        let pt = convert(windowLocation, from: nil)
+        guard bounds.contains(pt) else { return false }
+        if let contentView = win.contentView {
+            let ptInSuper = contentView.superview?.convert(windowLocation, from: nil) ?? windowLocation
+            if let hit = contentView.hitTest(ptInSuper) {
+                return hit === self || hit.isDescendant(of: self)
+            }
+        }
+        return true
+    }
+
     private func updateHoverCursor(viewPointAppKit: CGPoint) {
         lastHoverPointView = viewPointAppKit
         updateHoverCursorGeometry()
     }
 
     private func updateHoverCursorGeometry() {
-        guard isPointerInside, !isSpaceHeld, !isRHeld, !model.radialMenu.isOpen else {
+        guard isPointerInside,
+              window?.isKeyWindow == true,
+              window?.attachedSheet == nil,
+              bounds.contains(lastHoverPointView),
+              !isSpaceHeld,
+              !isRHeld,
+              !model.radialMenu.isOpen else {
             setHoverCursorVisible(false)
             return
         }
@@ -794,6 +818,11 @@ final class CanvasNSView: NSView {
     // MARK: - AppKit Mouse, Tablet & Sidecar Events
 
     override func mouseEntered(with event: NSEvent) {
+        guard isUnobstructedCanvasPoint(windowLocation: event.locationInWindow) else {
+            isPointerInside = false
+            setHoverCursorVisible(false)
+            return
+        }
         isPointerInside = true
         let pt = convert(event.locationInWindow, from: nil)
         updateHoverCursor(viewPointAppKit: pt)
@@ -805,7 +834,6 @@ final class CanvasNSView: NSView {
     }
 
     override func mouseMoved(with event: NSEvent) {
-        isPointerInside = true
         if event.subtype == .tabletProximity {
             handleTabletProximityEvent(event)
         } else if event.subtype == .tabletPoint {
@@ -814,6 +842,12 @@ final class CanvasNSView: NSView {
             lastStylusScreenAzimuth = tilt.screenAzimuth
             lastStylusBarrelRotation = normalizedBarrelRotation(from: event)
         }
+        guard isUnobstructedCanvasPoint(windowLocation: event.locationInWindow) else {
+            isPointerInside = false
+            setHoverCursorVisible(false)
+            return
+        }
+        isPointerInside = true
         let pt = convert(event.locationInWindow, from: nil)
         updateHoverCursor(viewPointAppKit: pt)
     }
@@ -840,12 +874,18 @@ final class CanvasNSView: NSView {
         lastStylusBarrelRotation = normalizedBarrelRotation(from: event)
 
         let pt = convert(event.locationInWindow, from: nil)
-        updateHoverCursor(viewPointAppKit: pt)
-
         if case .painting(let pointerKind) = interactionMode {
+            isPointerInside = bounds.contains(pt)
+            updateHoverCursor(viewPointAppKit: pt)
             let sample = buildStrokeSample(from: event, phase: .move, pointerKind: pointerKind)
             model.liveStylusPressure = sample.pressure
             enqueueIfNotDuplicate(sample)
+        } else if isUnobstructedCanvasPoint(windowLocation: event.locationInWindow) {
+            isPointerInside = true
+            updateHoverCursor(viewPointAppKit: pt)
+        } else {
+            isPointerInside = false
+            setHoverCursorVisible(false)
         }
     }
 
@@ -926,7 +966,7 @@ final class CanvasNSView: NSView {
         enqueueIfNotDuplicate(sample)
 
         let pt = convert(event.locationInWindow, from: nil)
-        isPointerInside = true
+        isPointerInside = bounds.contains(pt)
         updateHoverCursor(viewPointAppKit: pt)
     }
 
@@ -983,6 +1023,7 @@ final class CanvasNSView: NSView {
             model.liveStylusPressure = sample.pressure
             enqueueIfNotDuplicate(sample)
             let pt = convert(event.locationInWindow, from: nil)
+            isPointerInside = bounds.contains(pt)
             updateHoverCursor(viewPointAppKit: pt)
         }
     }
@@ -999,6 +1040,9 @@ final class CanvasNSView: NSView {
             } else {
                 NSCursor.arrow.set()
             }
+            let pt = convert(event.locationInWindow, from: nil)
+            lastHoverPointView = pt
+            isPointerInside = isUnobstructedCanvasPoint(windowLocation: event.locationInWindow)
             updateHoverCursorGeometry()
         }
 
