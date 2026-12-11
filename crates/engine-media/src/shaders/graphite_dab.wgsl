@@ -31,6 +31,8 @@ struct GraphiteDabUniform {
 
     // Per-brush dynamics: [opacity/body, flow, granulation_boost, 0.0]
     dynamics: vec4<f32>,
+    // Inclusive canvas-pixel bounding box `[min_x, min_y, max_x, max_y]` for bbox-restricted dispatch.
+    bbox: vec4<u32>,
 };
 
 @group(0) @binding(0) var<uniform> sim: SimUniforms;
@@ -44,26 +46,23 @@ struct GraphiteDabUniform {
 @group(0) @binding(6) var paper_height_tex: texture_2d<f32>;
 @group(0) @binding(7) var paper_aux_tex: texture_2d<f32>;
 @group(0) @binding(8) var paper_sampler: sampler;
+@group(0) @binding(9) var paper_macro_tex: texture_2d<f32>;
 
 @compute @workgroup_size(8, 8, 1)
 fn apply_graphite_dab(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let list_idx = gid.z;
-    if (list_idx >= dab_u.tile_count) {
+    let px_u = dab_u.bbox.x + gid.x;
+    let py_u = dab_u.bbox.y + gid.y;
+    if (px_u > dab_u.bbox.z || py_u > dab_u.bbox.w || px_u >= sim.canvas_w || py_u >= sim.canvas_h) {
         return;
     }
-    let tile_idx = dab_tiles[dab_u.tile_offset + list_idx];
+    let tx = px_u / TILE_SIZE;
+    let ty = py_u / TILE_SIZE;
+    let lx = px_u % TILE_SIZE;
+    let ly = py_u % TILE_SIZE;
+    let tile_idx = ty * sim.grid_w + tx;
+
     let entry = tile_table[tile_idx];
     if (entry.graphite_slot == UNALLOCATED_SLOT) {
-        return;
-    }
-
-    let tx = tile_idx % sim.grid_w;
-    let ty = tile_idx / sim.grid_w;
-    let lx = gid.x;
-    let ly = gid.y;
-    let px_u = tx * TILE_SIZE + lx;
-    let py_u = ty * TILE_SIZE + ly;
-    if (px_u >= sim.canvas_w || py_u >= sim.canvas_h) {
         return;
     }
 
@@ -83,7 +82,7 @@ fn apply_graphite_dab(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
 
-    let paper = sample_paper_support(px, support_u, sim.paper_seed, paper_height_tex, paper_aux_tex, paper_sampler);
+    let paper = sample_paper_support_baked(px, support_u, paper_height_tex, paper_aux_tex, paper_macro_tex, paper_sampler);
     let paper_h = paper.x;
     let micro_rough = paper.z;
 

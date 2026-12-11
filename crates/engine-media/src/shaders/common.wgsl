@@ -60,6 +60,15 @@ const TILE_STAT_EDGE_RIGHT: u32 = 1u << 1u;
 const TILE_STAT_EDGE_BOTTOM: u32 = 1u << 2u;
 const TILE_STAT_EDGE_LEFT: u32 = 1u << 3u;
 const TILE_STAT_HAS_WET_PIGMENT: u32 = 1u << 4u;
+// Bits 8..11 record whether settled_conc bank b (0..3) still has nonzero mass on this tile.
+const TILE_STAT_HAS_SETTLED_SHIFT: u32 = 8u;
+// Bits 12..15 record whether settled_conc bank b (0..3) was inspected by transport/bake.
+const TILE_STAT_CHECKED_SETTLED_SHIFT: u32 = 12u;
+
+// Reference simulation frequency (60 Hz) for rate-independent dt normalization.
+const REF_SIM_HZ: f32 = 60.0;
+// Inverse physical period (1 / 286 mm) of the baked 256x256 paper macro-noise & anisotropy map.
+const INV_MACRO_NOISE_MM: f32 = 1.0 / 286.0;
 
 struct TileEntry {
     fluid_half_slot: u32,
@@ -151,6 +160,47 @@ fn pack_rg16f(v: vec2<f32>) -> u32 {
 
 fn unpack_rg16f(p: u32) -> vec2<f32> {
     return unpack2x16float(p);
+}
+
+// Unbiased IEEE-754 binary16 stochastic rounding for non-negative scalars (`v in [0, 65000]`).
+// Eliminates high-Hz (`120+ Hz`) underflow stalls when per-step settling/rewetting deltas fall
+// below half an `f16` ULP while returning `v` untouched whenever `v` is already `f16`-exact.
+fn stochastic_round_f16_scalar(v_in: f32, r01: f32) -> f32 {
+    let v = clamp(v_in, 0.0, 65000.0);
+    if (v <= 0.0) {
+        return 0.0;
+    }
+    let bits = pack2x16float(vec2<f32>(v, 0.0)) & 0xFFFFu;
+    let q = unpack2x16float(bits).x;
+    if (v == q) {
+        return q;
+    }
+    var lo = q;
+    var hi = q;
+    if (v > q) {
+        if (bits < 0x7BFFu) {
+            hi = unpack2x16float(bits + 1u).x;
+        }
+    } else {
+        if (bits > 0u) {
+            lo = unpack2x16float(bits - 1u).x;
+        }
+    }
+    let span = hi - lo;
+    if (span <= 0.0) {
+        return q;
+    }
+    let frac = clamp((v - lo) / span, 0.0, 1.0);
+    return select(lo, hi, r01 < frac);
+}
+
+fn stochastic_round_f16_vec4(v: vec4<f32>, r01: vec4<f32>) -> vec4<f32> {
+    return vec4<f32>(
+        stochastic_round_f16_scalar(v.x, r01.x),
+        stochastic_round_f16_scalar(v.y, r01.y),
+        stochastic_round_f16_scalar(v.z, r01.z),
+        stochastic_round_f16_scalar(v.w, r01.w),
+    );
 }
 
 fn hash21(p: vec2<f32>, seed: u32) -> f32 {
@@ -261,6 +311,119 @@ fn sample_paper_height(
         height_tex,
         samp,
     );
+}
+
+// Sample baked 256x256 tileable paper macro-noise & nematic fiber anisotropy texture:
+//   .x = macro_var in [0, 1] (replaces 12-hash low_freq_sheet_variation)
+//   .y = secondary sheet tone variation in [0, 1]
+//   .z = fiber anisotropy c2 = coherence * cos(2*theta) in [-1, 1]
+//   .w = fiber anisotropy s2 = coherence * sin(2*theta) in [-1, 1]
+fn sample_paper_macro_aniso(
+    mm: vec2<f32>,
+    macro_tex: texture_2d<f32>,
+    samp: sampler,
+) -> vec4<f32> {
+    let raw = textureSampleLevel(macro_tex, samp, mm * INV_MACRO_NOISE_MM, 0.0);
+    return vec4<f32>(raw.x, raw.y, raw.z * 2.0 - 1.0, raw.w * 2.0 - 1.0);
+}
+
+// Physical cotton support sample using the baked 256x256 macro-noise texture (zero hash21!).
+// Returns `vec3(height, absorbency, micro_roughness)`.
+fn sample_paper_support_baked(
+    px: vec2<f32>,
+    support_u: SupportUniform,
+    height_tex: texture_2d<f32>,
+    aux_tex: texture_2d<f32>,
+    macro_tex: texture_2d<f32>,
+    samp: sampler,
+) -> vec3<f32> {
+    let inv_px_per_mm = 1.0 / max(support_u.phys_params.x, 0.5);
+    let inv_tile_mm = 1.0 / max(support_u.phys_params.y, 4.0);
+    let mm = px * inv_px_per_mm;
+
+    let uv_main = mm * inv_tile_mm;
+    let rot_mm = vec2<f32>(0.7986355 * mm.x - 0.6018150 * mm.y, 0.6018150 * mm.x + 0.7986355 * mm.y);
+    let seed_off = vec2<f32>(support_u.grain_params.w * 0.37, support_u.grain_params.w * 0.71);
+    let uv_break = rot_mm * (inv_tile_mm * 0.6993007) + seed_off;
+
+    let raw_h_main = textureSampleLevel(height_tex, samp, uv_main, 0.0).r;
+    let raw_h_break = textureSampleLevel(height_tex, samp, uv_break, 0.0).r;
+    let aux_main = textureSampleLevel(aux_tex, samp, uv_main, 0.0).rg;
+    let macro_var = textureSampleLevel(macro_tex, samp, mm * INV_MACRO_NOISE_MM, 0.0).r;
+
+    let h_center = support_u.grain_params.x;
+    let h_gain = support_u.grain_params.y;
+    let cal_main = clamp(0.5 + (raw_h_main - h_center) * h_gain, 0.02, 0.98);
+    let cal_break = clamp(0.5 + (raw_h_break - h_center) * h_gain, 0.02, 0.98);
+
+    let height = clamp(cal_main * 0.80 + cal_break * 0.20 + (macro_var - 0.5) * 0.18, 0.02, 0.98);
+    let absorbency = clamp(aux_main.r + (0.5 - height) * 0.14 + (macro_var - 0.5) * 0.08, 0.10, 0.98);
+    let micro_rough = clamp(aux_main.g * 0.85 + 0.15 * (1.0 - abs(height - 0.5) * 2.0), 0.0, 1.0);
+    return vec3<f32>(height, absorbency, micro_rough);
+}
+
+// Height-only cotton support sample using the baked 256x256 macro-noise texture (zero hash21!).
+fn sample_paper_height_baked(
+    px: vec2<f32>,
+    support_u: SupportUniform,
+    height_tex: texture_2d<f32>,
+    macro_tex: texture_2d<f32>,
+    samp: sampler,
+) -> f32 {
+    let inv_px_per_mm = 1.0 / max(support_u.phys_params.x, 0.5);
+    let inv_tile_mm = 1.0 / max(support_u.phys_params.y, 4.0);
+    let mm = px * inv_px_per_mm;
+
+    let uv_main = mm * inv_tile_mm;
+    let rot_mm = vec2<f32>(0.7986355 * mm.x - 0.6018150 * mm.y, 0.6018150 * mm.x + 0.7986355 * mm.y);
+    let seed_off = vec2<f32>(support_u.grain_params.w * 0.37, support_u.grain_params.w * 0.71);
+    let uv_break = rot_mm * (inv_tile_mm * 0.6993007) + seed_off;
+    let macro_var = textureSampleLevel(macro_tex, samp, mm * INV_MACRO_NOISE_MM, 0.0).r;
+
+    return sample_paper_height_uv(
+        uv_main,
+        uv_break,
+        support_u.grain_params.x,
+        support_u.grain_params.y,
+        (macro_var - 0.5) * 0.18,
+        height_tex,
+        samp,
+    );
+}
+
+// Height + nematic fiber anisotropy `(height, c2, s2)` using the baked 256x256 macro-noise map.
+fn sample_paper_height_aniso_baked(
+    px: vec2<f32>,
+    support_u: SupportUniform,
+    height_tex: texture_2d<f32>,
+    macro_tex: texture_2d<f32>,
+    samp: sampler,
+) -> vec3<f32> {
+    let inv_px_per_mm = 1.0 / max(support_u.phys_params.x, 0.5);
+    let inv_tile_mm = 1.0 / max(support_u.phys_params.y, 4.0);
+    let mm = px * inv_px_per_mm;
+
+    let uv_main = mm * inv_tile_mm;
+    let rot_mm = vec2<f32>(0.7986355 * mm.x - 0.6018150 * mm.y, 0.6018150 * mm.x + 0.7986355 * mm.y);
+    let seed_off = vec2<f32>(support_u.grain_params.w * 0.37, support_u.grain_params.w * 0.71);
+    let uv_break = rot_mm * (inv_tile_mm * 0.6993007) + seed_off;
+    let macro_aniso = sample_paper_macro_aniso(mm, macro_tex, samp);
+
+    let h = sample_paper_height_uv(
+        uv_main,
+        uv_break,
+        support_u.grain_params.x,
+        support_u.grain_params.y,
+        (macro_aniso.x - 0.5) * 0.18,
+        height_tex,
+        samp,
+    );
+    return vec3<f32>(h, macro_aniso.z, macro_aniso.w);
+}
+
+// Compute pixel element offset for a full-res 64x64 `vec2<f32>` water slab (4096 pixels/tile).
+fn full_tile_px_idx(slot: u32, lx: u32, ly: u32) -> u32 {
+    return slot * 4096u + ly * TILE_SIZE + lx;
 }
 
 // Compute packed `u32` base offset for a full-res 64x64 tile pixel (2 u32s per pixel = 8192 u32s/tile).

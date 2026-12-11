@@ -39,6 +39,42 @@ const TILE_STAT_EDGE_RIGHT: u32 = 1 << 1;
 const TILE_STAT_EDGE_BOTTOM: u32 = 1 << 2;
 const TILE_STAT_EDGE_LEFT: u32 = 1 << 3;
 const TILE_STAT_HAS_WET_PIGMENT: u32 = 1 << 4;
+const TILE_STAT_HAS_SETTLED_SHIFT: u32 = 8;
+const TILE_STAT_CHECKED_SETTLED_SHIFT: u32 = 12;
+
+/// Maximum CFL-safe physics substep duration (`1/60 s`). Larger frame deltas (e.g. 30 Hz = `1/30 s`)
+/// are automatically subdivided into uniform substeps so wash flow, capillary spreading, drying,
+/// and pigment settling remain rate-independent.
+pub const MAX_SIM_SUBSTEP_DT: f32 = 1.0 / 60.0;
+
+/// Compute `(substep_count, sub_dt)` enforcing `sub_dt <= MAX_SIM_SUBSTEP_DT` (with a small
+/// floating-point tolerance so nominal 60 Hz steps stay single-substep).
+pub fn compute_cfl_substeps(dt_sec: f32) -> (u32, f32) {
+    let clamped = if dt_sec.is_finite() {
+        dt_sec.clamp(0.0005, 0.25)
+    } else {
+        MAX_SIM_SUBSTEP_DT
+    };
+    if clamped <= MAX_SIM_SUBSTEP_DT * 1.005 {
+        return (1, clamped);
+    }
+    let substeps = (clamped / MAX_SIM_SUBSTEP_DT).ceil().clamp(1.0, 16.0) as u32;
+    (substeps, clamped / substeps as f32)
+}
+
+/// Compute the inclusive, 2x2-aligned canvas pixel bounding box `[min_x, min_y, max_x, max_y]`
+/// covering `dab`. The 2x2 alignment guarantees that every half-res velocity cell written at even
+/// `(lx, ly)` coordinates inside the dab footprint is dispatched.
+pub fn compute_dab_bbox_pixels(dab: &FootprintDab, canvas_w: u32, canvas_h: u32) -> [u32; 4] {
+    let cw = canvas_w.max(1);
+    let ch = canvas_h.max(1);
+    let r_max = dab.radius_major.max(dab.radius_minor).max(1.5) * 1.38 + 4.0;
+    let min_x = ((dab.pos[0] - r_max).floor().max(0.0) as u32).min(cw - 1) & !1;
+    let min_y = ((dab.pos[1] - r_max).floor().max(0.0) as u32).min(ch - 1) & !1;
+    let max_x = (((dab.pos[0] + r_max).ceil().clamp(0.0, (cw - 1) as f32) as u32) | 1).min(cw - 1);
+    let max_y = (((dab.pos[1] + r_max).ceil().clamp(0.0, (ch - 1) as f32) as u32) | 1).min(ch - 1);
+    [min_x, min_y, max_x.max(min_x), max_y.max(min_y)]
+}
 
 const RESERVOIR_BUFFER_BYTES: u64 = 160;
 const RESERVOIR_READBACK_BYTES: u64 = 80;
@@ -84,9 +120,11 @@ struct DabDispatchUniformGpu {
     recipe: [f32; MAX_PIGMENT_SLOTS],
     /// `[opacity, flow, granulation_boost, 0.0]`
     dynamics: [f32; 4],
+    /// Inclusive canvas-pixel bounding box `[min_x, min_y, max_x, max_y]`.
+    bbox: [u32; 4],
 }
 
-const _: () = assert!(core::mem::size_of::<DabDispatchUniformGpu>() == 160);
+const _: () = assert!(core::mem::size_of::<DabDispatchUniformGpu>() == 176);
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
@@ -134,7 +172,7 @@ pub struct WatercolorPipelines {
     fluid_half_bgl: wgpu::BindGroupLayout,
     fluid_half_advect_pipeline: wgpu::ComputePipeline,
     fluid_half_div_pipeline: wgpu::ComputePipeline,
-    fluid_half_jacobi_3x_pipeline: wgpu::ComputePipeline,
+    fluid_half_rbgs_3x_pipeline: wgpu::ComputePipeline,
     fluid_half_project_pipeline: wgpu::ComputePipeline,
 
     fluid_full_bgl: wgpu::BindGroupLayout,
@@ -189,6 +227,8 @@ impl WatercolorPipelines {
                 bgl_tex2d(17),
                 bgl_tex2d(18),
                 bgl_sampler(19),
+                bgl_storage(20, false),
+                bgl_tex2d(21),
             ],
         });
         let dab_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -221,6 +261,7 @@ impl WatercolorPipelines {
                 bgl_tex2d(6),
                 bgl_tex2d(7),
                 bgl_sampler(8),
+                bgl_tex2d(9),
             ],
         });
         let graphite_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -244,6 +285,8 @@ impl WatercolorPipelines {
                 bgl_tex2d(7),
                 bgl_tex2d(8),
                 bgl_sampler(9),
+                bgl_storage(10, true),
+                bgl_tex2d(11),
             ],
         });
         let fluid_half_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -263,9 +306,9 @@ impl WatercolorPipelines {
             &fluid_half_pl,
             &fluid_half_module,
         );
-        let fluid_half_jacobi_3x_pipeline = make_compute_pipeline(
+        let fluid_half_rbgs_3x_pipeline = make_compute_pipeline(
             device,
-            "fluid_half_jacobi_3x",
+            "fluid_half_rbgs_3x",
             &fluid_half_pl,
             &fluid_half_module,
         );
@@ -291,6 +334,9 @@ impl WatercolorPipelines {
                 bgl_tex2d(9),
                 bgl_tex2d(10),
                 bgl_sampler(11),
+                bgl_storage(12, true),
+                bgl_storage(13, false),
+                bgl_tex2d(14),
             ],
         });
         let fluid_full_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -323,6 +369,8 @@ impl WatercolorPipelines {
                 bgl_tex2d(12),
                 bgl_tex2d(13),
                 bgl_sampler(14),
+                bgl_storage(15, true),
+                bgl_tex2d(16),
             ],
         });
         let pigment_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -360,10 +408,10 @@ impl WatercolorPipelines {
             make_bank_buf(3),
         ];
 
-        // Fused multi-bank pigment transport requires 17 storage buffers per compute stage
+        // Fused multi-bank pigment transport requires 18 storage buffers per compute stage
         // (Apple Silicon Metal supports 29+; fallback gracefully to per-bank on lower limits).
         let (pigment_multi_bgl, pigment_multi_pipeline, bank_mask_uniform_buffers) =
-            if device.limits().max_storage_buffers_per_shader_stage >= 17 {
+            if device.limits().max_storage_buffers_per_shader_stage >= 18 {
                 let multi_module = Self::create_shader(
                     device,
                     "pigment_transport_multi",
@@ -396,6 +444,8 @@ impl WatercolorPipelines {
                         bgl_tex2d(21),
                         bgl_tex2d(22),
                         bgl_sampler(23),
+                        bgl_storage(24, true),
+                        bgl_tex2d(25),
                     ],
                 });
                 let multi_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -434,6 +484,8 @@ impl WatercolorPipelines {
                 bgl_storage(13, false),
                 bgl_storage(14, false),
                 bgl_storage(15, false),
+                bgl_storage(16, false),
+                bgl_storage(17, false),
             ],
         });
         let bake_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -454,7 +506,7 @@ impl WatercolorPipelines {
             fluid_half_bgl,
             fluid_half_advect_pipeline,
             fluid_half_div_pipeline,
-            fluid_half_jacobi_3x_pipeline,
+            fluid_half_rbgs_3x_pipeline,
             fluid_half_project_pipeline,
             fluid_full_bgl,
             fluid_full_pipeline,
@@ -519,7 +571,7 @@ struct MediumBindGroupCache {
     pigment_multi: Vec<(PigmentMultiBindGroupKey, wgpu::BindGroup)>,
     dab: Vec<(DabBindGroupKey, wgpu::BindGroup)>,
     graphite: Option<wgpu::BindGroup>,
-    bake: Option<([usize; MAX_SLOT_BANKS], wgpu::BindGroup)>,
+    bake: Option<(usize, [usize; MAX_SLOT_BANKS], wgpu::BindGroup)>,
 }
 
 impl MediumBindGroupCache {
@@ -559,9 +611,11 @@ pub struct WatercolorMedium {
 
     // Per-layer uniforms & auxiliary staging buffers
     sim_uniform_buffer: wgpu::Buffer,
+    dab_sim_uniform_buffer: wgpu::Buffer,
     reservoir_buffer: wgpu::Buffer,
     dab_dispatch_buffer: wgpu::Buffer,
     dab_dispatch_capacity: usize,
+    dab_ring_cursor: usize,
     dab_uniform_stride: usize,
     dab_tiles_buffer: wgpu::Buffer,
     dab_tiles_capacity: usize,
@@ -624,6 +678,12 @@ impl WatercolorMedium {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let dab_sim_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("watercolor_dab_sim_uniform"),
+            size: std::mem::size_of::<SimUniformsGpu>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
 
         let reservoir_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("watercolor_brush_reservoir"),
@@ -637,7 +697,7 @@ impl WatercolorMedium {
 
         let dab_uniform_stride =
             (device.limits().min_uniform_buffer_offset_alignment.max(256)) as usize;
-        let dab_dispatch_capacity = 128usize;
+        let dab_dispatch_capacity = 256usize;
         let dab_dispatch_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("watercolor_dab_dispatch_uniforms"),
             size: (dab_dispatch_capacity * dab_uniform_stride) as u64,
@@ -710,9 +770,11 @@ impl WatercolorMedium {
             tile_dry_streak: vec![0u8; total_tiles],
             tile_last_dab_step: vec![0u32; total_tiles],
             sim_uniform_buffer,
+            dab_sim_uniform_buffer,
             reservoir_buffer,
             dab_dispatch_buffer,
             dab_dispatch_capacity,
+            dab_ring_cursor: 0,
             dab_uniform_stride,
             dab_tiles_buffer,
             dab_tiles_capacity,
@@ -963,11 +1025,7 @@ impl WatercolorMedium {
         let mut set = HashSet::new();
         for dab in dabs {
             let is_dry = (dab.flags & DAB_FLAG_DRY_MEDIA) != 0;
-            let r_max = dab.radius_major.max(dab.radius_minor).max(2.0) * 1.28 + 4.0;
-            let min_x = (dab.pos[0] - r_max).floor().max(0.0) as u32;
-            let min_y = (dab.pos[1] - r_max).floor().max(0.0) as u32;
-            let max_x = (dab.pos[0] + r_max).ceil().clamp(0.0, (cw - 1) as f32) as u32;
-            let max_y = (dab.pos[1] + r_max).ceil().clamp(0.0, (ch - 1) as f32) as u32;
+            let [min_x, min_y, max_x, max_y] = compute_dab_bbox_pixels(dab, cw, ch);
 
             let tx0 = (min_x / TILE_SIZE).min(gw - 1);
             let ty0 = (min_y / TILE_SIZE).min(gh - 1);
@@ -995,13 +1053,12 @@ impl WatercolorMedium {
         out
     }
 
-    fn write_sim_uniforms(
+    fn build_sim_uniforms(
         &self,
-        queue: &wgpu::Queue,
         dt_sec: f32,
         active_count: u32,
         mode_override: Option<u32>,
-    ) {
+    ) -> SimUniformsGpu {
         let (cw, ch) = self.tiles.canvas_dims();
         let (gw, gh) = self.tiles.grid_dims();
         let drying_mode = mode_override.unwrap_or(match self.drying_mode {
@@ -1009,13 +1066,13 @@ impl WatercolorMedium {
             DryingMode::Paused => 1,
             DryingMode::InstantBurst => 2,
         });
-        let u = SimUniformsGpu {
+        SimUniformsGpu {
             canvas_w: cw,
             canvas_h: ch,
             grid_w: gw,
             grid_h: gh,
             gravity: self.params.gravity,
-            dt_sec: dt_sec.clamp(0.002, 0.05),
+            dt_sec: dt_sec.clamp(0.0005, 0.05),
             drying_rate: self.params.drying_rate,
             granulation_strength: self.params.granulation_strength,
             edge_darkening_strength: self.params.edge_darkening_strength,
@@ -1025,8 +1082,74 @@ impl WatercolorMedium {
             paper_seed: self.params.paper_seed,
             active_count,
             step_index: self.step_index,
-        };
-        queue.write_buffer(&self.sim_uniform_buffer, 0, bytemuck::bytes_of(&u));
+        }
+    }
+
+    fn write_sim_uniforms(
+        &self,
+        queue: &wgpu::Queue,
+        dt_sec: f32,
+        active_count: u32,
+        mode_override: Option<u32>,
+    ) {
+        let u = self.build_sim_uniforms(dt_sec, active_count, mode_override);
+        let bytes = bytemuck::bytes_of(&u);
+        queue.write_buffer(&self.sim_uniform_buffer, 0, bytes);
+        queue.write_buffer(&self.dab_sim_uniform_buffer, 0, bytes);
+    }
+
+    /// Command-stream-ordered upload via a tiny transient staging buffer so multiple `apply_dabs`
+    /// or `step_simulation` calls encoded into the SAME `CommandEncoder` never overwrite each other.
+    fn encode_buffer_upload(
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        dst: &wgpu::Buffer,
+        dst_offset: u64,
+        data: &[u8],
+        label: &str,
+    ) {
+        if data.is_empty() {
+            return;
+        }
+        let aligned_len = (data.len() as u64 + 3) & !3;
+        let staging = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: aligned_len,
+            usage: wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: true,
+        });
+        {
+            if let Ok(mut mapped) = staging.slice(..).get_mapped_range_mut() {
+                mapped.slice(..data.len()).copy_from_slice(data);
+                if aligned_len as usize > data.len() {
+                    let pad = [0u8; 4];
+                    mapped
+                        .slice(data.len()..aligned_len as usize)
+                        .copy_from_slice(&pad[..aligned_len as usize - data.len()]);
+                }
+            }
+        }
+        staging.unmap();
+        encoder.copy_buffer_to_buffer(&staging, 0, dst, dst_offset, aligned_len);
+    }
+
+    fn encode_sim_uniforms(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        dt_sec: f32,
+        active_count: u32,
+        mode_override: Option<u32>,
+    ) {
+        let u = self.build_sim_uniforms(dt_sec, active_count, mode_override);
+        Self::encode_buffer_upload(
+            device,
+            encoder,
+            &self.sim_uniform_buffer,
+            0,
+            bytemuck::bytes_of(&u),
+            "sim_uniform_staging",
+        );
     }
 
     fn ensure_dab_staging_capacity(
@@ -1036,7 +1159,7 @@ impl WatercolorMedium {
         tile_ref_count: usize,
     ) {
         if dab_count > self.dab_dispatch_capacity {
-            let new_cap = dab_count.next_power_of_two().max(128);
+            let new_cap = dab_count.next_power_of_two().max(256);
             self.dab_dispatch_buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("watercolor_dab_dispatch_uniforms"),
                 size: (new_cap * self.dab_uniform_stride) as u64,
@@ -1044,6 +1167,7 @@ impl WatercolorMedium {
                 mapped_at_creation: false,
             });
             self.dab_dispatch_capacity = new_cap;
+            self.dab_ring_cursor = 0;
             self.aux_buffer_gen = self.aux_buffer_gen.wrapping_add(1);
         }
         if tile_ref_count > self.dab_tiles_capacity {
@@ -1057,6 +1181,19 @@ impl WatercolorMedium {
             self.dab_tiles_capacity = new_cap;
             self.aux_buffer_gen = self.aux_buffer_gen.wrapping_add(1);
         }
+    }
+
+    /// Reserve `count` contiguous dynamic-uniform slots from the ring buffer, wrapping cleanly at
+    /// the end of `dab_dispatch_buffer`.
+    fn alloc_dab_ring_base(&mut self, count: usize) -> usize {
+        debug_assert!(count <= self.dab_dispatch_capacity);
+        let base = if self.dab_ring_cursor + count <= self.dab_dispatch_capacity {
+            self.dab_ring_cursor
+        } else {
+            0
+        };
+        self.dab_ring_cursor = (base + count) % self.dab_dispatch_capacity;
+        base
     }
 
     #[inline]
@@ -1245,6 +1382,14 @@ impl WatercolorMedium {
                     binding: 23,
                     resource: wgpu::BindingResource::Sampler(&self.support.sampler),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 24,
+                    resource: self.tiles.fluid_water_f32_read_buffer().as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 25,
+                    resource: wgpu::BindingResource::TextureView(self.support.macro_noise_view()),
+                },
             ],
         });
         if self.bg_cache.pigment_multi.len() >= 8 {
@@ -1257,14 +1402,14 @@ impl WatercolorMedium {
     fn ensure_bake_bg_cached(&mut self, device: &wgpu::Device) {
         let key = self.bg_cache_key();
         self.bg_cache.sync_key(key);
-        let (_, _, _, wc_idxs) = self.tiles.pool_state_key();
+        let (_, _, ff_idx, wc_idxs) = self.tiles.pool_state_key();
         let hit = self
             .bg_cache
             .bake
             .as_ref()
-            .is_some_and(|(k, _)| *k == wc_idxs);
+            .is_some_and(|(ff, wc, _)| *ff == ff_idx && *wc == wc_idxs);
         if !hit {
-            self.bg_cache.bake = Some((wc_idxs, self.create_bake_bind_group(device)));
+            self.bg_cache.bake = Some((ff_idx, wc_idxs, self.create_bake_bind_group(device)));
         }
     }
 
@@ -1275,7 +1420,7 @@ impl WatercolorMedium {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: self.sim_uniform_buffer.as_entire_binding(),
+                    resource: self.dab_sim_uniform_buffer.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -1359,6 +1504,14 @@ impl WatercolorMedium {
                     binding: 19,
                     resource: wgpu::BindingResource::Sampler(&self.support.sampler),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 20,
+                    resource: self.tiles.fluid_water_f32_read_buffer().as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 21,
+                    resource: wgpu::BindingResource::TextureView(self.support.macro_noise_view()),
+                },
             ],
         })
     }
@@ -1370,7 +1523,7 @@ impl WatercolorMedium {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: self.sim_uniform_buffer.as_entire_binding(),
+                    resource: self.dab_sim_uniform_buffer.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -1409,6 +1562,10 @@ impl WatercolorMedium {
                 wgpu::BindGroupEntry {
                     binding: 8,
                     resource: wgpu::BindingResource::Sampler(&self.support.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 9,
+                    resource: wgpu::BindingResource::TextureView(self.support.macro_noise_view()),
                 },
             ],
         })
@@ -1458,6 +1615,14 @@ impl WatercolorMedium {
                 wgpu::BindGroupEntry {
                     binding: 9,
                     resource: wgpu::BindingResource::Sampler(&self.support.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 10,
+                    resource: self.tiles.fluid_water_f32_read_buffer().as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 11,
+                    resource: wgpu::BindingResource::TextureView(self.support.macro_noise_view()),
                 },
             ],
         })
@@ -1515,6 +1680,21 @@ impl WatercolorMedium {
                 wgpu::BindGroupEntry {
                     binding: 11,
                     resource: wgpu::BindingResource::Sampler(&self.support.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 12,
+                    resource: self.tiles.fluid_water_f32_read_buffer().as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 13,
+                    resource: self
+                        .tiles
+                        .fluid_water_f32_write_buffer()
+                        .as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 14,
+                    resource: wgpu::BindingResource::TextureView(self.support.macro_noise_view()),
                 },
             ],
         })
@@ -1584,6 +1764,14 @@ impl WatercolorMedium {
                 wgpu::BindGroupEntry {
                     binding: 14,
                     resource: wgpu::BindingResource::Sampler(&self.support.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 15,
+                    resource: self.tiles.fluid_water_f32_read_buffer().as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 16,
+                    resource: wgpu::BindingResource::TextureView(self.support.macro_noise_view()),
                 },
             ],
         })
@@ -1658,6 +1846,14 @@ impl WatercolorMedium {
                     binding: 15,
                     resource: self.tiles.dry_rt.slab_buffer(3).as_entire_binding(),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 16,
+                    resource: self.tiles.fluid_water_f32_read_buffer().as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 17,
+                    resource: self.tile_stats_flags_buffer.as_entire_binding(),
+                },
             ],
         })
     }
@@ -1682,6 +1878,8 @@ impl WatercolorMedium {
         }
         self.tiles.sync_gpu_metadata(queue);
         self.ensure_dab_staging_capacity(device, 1, all_tiles.len());
+        let ring_base = self.alloc_dab_ring_base(1);
+        let (cw, ch) = self.tiles.canvas_dims();
 
         let disp = DabDispatchUniformGpu {
             dab: FootprintDab::zeroed(),
@@ -1691,28 +1889,52 @@ impl WatercolorMedium {
             _pad2: 0,
             recipe: [0.0; MAX_PIGMENT_SLOTS],
             dynamics: [1.0, 1.0, 0.0, 0.0],
+            bbox: [0, 0, cw.saturating_sub(1), ch.saturating_sub(1)],
         };
-        queue.write_buffer(&self.dab_dispatch_buffer, 0, bytemuck::bytes_of(&disp));
-        queue.write_buffer(&self.dab_tiles_buffer, 0, bytemuck::cast_slice(&all_tiles));
-        self.write_sim_uniforms(queue, 1.0 / 60.0, total, None);
+        let sim_u = self.build_sim_uniforms(1.0 / 60.0, total, None);
+        Self::encode_buffer_upload(
+            device,
+            encoder,
+            &self.dab_sim_uniform_buffer,
+            0,
+            bytemuck::bytes_of(&sim_u),
+            "wet_support_sim_staging",
+        );
+        Self::encode_buffer_upload(
+            device,
+            encoder,
+            &self.dab_dispatch_buffer,
+            (ring_base * self.dab_uniform_stride) as u64,
+            bytemuck::bytes_of(&disp),
+            "wet_support_disp_staging",
+        );
+        Self::encode_buffer_upload(
+            device,
+            encoder,
+            &self.dab_tiles_buffer,
+            0,
+            bytemuck::cast_slice(&all_tiles),
+            "wet_support_tiles_staging",
+        );
 
         let dab_bg_idx = self.ensure_dab_bg_cached(device);
+        let dyn_offset = (ring_base * self.dab_uniform_stride) as u32;
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("wet_entire_support_pass"),
                 timestamp_writes: None,
             });
             pass.set_pipeline(&self.pipelines.wet_support_pipeline);
-            pass.set_bind_group(0, &self.bg_cache.dab[dab_bg_idx].1, &[0]);
+            pass.set_bind_group(0, &self.bg_cache.dab[dab_bg_idx].1, &[dyn_offset]);
             pass.dispatch_workgroups(TILE_SIZE / 8, TILE_SIZE / 8, total);
         }
         self.tiles.mark_all_tiles_dirty();
         self.refresh_wet_state();
     }
 
-    /// Execute accelerated physical drying burst (~30 sub-steps with damped velocity & 18x
-    /// evaporation), followed by clean 16-slot baking into `dry_RT` + `settled_conc` and
-    /// release/compaction of all active wet tile buffers.
+    /// Execute accelerated physical drying burst (60 CFL-safe sub-steps at `1/60 s` with damped
+    /// velocity & 18x evaporation), followed by clean 16-slot baking into `dry_RT` + `settled_conc`
+    /// and release/compaction of all active wet tile buffers and empty settled bank slots.
     pub fn dry_instantly(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         if self.tiles.active_tiles().is_empty() {
             self.wet_state = LayerWetState::Dry;
@@ -1722,24 +1944,26 @@ impl WatercolorMedium {
         let prev_mode = self.drying_mode;
         self.drying_mode = DryingMode::InstantBurst;
 
-        const BURST_STEPS: u32 = 30;
-        const BURST_DT: f32 = 1.0 / 30.0;
+        const BURST_STEPS: u32 = 60;
+        const BURST_DT: f32 = 1.0 / 60.0;
         let active_count = self.tiles.active_tiles().len() as u32;
         self.tiles.sync_gpu_metadata(queue);
-        self.write_sim_uniforms(queue, BURST_DT, active_count, None);
 
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("instant_dry_burst"),
         });
-        // Pre-populate ping-pong BindGroups for the 2-step cycle, then encode ALL 30 burst steps
-        // into ONE SINGLE `ComputePass` (1 MTLComputeCommandEncoder instead of 420!).
+        self.encode_sim_uniforms(device, &mut enc, BURST_DT, active_count, None);
+        // Pre-populate ping-pong BindGroups for the 2-step cycle, then encode ALL 60 burst steps
+        // into ONE SINGLE `ComputePass`!
         self.encode_sim_steps_coalesced(device, &mut enc, active_count, BURST_STEPS, false);
         queue.submit(Some(enc.finish()));
         self.tiles.mark_active_tiles_dirty();
 
         let to_bake: Vec<u32> = self.tiles.active_tiles().to_vec();
-        self.bake_and_retire_tiles(device, queue, &to_bake, false);
+        self.bake_and_retire_tiles(device, queue, &to_bake, false, true);
         self.tiles.compact_empty_wet_pools();
+        self.tiles.compact_empty_settled_pools();
+        self.tiles.sync_gpu_metadata(queue);
 
         self.drying_mode = if prev_mode == DryingMode::Paused {
             DryingMode::Paused
@@ -1759,9 +1983,10 @@ impl WatercolorMedium {
         if settled_tiles.is_empty() {
             return;
         }
-        self.bake_and_retire_tiles(device, queue, &settled_tiles, true);
+        self.bake_and_retire_tiles(device, queue, &settled_tiles, true, false);
         self.tiles.clear_settled_slots(&settled_tiles);
         self.tiles.compact_empty_wet_pools();
+        self.tiles.compact_empty_settled_pools();
         self.tiles.sync_gpu_metadata(queue);
         self.refresh_wet_state();
     }
@@ -1772,6 +1997,7 @@ impl WatercolorMedium {
         queue: &wgpu::Queue,
         tile_indices: &[u32],
         consolidate_all: bool,
+        prune_empty_settled_via_readback: bool,
     ) {
         if tile_indices.is_empty() {
             return;
@@ -1786,27 +2012,49 @@ impl WatercolorMedium {
         }
         self.tiles.sync_gpu_metadata(queue);
 
-        queue.write_buffer(
+        Self::encode_buffer_upload(
+            device,
+            &mut enc,
             &self.bake_tiles_buffer,
             0,
             bytemuck::cast_slice(tile_indices),
+            "bake_tiles_staging",
         );
-        self.write_sim_uniforms(
-            queue,
+        self.encode_sim_uniforms(
+            device,
+            &mut enc,
             1.0 / 60.0,
             tile_indices.len() as u32,
             if consolidate_all { Some(3) } else { None },
         );
 
+        let prune_staging = if prune_empty_settled_via_readback {
+            enc.clear_buffer(&self.tile_stats_flags_buffer, 0, None);
+            let stats_bytes = (self.tiles.total_tiles().max(1) as u64) * 4;
+            Some(device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("bake_settled_prune_readback"),
+                size: stats_bytes,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            }))
+        } else {
+            None
+        };
+
         self.ensure_bake_bg_cached(device);
-        {
+        if let Some((_, _, bake_bg)) = self.bg_cache.bake.as_ref() {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("bake_dry_tiles_pass"),
                 timestamp_writes: None,
             });
             pass.set_pipeline(&self.pipelines.bake_pipeline);
-            pass.set_bind_group(0, &self.bg_cache.bake.as_ref().unwrap().1, &[]);
+            pass.set_bind_group(0, bake_bg, &[]);
             pass.dispatch_workgroups(TILE_SIZE / 8, TILE_SIZE / 8, tile_indices.len() as u32);
+        }
+
+        if let Some(staging) = prune_staging.as_ref() {
+            let stats_bytes = (self.tiles.total_tiles().max(1) as u64) * 4;
+            enc.copy_buffer_to_buffer(&self.tile_stats_flags_buffer, 0, staging, 0, stats_bytes);
         }
         queue.submit(Some(enc.finish()));
 
@@ -1817,6 +2065,37 @@ impl WatercolorMedium {
                 *s = 0;
             }
         }
+
+        if let Some(staging) = prune_staging {
+            let done = Arc::new(AtomicBool::new(false));
+            let done_cb = Arc::clone(&done);
+            staging
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, move |res| {
+                    if res.is_ok() {
+                        done_cb.store(true, Ordering::Release);
+                    }
+                });
+            let _ = device.poll(wgpu::PollType::wait_indefinitely());
+            if done.load(Ordering::Acquire) {
+                if let Ok(view) = staging.slice(..).get_mapped_range() {
+                    let flags_vec: Vec<u32> = bytemuck::cast_slice::<u8, u32>(&view).to_vec();
+                    drop(view);
+                    staging.unmap();
+                    for &idx in tile_indices {
+                        if let Some(&f) = flags_vec.get(idx as usize) {
+                            let checked = ((f >> TILE_STAT_CHECKED_SETTLED_SHIFT) & 0xF) as u8;
+                            let nonempty = ((f >> TILE_STAT_HAS_SETTLED_SHIFT) & 0xF) as u8;
+                            let keep_mask = (!checked & 0xF) | nonempty;
+                            self.tiles.release_empty_settled_banks(idx, keep_mask);
+                        }
+                    }
+                } else {
+                    staging.unmap();
+                }
+            }
+        }
+
         self.tiles.sync_gpu_metadata(queue);
         self.refresh_wet_state();
     }
@@ -2038,8 +2317,20 @@ impl WatercolorMedium {
         }
 
         if !to_retire.is_empty() {
-            self.bake_and_retire_tiles(device, queue, &to_retire, false);
+            self.bake_and_retire_tiles(device, queue, &to_retire, false, false);
+            let mut freed_settled = 0u32;
+            for &tile_idx in &to_retire {
+                let f = flags_vec[tile_idx as usize];
+                let checked = ((f >> TILE_STAT_CHECKED_SETTLED_SHIFT) & 0xF) as u8;
+                let nonempty = ((f >> TILE_STAT_HAS_SETTLED_SHIFT) & 0xF) as u8;
+                let keep_mask = (!checked & 0xF) | nonempty;
+                freed_settled += self.tiles.release_empty_settled_banks(tile_idx, keep_mask);
+            }
             self.tiles.compact_empty_wet_pools();
+            if freed_settled > 0 {
+                self.tiles.compact_empty_settled_pools();
+                self.tiles.sync_gpu_metadata(queue);
+            }
         }
 
         self.refresh_wet_state();
@@ -2104,11 +2395,8 @@ impl MediumModule for WatercolorMedium {
             let is_erase_graphite = (dab.flags & DAB_FLAG_ERASE_GRAPHITE) != 0
                 || dab.tool_kind == ToolKind::KneadedEraser as u32;
 
-            let r_max = dab.radius_major.max(dab.radius_minor).max(1.5) * 1.28 + 4.0;
-            let min_x = (dab.pos[0] - r_max).floor().max(0.0) as u32;
-            let min_y = (dab.pos[1] - r_max).floor().max(0.0) as u32;
-            let max_x = (dab.pos[0] + r_max).ceil().clamp(0.0, (cw - 1) as f32) as u32;
-            let max_y = (dab.pos[1] + r_max).ceil().clamp(0.0, (ch - 1) as f32) as u32;
+            let bbox = compute_dab_bbox_pixels(dab, cw, ch);
+            let [min_x, min_y, max_x, max_y] = bbox;
 
             let tx0 = (min_x / TILE_SIZE).min(gw - 1);
             let ty0 = (min_y / TILE_SIZE).min(gh - 1);
@@ -2232,6 +2520,7 @@ impl MediumModule for WatercolorMedium {
                         dyn_cfg.granulation_boost,
                         0.0,
                     ],
+                    bbox,
                 },
             ));
         }
@@ -2241,8 +2530,12 @@ impl MediumModule for WatercolorMedium {
         }
         self.scratch_touched = touched_set;
         self.tiles.sync_gpu_metadata(queue);
-        self.ensure_dab_staging_capacity(device, dispatch_list.len(), flat_dab_tiles.len());
+        self.ensure_dab_staging_capacity(device, dispatch_list.len(), 0);
+        let ring_base = self.alloc_dab_ring_base(dispatch_list.len());
 
+        let sim_u =
+            self.build_sim_uniforms(1.0 / 60.0, self.tiles.active_tiles().len() as u32, None);
+        let sim_bytes = bytemuck::bytes_of(&sim_u);
         let needed_bytes = dispatch_list.len() * self.dab_uniform_stride;
         self.scratch_packed_uniforms.clear();
         self.scratch_packed_uniforms.resize(needed_bytes, 0);
@@ -2251,21 +2544,40 @@ impl MediumModule for WatercolorMedium {
             let bytes = bytemuck::bytes_of(disp);
             self.scratch_packed_uniforms[start..start + bytes.len()].copy_from_slice(bytes);
         }
-        queue.write_buffer(&self.dab_dispatch_buffer, 0, &self.scratch_packed_uniforms);
-        if !flat_dab_tiles.is_empty() {
-            queue.write_buffer(
-                &self.dab_tiles_buffer,
-                0,
-                bytemuck::cast_slice(&flat_dab_tiles),
-            );
+
+        // Single command-stream-ordered staging buffer holding both `dab_sim_uniform` and this
+        // batch's ring slice so multiple `apply_dabs` calls in ONE submit never overwrite each other!
+        let total_staging = (sim_bytes.len() + needed_bytes) as u64;
+        let staging = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("dab_batch_staging"),
+            size: total_staging,
+            usage: wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: true,
+        });
+        {
+            if let Ok(mut mapped) = staging.slice(..).get_mapped_range_mut() {
+                mapped.slice(..sim_bytes.len()).copy_from_slice(sim_bytes);
+                mapped
+                    .slice(sim_bytes.len()..sim_bytes.len() + needed_bytes)
+                    .copy_from_slice(&self.scratch_packed_uniforms);
+            }
         }
-        self.scratch_dab_tiles = flat_dab_tiles;
-        self.write_sim_uniforms(
-            queue,
-            1.0 / 60.0,
-            self.tiles.active_tiles().len() as u32,
-            None,
+        staging.unmap();
+        encoder.copy_buffer_to_buffer(
+            &staging,
+            0,
+            &self.dab_sim_uniform_buffer,
+            0,
+            sim_bytes.len() as u64,
         );
+        encoder.copy_buffer_to_buffer(
+            &staging,
+            sim_bytes.len() as u64,
+            &self.dab_dispatch_buffer,
+            (ring_base * self.dab_uniform_stride) as u64,
+            needed_bytes as u64,
+        );
+        self.scratch_dab_tiles = flat_dab_tiles;
 
         let wc_bg_idx = if any_watercolor {
             Some(self.ensure_dab_bg_cached(device))
@@ -2291,12 +2603,16 @@ impl MediumModule for WatercolorMedium {
                 if disp.tile_count == 0 {
                     continue;
                 }
-                let dyn_offset = (i * self.dab_uniform_stride) as u32;
+                let dyn_offset = ((ring_base + i) * self.dab_uniform_stride) as u32;
+                let bw = disp.bbox[2].saturating_sub(disp.bbox[0]) + 1;
+                let bh = disp.bbox[3].saturating_sub(disp.bbox[1]) + 1;
+                let wg_x = bw.div_ceil(8);
+                let wg_y = bh.div_ceil(8);
                 if *is_dry {
                     if let Some(bg) = gr_bg {
                         pass.set_pipeline(&self.pipelines.graphite_dab_pipeline);
                         pass.set_bind_group(0, bg, &[dyn_offset]);
-                        pass.dispatch_workgroups(TILE_SIZE / 8, TILE_SIZE / 8, disp.tile_count);
+                        pass.dispatch_workgroups(wg_x, wg_y, 1);
                     }
                 } else if let Some(bg) = wc_bg {
                     pass.set_pipeline(&self.pipelines.reservoir_prepare_pipeline);
@@ -2305,7 +2621,7 @@ impl MediumModule for WatercolorMedium {
 
                     pass.set_pipeline(&self.pipelines.apply_dab_pipeline);
                     pass.set_bind_group(0, bg, &[dyn_offset]);
-                    pass.dispatch_workgroups(TILE_SIZE / 8, TILE_SIZE / 8, disp.tile_count);
+                    pass.dispatch_workgroups(wg_x, wg_y, 1);
 
                     pass.set_pipeline(&self.pipelines.reservoir_commit_pipeline);
                     pass.set_bind_group(0, bg, &[dyn_offset]);
@@ -2344,9 +2660,10 @@ impl MediumModule for WatercolorMedium {
             return;
         }
 
+        let (substeps, sub_dt) = compute_cfl_substeps(dt_sec);
         self.tiles.sync_gpu_metadata(queue);
-        self.write_sim_uniforms(queue, dt_sec, active_count, None);
-        self.step_simulation_inner(device, encoder, active_count, true);
+        self.encode_sim_uniforms(device, encoder, sub_dt, active_count, None);
+        self.encode_sim_steps_coalesced(device, encoder, active_count, substeps, true);
         self.tiles.mark_active_tiles_dirty();
         self.refresh_wet_state();
     }
@@ -2400,7 +2717,8 @@ impl WatercolorMedium {
         self.write_sim_uniforms(queue, 1.0 / 60.0, 0, None);
     }
 
-    /// Encode `steps` consecutive watercolor simulation steps into ONE single `ComputePass`.
+    /// Encode `steps` consecutive watercolor simulation steps (with CFL substepping for `dt_sec`)
+    /// into ONE single `ComputePass`.
     pub fn step_simulation_batch(
         &mut self,
         device: &wgpu::Device,
@@ -2418,21 +2736,13 @@ impl WatercolorMedium {
             return;
         }
 
+        let (substeps_per_step, sub_dt) = compute_cfl_substeps(dt_sec);
+        let total_substeps = steps.saturating_mul(substeps_per_step);
         self.tiles.sync_gpu_metadata(queue);
-        self.write_sim_uniforms(queue, dt_sec, active_count, None);
-        self.encode_sim_steps_coalesced(device, encoder, active_count, steps, true);
+        self.encode_sim_uniforms(device, encoder, sub_dt, active_count, None);
+        self.encode_sim_steps_coalesced(device, encoder, active_count, total_substeps, true);
         self.tiles.mark_active_tiles_dirty();
         self.refresh_wet_state();
-    }
-
-    fn step_simulation_inner(
-        &mut self,
-        device: &wgpu::Device,
-        encoder: &mut wgpu::CommandEncoder,
-        active_count: u32,
-        clear_stats: bool,
-    ) {
-        self.encode_sim_steps_coalesced(device, encoder, active_count, 1, clear_stats);
     }
 
     /// Encode `step_count` full watercolor simulation steps (Pass A half-res shallow-water +
@@ -2540,7 +2850,7 @@ impl WatercolorMedium {
                 let bg_fh_b = self.bg_cache.fluid_half[p.fh_b].as_ref().unwrap();
                 let bg_ff = self.bg_cache.fluid_full[p.ff].as_ref().unwrap();
 
-                // Pass A: advect -> div -> 2x jacobi_3x (6 exact iterations!) -> project
+                // Pass A: advect -> div -> 2x rbgs_3x (6 Red-Black Gauss-Seidel SOR sweeps!) -> project
                 pass.set_pipeline(&self.pipelines.fluid_half_advect_pipeline);
                 pass.set_bind_group(0, bg_fh_a, &[]);
                 pass.dispatch_workgroups(half_wg, half_wg, active_count);
@@ -2549,7 +2859,7 @@ impl WatercolorMedium {
                 pass.set_bind_group(0, bg_fh_b, &[]);
                 pass.dispatch_workgroups(half_wg, half_wg, active_count);
 
-                pass.set_pipeline(&self.pipelines.fluid_half_jacobi_3x_pipeline);
+                pass.set_pipeline(&self.pipelines.fluid_half_rbgs_3x_pipeline);
                 pass.set_bind_group(0, bg_fh_a, &[]);
                 pass.dispatch_workgroups(jacobi_wg, jacobi_wg, active_count);
                 pass.set_bind_group(0, bg_fh_b, &[]);
@@ -2676,4 +2986,238 @@ fn make_compute_pipeline(
         compilation_options: wgpu::PipelineCompilationOptions::default(),
         cache: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_core::{PigmentId, ProceduralColdPressSupport, SupportDescriptor};
+    use engine_stroke::DAB_FLAG_STROKE_START;
+
+    fn block_on_sync<F: std::future::Future>(future: F) -> F::Output {
+        use std::pin::pin;
+        use std::task::{Context, Poll, Wake, Waker};
+        struct ThreadWaker(std::thread::Thread);
+        impl Wake for ThreadWaker {
+            fn wake(self: std::sync::Arc<Self>) {
+                self.0.unpark();
+            }
+        }
+        let waker = Waker::from(std::sync::Arc::new(ThreadWaker(std::thread::current())));
+        let mut cx = Context::from_waker(&waker);
+        let mut pinned = pin!(future);
+        loop {
+            match pinned.as_mut().poll(&mut cx) {
+                Poll::Ready(val) => return val,
+                Poll::Pending => std::thread::park(),
+            }
+        }
+    }
+
+    fn create_headless_device() -> (wgpu::Device, wgpu::Queue) {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = block_on_sync(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+            apply_limit_buckets: false,
+        }))
+        .expect("headless GPU adapter");
+        block_on_sync(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("watercolor_unit_test_device"),
+            required_features: wgpu::Features::empty(),
+            required_limits: adapter.limits(),
+            experimental_features: wgpu::ExperimentalFeatures::disabled(),
+            memory_hints: wgpu::MemoryHints::Performance,
+            trace: wgpu::Trace::Off,
+            ..Default::default()
+        }))
+        .expect("headless GPU device")
+    }
+
+    fn make_wet_dab(pos: [f32; 2], radius: f32, pigment_slot: u32, start: bool) -> FootprintDab {
+        FootprintDab {
+            pos,
+            vel: [0.0, 0.0],
+            radius_major: radius,
+            radius_minor: radius,
+            angle_rad: 0.0,
+            pressure: 0.85,
+            water_amount: 0.85,
+            pigment_load: 0.85,
+            pigment_slot,
+            tool_kind: ToolKind::WatercolorRound as u32,
+            flags: if start { DAB_FLAG_STROKE_START } else { 0 },
+            tilt_factor: 0.0,
+            bristle_seed: 0.25,
+            tool_param: 1.0,
+        }
+    }
+
+    #[test]
+    fn cfl_substep_computation_handles_standard_rates_extremes_and_non_finite() {
+        let (n60, dt60) = compute_cfl_substeps(1.0 / 60.0);
+        assert_eq!(n60, 1);
+        assert!((dt60 - 1.0 / 60.0).abs() < 1e-6);
+
+        let (n30, dt30) = compute_cfl_substeps(1.0 / 30.0);
+        assert_eq!(n30, 2);
+        assert!((dt30 - 1.0 / 60.0).abs() < 1e-5);
+
+        let (n20, dt20) = compute_cfl_substeps(1.0 / 20.0);
+        assert_eq!(n20, 3);
+        assert!((dt20 - 1.0 / 60.0).abs() < 1e-5);
+
+        let (n45, dt45) = compute_cfl_substeps(1.0 / 45.0);
+        assert_eq!(n45, 2);
+        assert!((n45 as f32 * dt45 - 1.0 / 45.0).abs() < 1e-5);
+        assert!(dt45 <= MAX_SIM_SUBSTEP_DT * 1.005);
+
+        let (n120, dt120) = compute_cfl_substeps(1.0 / 120.0);
+        assert_eq!(n120, 1);
+        assert!((dt120 - 1.0 / 120.0).abs() < 1e-6);
+
+        let (n_nan, dt_nan) = compute_cfl_substeps(f32::NAN);
+        assert_eq!(n_nan, 1);
+        assert!(dt_nan.is_finite() && dt_nan > 0.0);
+
+        let (n_huge, dt_huge) = compute_cfl_substeps(10.0);
+        assert!(n_huge <= 16);
+        assert!(dt_huge <= MAX_SIM_SUBSTEP_DT * 1.005);
+    }
+
+    #[test]
+    fn dab_bbox_is_2x2_aligned_clamped_and_covers_brush_extents() {
+        let dab_center = make_wet_dab([101.3, 203.7], 12.0, 0, true);
+        let [x0, y0, x1, y1] = compute_dab_bbox_pixels(&dab_center, 512, 512);
+        assert_eq!(x0 % 2, 0);
+        assert_eq!(y0 % 2, 0);
+        assert_eq!(x1 % 2, 1);
+        assert_eq!(y1 % 2, 1);
+        let r_expected = 12.0 * 1.38 + 4.0;
+        assert!((x0 as f32) <= 101.3 - r_expected);
+        assert!((x1 as f32) >= 101.3 + r_expected);
+        assert!((y0 as f32) <= 203.7 - r_expected);
+        assert!((y1 as f32) >= 203.7 + r_expected);
+
+        // Canvas corner clamping never exceeds `[0..cw-1, 0..ch-1]`.
+        let dab_corner = make_wet_dab([511.0, 511.0], 24.0, 0, false);
+        let [cx0, cy0, cx1, cy1] = compute_dab_bbox_pixels(&dab_corner, 512, 512);
+        assert!(cx0 <= cx1 && cx1 == 511);
+        assert!(cy0 <= cy1 && cy1 == 511);
+    }
+
+    #[test]
+    fn support_gpu_macro_noise_texture_rebakes_only_on_seed_change() {
+        let (device, queue) = create_headless_device();
+        let sup_a = ProceduralColdPressSupport::generate(
+            256,
+            SupportDescriptor::cold_press_cotton(2048.0 / 260.0, 0x1111),
+        );
+        let gpu = SupportGpuResources::upload(&device, &queue, &sup_a);
+        let _view_ref: &wgpu::TextureView = gpu.macro_noise_view();
+        assert!(
+            gpu.vram_bytes
+                >= (crate::MACRO_NOISE_TEXTURE_SIZE * crate::MACRO_NOISE_TEXTURE_SIZE * 4) as u64
+        );
+        // Same seed skips re-bake; different seed re-bakes cleanly in-place!
+        gpu.update_scale_and_seed(&queue, 2048.0 / 260.0, 0x1111);
+        gpu.update_scale_and_seed(&queue, 2048.0 / 260.0, 0x2222);
+        assert_eq!(gpu.descriptor().seed, 0x2222);
+    }
+
+    #[test]
+    fn multiple_apply_dabs_in_single_encoder_submit_do_not_overwrite_uniforms() {
+        let (device, queue) = create_headless_device();
+        let support = ProceduralColdPressSupport::generate(
+            256,
+            SupportDescriptor::cold_press_cotton(2048.0 / 260.0, 0x51A7_E90D),
+        );
+        let catalog = PigmentCatalog::v1_full();
+        let mut medium = WatercolorMedium::new(
+            &device,
+            &queue,
+            256,
+            256,
+            &support,
+            &catalog,
+            WatercolorSimParams::default(),
+        );
+
+        let dab_a = make_wet_dab([40.0, 40.0], 14.0, PigmentId::UltramarineBlue as u32, true);
+        let dab_b = make_wet_dab([200.0, 200.0], 14.0, PigmentId::PyrrolRed as u32, true);
+
+        // Record TWO separate `apply_dabs` calls into ONE single `CommandEncoder` before submitting!
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("multi_apply_dabs_single_submit"),
+        });
+        medium.apply_dabs(&device, &queue, &mut enc, &[dab_a]);
+        medium.apply_dabs(&device, &queue, &mut enc, &[dab_b]);
+        queue.submit(Some(enc.finish()));
+
+        let px_a = medium.tiles().read_pixel_physical(&device, &queue, 40, 40);
+        let px_b = medium
+            .tiles()
+            .read_pixel_physical(&device, &queue, 200, 200);
+        assert!(
+            px_a.free_water > 0.05 && px_a.wet_conc[PigmentId::UltramarineBlue as usize] > 0.02,
+            "first apply_dabs call in shared encoder must not be overwritten (got {px_a:?})"
+        );
+        assert!(
+            px_b.free_water > 0.05 && px_b.wet_conc[PigmentId::PyrrolRed as usize] > 0.02,
+            "second apply_dabs call in shared encoder must land cleanly (got {px_b:?})"
+        );
+    }
+
+    #[test]
+    fn dry_instantly_releases_empty_halo_settled_bank_slots() {
+        let (device, queue) = create_headless_device();
+        let support = ProceduralColdPressSupport::generate(
+            256,
+            SupportDescriptor::cold_press_cotton(2048.0 / 260.0, 0x51A7_E90D),
+        );
+        let catalog = PigmentCatalog::v1_full();
+        let mut medium = WatercolorMedium::new(
+            &device,
+            &queue,
+            512,
+            512,
+            &support,
+            &catalog,
+            WatercolorSimParams::default(),
+        );
+
+        // Small dab strictly inside the center of tile (2, 2) -> allocates 3x3 = 9 halo tiles.
+        let dab = make_wet_dab([160.0, 160.0], 8.0, PigmentId::UltramarineBlue as u32, true);
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("small_dab_for_settled_cleanup"),
+        });
+        medium.apply_dabs(&device, &queue, &mut enc, &[dab]);
+        queue.submit(Some(enc.finish()));
+
+        let settled_before = medium
+            .tiles()
+            .entries()
+            .iter()
+            .filter(|e| e.settled_slots[0] != UNALLOCATED_SLOT)
+            .count();
+        assert_eq!(
+            settled_before, 9,
+            "3x3 halo should initially allocate 9 settled bank 0 slots"
+        );
+
+        medium.dry_instantly(&device, &queue);
+        assert_eq!(medium.active_tile_count(), 0);
+
+        let settled_after = medium
+            .tiles()
+            .entries()
+            .iter()
+            .filter(|e| e.settled_slots[0] != UNALLOCATED_SLOT)
+            .count();
+        assert!(
+            settled_after < settled_before && settled_after >= 1,
+            "dry_instantly must release empty halo settled slots while preserving painted tile (before={settled_before}, after={settled_after})"
+        );
+    }
 }

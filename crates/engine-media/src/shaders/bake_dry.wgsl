@@ -1,9 +1,9 @@
 // Pass D: Clean 16-slot dry-cutoff baking (`bake_dry_tiles`).
-// Partitions drying pigment across all 4 banks (`16` slots) according to each species' `staining`
-// (or 100% fixed when `sim.drying_mode == DRYING_CONSOLIDATE_ALL` for `merge_layer_down`) into:
-//   - Fixed stratified 8-band optical pair `(R(λ), T(λ))` in multi-slab `dry_RT` (Kubelka 1948)
-//   - Liftable surface fraction retained in `settled_conc[0..3]` for future rewetting/lifting
-// Zeroes `wet_conc[0..3]` cleanly so wet fluid/conc tiles can be released with ZERO wet->dry jump!
+// Separates newly-arriving wet pigment from previously-settled liftable pigment across all
+// 4 banks (`16` slots) with a ~0.10 minimum lock floor so multi-cycle wet/dry lifting never
+// collapses geometrically (or 100% fixed when `sim.drying_mode == DRYING_CONSOLIDATE_ALL`).
+// Also zeroes `wet_conc[0..3]` and `fluid_water_f32` and reports non-empty settled bank flags
+// in `tile_stats_flags` so empty settled pigment bank slots can be reclaimed cleanly.
 
 @group(0) @binding(0) var<uniform> sim: SimUniforms;
 @group(0) @binding(1) var<uniform> pigments: PigmentTable;
@@ -25,6 +25,11 @@
 @group(0) @binding(13) var<storage, read_write> dry_rt_slab1: array<u32>;
 @group(0) @binding(14) var<storage, read_write> dry_rt_slab2: array<u32>;
 @group(0) @binding(15) var<storage, read_write> dry_rt_slab3: array<u32>;
+@group(0) @binding(16) var<storage, read_write> fluid_water_f32: array<vec2<f32>>;
+@group(0) @binding(17) var<storage, read_write> tile_stats_flags: array<atomic<u32>>;
+
+var<workgroup> wg_settled_nonempty: atomic<u32>;
+var<workgroup> wg_settled_checked: atomic<u32>;
 
 fn read_dry_rt_pair(slab_idx: u32, base: u32) -> SpectralPair8 {
     var w0 = 0u; var w1 = 0u; var w2 = 0u; var w3 = 0u;
@@ -131,65 +136,167 @@ fn write_settled_bank(bank: u32, slot: u32, lx: u32, ly: u32, v: vec4<f32>) {
     else { settled_conc3[idx] = p.x; settled_conc3[idx + 1u] = p.y; }
 }
 
-fn bank_fixed_frac(bank: u32, consolidate_all: bool) -> vec4<f32> {
-    if (consolidate_all) {
-        return vec4<f32>(1.0);
-    }
+fn bank_stain_vec(bank: u32) -> vec4<f32> {
     let base = bank * 4u;
-    let stain = vec4<f32>(
+    return vec4<f32>(
         pigments.slots[base + 0u].phys_a.y,
         pigments.slots[base + 1u].phys_a.y,
         pigments.slots[base + 2u].phys_a.y,
         pigments.slots[base + 3u].phys_a.y,
     );
-    return clamp(vec4<f32>(0.42) + stain * 0.56, vec4<f32>(0.42), vec4<f32>(0.98));
+}
+
+// Fraction of newly-arriving (first-bake / freshly-wetted) pigment that binds permanently to
+// cellulose fibers (`dry_RT`): lower ~0.10 floor preserves authentic watercolor lifting for
+// low-staining pigments while high-staining phthalos/quinacridones still lock ~80-91%.
+fn bank_new_fixed_frac(stain: vec4<f32>, consolidate_all: bool) -> vec4<f32> {
+    if (consolidate_all) {
+        return vec4<f32>(1.0);
+    }
+    return clamp(vec4<f32>(0.10) + stain * 0.86, vec4<f32>(0.10), vec4<f32>(0.96));
+}
+
+// Fraction of previously-settled pigment that locks further on repeat wet/dry cycles:
+// quadratic in staining so low-staining liftable washes resist geometric collapse across
+// multi-cycle rewetting while staining glazes still bite cleanly into the paper fibers.
+fn bank_settled_fixed_frac(stain: vec4<f32>, prior_baked: f32, consolidate_all: bool) -> vec4<f32> {
+    if (consolidate_all) {
+        return vec4<f32>(1.0);
+    }
+    let f_new = clamp(vec4<f32>(0.10) + stain * 0.86, vec4<f32>(0.10), vec4<f32>(0.96));
+    let f_repeat = clamp(vec4<f32>(0.05) + stain * stain * 0.65, vec4<f32>(0.05), vec4<f32>(0.70));
+    return mix(f_new, f_repeat, prior_baked);
 }
 
 @compute @workgroup_size(8, 8, 1)
-fn bake_dry_tiles(@builtin(global_invocation_id) gid: vec3<u32>) {
-    if (gid.z >= sim.active_count) {
-        return;
+fn bake_dry_tiles(
+    @builtin(global_invocation_id) gid: vec3<u32>,
+    @builtin(local_invocation_id) lid: vec3<u32>,
+) {
+    let tid = lid.y * 8u + lid.x;
+    if (tid == 0u) {
+        atomicStore(&wg_settled_nonempty, 0u);
+        atomicStore(&wg_settled_checked, 0u);
     }
-    let tile_idx = bake_tiles[gid.z];
-    let entry = tile_table[tile_idx];
-    if (entry.dry_rt_slot == UNALLOCATED_SLOT) {
-        return;
+    workgroupBarrier();
+
+    var valid = false;
+    var tile_idx = 0u;
+    var entry = TileEntry(
+        UNALLOCATED_SLOT,
+        UNALLOCATED_SLOT,
+        UNALLOCATED_SLOT,
+        UNALLOCATED_SLOT,
+        vec4<u32>(UNALLOCATED_SLOT),
+        vec4<u32>(UNALLOCATED_SLOT),
+        0u,
+        0u,
+        0u,
+        0u,
+    );
+    if (gid.z < sim.active_count) {
+        tile_idx = bake_tiles[gid.z];
+        entry = tile_table[tile_idx];
+        valid = entry.dry_rt_slot != UNALLOCATED_SLOT;
     }
 
-    let lx = gid.x;
-    let ly = gid.y;
-    let slab_idx = (entry.dry_rt_slot >> 24u) & 0xFFu;
-    let local_slot = entry.dry_rt_slot & 0x00FFFFFFu;
-    let dry_base = dry_rt_u32_idx(local_slot, lx, ly);
+    if (valid) {
+        let lx = gid.x;
+        let ly = gid.y;
 
-    var dry_bottom = identity_spectral_pair();
-    if ((entry.flags & TILE_FLAG_DRY_RT_NEEDS_INIT) == 0u) {
-        dry_bottom = read_dry_rt_pair(slab_idx, dry_base);
+        // Zero true-f32 fluid water slab for the retiring/baked tile so no stale water survives.
+        if (entry.fluid_full_slot != UNALLOCATED_SLOT) {
+            fluid_water_f32[full_tile_px_idx(entry.fluid_full_slot, lx, ly)] = vec2<f32>(0.0);
+        }
+
+        let slab_idx = (entry.dry_rt_slot >> 24u) & 0xFFu;
+        let local_slot = entry.dry_rt_slot & 0x00FFFFFFu;
+        let dry_base = dry_rt_u32_idx(local_slot, lx, ly);
+
+        var dry_bottom = identity_spectral_pair();
+        if ((entry.flags & TILE_FLAG_DRY_RT_NEEDS_INIT) == 0u) {
+            dry_bottom = read_dry_rt_pair(slab_idx, dry_base);
+        }
+
+        // Detect whether this pixel already carries a previously-baked fixed glaze in `dry_RT`.
+        let min_t_lo = min(min(dry_bottom.t_lo.x, dry_bottom.t_lo.y), min(dry_bottom.t_lo.z, dry_bottom.t_lo.w));
+        let min_t_hi = min(min(dry_bottom.t_hi.x, dry_bottom.t_hi.y), min(dry_bottom.t_hi.z, dry_bottom.t_hi.w));
+        let prior_baked = smoothstep(0.015, 0.08, 1.0 - min(min_t_lo, min_t_hi));
+
+        let consolidate_all = sim.drying_mode == DRYING_CONSOLIDATE_ALL;
+
+        // Separate freshly-arriving suspended pigment (`w0..3`) from previously-settled (`s0..3`).
+        let w0 = take_wet_bank(0u, entry.wet_conc_slots.x, lx, ly);
+        let w1 = take_wet_bank(1u, entry.wet_conc_slots.y, lx, ly);
+        let w2 = take_wet_bank(2u, entry.wet_conc_slots.z, lx, ly);
+        let w3 = take_wet_bank(3u, entry.wet_conc_slots.w, lx, ly);
+
+        let s0 = read_settled_bank(0u, entry.settled_slots.x, lx, ly);
+        let s1 = read_settled_bank(1u, entry.settled_slots.y, lx, ly);
+        let s2 = read_settled_bank(2u, entry.settled_slots.z, lx, ly);
+        let s3 = read_settled_bank(3u, entry.settled_slots.w, lx, ly);
+
+        let st0 = bank_stain_vec(0u);
+        let st1 = bank_stain_vec(1u);
+        let st2 = bank_stain_vec(2u);
+        let st3 = bank_stain_vec(3u);
+
+        let fix0 = w0 * bank_new_fixed_frac(st0, consolidate_all) + s0 * bank_settled_fixed_frac(st0, prior_baked, consolidate_all);
+        let fix1 = w1 * bank_new_fixed_frac(st1, consolidate_all) + s1 * bank_settled_fixed_frac(st1, prior_baked, consolidate_all);
+        let fix2 = w2 * bank_new_fixed_frac(st2, consolidate_all) + s2 * bank_settled_fixed_frac(st2, prior_baked, consolidate_all);
+        let fix3 = w3 * bank_new_fixed_frac(st3, consolidate_all) + s3 * bank_settled_fixed_frac(st3, prior_baked, consolidate_all);
+
+        let fixed_layer = km_layer_from_conc16(fix0, fix1, fix2, fix3, pigments);
+        let dry_composed = kubelka_compose_8(dry_bottom, fixed_layer);
+        write_dry_rt_pair(slab_idx, dry_base, dry_composed);
+
+        var rem0 = max((w0 + s0) - fix0, vec4<f32>(0.0));
+        var rem1 = max((w1 + s1) - fix1, vec4<f32>(0.0));
+        var rem2 = max((w2 + s2) - fix2, vec4<f32>(0.0));
+        var rem3 = max((w3 + s3) - fix3, vec4<f32>(0.0));
+        rem0 = select(rem0, vec4<f32>(0.0), rem0 < vec4<f32>(1e-4));
+        rem1 = select(rem1, vec4<f32>(0.0), rem1 < vec4<f32>(1e-4));
+        rem2 = select(rem2, vec4<f32>(0.0), rem2 < vec4<f32>(1e-4));
+        rem3 = select(rem3, vec4<f32>(0.0), rem3 < vec4<f32>(1e-4));
+
+        write_settled_bank(0u, entry.settled_slots.x, lx, ly, rem0);
+        write_settled_bank(1u, entry.settled_slots.y, lx, ly, rem1);
+        write_settled_bank(2u, entry.settled_slots.z, lx, ly, rem2);
+        write_settled_bank(3u, entry.settled_slots.w, lx, ly, rem3);
+
+        var local_nonempty = 0u;
+        if (entry.settled_slots.x != UNALLOCATED_SLOT && (rem0.x + rem0.y + rem0.z + rem0.w > 0.0)) {
+            local_nonempty |= 1u << 0u;
+        }
+        if (entry.settled_slots.y != UNALLOCATED_SLOT && (rem1.x + rem1.y + rem1.z + rem1.w > 0.0)) {
+            local_nonempty |= 1u << 1u;
+        }
+        if (entry.settled_slots.z != UNALLOCATED_SLOT && (rem2.x + rem2.y + rem2.z + rem2.w > 0.0)) {
+            local_nonempty |= 1u << 2u;
+        }
+        if (entry.settled_slots.w != UNALLOCATED_SLOT && (rem3.x + rem3.y + rem3.z + rem3.w > 0.0)) {
+            local_nonempty |= 1u << 3u;
+        }
+        if (local_nonempty != 0u) {
+            atomicOr(&wg_settled_nonempty, local_nonempty);
+        }
+        if (tid == 0u) {
+            var checked = 0u;
+            if (entry.settled_slots.x != UNALLOCATED_SLOT) { checked |= 1u << 0u; }
+            if (entry.settled_slots.y != UNALLOCATED_SLOT) { checked |= 1u << 1u; }
+            if (entry.settled_slots.z != UNALLOCATED_SLOT) { checked |= 1u << 2u; }
+            if (entry.settled_slots.w != UNALLOCATED_SLOT) { checked |= 1u << 3u; }
+            atomicOr(&wg_settled_checked, checked);
+        }
     }
 
-    let consolidate_all = sim.drying_mode == DRYING_CONSOLIDATE_ALL;
-
-    let t0 = take_wet_bank(0u, entry.wet_conc_slots.x, lx, ly) + read_settled_bank(0u, entry.settled_slots.x, lx, ly);
-    let t1 = take_wet_bank(1u, entry.wet_conc_slots.y, lx, ly) + read_settled_bank(1u, entry.settled_slots.y, lx, ly);
-    let t2 = take_wet_bank(2u, entry.wet_conc_slots.z, lx, ly) + read_settled_bank(2u, entry.settled_slots.z, lx, ly);
-    let t3 = take_wet_bank(3u, entry.wet_conc_slots.w, lx, ly) + read_settled_bank(3u, entry.settled_slots.w, lx, ly);
-
-    let f0 = bank_fixed_frac(0u, consolidate_all);
-    let f1 = bank_fixed_frac(1u, consolidate_all);
-    let f2 = bank_fixed_frac(2u, consolidate_all);
-    let f3 = bank_fixed_frac(3u, consolidate_all);
-
-    let fix0 = t0 * f0;
-    let fix1 = t1 * f1;
-    let fix2 = t2 * f2;
-    let fix3 = t3 * f3;
-
-    let fixed_layer = km_layer_from_conc16(fix0, fix1, fix2, fix3, pigments);
-    let dry_composed = kubelka_compose_8(dry_bottom, fixed_layer);
-    write_dry_rt_pair(slab_idx, dry_base, dry_composed);
-
-    write_settled_bank(0u, entry.settled_slots.x, lx, ly, max(t0 - fix0, vec4<f32>(0.0)));
-    write_settled_bank(1u, entry.settled_slots.y, lx, ly, max(t1 - fix1, vec4<f32>(0.0)));
-    write_settled_bank(2u, entry.settled_slots.z, lx, ly, max(t2 - fix2, vec4<f32>(0.0)));
-    write_settled_bank(3u, entry.settled_slots.w, lx, ly, max(t3 - fix3, vec4<f32>(0.0)));
+    workgroupBarrier();
+    if (valid && tid == 0u) {
+        let s_checked = atomicLoad(&wg_settled_checked) & 0xFu;
+        let s_nonempty = atomicLoad(&wg_settled_nonempty) & 0xFu;
+        let flags = (s_nonempty << TILE_STAT_HAS_SETTLED_SHIFT) | (s_checked << TILE_STAT_CHECKED_SETTLED_SHIFT);
+        if (flags != 0u) {
+            atomicOr(&tile_stats_flags[tile_idx], flags);
+        }
+    }
 }

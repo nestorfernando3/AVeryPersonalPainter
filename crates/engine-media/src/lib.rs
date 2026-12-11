@@ -7,7 +7,7 @@ pub mod support_gpu;
 pub mod tile_pool;
 pub mod watercolor;
 
-use engine_core::{LayerWetState, TILE_SIZE};
+use engine_core::{LayerWetState, PAPER_MACRO_SEED, TILE_SIZE};
 use engine_stroke::FootprintDab;
 
 pub use mixing_tray::{
@@ -15,19 +15,23 @@ pub use mixing_tray::{
     CeramicMixingTray, MIXING_TRAY_LOGICAL_SIZE, MIXING_TRAY_SIZE, MIXING_TRAY_WELL_CENTERS,
     MIXING_TRAY_WELL_COUNT, MIXING_TRAY_WELL_NONE,
 };
-pub use support_gpu::{SupportGpuResources, SupportGpuUniform};
+pub use support_gpu::{
+    SupportGpuResources, SupportGpuUniform, MACRO_NOISE_PHYSICAL_MM, MACRO_NOISE_TEXTURE_SIZE,
+};
 pub use tile_pool::{
-    decode_slab_slot, encode_slab_slot, pack_f16x2, unpack_f16x2, CapturedTileEntry,
-    DryRtMultiSlabPool, GpuTileEntry, PingPongSlabPool, PixelPhysicalReadback, RestoreTileEntry,
-    SingleSlabPool, SparseTileChannelId, SparseTileManager, TileChannelKind, TilePoolStats,
-    CONC_BANK_TILE_BYTES, DRY_RT_TILE_BYTES, FLUID_FULL_TILE_BYTES, FLUID_HALF_TILE_BYTES,
-    GRAPHITE_TILE_BYTES, MAX_DRY_RT_SLABS, MAX_SLAB_BYTES, MAX_TILES_PER_DRY_SLAB,
-    TILE_FLAG_ACTIVE_WET, TILE_FLAG_DIRTY_COMPOSITE, TILE_FLAG_DRY_RT_NEEDS_INIT,
-    TILE_FLAG_HAS_DRY_PAINT, TILE_FLAG_HAS_GRAPHITE, UNALLOCATED_SLOT,
+    decode_slab_slot, encode_slab_slot, pack_f16x2, unpack_f16x2,
+    unpack_fluid_full_tile_to_water_f32, CapturedTileEntry, DryRtMultiSlabPool, GpuTileEntry,
+    PingPongSlabPool, PixelPhysicalReadback, RestoreTileEntry, SingleSlabPool, SparseTileChannelId,
+    SparseTileManager, TileChannelKind, TilePoolStats, CONC_BANK_TILE_BYTES, DRY_RT_TILE_BYTES,
+    FLUID_FULL_TILE_BYTES, FLUID_HALF_TILE_BYTES, FLUID_WATER_F32_TILE_BYTES, GRAPHITE_TILE_BYTES,
+    MAX_DRY_RT_SLABS, MAX_SLAB_BYTES, MAX_TILES_PER_DRY_SLAB, TILE_FLAG_ACTIVE_WET,
+    TILE_FLAG_DIRTY_COMPOSITE, TILE_FLAG_DRY_RT_NEEDS_INIT, TILE_FLAG_HAS_DRY_PAINT,
+    TILE_FLAG_HAS_GRAPHITE, UNALLOCATED_SLOT,
 };
 pub use watercolor::{
-    create_pigment_table_buffer, write_pigment_table_buffer, BrushReservoirState, SimUniformsGpu,
-    WatercolorMedium, WatercolorPipelines, COMMON_WGSL,
+    compute_cfl_substeps, compute_dab_bbox_pixels, create_pigment_table_buffer,
+    write_pigment_table_buffer, BrushReservoirState, SimUniformsGpu, WatercolorMedium,
+    WatercolorPipelines, COMMON_WGSL, MAX_SIM_SUBSTEP_DT,
 };
 
 /// Coordinates of a `64x64` sparse tile on the canvas grid.
@@ -87,7 +91,7 @@ impl Default for WatercolorSimParams {
             backrun_strength: 1.0,
             rewet_rate: 1.0,
             paper_px_per_mm: 2048.0 / 260.0,
-            paper_seed: 0x51A7_E90D,
+            paper_seed: PAPER_MACRO_SEED,
         }
     }
 }

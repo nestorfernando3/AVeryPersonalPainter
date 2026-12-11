@@ -42,6 +42,14 @@ pub const MAX_PIGMENT_SLOTS: usize = 16;
 pub const SLOTS_PER_BANK: usize = 4;
 /// Maximum active slot banks per layer (`4 * 4 = 16` slots).
 pub const MAX_SLOT_BANKS: usize = 4;
+/// First pigment slot index reserved for user-defined custom `+` pigments (`14..16`).
+pub const CUSTOM_PIGMENT_SLOT_START: usize = 14;
+/// Number of user-defined custom `+` pigment slots (`2`, occupying slots `14` and `15`).
+pub const CUSTOM_PIGMENT_SLOT_COUNT: usize = 2;
+/// Default document-deterministic seed for low-frequency cotton paper macro-noise variation.
+pub const PAPER_MACRO_SEED: u32 = 0x51A7_E90D;
+
+const _: () = assert!(CUSTOM_PIGMENT_SLOT_START + CUSTOM_PIGMENT_SLOT_COUNT == MAX_PIGMENT_SLOTS);
 
 /// Medium family for contextual UI controls and stylus eraser routing.
 #[repr(u32)]

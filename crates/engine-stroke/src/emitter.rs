@@ -3,7 +3,7 @@
 
 use core::f32::consts::{FRAC_PI_2, TAU};
 
-use engine_core::{BrushConfig, ToolKind};
+use engine_core::{BrushConfig, ToolKind, CUSTOM_PIGMENT_SLOT_START};
 
 use crate::one_euro::wrap_angle_tau;
 use crate::smoothing::{lerp_angle, ResampledPoint};
@@ -341,7 +341,9 @@ impl BrushTipEmitter {
             azimuth
         };
         let upright_angle = match effective_tool {
-            ToolKind::WatercolorFlat => wrap_angle_tau(tangent_angle + barrel_rotation),
+            ToolKind::WatercolorFlat | ToolKind::WatercolorFilbert => {
+                wrap_angle_tau(tangent_angle + barrel_rotation)
+            }
             ToolKind::WatercolorFan | ToolKind::WatercolorDryBristle => {
                 wrap_angle_tau(tangent_angle + FRAC_PI_2)
             }
@@ -463,12 +465,14 @@ impl BrushTipEmitter {
         };
         let dominant_slot = brush.recipe.dominant_slot();
         let dominant_weight = brush.recipe.slots[dominant_slot];
-        let pigment_slot =
-            if dominant_slot >= 14 && dominant_weight.is_finite() && dominant_weight > 0.0 {
-                dominant_slot as u32
-            } else {
-                brush.pigment.as_index() as u32
-            };
+        let pigment_slot = if dominant_slot >= CUSTOM_PIGMENT_SLOT_START
+            && dominant_weight.is_finite()
+            && dominant_weight > 0.0
+        {
+            dominant_slot as u32
+        } else {
+            brush.pigment.as_index() as u32
+        };
 
         let mut pos = [
             sanitize_finite(pt.pos.x, 0.0),
@@ -1744,5 +1748,45 @@ mod tests {
         after_reset.is_start = false;
         let d_after_reset = emitter.emit(&after_reset, &fan_brush);
         assert!(wrap_signed_pi(d_after_reset.angle_rad - PI).abs() < 1e-4);
+    }
+
+    #[test]
+    fn flat_and_filbert_propagate_stylus_azimuth_and_barrel_rotation() {
+        use core::f32::consts::PI;
+
+        use crate::one_euro::wrap_signed_pi;
+
+        let mut emitter = BrushTipEmitter::default();
+        for tool in [ToolKind::WatercolorFlat, ToolKind::WatercolorFilbert] {
+            let brush = BrushConfig {
+                tool,
+                size_px: 64.0,
+                ..BrushConfig::default()
+            };
+            // Tilted stylus with arbitrary azimuths must orient the dab footprint directly along
+            // `azimuth + barrel_rotation`, independent of horizontal stroke tangent.
+            for &az in &[0.0f32, FRAC_PI_4, FRAC_PI_2, PI, 4.7] {
+                let mut pt = sample_pt(0.7, FRAC_PI_4, az, PointerKind::Pen);
+                pt.tangent = Vec2::X;
+                pt.barrel_rotation = 0.35;
+                let dab = emitter.emit(&pt, &brush);
+                let expected = wrap_angle_tau(az + 0.35);
+                assert!(
+                    wrap_signed_pi(dab.angle_rad - expected).abs() < 1e-4,
+                    "{tool:?} tilted azimuth={az} expected {expected}, got {}",
+                    dab.angle_rad
+                );
+            }
+            // Upright barrel rotation also rotates both Flat and Filbert cleanly.
+            let mut upright = sample_pt(0.7, FRAC_PI_2, 0.0, PointerKind::Pen);
+            upright.tangent = Vec2::X;
+            upright.barrel_rotation = 0.62;
+            let dab_up = emitter.emit(&upright, &brush);
+            assert!(
+                wrap_signed_pi(dab_up.angle_rad - 0.62).abs() < 1e-4,
+                "{tool:?} upright barrel_rotation expected 0.62, got {}",
+                dab_up.angle_rad
+            );
+        }
     }
 }

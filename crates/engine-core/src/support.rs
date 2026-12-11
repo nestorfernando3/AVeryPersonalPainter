@@ -1169,7 +1169,8 @@ mod tests {
 
     #[test]
     fn cold_press_support_1024_has_seamless_wrap_strong_dynamic_range_and_valley_absorbency() {
-        let desc = SupportDescriptor::cold_press_cotton(2048.0 / 260.0, 0x51A7_E90D);
+        let desc =
+            SupportDescriptor::cold_press_cotton(2048.0 / 260.0, crate::PAPER_MACRO_SEED as u64);
         let paper = ProceduralColdPressSupport::generate(SUPPORT_TEXTURE_SIZE, desc);
 
         assert_eq!(paper.width(), 1024);

@@ -33,6 +33,8 @@ struct DabDispatchUniform {
 
     // Per-brush dynamics: [opacity/body, flow, granulation_boost, 0.0]
     dynamics: vec4<f32>,
+    // Inclusive canvas-pixel bounding box `[min_x, min_y, max_x, max_y]` for bbox-restricted dispatch.
+    bbox: vec4<u32>,
 };
 
 struct BrushReservoirGpu {
@@ -78,6 +80,8 @@ struct BrushReservoirGpu {
 @group(0) @binding(17) var paper_height_tex: texture_2d<f32>;
 @group(0) @binding(18) var paper_aux_tex: texture_2d<f32>;
 @group(0) @binding(19) var paper_sampler: sampler;
+@group(0) @binding(20) var<storage, read_write> fluid_water_f32: array<vec2<f32>>;
+@group(0) @binding(21) var paper_macro_tex: texture_2d<f32>;
 
 fn read_wet_bank(bank: u32, slot: u32, lx: u32, ly: u32) -> vec4<f32> {
     if (slot == UNALLOCATED_SLOT) {
@@ -240,20 +244,16 @@ fn reservoir_prepare_dab() {
 
 @compute @workgroup_size(8, 8, 1)
 fn apply_dab_tiles(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let list_idx = gid.z;
-    if (list_idx >= dab_u.tile_count) {
+    let px_u = dab_u.bbox.x + gid.x;
+    let py_u = dab_u.bbox.y + gid.y;
+    if (px_u > dab_u.bbox.z || py_u > dab_u.bbox.w || px_u >= sim.canvas_w || py_u >= sim.canvas_h) {
         return;
     }
-    let tile_idx = dab_tiles[dab_u.tile_offset + list_idx];
-    let tx = tile_idx % sim.grid_w;
-    let ty = tile_idx / sim.grid_w;
-    let lx = gid.x;
-    let ly = gid.y;
-    let px_u = tx * TILE_SIZE + lx;
-    let py_u = ty * TILE_SIZE + ly;
-    if (px_u >= sim.canvas_w || py_u >= sim.canvas_h) {
-        return;
-    }
+    let tx = px_u / TILE_SIZE;
+    let ty = py_u / TILE_SIZE;
+    let lx = px_u % TILE_SIZE;
+    let ly = py_u % TILE_SIZE;
+    let tile_idx = ty * sim.grid_w + tx;
 
     let entry = tile_table[tile_idx];
     if (entry.fluid_full_slot == UNALLOCATED_SLOT) {
@@ -279,10 +279,12 @@ fn apply_dab_tiles(@builtin(global_invocation_id) gid: vec3<u32>) {
     let r_min = max(dab_u.radius_minor, min_rad);
 
     // Circular-safe brush axis orientation (zero angle-wrap jumps across -pi / +pi):
-    // - Flat preserves chisel azimuth cleanly.
-    // - Fan & DryBristle align wide bristle head strictly perpendicular to stroke motion (+pi/2)
-    //   when upright, transitioning smoothly to stylus azimuth + barrel_rotation under tilt!
-    // - Filbert cants naturally (+0.48 rad) like a hand-held almond petal brush.
+    // - Flat preserves stylus azimuth + barrel_rotation cleanly at all speeds.
+    // - Filbert honors stylus azimuth + barrel_rotation when tilted, gently canting (+0.48 rad)
+    //   along stroke motion only when held strictly upright (mouse / vertical stylus).
+    // - Fan & DryBristle align wide bristle head perpendicular to stroke motion (+pi/2) when
+    //   upright, transitioning smoothly to stylus azimuth + barrel_rotation under tilt.
+    // - Round / Mop / etc. align gently with stroke velocity upright, yielding to stylus azimuth under tilt.
     let speed = length(dab_u.vel);
     let vel_angle = atan2(dab_u.vel.y, dab_u.vel.x);
     var axis_angle = dab_u.angle_rad;
@@ -292,14 +294,15 @@ fn apply_dab_tiles(@builtin(global_invocation_id) gid: vec3<u32>) {
             let tilt_follow = clamp((dab_u.tilt_factor - 0.28) / 0.45, 0.0, 1.0);
             axis_angle = lerp_angle(perp_vel, dab_u.angle_rad, tilt_follow);
         } else {
-            // Smoothly use emitter's perpendicular angle_rad on dab 0 with ZERO skipped start gap!
             axis_angle = dab_u.angle_rad;
         }
+    } else if (is_filbert) {
+        let tilt_follow = clamp((dab_u.tilt_factor - 0.05) / 0.15, 0.0, 1.0);
+        let upright_axis = select(dab_u.angle_rad, lerp_angle(dab_u.angle_rad, vel_angle, clamp((speed - 12.0) / 100.0, 0.0, 0.88)), speed > 12.0) + 0.48;
+        axis_angle = lerp_angle(upright_axis, dab_u.angle_rad, tilt_follow);
     } else if (!is_flat && speed > 12.0) {
-        axis_angle = lerp_angle(dab_u.angle_rad, vel_angle, clamp((speed - 12.0) / 100.0, 0.0, 0.88));
-    }
-    if (is_filbert) {
-        axis_angle += 0.48;
+        let vel_weight = clamp((speed - 12.0) / 100.0, 0.0, 0.88) * (1.0 - smoothstep(0.10, 0.35, dab_u.tilt_factor));
+        axis_angle = lerp_angle(dab_u.angle_rad, vel_angle, vel_weight);
     }
 
     let ca = cos(axis_angle);
@@ -328,7 +331,7 @@ fn apply_dab_tiles(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
 
-    let paper = sample_paper_support(px, support_u, sim.paper_seed, paper_height_tex, paper_aux_tex, paper_sampler);
+    let paper = sample_paper_support_baked(px, support_u, paper_height_tex, paper_aux_tex, paper_macro_tex, paper_sampler);
     let paper_h = paper.x;
     let paper_abs = paper.y;
 
@@ -522,12 +525,14 @@ fn apply_dab_tiles(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     let ff_idx = full_tile_u32_idx(entry.fluid_full_slot, lx, ly);
-    let ff_cur = unpack_rgba16f(vec2<u32>(fluid_full[ff_idx], fluid_full[ff_idx + 1u]));
+    let fw_idx = full_tile_px_idx(entry.fluid_full_slot, lx, ly);
+    let fw_cur = fluid_water_f32[fw_idx];
+    let ff_zw = unpack2x16float(fluid_full[ff_idx + 1u]);
 
-    var free_w = max(ff_cur.x, 0.0);
-    var cap_w = max(ff_cur.y, 0.0);
-    var wet_m = clamp(ff_cur.z, 0.0, 1.0);
-    let evap_e = clamp(ff_cur.w, 0.0, 1.0);
+    var free_w = max(fw_cur.x, 0.0);
+    var cap_w = max(fw_cur.y, 0.0);
+    var wet_m = clamp(ff_zw.x, 0.0, 1.0);
+    let evap_e = clamp(ff_zw.y, 0.0, 1.0);
 
     var tool_dep_scale = 1.0;
     if (is_mop) {
@@ -809,11 +814,12 @@ fn apply_dab_tiles(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
 
+    fluid_water_f32[fw_idx] = vec2<f32>(free_w, cap_w);
     let ff_packed = pack_rgba16f(vec4<f32>(free_w, cap_w, wet_m, evap_e));
     fluid_full[ff_idx] = ff_packed.x;
     fluid_full[ff_idx + 1u] = ff_packed.y;
 
-    // Inject momentum (or radial splash momentum for Splatter / bloom push for WaterBrush) into half-res velocity.
+    // Inject momentum in physical px/s (radial splash for Splatter / bloom push for WaterBrush) into half-res velocity.
     if (((lx & 1u) == 0u) && ((ly & 1u) == 0u) && entry.fluid_half_slot != UNALLOCATED_SLOT && !is_lifting && !is_dip_pen) {
         let hx = lx >> 1u;
         let hy = ly >> 1u;
@@ -827,7 +833,7 @@ fn apply_dab_tiles(@builtin(global_invocation_id) gid: vec3<u32>) {
             if (r_len > 1.0) {
                 let radial = delta / r_len;
                 let ring_profile = smoothstep(0.02, 0.28, dist) * smoothstep(1.18, 0.45, dist);
-                u_vel += radial * (ring_profile * 0.96 * sim.backrun_strength * (0.55 + 0.45 * dab_u.pressure));
+                u_vel += radial * (ring_profile * 0.96 * REF_SIM_HZ * sim.backrun_strength * (0.55 + 0.45 * dab_u.pressure));
             }
         } else if (is_splatter) {
             // Slight radial splash momentum so droplets bloom organically on wet paper and form crisp rims on dry paper!
@@ -835,15 +841,15 @@ fn apply_dab_tiles(@builtin(global_invocation_id) gid: vec3<u32>) {
             if (r_len > 0.8) {
                 let radial = delta / r_len;
                 let splash_ring = smoothstep(0.08, 0.45, dist) * smoothstep(1.12, 0.55, dist);
-                u_vel += radial * (splash_ring * 0.38 * brush_wet * (0.55 + 0.45 * dab_u.pressure));
+                u_vel += radial * (splash_ring * 0.38 * REF_SIM_HZ * brush_wet * (0.55 + 0.45 * dab_u.pressure));
             }
         } else if (!is_gouache && !is_dry_bristle && brush_wet > 0.22) {
-            let imp_scale = select(0.00055, 0.00025, is_fan);
-            let stroke_imp = clamp(dab_u.vel * imp_scale, vec2<f32>(-0.35), vec2<f32>(0.35));
+            let imp_scale = select(0.00055 * REF_SIM_HZ, 0.00025 * REF_SIM_HZ, is_fan);
+            let stroke_imp = clamp(dab_u.vel * imp_scale, vec2<f32>(-0.35 * REF_SIM_HZ), vec2<f32>(0.35 * REF_SIM_HZ));
             u_vel = mix(u_vel, u_vel + stroke_imp, tip_mask * brush_wet * 0.45);
         }
 
-        let max_v = 0.85;
+        let max_v = 0.85 * REF_SIM_HZ;
         let v_len = length(u_vel);
         if (v_len > max_v) {
             u_vel = u_vel * (max_v / v_len);
@@ -955,18 +961,21 @@ fn wet_entire_support_pass(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     let px = vec2<f32>(f32(px_u) + 0.5, f32(py_u) + 0.5);
-    let paper = sample_paper_support(px, support_u, sim.paper_seed, paper_height_tex, paper_aux_tex, paper_sampler);
+    let paper = sample_paper_support_baked(px, support_u, paper_height_tex, paper_aux_tex, paper_macro_tex, paper_sampler);
 
     let ff_idx = full_tile_u32_idx(entry.fluid_full_slot, lx, ly);
-    let ff_cur = unpack_rgba16f(vec2<u32>(fluid_full[ff_idx], fluid_full[ff_idx + 1u]));
+    let fw_idx = full_tile_px_idx(entry.fluid_full_slot, lx, ly);
+    let fw_cur = fluid_water_f32[fw_idx];
+    let ff_zw = unpack2x16float(fluid_full[ff_idx + 1u]);
 
     let amt = clamp(dab_u.wet_amount_override, 0.05, 1.2);
     let local_w = amt * (0.88 + 0.24 * (1.0 - paper.x));
-    let new_free = clamp(max(ff_cur.x, local_w * 0.72), 0.0, 2.0);
-    let new_cap = clamp(max(ff_cur.y, local_w * 0.38 * paper.y), 0.0, 0.65);
-    let new_wet = max(ff_cur.z, smoothstep(0.02, 0.10, new_free + new_cap));
+    let new_free = clamp(max(fw_cur.x, local_w * 0.72), 0.0, 2.0);
+    let new_cap = clamp(max(fw_cur.y, local_w * 0.38 * paper.y), 0.0, 0.65);
+    let new_wet = max(ff_zw.x, smoothstep(0.02, 0.10, new_free + new_cap));
 
-    let packed = pack_rgba16f(vec4<f32>(new_free, new_cap, new_wet, ff_cur.w));
+    fluid_water_f32[fw_idx] = vec2<f32>(new_free, new_cap);
+    let packed = pack_rgba16f(vec4<f32>(new_free, new_cap, new_wet, ff_zw.y));
     fluid_full[ff_idx] = packed.x;
     fluid_full[ff_idx + 1u] = packed.y;
 }

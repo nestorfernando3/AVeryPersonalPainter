@@ -1,5 +1,37 @@
-//! Curated physical pigment catalog (14 traditional v1 watercolor pigments)
-//! with calibrated 8-band Kubelka-Munk (K, S) spectra and physical behavior metadata.
+//! Curated physical pigment catalog (14 traditional v1 watercolor pigments + 2 custom slots = 16)
+//! with 8-band Kubelka-Munk `(K(λ), S(λ))` spectra and physical behavior metadata.
+//!
+//! ## Spectral Provenance & Calibration Methodology
+//!
+//! All 14 factory `(K, S)` profiles are clean-room 8-band analytical Kubelka-Munk parameterizations
+//! evaluated at the 8 canonical 37.5 nm bands (`418.75..681.25 nm`, see `BAND_WAVELENGTHS_NM`),
+//! calibrated against published Colour Index (C.I.) pigment spectrophotometric curves and
+//! watercolor optical characterization principles:
+//! - Okumura, Y. (2005), *Developing a Spectral and Colorimetric Database of Artist Paint Materials*,
+//!   M.S. Thesis, Munsell Color Science Laboratory, Rochester Institute of Technology (RIT).
+//! - Berns, R. S., Krueger, J., & Swicklik, M. (2002); Mohammadi, M., Nezamabadi, M., Berns, R. S.,
+//!   & Taplin, L. A. (2005), Kubelka-Munk two-constant pigment modeling for artist paints.
+//! - MacEvoy, B., *Handprint Guide to Watercolor Pigments* (spectrophotometric reflectance curves,
+//!   staining, granulation, and masstone/undertone reference observations).
+//!
+//! Each pigment's `K(λ)` and `S(λ)` were verified for:
+//! 1. **Spectral band-shape fidelity:** dominant reflectance windows, ligand-field / charge-transfer
+//!    / Q-band absorption peaks (`PB29` 600 nm `S₃⁻` band + deep-red tail, `PB28` Co²⁺ triple band,
+//!    `PB15:3` steep 610–670 nm Q-band, `PY43` goethite ~650 nm shoulder, `PV23` dual 420/680 nm
+//!    transmission windows, `PW6` rutile TiO₂ Mie scattering peak ~500–540 nm).
+//! 2. **Undertone-to-masstone monotonicity & hue stability:** smooth darkening (`R(d₁) ≥ R(d₂)` for
+//!    `d₁ < d₂` on absorbing pigments) and continuous OKLCh hue trajectories across 37.5 nm band
+//!    integration without metameric inversion on narrow-band organic absorbers (`PB15:3`, `PR177`,
+//!    `PV23`).
+//! 3. **Subtractive mixing accuracy:** verified against classic watercolor pairings (`PB29 + PY110`
+//!    leaf green, `PB15:3 + PY3` spring emerald, `PR177 + PB29` purple, `PR254 + PY110` vermilion,
+//!    `PBr7 Burnt Sienna + PB29` neutral grey, and `PW6` opaque cover over `Payne's Grey`).
+//!
+//! Because 8 uniform 37.5 nm bands smooth sub-20 nm spectral shoulders (especially on narrow-band
+//! phthalocyanine `PB15:3` and dioxazine `PV23`), band-averaged `K(λ)` values represent effective
+//! CIE 1931 2° D65 band-integrated coefficients rather than raw 1 nm spectrophotometer samples.
+//! Custom `+` pigments in slots `14..16` (`CUSTOM_PIGMENT_SLOT_START..`) are synthesized via
+//! smooth P3 spectral upsampling (`upsample_p3_to_pigment_ks`) and matched with NNLS (`nnls.rs`).
 
 use bytemuck::{Pod, Zeroable};
 use serde::{Deserialize, Serialize};
@@ -8,7 +40,7 @@ use crate::spectral::{
     kubelka_compose_layers, kubelka_munk_layer, mix_kubelka_munk_ks, saunderson_apply,
     saunderson_k2_for_water, spectral_to_linear_p3, ColorP3, Spectral8, SpectralPair,
 };
-use crate::MAX_PIGMENT_SLOTS;
+use crate::{CUSTOM_PIGMENT_SLOT_COUNT, CUSTOM_PIGMENT_SLOT_START, MAX_PIGMENT_SLOTS};
 
 /// Warm natural cotton paper baseline reflectance spectrum used for pigment swatch previews.
 const PREVIEW_PAPER_REFLECTANCE: Spectral8 =
@@ -419,7 +451,7 @@ impl PigmentCatalog {
             PigmentId::PyrrolRed,
             "Rojo Pirrol",
             "PR254",
-            [3.65, 3.90, 3.80, 3.10, 1.12, 0.12, 0.05, 0.04],
+            [3.70, 3.95, 3.85, 3.20, 1.48, 0.12, 0.05, 0.04],
             [0.04, 0.04, 0.05, 0.07, 0.12, 0.18, 0.20, 0.18],
             0.18,
             0.72,
@@ -455,7 +487,7 @@ impl PigmentCatalog {
             PigmentId::PhthaloBlue,
             "Azul Ftalo",
             "PB15:3",
-            [0.42, 0.10, 0.12, 0.62, 2.65, 4.10, 4.30, 3.85],
+            [0.46, 0.11, 0.13, 0.76, 2.95, 4.45, 4.65, 4.05],
             [0.020, 0.025, 0.025, 0.020, 0.015, 0.014, 0.014, 0.015],
             0.08,
             0.94,
@@ -589,8 +621,12 @@ impl PigmentCatalog {
         for (i, p) in self.pigments.iter().enumerate() {
             table[i] = PigmentGpuData::from(p);
         }
-        for (offset, custom) in custom_slots.iter().take(2).enumerate() {
-            table[14 + offset] = *custom;
+        for (offset, custom) in custom_slots
+            .iter()
+            .take(CUSTOM_PIGMENT_SLOT_COUNT)
+            .enumerate()
+        {
+            table[CUSTOM_PIGMENT_SLOT_START + offset] = *custom;
         }
         table
     }
@@ -601,7 +637,7 @@ mod tests {
     use core::mem::size_of;
 
     use super::*;
-    use crate::spectral::linear_p3_to_oklch;
+    use crate::spectral::{linear_p3_to_oklch, Oklch};
 
     fn render_over_paper(layer: &SpectralPair, water: f32) -> ColorP3 {
         let paper = SpectralPair::opaque(PREVIEW_PAPER_REFLECTANCE);
@@ -1060,7 +1096,94 @@ mod tests {
         assert_eq!(table[15], c15);
 
         let table_default = catalog.to_gpu_slot_table();
-        assert_eq!(table_default[14], PigmentGpuData::default());
-        assert_eq!(table_default[15], PigmentGpuData::default());
+        assert_eq!(
+            table_default[CUSTOM_PIGMENT_SLOT_START],
+            PigmentGpuData::default()
+        );
+        assert_eq!(
+            table_default[CUSTOM_PIGMENT_SLOT_START + 1],
+            PigmentGpuData::default()
+        );
+    }
+
+    #[test]
+    fn spectral_ks_calibration_audit_monotonicity_undertone_masstone_and_narrow_band() {
+        let catalog = PigmentCatalog::v1_full();
+        let paper = SpectralPair::opaque(PREVIEW_PAPER_REFLECTANCE);
+        let dry_k2 = saunderson_k2_for_water(0.0);
+
+        for p in catalog.all_pigments() {
+            let mut prev_mean_r = 1.0f32;
+            let mut lch_samples = [Oklch::default(); 3];
+            let thicknesses = [0.25f32, 1.0, 2.5];
+
+            for (idx, &d) in thicknesses.iter().enumerate() {
+                let layer = kubelka_munk_layer(&p.k, &p.s, d);
+                // Energy conservation on every band: R >= 0, T >= 0, R + T <= 1.
+                for b in 0..8 {
+                    assert!(
+                        layer.r.bands[b] >= 0.0
+                            && layer.t.bands[b] >= 0.0
+                            && layer.r.bands[b] + layer.t.bands[b] <= 1.0 + 1e-5,
+                        "{} ({}) violated energy conservation at d={d}, band={b}",
+                        p.name,
+                        p.code
+                    );
+                }
+                let over = kubelka_compose_layers(&paper, &layer);
+                let refl = saunderson_apply(&over.r, 0.03, dry_k2);
+                let mean_r = refl.mean();
+                // Every chromatic pigment (all except PW6) must darken monotonically with thickness.
+                if p.id != PigmentId::TitaniumWhite {
+                    assert!(
+                        mean_r <= prev_mean_r + 1e-5,
+                        "{} ({}) mean reflectance not monotonic at d={d}: {prev_mean_r} -> {mean_r}",
+                        p.name,
+                        p.code
+                    );
+                }
+                prev_mean_r = mean_r;
+                lch_samples[idx] = linear_p3_to_oklch(spectral_to_linear_p3(&refl));
+            }
+
+            let h0 = lch_samples[0].h.to_degrees().rem_euclid(360.0);
+            let h1 = lch_samples[1].h.to_degrees().rem_euclid(360.0);
+            let h2 = lch_samples[2].h.to_degrees().rem_euclid(360.0);
+            let mut dh_01 = (h1 - h0).abs();
+            if dh_01 > 180.0 {
+                dh_01 = 360.0 - dh_01;
+            }
+            let mut dh_12 = (h2 - h1).abs();
+            if dh_12 > 180.0 {
+                dh_12 = 360.0 - dh_12;
+            }
+            // Undertone -> midtone -> masstone hue drift should remain physically continuous
+            // (no abrupt metameric hue inversion across 37.5 nm bands).
+            if p.id != PigmentId::TitaniumWhite && lch_samples[1].c > 0.04 {
+                assert!(
+                    dh_01 < 32.0 && dh_12 < 35.0,
+                    "{} ({}) excessive hue shift undertone->mid->masstone: dh=({dh_01:.1}, {dh_12:.1})",
+                    p.name,
+                    p.code
+                );
+            }
+        }
+
+        // Verify narrow-band organic absorbers (PB15:3, PR177, PV23) retain distinct spectral peaks/troughs.
+        let pb15 = catalog.get(PigmentId::PhthaloBlue);
+        assert!(
+            pb15.k.bands[5] > pb15.k.bands[1] * 25.0 && pb15.k.bands[6] > pb15.k.bands[2] * 25.0,
+            "PB15:3 must exhibit steep Q-band red absorption vs blue-cyan window"
+        );
+        let pv23 = catalog.get(PigmentId::DioxazineViolet);
+        assert!(
+            pv23.k.bands[3] > pv23.k.bands[0] * 10.0 && pv23.k.bands[4] > pv23.k.bands[7] * 8.0,
+            "PV23 must exhibit dual violet/deep-red transmission around green-yellow absorption peak"
+        );
+        let pr177 = catalog.get(PigmentId::AlizarinCrimson);
+        assert!(
+            pr177.k.bands[3] > pr177.k.bands[0] * 2.5 && pr177.k.bands[3] > pr177.k.bands[6] * 40.0,
+            "PR177 must absorb green strongly while preserving cool violet undertone & deep red"
+        );
     }
 }

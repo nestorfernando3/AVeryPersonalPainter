@@ -39,9 +39,13 @@ struct BankMaskUniform {
 @group(0) @binding(21) var paper_height_tex: texture_2d<f32>;
 @group(0) @binding(22) var paper_aux_tex: texture_2d<f32>;
 @group(0) @binding(23) var paper_sampler: sampler;
+@group(0) @binding(24) var<storage, read> fluid_water_f32_src: array<vec2<f32>>;
+@group(0) @binding(25) var paper_macro_tex: texture_2d<f32>;
 
 var<workgroup> wg_has_pigment: atomic<u32>;
 var<workgroup> wg_any_work: atomic<u32>;
+var<workgroup> wg_settled_nonempty: atomic<u32>;
+var<workgroup> wg_settled_checked: atomic<u32>;
 var<workgroup> sh_ff: array<vec4<f32>, 100>;
 var<workgroup> sh_c: array<vec4<f32>, 100>;
 var<workgroup> sh_h: array<f32, 100>;
@@ -53,6 +57,7 @@ struct FaceHydro {
     v_base: f32,
     valley_slope: f32,
     diff_factor: f32,
+    diff_cap: f32,
     cap_in: f32,
     cap_out: f32,
     outside_rate: f32,
@@ -87,13 +92,14 @@ fn read_full_fast_m(
     if (slot == UNALLOCATED_SLOT) {
         return vec4<f32>(0.0);
     }
-    let idx = full_tile_u32_idx(slot, ux, uy);
-    let w0 = fluid_full_src[idx];
-    let w1 = fluid_full_src[idx + 1u];
-    if ((w0 | w1) == 0u) {
+    let px_idx = full_tile_px_idx(slot, ux, uy);
+    let w = fluid_water_f32_src[px_idx];
+    let zword = fluid_full_src[px_idx * 2u + 1u];
+    if (w.x <= 0.0 && w.y <= 0.0 && zword == 0u) {
         return vec4<f32>(0.0);
     }
-    return unpack_rgba16f(vec2<u32>(w0, w1));
+    let zw = unpack2x16float(zword);
+    return vec4<f32>(max(w.x, 0.0), max(w.y, 0.0), clamp(zw.x, 0.0, 1.0), clamp(zw.y, 0.0, 1.0));
 }
 
 fn read_wet_bank_words(bank: u32, idx: u32) -> vec2<u32> {
@@ -218,43 +224,56 @@ fn compute_face_hydro(
     h_p: f32,
     ff_q: vec4<f32>,
     h_q: f32,
-    v_face: f32,
+    v_face_px_per_sec: f32,
     grav_align: f32,
     grav_mag: f32,
+    dt: f32,
     is_outside_canvas: bool,
+    is_unallocated_fluid_wall: bool,
 ) -> FaceHydro {
+    if (is_unallocated_fluid_wall) {
+        return FaceHydro(0u, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    }
+    let step_scale = dt * REF_SIM_HZ;
+    let v_face = v_face_px_per_sec * dt;
+
     if (is_outside_canvas) {
-        let out_rate = clamp(v_face + max(grav_align, 0.0) * 0.30, 0.0, 0.22) * smoothstep(0.02, 0.15, ff_p.x);
-        return FaceHydro(2u, 0.0, 0.0, 0.0, 0.0, 0.0, out_rate);
+        let out_rate = clamp(v_face + max(grav_align, 0.0) * (0.30 * step_scale), 0.0, min(0.22 * step_scale, 0.22)) * smoothstep(0.02, 0.15, ff_p.x);
+        return FaceHydro(2u, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, out_rate);
     }
     let wet_link = min(smoothstep(0.015, 0.10, ff_p.z), smoothstep(0.015, 0.10, ff_q.z));
     if (wet_link < 0.001) {
-        return FaceHydro(0u, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        return FaceHydro(0u, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
     }
     let film_p = smoothstep(0.015, 0.16, ff_p.x + ff_p.y * 0.35);
     let film_q = smoothstep(0.015, 0.16, ff_q.x + ff_q.y * 0.35);
     let film_link = min(film_p, film_q);
     let h_mid = 0.5 * (h_p + h_q);
 
-    let v_edge = 0.74 * sim.edge_darkening_strength * (ff_q.w - ff_p.w);
+    let v_edge = 0.74 * step_scale * sim.edge_darkening_strength * (ff_q.w - ff_p.w);
     let backrun_tooth = 1.38 - 0.78 * h_mid;
-    let v_backrun = 1.15 * sim.backrun_strength * (ff_p.x - ff_q.x) * film_link * backrun_tooth;
+    let v_backrun = 1.15 * step_scale * sim.backrun_strength * (ff_p.x - ff_q.x) * film_link * backrun_tooth;
     let valley_mid = clamp(1.0 - h_mid, 0.0, 1.0);
-    let v_grav_out = max(grav_align, 0.0) * (0.95 + 0.60 * valley_mid) * smoothstep(0.05, 0.24, ff_p.x);
-    let v_grav_in = max(-grav_align, 0.0) * (0.95 + 0.60 * valley_mid) * smoothstep(0.05, 0.24, ff_q.x);
-    let v_slope = (h_p - h_q) * (0.28 * grav_mag * film_link);
+    let v_grav_out = max(grav_align, 0.0) * (0.95 + 0.60 * valley_mid) * smoothstep(0.05, 0.24, ff_p.x) * step_scale;
+    let v_grav_in = max(-grav_align, 0.0) * (0.95 + 0.60 * valley_mid) * smoothstep(0.05, 0.24, ff_q.x) * step_scale;
+    let v_slope = (h_p - h_q) * (0.28 * grav_mag * film_link * step_scale);
     let v_base = (v_face + v_edge + v_backrun + v_slope + v_grav_out - v_grav_in) * wet_link;
 
-    let valley_slope = (h_p - h_q) * (0.34 * sim.granulation_strength * film_link * wet_link);
+    let valley_slope = (h_p - h_q) * (0.34 * sim.granulation_strength * film_link * wet_link * step_scale);
     let is_tilted = grav_mag > 0.10;
-    let base_cap = select(0.185, 0.13, is_tilted);
-    let cap_out = select(base_cap, 0.36, grav_align > 0.15);
-    let cap_in = select(base_cap, 0.36, grav_align < -0.15);
+    let is_diag_tilt = abs(sim.gravity.x) > 0.15 && abs(sim.gravity.y) > 0.15;
+    let base_cap_60 = select(0.185, select(0.13, 0.12, is_diag_tilt), is_tilted);
+    let down_cap_60 = select(0.36, 0.27, is_diag_tilt);
+    let cap_out_60 = select(base_cap_60, down_cap_60, grav_align > 0.15);
+    let cap_in_60 = select(base_cap_60, down_cap_60, grav_align < -0.15);
+    let cap_out = min(cap_out_60 * step_scale, cap_out_60);
+    let cap_in = min(cap_in_60 * step_scale, cap_in_60);
 
     let deep_wet = min(smoothstep(0.20, 0.52, ff_p.x), smoothstep(0.20, 0.52, ff_q.x));
-    let diff_base = mix(0.105, 0.135, deep_wet);
+    let diff_base = mix(0.105, 0.135, deep_wet) * step_scale;
     let diff_factor = diff_base * film_link * wet_link;
-    return FaceHydro(1u, v_base, valley_slope, diff_factor, cap_in, cap_out, 0.0);
+    let diff_cap = min(0.135 * step_scale, 0.135);
+    return FaceHydro(1u, v_base, valley_slope, diff_factor, diff_cap, cap_in, cap_out, 0.0);
 }
 
 fn eval_bank_face_flux(
@@ -263,8 +282,9 @@ fn eval_bank_face_flux(
     c_q: vec4<f32>,
     diff_rates: vec4<f32>,
     gran_drift_rates: vec4<f32>,
+    is_bank_wall: bool,
 ) -> vec4<f32> {
-    if (fh.mode == 0u) {
+    if (is_bank_wall || fh.mode == 0u) {
         return vec4<f32>(0.0);
     }
     if (fh.mode == 2u) {
@@ -276,7 +296,7 @@ fn eval_bank_face_flux(
         vec4<f32>(fh.cap_out),
     );
     let adv = max(v_slot, vec4<f32>(0.0)) * c_p + min(v_slot, vec4<f32>(0.0)) * c_q;
-    let d_coeff = clamp(diff_rates * fh.diff_factor, vec4<f32>(0.0), vec4<f32>(0.135));
+    let d_coeff = clamp(diff_rates * fh.diff_factor, vec4<f32>(0.0), vec4<f32>(fh.diff_cap));
     let diff = d_coeff * (c_p - c_q);
     return clamp(adv + diff, -fh.cap_in * c_q, fh.cap_out * c_p);
 }
@@ -290,6 +310,8 @@ fn pigment_transport_multi_step(
     let tid = lid.y * 8u + lid.x;
     if (tid == 0u) {
         atomicStore(&wg_has_pigment, 0u);
+        atomicStore(&wg_settled_nonempty, 0u);
+        atomicStore(&wg_settled_checked, 0u);
     }
     workgroupBarrier();
 
@@ -342,7 +364,7 @@ fn pigment_transport_multi_step(
                 let gy = base_py + i32(sy);
                 sh_ff[idx] = read_full_fast_m(gx, gy, tile_px0, tile_py0, full_slot);
                 let pxc = vec2<f32>(f32(gx) + 0.5, f32(gy) + 0.5);
-                sh_h[idx] = sample_paper_height(pxc, support_u, sim.paper_seed, paper_height_tex, paper_sampler);
+                sh_h[idx] = sample_paper_height_baked(pxc, support_u, paper_height_tex, paper_macro_tex, paper_sampler);
             }
         }
         if (tid < 36u) {
@@ -357,10 +379,10 @@ fn pigment_transport_multi_step(
 
     // Precompute bank-independent hydrodynamics & settling scalars ONCE per pixel!
     let s_idx = (lid.y + 1u) * 10u + (lid.x + 1u);
-    var face_r = FaceHydro(0u, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-    var face_l = FaceHydro(0u, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-    var face_d = FaceHydro(0u, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-    var face_u = FaceHydro(0u, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    var face_r = FaceHydro(0u, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    var face_l = FaceHydro(0u, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    var face_d = FaceHydro(0u, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    var face_u = FaceHydro(0u, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
     var free_w = 0.0;
     var cap_w = 0.0;
     var valley_factor = 0.0;
@@ -392,13 +414,22 @@ fn pigment_transport_multi_step(
         let v_d = 0.5 * (vel_c.y + vel_d.y);
         let v_u = -0.5 * (vel_c.y + vel_u.y);
         let grav_mag = length(sim.gravity);
+        let dt = clamp(sim.dt_sec, 0.0005, 0.05);
 
-        face_r = compute_face_hydro(ff_c, h_c, ff_r, h_r, v_r, sim.gravity.x, grav_mag, px + 1 >= i32(sim.canvas_w));
-        face_l = compute_face_hydro(ff_c, h_c, ff_l, h_l, v_l, -sim.gravity.x, grav_mag, px - 1 < 0);
-        face_d = compute_face_hydro(ff_c, h_c, ff_d, h_d, v_d, sim.gravity.y, grav_mag, py + 1 >= i32(sim.canvas_h));
-        face_u = compute_face_hydro(ff_c, h_c, ff_u, h_u, v_u, -sim.gravity.y, grav_mag, py - 1 < 0);
+        let fwall_r = (lx == TILE_SIZE - 1u) && (tx + 1u < sim.grid_w)
+            && (tile_table[tile_idx + 1u].fluid_full_slot == UNALLOCATED_SLOT);
+        let fwall_l = (lx == 0u) && (tx > 0u)
+            && (tile_table[tile_idx - 1u].fluid_full_slot == UNALLOCATED_SLOT);
+        let fwall_d = (ly == TILE_SIZE - 1u) && (ty + 1u < sim.grid_h)
+            && (tile_table[tile_idx + sim.grid_w].fluid_full_slot == UNALLOCATED_SLOT);
+        let fwall_u = (ly == 0u) && (ty > 0u)
+            && (tile_table[tile_idx - sim.grid_w].fluid_full_slot == UNALLOCATED_SLOT);
 
-        let dt = clamp(sim.dt_sec, 0.002, 0.05);
+        face_r = compute_face_hydro(ff_c, h_c, ff_r, h_r, v_r, sim.gravity.x, grav_mag, dt, px + 1 >= i32(sim.canvas_w), fwall_r);
+        face_l = compute_face_hydro(ff_c, h_c, ff_l, h_l, v_l, -sim.gravity.x, grav_mag, dt, px - 1 < 0, fwall_l);
+        face_d = compute_face_hydro(ff_c, h_c, ff_d, h_d, v_d, sim.gravity.y, grav_mag, dt, py + 1 >= i32(sim.canvas_h), fwall_d);
+        face_u = compute_face_hydro(ff_c, h_c, ff_u, h_u, v_u, -sim.gravity.y, grav_mag, dt, py - 1 < 0, fwall_u);
+
         free_w = ff_c.x;
         cap_w = ff_c.y;
         let evap_e = ff_c.w;
@@ -468,6 +499,9 @@ fn pigment_transport_multi_step(
         workgroupBarrier();
 
         let any_work = atomicLoad(&wg_any_work) != 0u;
+        if (bank_valid && has_settled && tid == 0u) {
+            atomicOr(&wg_settled_checked, 1u << bank);
+        }
         if (bank_valid) {
             let dst_idx = full_tile_u32_idx(wet_slot, lx, ly);
             if (!any_work || !in_canvas) {
@@ -500,11 +534,20 @@ fn pigment_transport_multi_step(
                 );
                 let gran_drift_rates = gran_vec * density_vec;
 
+                let bwall_r = (lx == TILE_SIZE - 1u) && (tx + 1u < sim.grid_w)
+                    && (tile_table[tile_idx + 1u].wet_conc_slots[bank] == UNALLOCATED_SLOT);
+                let bwall_l = (lx == 0u) && (tx > 0u)
+                    && (tile_table[tile_idx - 1u].wet_conc_slots[bank] == UNALLOCATED_SLOT);
+                let bwall_d = (ly == TILE_SIZE - 1u) && (ty + 1u < sim.grid_h)
+                    && (tile_table[tile_idx + sim.grid_w].wet_conc_slots[bank] == UNALLOCATED_SLOT);
+                let bwall_u = (ly == 0u) && (ty > 0u)
+                    && (tile_table[tile_idx - sim.grid_w].wet_conc_slots[bank] == UNALLOCATED_SLOT);
+
                 let c_c = sh_c[s_idx];
-                let f_r = eval_bank_face_flux(face_r, c_c, sh_c[s_idx + 1u], diff_rates, gran_drift_rates);
-                let f_l = eval_bank_face_flux(face_l, c_c, sh_c[s_idx - 1u], diff_rates, gran_drift_rates);
-                let f_d = eval_bank_face_flux(face_d, c_c, sh_c[s_idx + 10u], diff_rates, gran_drift_rates);
-                let f_u = eval_bank_face_flux(face_u, c_c, sh_c[s_idx - 10u], diff_rates, gran_drift_rates);
+                let f_r = eval_bank_face_flux(face_r, c_c, sh_c[s_idx + 1u], diff_rates, gran_drift_rates, bwall_r);
+                let f_l = eval_bank_face_flux(face_l, c_c, sh_c[s_idx - 1u], diff_rates, gran_drift_rates, bwall_l);
+                let f_d = eval_bank_face_flux(face_d, c_c, sh_c[s_idx + 10u], diff_rates, gran_drift_rates, bwall_d);
+                let f_u = eval_bank_face_flux(face_u, c_c, sh_c[s_idx - 10u], diff_rates, gran_drift_rates, bwall_u);
 
                 var conc = clamp(c_c - (f_r + f_l + f_d + f_u), vec4<f32>(0.0), vec4<f32>(5.0));
 
@@ -528,20 +571,41 @@ fn pigment_transport_multi_step(
                 if (force_dry_settle) {
                     delta_settle = conc;
                 }
-                conc = max(conc - delta_settle, vec4<f32>(0.0));
-                settled = clamp(settled + delta_settle, vec4<f32>(0.0), vec4<f32>(5.0));
 
+                var delta_rewet = vec4<f32>(0.0);
                 if (has_settled && rewet_drive > 0.0) {
                     let lift_ability = clamp(vec4<f32>(1.0) - stain_vec, vec4<f32>(0.0), vec4<f32>(1.0));
                     let rewet_frac = clamp(lift_ability * rewet_drive, vec4<f32>(0.0), vec4<f32>(0.28));
-                    let delta_rewet = settled * rewet_frac;
-                    settled = max(settled - delta_rewet, vec4<f32>(0.0));
-                    conc = clamp(conc + delta_rewet, vec4<f32>(0.0), vec4<f32>(5.0));
+                    delta_rewet = settled * rewet_frac;
+                }
+
+                let net_to_settled = delta_settle - delta_rewet;
+                if (has_settled && any(net_to_settled != vec4<f32>(0.0))) {
+                    let settled_target = clamp(settled + net_to_settled, vec4<f32>(0.0), vec4<f32>(5.0));
+                    let r_base = sim.step_index * 17u + bank * 97u;
+                    let p_coord = vec2<f32>(f32(px), f32(py));
+                    let rand4 = vec4<f32>(
+                        hash21(p_coord, r_base + 1u),
+                        hash21(p_coord, r_base + 2u),
+                        hash21(p_coord, r_base + 3u),
+                        hash21(p_coord, r_base + 4u),
+                    );
+                    var settled_q = stochastic_round_f16_vec4(settled_target, rand4);
+                    let avail_max = settled_orig + conc;
+                    settled_q = select(settled_q, min(settled_target, avail_max), settled_q > avail_max);
+                    let actual_net = settled_q - settled_orig;
+                    settled = settled_q;
+                    conc = clamp(conc - actual_net, vec4<f32>(0.0), vec4<f32>(5.0));
+                } else {
+                    conc = max(conc - delta_settle, vec4<f32>(0.0));
                 }
 
                 write_wet_bank_words(bank, dst_idx, pack_rgba16f(conc));
                 if (has_settled && any(settled != settled_orig)) {
                     write_settled_bank_words(bank, sc_idx, pack_rgba16f(settled));
+                }
+                if (has_settled && (settled.x + settled.y + settled.z + settled.w > 1e-4)) {
+                    atomicOr(&wg_settled_nonempty, 1u << bank);
                 }
                 if (conc.x + conc.y + conc.z + conc.w > 0.0005) {
                     atomicStore(&wg_has_pigment, 1u);
@@ -552,8 +616,15 @@ fn pigment_transport_multi_step(
     }
 
     if (has_tile && tid == 0u) {
+        var flags = 0u;
         if (atomicLoad(&wg_has_pigment) != 0u) {
-            atomicOr(&tile_stats_flags[tile_idx], TILE_STAT_HAS_WET_PIGMENT);
+            flags |= TILE_STAT_HAS_WET_PIGMENT;
+        }
+        let s_checked = atomicLoad(&wg_settled_checked) & 0xFu;
+        let s_nonempty = atomicLoad(&wg_settled_nonempty) & 0xFu;
+        flags |= (s_nonempty << TILE_STAT_HAS_SETTLED_SHIFT) | (s_checked << TILE_STAT_CHECKED_SETTLED_SHIFT);
+        if (flags != 0u) {
+            atomicOr(&tile_stats_flags[tile_idx], flags);
         }
     }
 }
