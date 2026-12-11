@@ -158,16 +158,21 @@ jobs:
 
       - name: Package, sign, notarize & staple .app, .dmg, and .app.zip
         env:
-          APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
-          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
-          APPLE_NOTARY_APPLE_ID: ${{ secrets.APPLE_NOTARY_APPLE_ID }}
-          APPLE_NOTARY_TEAM_ID: ${{ secrets.APPLE_NOTARY_TEAM_ID }}
-          APPLE_NOTARY_APP_PASSWORD: ${{ secrets.APPLE_NOTARY_APP_PASSWORD }}
+          SIGNING_MODE: ${{ steps.apple-signing.outputs.mode }}
+          APPLE_SIGN_IDENTITY: ${{ steps.apple-signing.outputs.mode == 'developer-id' && secrets.APPLE_SIGN_IDENTITY || '' }}
+          APPLE_API_KEY_ID: ${{ steps.apple-signing.outputs.notarize == 'true' && secrets.APPLE_API_KEY_ID || '' }}
+          APPLE_API_ISSUER_ID: ${{ steps.apple-signing.outputs.notarize == 'true' && secrets.APPLE_API_ISSUER_ID || '' }}
+          APPLE_API_KEY_P8: ${{ steps.apple-signing.outputs.notarize == 'true' && secrets.APPLE_API_KEY_P8 || '' }}
+          APPLE_NOTARY_APPLE_ID: ${{ steps.apple-signing.outputs.notarize == 'true' && secrets.APPLE_NOTARY_APPLE_ID || '' }}
+          APPLE_NOTARY_TEAM_ID: ${{ steps.apple-signing.outputs.notarize == 'true' && secrets.APPLE_NOTARY_TEAM_ID || '' }}
+          APPLE_NOTARY_APP_PASSWORD: ${{ steps.apple-signing.outputs.notarize == 'true' && secrets.APPLE_NOTARY_APP_PASSWORD || '' }}
           AVPP_BUILD_NUMBER: ${{ github.run_number }}
         run: |
           PKG_ARGS=(--release --dmg --zip --build-number "$AVPP_BUILD_NUMBER")
+          if [[ "$SIGNING_MODE" != "developer-id" ]]; then
+            unset APPLE_SIGN_IDENTITY APPLE_API_KEY_ID APPLE_API_ISSUER_ID APPLE_API_KEY_P8 \
+                  APPLE_NOTARY_APPLE_ID APPLE_NOTARY_TEAM_ID APPLE_NOTARY_APP_PASSWORD
+          fi
           if [[ "${{ steps.apple-signing.outputs.notarize }}" == "true" ]]; then
             PKG_ARGS+=(--notarize)
           fi
