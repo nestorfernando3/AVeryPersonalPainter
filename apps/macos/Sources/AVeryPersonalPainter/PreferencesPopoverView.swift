@@ -13,10 +13,11 @@ import SwiftUI
 struct PreferencesPopoverView: View {
     @Bindable var model: StudioModel
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var accentForeground: Color {
-        LiquidGlassTokens.accentForeground(for: colorScheme)
+        LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast)
     }
 
     var body: some View {
@@ -217,12 +218,13 @@ struct PreferencesPopoverView: View {
 private struct PressureCurveEditorView: View {
     @Binding var spline: PressureSplineState
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @FocusState private var focusedHandle: Int?
 
     private let inset: CGFloat = 12
 
     private var curveAccent: Color {
-        LiquidGlassTokens.accentForeground(for: colorScheme)
+        LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast)
     }
 
     var body: some View {

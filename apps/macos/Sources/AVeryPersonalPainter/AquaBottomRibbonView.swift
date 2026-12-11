@@ -443,13 +443,13 @@ struct AquaBottomRibbonView: View {
                     RadialGradient(
                         colors: dark
                             ? [
-                                Color(.displayP3, red: 0.44, green: 0.84, blue: 1.0, opacity: 0.34),
-                                Color(.displayP3, red: 0.22, green: 0.66, blue: 0.96, opacity: 0.14),
+                                LiquidGlassTokens.Ramp.cerulean720.opacity(0.34),
+                                LiquidGlassTokens.Ramp.cerulean590.opacity(0.14),
                                 Color.clear,
                             ]
                             : [
-                                Color(.displayP3, red: 0.44, green: 0.82, blue: 0.99, opacity: 0.34),
-                                Color(.displayP3, red: 0.62, green: 0.90, blue: 1.0, opacity: 0.12),
+                                LiquidGlassTokens.Ramp.cerulean715.opacity(0.34),
+                                LiquidGlassTokens.Ramp.cerulean810.opacity(0.12),
                                 Color.clear,
                             ],
                         center: .center,

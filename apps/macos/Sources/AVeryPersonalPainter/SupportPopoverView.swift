@@ -8,10 +8,11 @@ import SwiftUI
 struct SupportPopoverView: View {
     @Bindable var model: StudioModel
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var accentForeground: Color {
-        LiquidGlassTokens.accentForeground(for: colorScheme)
+        LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast)
     }
 
     private var canvasPresetPickerBinding: Binding<CanvasPresetChoice> {
@@ -79,7 +80,7 @@ struct SupportPopoverView: View {
                 NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
                 model.wetEntireSupport()
             } label: {
-                let waterTint = LiquidGlassTokens.Palette.wetActive(for: colorScheme)
+                let waterTint = LiquidGlassTokens.Palette.wetActive(for: colorScheme, contrast: colorSchemeContrast)
                 HStack(spacing: 6.5) {
                     Image(systemName: "humidity.fill")
                         .font(LiquidGlassTokens.Typography.iconSmall)

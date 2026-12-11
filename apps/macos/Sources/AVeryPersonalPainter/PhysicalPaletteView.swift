@@ -15,6 +15,7 @@ struct PhysicalPaletteView: View {
     @Bindable var model: StudioModel
     var maxAvailableHeight: CGFloat = 760
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var isRenameFieldFocused: Bool
 
@@ -65,13 +66,11 @@ struct PhysicalPaletteView: View {
     // MARK: - Top Header
 
     private var terracottaForeground: Color {
-        colorScheme == .dark
-            ? Color(.displayP3, red: 1.0, green: 0.64, blue: 0.48, opacity: 1.0)
-            : AtelierPalette.warmTerracotta
+        LiquidGlassTokens.color(.terracotta, for: colorScheme, contrast: colorSchemeContrast)
     }
 
     private var accentForeground: Color {
-        LiquidGlassTokens.accentForeground(for: colorScheme)
+        LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast)
     }
 
     private var headerBar: some View {
@@ -250,7 +249,7 @@ struct PhysicalPaletteView: View {
     private var limitedHarmonyTogglePill: some View {
         let enabled = model.isLimitedHarmonyEnabled
         let activeTint: Color = colorScheme == .dark
-            ? Color(.displayP3, red: 0.96, green: 0.72, blue: 0.30, opacity: 1.0)
+            ? LiquidGlassTokens.Ramp.amber630
             : AtelierPalette.warmTerracotta
 
         return Button {
@@ -306,7 +305,7 @@ struct PhysicalPaletteView: View {
         let isDimmedByHarmony = harmonyEnabled && !inHarmony
         let showsHarmonyRing = harmonyEnabled && inHarmony && !isSelected
         let harmonyRingColor: Color = colorScheme == .dark
-            ? Color(.displayP3, red: 0.96, green: 0.74, blue: 0.34, opacity: 0.72)
+            ? LiquidGlassTokens.Ramp.amber650.opacity(0.72)
             : AtelierPalette.amberUnsaved.opacity(0.72)
 
         return Button {
@@ -321,7 +320,7 @@ struct PhysicalPaletteView: View {
                             LinearGradient(
                                 colors: colorScheme == .dark
                                     ? [Color.white.opacity(0.14), Color.black.opacity(0.28)]
-                                    : [AtelierPalette.porcelainLight, Color(.displayP3, red: 0.88, green: 0.86, blue: 0.83, opacity: 1.0)],
+                                    : [AtelierPalette.porcelainLight, LiquidGlassTokens.Ramp.amber855],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
                             )
@@ -610,7 +609,7 @@ struct PhysicalPaletteView: View {
                             LinearGradient(
                                 colors: colorScheme == .dark
                                     ? [Color.white.opacity(0.14), Color.black.opacity(0.32)]
-                                    : [Color.white.opacity(0.96), Color(.displayP3, red: 0.90, green: 0.89, blue: 0.86, opacity: 1.0)],
+                                    : [Color.white.opacity(0.96), LiquidGlassTokens.Ramp.amber880],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
                             )
@@ -832,7 +831,7 @@ struct PhysicalPaletteView: View {
         guard selected else { return .secondary }
         let cerulean: Color = colorScheme == .dark ? accentForeground : AtelierPalette.ceruleanWet
         let warmAmber: Color = colorScheme == .dark
-            ? Color(.displayP3, red: 1.0, green: 0.80, blue: 0.34, opacity: 1.0)
+            ? LiquidGlassTokens.Ramp.amber670
             : AtelierPalette.amberUnsaved
         switch mode {
         case .mixBrush: return model.activeRecipe.isCleanWater ? cerulean : model.activeDisplayRecipeColor
@@ -845,7 +844,7 @@ struct PhysicalPaletteView: View {
     private func modeBorderColor(_ mode: MixingTrayModeChoice) -> Color {
         let cerulean: Color = colorScheme == .dark ? accentForeground : AtelierPalette.ceruleanWet
         let warmAmber: Color = colorScheme == .dark
-            ? Color(.displayP3, red: 1.0, green: 0.80, blue: 0.34, opacity: 1.0)
+            ? LiquidGlassTokens.Ramp.amber670
             : AtelierPalette.amberUnsaved
         switch mode {
         case .mixBrush: return accentForeground
@@ -873,7 +872,7 @@ private struct WaterJarCrystalCard: View {
     var body: some View {
         let dark = colorScheme == .dark
         let waterGlowTint: Color = dark
-            ? Color(.displayP3, red: 0.38, green: 0.80, blue: 1.0, opacity: 1.0)
+            ? LiquidGlassTokens.Ramp.cerulean690
             : AtelierPalette.ceruleanWet
         let cardShape = RoundedRectangle(cornerRadius: 13, style: .continuous)
 
@@ -885,9 +884,9 @@ private struct WaterJarCrystalCard: View {
                         .fill(
                             RadialGradient(
                                 colors: [
-                                    Color(.displayP3, red: 0.94, green: 0.99, blue: 1.0, opacity: 0.96),
-                                    Color(.displayP3, red: 0.46, green: 0.80, blue: 0.99, opacity: dark ? 0.78 : 0.70),
-                                    Color(.displayP3, red: 0.14, green: 0.56, blue: 0.89, opacity: dark ? 0.62 : 0.50),
+                                    LiquidGlassTokens.Ramp.slate970.opacity(0.96),
+                                    LiquidGlassTokens.Ramp.cerulean725.opacity(dark ? 0.78 : 0.70),
+                                    LiquidGlassTokens.Ramp.cerulean515.opacity(dark ? 0.62 : 0.50),
                                 ],
                                 center: UnitPoint(x: 0.34, y: 0.28),
                                 startRadius: 1.2,
@@ -927,11 +926,11 @@ private struct WaterJarCrystalCard: View {
                             LinearGradient(
                                 colors: dark
                                     ? [
-                                        Color(.displayP3, red: 0.86, green: 0.96, blue: 1.0, opacity: 1.0),
-                                        Color(.displayP3, red: 0.14, green: 0.58, blue: 0.92, opacity: 1.0),
+                                        LiquidGlassTokens.Ramp.slate930b,
+                                        LiquidGlassTokens.Ramp.cerulean530b,
                                     ]
                                     : [
-                                        Color(.displayP3, red: 0.26, green: 0.70, blue: 0.96, opacity: 1.0),
+                                        LiquidGlassTokens.Ramp.cerulean610,
                                         AtelierPalette.ceruleanWet,
                                     ],
                                 startPoint: .top,
@@ -1043,7 +1042,7 @@ private struct SavedMixtureMiniWellView: View {
                             ]
                             : [
                                 Color.white,
-                                Color(.displayP3, red: isHovered ? 0.90 : 0.86, green: isHovered ? 0.89 : 0.84, blue: isHovered ? 0.87 : 0.81, opacity: 1.0),
+                                isHovered ? LiquidGlassTokens.Ramp.stone885 : LiquidGlassTokens.Ramp.stone835,
                             ],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
@@ -1088,7 +1087,7 @@ private struct SavedMixtureMiniWellView: View {
                         RadialGradient(
                             colors: dark
                                 ? [Color.black.opacity(0.54), Color.white.opacity(isHovered ? 0.18 : 0.12)]
-                                : [Color(.displayP3, red: 0.90, green: 0.89, blue: 0.87, opacity: 1.0), Color.white.opacity(0.85)],
+                                : [LiquidGlassTokens.Ramp.stone885, Color.white.opacity(0.85)],
                             center: UnitPoint(x: 0.36, y: 0.34),
                             startRadius: 1,
                             endRadius: 13.5
@@ -1223,9 +1222,10 @@ private struct CustomPigmentSlotChoice: Identifiable, Hashable {
 private struct CustomPigmentCreatorView: View {
     @Bindable var model: StudioModel
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     private var accentForeground: Color {
-        LiquidGlassTokens.accentForeground(for: colorScheme)
+        LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast)
     }
 
     private var slotSelectionBinding: Binding<CustomPigmentSlotChoice> {

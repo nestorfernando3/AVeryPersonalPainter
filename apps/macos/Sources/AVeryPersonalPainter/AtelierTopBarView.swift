@@ -16,6 +16,7 @@ private final class AtelierTopBarHoverState: ObservableObject {
 struct AtelierTopBarView: View {
     @Bindable var model: StudioModel
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var topBarNamespace
     @Namespace private var topHoverNamespace
@@ -351,7 +352,7 @@ struct AtelierTopBarView: View {
         action: @escaping () -> Void
     ) -> some View {
         let isHovered = hoverState.hoveredID == id
-        let accentFg = LiquidGlassTokens.accentForeground(for: colorScheme)
+        let accentFg = LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast)
 
         return Button(action: action) {
             Text(title)
@@ -423,7 +424,7 @@ struct AtelierTopBarView: View {
                 Image(systemName: "arrow.counterclockwise")
                     .font(LiquidGlassTokens.Typography.iconMicro)
             }
-            .foregroundStyle(LiquidGlassTokens.accentForeground(for: colorScheme))
+            .foregroundStyle(LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast))
             .padding(.horizontal, 11)
             .padding(.vertical, 8)
             .contentShape(Capsule(style: .continuous))
@@ -478,12 +479,12 @@ struct AtelierTopBarView: View {
                                 ? [
                                     Color.white.opacity(0.36),
                                     Color.clear,
-                                    Color(.displayP3, red: 0.62, green: 0.88, blue: 1.0, opacity: 0.20),
+                                    LiquidGlassTokens.Ramp.cerulean810a.opacity(0.20),
                                 ]
                                 : [
                                     Color.white.opacity(0.98),
                                     Color.white.opacity(0.18),
-                                    Color(.displayP3, red: 0.68, green: 0.90, blue: 1.0, opacity: 0.36),
+                                    LiquidGlassTokens.Ramp.cerulean840.opacity(0.36),
                                 ],
                             startPoint: .top,
                             endPoint: .bottom
@@ -501,7 +502,7 @@ struct AtelierTopBarView: View {
     /// gliding `matchedGeometryEffect` traveling crystal hover lens across all 8 editorial links.
     private func editorialItemBackground(isActive: Bool, isHovered: Bool) -> some View {
         let dark = colorScheme == .dark
-        let accentFg = LiquidGlassTokens.accentForeground(for: colorScheme)
+        let accentFg = LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast)
 
         return ZStack {
             if isActive {
