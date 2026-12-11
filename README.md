@@ -34,37 +34,41 @@ Su motor portátil combina un modelo sustractivo espectral **Kubelka-Munk de 2 c
 
 ## Atajos bimanuales y gestos
 
-Los atajos de una sola letra (`B`, `P`, `W`, `D`, `I`, `R`, `F`, `0`, `1–6`, `[`, `]`) y `Espacio` operan únicamente cuando el lienzo tiene el foco y no hay un campo de texto activo, preservando `Tab` y `Espacio` para la navegación por teclado del sistema.
+Los atajos se generan desde `ShortcutsCatalog` como fuente única de verdad (menús nativos y guía `⌘/`). Los atajos de una sola letra (`B`, `P`, `W`, `D`, `I`, `R`, `F`, `0`, `1–6`, `[`, `]`) y `Espacio` operan únicamente cuando el lienzo tiene el foco y no hay un campo de texto o panel transitorio activo; `Tab` nunca se intercepta y queda libre para el acceso total por teclado de macOS.
 
-| Atajo / Gesto | Acción |
-| --- | --- |
-| `B` | Abrir o cerrar la Galería de 18 útiles |
-| `1` – `6` | Cambiar entre los 6 útiles favoritos |
-| `P` | Abrir o cerrar la Paleta física y porcelana |
-| `W` | Enjuagar el útil pictórico en el vaso de agua (carga `0 %`) |
-| `D` / `⌘D` / `⌥ + Clic en Vaso` | Secar la capa activa al instante |
-| `I` / `⌥⌘I` | Muestreo físico de receta de pigmentos sobre el soporte |
-| `[` / `]` | Reducir / aumentar tamaño del útil |
-| `⌥ (Option)` + arrastrar | Ajustar tamaño del útil (horizontal) y agua/humedad (vertical) en vivo |
-| `Espacio` + arrastrar | Desplazar el soporte (paneo) |
-| `R` + arrastrar | Rotar el soporte (con imán suave en `0°`) |
-| `⌥⌘[` / `⌥⌘]` / `⌥⌘0` | Rotar `−15°` / `+15°` / restablecer rotación a `0°` |
-| `⌘=` / `⌘−` | Acercar / alejar el pliego |
-| `0` / `⌘0` / `⌘1` | Ajustar a ventana / tamaño real `100 %` |
-| `F` / `⇧⌘F` | Volteo espejo horizontal del soporte |
-| `⇧⌘R` | Mostrar u ocultar el panel flotante Imagen de referencia |
-| `⌃⌘F` | Modo enfoque (oculta o muestra el marco de estudio de 4 zonas) |
-| `Esc` | Cerrar menú radial, galería de útiles, paleta o panel de dinámica |
-| `⌘Z` / `⇧⌘Z` | Deshacer / Rehacer |
-| `⇧⌘N` / `⌘J` / `⌘E` | Nueva capa / Duplicar capa activa / Fusionar capa activa hacia abajo |
-| `⌘N` / `⌘O` / `⌘S` / `⇧⌘S` / `⌘W` | Nuevo pliego / Abrir `.avpp` / Guardar / Guardar como / Cerrar ventana |
-| `⇧⌘E` | Exportar imagen (Display P3 / sRGB perceptual) |
-| `⌘,` / `⌘/` | Preferencias del estudio / Guía del estudio y atajos |
-| Clic derecho / botón del lápiz | Menú radial rápido Brújula de cristal (gesto o clic) |
-| Doble toque Apple Pencil (Sidecar) | Alternar entre útil de acuarela activo y Pincel de Agua |
-| Extremo borrador del lápiz | Esponja porosa (acuarela) o Borrador moldeable (grafito) |
-| Trackpad: 2 dedos / pellizco / giro | Paneo, zoom centrado en el cursor y rotación con imán en `0°` |
-| Rueda + `⌥ (Option)` | Zoom centrado en el cursor |
+| Atajo / Gesto | Ámbito | Acción |
+| --- | --- | --- |
+| `B` | Lienzo | Abrir o cerrar la Galería de 18 útiles |
+| `1` – `6` | Lienzo | Cambiar entre los 6 útiles favoritos |
+| `[` / `]` | Lienzo | Reducir / aumentar tamaño del útil |
+| `⌥ (Option)` + arrastrar | Gesto | Ajustar tamaño del útil (horizontal) y agua / humedad (vertical) en vivo |
+| `Clic derecho` / botón del lápiz | Gesto | Menú radial rápido Brújula de cristal |
+| Doble toque Apple Pencil (Sidecar) | Gesto | Alternar entre útil activo y Pincel de Agua |
+| Extremo borrador del lápiz | Gesto | Esponja porosa (acuarela) o Borrador moldeable (grafito) |
+| `Esc` | Lienzo / Panel | Cerrar menú radial, dinámica del útil, galería o paleta |
+| `P` | Lienzo | Mostrar u ocultar la Paleta física y porcelana |
+| `W` | Lienzo | Vaso de agua · enjuagar el útil pictórico (carga `0 %`) |
+| `D` / `⌘D` / `⌥ + Clic en Vaso` | Menú + Lienzo | Secar la capa activa al instante |
+| `I` / `⌥⌘I` | Menú + Lienzo | Muestrear receta física de pigmentos sobre el soporte |
+| `Arrastrar pastilla` | Gesto | Depositar pigmento en la mesa de porcelana |
+| `⌥ + Clic` / `Clic der.` (porcelana) | Gesto | Muestrear porcelana sin alterar charcos |
+| `Clic en Inclinación` | Gesto | Abrir nivel de inclinación / gravedad 360° |
+| `Espacio` + arrastrar | Lienzo (enfocado) | Desplazar el soporte (paneo) |
+| `R` + arrastrar | Lienzo (enfocado) | Rotar pliego con imán a `0°` |
+| `⌥⌘[` / `⌥⌘]` / `⌥⌘0` | Menú | Rotar pliego `−15°` / `+15°` / restablecer rotación a `0°` |
+| `⌘=` / `⌘−` | Menú | Acercar / alejar el pliego |
+| `0` / `⌘0` | Menú + Lienzo | Ajustar pliego a la ventana |
+| `⌘1` | Menú | Ver pliego al `100 %` real |
+| `F` / `⇧⌘F` | Menú + Lienzo | Volteo espejo horizontal del lienzo |
+| `⇧⌘R` | Menú | Mostrar u ocultar imagen de referencia |
+| `⌃⌘F` | Menú | Alternar modo enfoque (ocultar paneles) |
+| `⌘Z` / `⇧⌘Z` | Menú | Deshacer / Rehacer |
+| `⇧⌘N` / `⌘J` / `⌘E` | Menú | Nueva capa / Duplicar capa activa / Fusionar capa activa hacia abajo |
+| `⌘N` / `⌘O` / `⌘S` / `⇧⌘S` / `⌘W` | Menú | Nuevo pliego / Abrir `.avpp` / Guardar / Guardar como / Cerrar ventana activa |
+| `⇧⌘E` | Menú | Exportar imagen PNG/JPEG Display P3 o sRGB perceptual |
+| `⌘,` / `⌘/` | Menú | Preferencias del estudio / Guía del estudio y atajos |
+| Trackpad: 2 dedos / pellizco / giro | Gesto | Paneo, zoom centrado en el cursor y rotación con imán en `0°` |
+| Rueda + `⌥ (Option)` | Gesto | Zoom centrado en el cursor |
 
 ---
 
@@ -99,7 +103,7 @@ El núcleo pictórico y físico se compila en **Rust + `wgpu` (Metal)** y se enl
 - **Rust:** versión fijada en [`rust-toolchain.toml`](./rust-toolchain.toml) (`1.100.1` con `rustfmt` y `clippy`).
 - **Swift / SDK macOS:**
   - Para **compilar y empaquetar** (`swift build`, `./scripts/package-macos.sh`) bastan las **Apple Command Line Tools** con Swift 6 (`xcode-select --install`).
-  - Para ejecutar **`swift test --package-path apps/macos`** es necesario **Xcode completo** (o un SDK que incluya el plugin `TestingMacros` de Swift Testing; algunas instalaciones independientes de Command Line Tools no lo incluyen).
+  - Para ejecutar **`swift test --package-path apps/macos`** se recomienda **Xcode completo** (CI). En entornos solo con **Command Line Tools** donde SwiftPM omita la ruta del plugin `TestingMacros` de Swift Testing, pasa explícitamente `-Xswiftc -plugin-path -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing`.
   - Las APIs de *Liquid Glass* (macOS 26) están protegidas tras `#if compiler(>=6.2)` y se compilan automáticamente con Xcode 26 / Swift 6.2+; en macOS 14–15 se usa el respaldo óptico nativo.
 
 ```bash
@@ -122,8 +126,11 @@ cargo test --locked --workspace
 #    pasa AVPP_RUST_PROFILE=debug únicamente si compilaste con ./scripts/build-rust.sh --debug)
 swift build --package-path apps/macos
 
-# 4. Ejecutar las pruebas unitarias del shell macOS Swift 6 (requiere Xcode con TestingMacros)
+# 4. Ejecutar las pruebas unitarias del shell macOS Swift 6 (con Xcode; o en CLT pasando -plugin-path)
 AVPP_RUST_PROFILE=release swift test --package-path apps/macos
+# Con Command Line Tools independientes si SwiftPM no localiza TestingMacros automáticamente:
+# AVPP_RUST_PROFILE=release swift test --package-path apps/macos \
+#   -Xswiftc -plugin-path -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing
 
 # 5. Verificar cadena de suministro completa (advisories, bans, licenses, sources)
 ./scripts/verify-licenses.sh

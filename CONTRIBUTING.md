@@ -15,7 +15,7 @@ Gracias por tu interés en mejorar **AVeryPersonalPainter**. Este repositorio si
   ```
 - **Swift / macOS SDK:**
   - Para **compilar y empaquetar** la app (`swift build`, `./scripts/package-macos.sh`) bastan las **Apple Command Line Tools** con Swift 6 (`xcode-select --install`).
-  - Para ejecutar **`swift test --package-path apps/macos`** se requiere **Xcode completo** (o un SDK que incluya el plugin de macros `TestingMacros` de Swift Testing; algunas versiones de Command Line Tools independientes no lo incluyen).
+  - Para ejecutar **`swift test --package-path apps/macos`** se recomienda **Xcode completo**. En instalaciones independientes de Command Line Tools donde SwiftPM no añade automáticamente el plugin `TestingMacros` de Swift Testing, pásalo con `-Xswiftc -plugin-path -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing`.
   - Las ramas condicionales de *Liquid Glass* (`#if compiler(>=6.2)`) se compilan cuando hay disponible un SDK de macOS 26 / Xcode 26; en macOS 14–15 se compila automáticamente el respaldo óptico nativo.
 
 ---
@@ -61,8 +61,11 @@ cargo test --locked --workspace
 AVPP_RUST_PROFILE=release swift build --package-path apps/macos
 bash -n scripts/build-rust.sh scripts/package-macos.sh scripts/verify-licenses.sh
 
-# Si tienes Xcode completo instalado:
+# Con Xcode completo (o con CLT pasando la ruta del plugin TestingMacros):
 AVPP_RUST_PROFILE=release swift test --package-path apps/macos
+# En CLT independientes si SwiftPM no localiza TestingMacros:
+# AVPP_RUST_PROFILE=release swift test --package-path apps/macos \
+#   -Xswiftc -plugin-path -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing
 ```
 
 Si tu cambio afecta al rendimiento de GPU, simulación, exportación o `.avpp`, ejecuta los benchmarks reproducibles descritos en [`docs/perf.md`](./docs/perf.md) y adjunta los resultados en la descripción del PR.
