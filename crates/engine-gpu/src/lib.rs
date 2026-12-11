@@ -27,8 +27,10 @@ use engine_stroke::{FootprintDab, StrokePipeline};
 use glam::Vec2;
 use thiserror::Error;
 
+pub use engine::{timelapse_frame_name, TimelapseReport};
 pub use engine_core::OpticalDescriptor;
 pub use engine_media::{LayerMedium, MediumKind, MediumModule};
+pub use export::OraExportReport;
 pub(crate) use gpu_context::read_buffer_blocking;
 pub use gpu_context::GpuPassTimings;
 

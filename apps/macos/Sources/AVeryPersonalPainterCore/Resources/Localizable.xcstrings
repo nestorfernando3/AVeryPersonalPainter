@@ -409,6 +409,23 @@
         }
       }
     },
+    "AVFoundation no pudo escribir el vídeo: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AVFoundation could not write the video: %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AVFoundation no pudo escribir el vídeo: %@"
+          }
+        }
+      }
+    },
     "AVeryPersonalPainter — Estudio pictórico nativo bajo licencia Apache-2.0.": {
       "extractionState": "manual",
       "localizations": {
@@ -3639,6 +3656,23 @@
         }
       }
     },
+    "El historial no tiene pasos para el time-lapse.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The history has no steps for a time-lapse."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El historial no tiene pasos para el time-lapse."
+          }
+        }
+      }
+    },
     "El motor Rust entró en estado envenenado tras un pánico capturado en FFI.": {
       "extractionState": "manual",
       "localizations": {
@@ -4587,6 +4621,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Exportar imagen… (⇧⌘E)"
+          }
+        }
+      }
+    },
+    "Exportar time-lapse": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Export Time-lapse"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Exportar time-lapse"
           }
         }
       }
@@ -7838,6 +7889,23 @@
         }
       }
     },
+    "No se pudo leer el fotograma %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not read frame %@."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo leer el fotograma %@."
+          }
+        }
+      }
+    },
     "No se pudo restaurar la recuperación automática": {
       "extractionState": "manual",
       "localizations": {
@@ -8246,6 +8314,23 @@
         }
       }
     },
+    "OpenRaster por capas": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Layered OpenRaster"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OpenRaster por capas"
+          }
+        }
+      }
+    },
     "Operación completada": {
       "extractionState": "manual",
       "localizations": {
@@ -8565,6 +8650,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Papel de algodón"
+          }
+        }
+      }
+    },
+    "Papel y una capa por PNG para Krita o GIMP; para seguir pintando, guarda en .avpp": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paper plus one PNG per layer for Krita or GIMP; to keep painting, save as .avpp"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Papel y una capa por PNG para Krita o GIMP; para seguir pintando, guarda en .avpp"
           }
         }
       }
@@ -11187,6 +11289,40 @@
         }
       }
     },
+    "Time-lapse del proceso": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Process Time-lapse"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Time-lapse del proceso"
+          }
+        }
+      }
+    },
+    "Time-lapse exportado": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Time-lapse exported"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Time-lapse exportado"
+          }
+        }
+      }
+    },
     "Tinción alta": {
       "extractionState": "manual",
       "localizations": {
@@ -11795,6 +11931,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Volver a lo guardado"
+          }
+        }
+      }
+    },
+    "Vídeo H.264 con cada paso del historial, sin tocar la obra abierta": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "H.264 video of every history step, leaving the open painting untouched"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vídeo H.264 con cada paso del historial, sin tocar la obra abierta"
           }
         }
       }
