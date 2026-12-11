@@ -443,6 +443,43 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         engine_4k.tick_and_render(1.0 / 60.0)?;
     }
 
+    // 5b. Interactive cost of a fully wet 4K sheet: 120 real frames at a 60 Hz display cadence,
+    //     each synced to GPU completion so the wall time is the true per-frame cost (CPU + GPU).
+    //     The engine degrades to a 30 Hz cadence here (one CFL substep per simulation step).
+    {
+        engine_4k.wet_entire_support(0.75);
+        engine_4k.tick_and_render(1.0 / 60.0)?;
+        engine_4k.wait_for_gpu_idle();
+        let frames = 120usize;
+        let mut frame_ms = Vec::with_capacity(frames);
+        let start = Instant::now();
+        for _ in 0..frames {
+            let f0 = Instant::now();
+            engine_4k.tick_and_render(1.0 / 60.0)?;
+            engine_4k.wait_for_gpu_idle();
+            frame_ms.push(f0.elapsed().as_secs_f64() * 1000.0);
+        }
+        let total_ms = start.elapsed().as_secs_f64() * 1000.0;
+        frame_ms.sort_by(|a, b| a.total_cmp(b));
+        let p50 = frame_ms[frames / 2];
+        let p95 = frame_ms[(frames * 95) / 100];
+        let tel = engine_4k.telemetry();
+        metrics.push(BenchMetric {
+            name: "sim_4k_full_wet_120f",
+            canvas: "4096x4096",
+            iterations: frames,
+            total_ms: round3(total_ms),
+            per_iter_ms: round3(total_ms / frames as f64),
+            output_bytes: None,
+            active_tiles: Some(tel.active_tiles),
+            vram_mib: Some(round3(tel.vram_bytes as f64 / (1024.0 * 1024.0))),
+            notes: Some(format!(
+                "Full-wet 4K, 120 frames @ 60 Hz display, sim cadence {:.0} Hz, p50 {:.2} ms, p95 {:.2} ms (synced)",
+                tel.sim_hz, p50, p95
+            )),
+        });
+    }
+
     // 6. 4K full-wet `dry_instantly()` coalesced single-ComputePass burst
     {
         engine_4k.wet_entire_support(0.75);

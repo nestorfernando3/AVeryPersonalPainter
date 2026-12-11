@@ -243,6 +243,7 @@ struct LayersPopoverView: View {
                             : (colorScheme == .dark ? Color.primary.opacity(0.60) : Color.secondary.opacity(0.55))
                     )
                     .frame(width: 20, height: 20)
+                    .atelierHitTarget()
             }
             .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.90))
             .help(layer.visible ? StudioL10n.string("Ocultar capa") : StudioL10n.string("Mostrar capa"))
@@ -331,6 +332,7 @@ struct LayersPopoverView: View {
                     .font(LiquidGlassTokens.Typography.caption)
                     .foregroundStyle(model.renamingLayerID == layer.id ? accentFg : rowSecondary)
                     .frame(width: 18, height: 18)
+                    .atelierHitTarget()
             }
             .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.90))
             .help(StudioL10n.string("Renombrar capa"))
@@ -348,6 +350,7 @@ struct LayersPopoverView: View {
                     .font(LiquidGlassTokens.Typography.compactMedium)
                     .foregroundStyle(layer.locked ? lockedTint : unlockedTint)
                     .frame(width: 20, height: 20)
+                    .atelierHitTarget()
             }
             .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.90))
             .help(layer.locked ? StudioL10n.string("Desbloquear capa") : StudioL10n.string("Bloquear capa"))

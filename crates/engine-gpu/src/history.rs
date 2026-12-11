@@ -257,6 +257,30 @@ impl UndoHistory {
     }
 
     /// Inspect the human-readable label of the next action to be undone (`⌘Z`), if any.
+    /// `true` when nothing can be redone (no redo branch would be lost by amending the top step).
+    pub fn redo_is_empty(&self) -> bool {
+        self.redo_stack.is_empty()
+    }
+
+    /// Replace the `after_meta` of the most recent undo step (coalescing a continuous gesture such
+    /// as an opacity slider drag into one step). Returns `false` if the history is empty.
+    pub fn amend_top_after_meta(
+        &mut self,
+        after_meta: crate::snapshot::StructuralStateSnapshot,
+    ) -> bool {
+        let Some(top) = self.undo_stack.back_mut() else {
+            return false;
+        };
+        let old_bytes = top.estimated_bytes();
+        top.after_meta = Some(after_meta);
+        let new_bytes = top.estimated_bytes();
+        self.undo_bytes = self
+            .undo_bytes
+            .saturating_sub(old_bytes)
+            .saturating_add(new_bytes);
+        true
+    }
+
     pub fn peek_undo_label(&self) -> Option<&str> {
         self.undo_stack.back().map(|d| d.label.as_str())
     }

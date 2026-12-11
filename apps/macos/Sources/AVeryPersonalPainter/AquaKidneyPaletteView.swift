@@ -1250,7 +1250,7 @@ struct AquaKidneyPaletteView: View {
 
                 // 6. Colorblind-friendly CI pigment code micro-tag anchored cleanly on the lower rim
                 Text(pigment.code)
-                    .font(.system(size: 6.8, weight: .bold, design: .monospaced))
+                    .font(.system(size: 9, weight: .bold, design: .monospaced))
                     .foregroundStyle(.white)
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)

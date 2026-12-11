@@ -708,6 +708,10 @@ pub enum CanvasSizePreset {
     CanvasA4Portrait = 2,
     CanvasA4Landscape = 3,
     Canvas3x2Landscape = 4,
+    /// A4 portrait at ~302 ppp (210 × 297 mm, exact multiple of 64 px) for print.
+    CanvasA4Portrait300 = 5,
+    /// A4 landscape at ~302 ppp for print.
+    CanvasA4Landscape300 = 6,
 }
 
 impl CanvasSizePreset {
@@ -717,6 +721,8 @@ impl CanvasSizePreset {
             2 => Self::CanvasA4Portrait,
             3 => Self::CanvasA4Landscape,
             4 => Self::Canvas3x2Landscape,
+            5 => Self::CanvasA4Portrait300,
+            6 => Self::CanvasA4Landscape300,
             _ => Self::Canvas2K,
         }
     }
@@ -728,6 +734,8 @@ impl CanvasSizePreset {
             Self::CanvasA4Portrait => (2048, 2880),
             Self::CanvasA4Landscape => (2880, 2048),
             Self::Canvas3x2Landscape => (3072, 2048),
+            Self::CanvasA4Portrait300 => (2496, 3520),
+            Self::CanvasA4Landscape300 => (3520, 2496),
         }
     }
 

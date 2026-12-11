@@ -279,12 +279,20 @@ fn enum_conversions_roundtrip_all_variants_and_reject_invalid() {
             AvppCanvasPreset::Canvas3x2Landscape,
             CanvasSizePreset::Canvas3x2Landscape,
         ),
+        (
+            AvppCanvasPreset::CanvasA4Portrait300,
+            CanvasSizePreset::CanvasA4Portrait300,
+        ),
+        (
+            AvppCanvasPreset::CanvasA4Landscape300,
+            CanvasSizePreset::CanvasA4Landscape300,
+        ),
     ] {
         assert_eq!(AvppCanvasPreset::try_from(c_val as u32), Ok(c_val));
         assert_eq!(CanvasSizePreset::from(c_val), r_val);
         assert_eq!(AvppCanvasPreset::from(r_val), c_val);
     }
-    assert!(AvppCanvasPreset::try_from(5).is_err());
+    assert!(AvppCanvasPreset::try_from(7).is_err());
 
     for (c_val, r_val) in [
         (AvppRenderMode::StudioPaper, RenderMode::StudioPaper),
@@ -1777,7 +1785,7 @@ fn device_lost_and_gpu_error_ffi_handle_healthy_null_and_corrupt_handles() {
 #[test]
 fn engine_create_headless_valid_and_invalid_presets() {
     // Invalid presets fail cleanly with `AvppStatus::InvalidArgument` and non-empty message.
-    for bad in [5u32, 9999u32, u32::MAX] {
+    for bad in [7u32, 9999u32, u32::MAX] {
         let ptr = engine_create_headless(bad);
         assert!(ptr.is_null(), "expected null for invalid preset {bad}");
         assert_last_error(AvppStatus::InvalidArgument);

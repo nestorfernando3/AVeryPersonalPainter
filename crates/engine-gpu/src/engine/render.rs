@@ -255,17 +255,16 @@ impl WatercolorEngine {
         //    via the polymorphic `MediumModule::step_simulation_batch` contract!
         let mut stepped = false;
         if self.active_layer().medium.has_active_wet_tiles() {
-            self.sim_accumulator = (self.sim_accumulator + dt_clamped).min(step_dt * 3.0);
-            let substeps = ((self.sim_accumulator / step_dt).floor() as u32).min(3);
-            if substeps > 0 {
+            let plan = plan_sim_steps(self.sim_accumulator, dt_clamped, step_dt);
+            self.sim_accumulator = plan.accumulator;
+            if plan.steps > 0 {
                 self.layers.active_mut().medium.step_simulation_batch(
                     &self.gpu.device,
                     &self.gpu.queue,
                     &mut encoder,
-                    substeps,
-                    step_dt,
+                    plan.steps,
+                    plan.physical_dt,
                 );
-                self.sim_accumulator -= step_dt * (substeps as f32);
                 stepped = true;
             }
         } else {
@@ -415,6 +414,14 @@ impl WatercolorEngine {
         self.refresh_telemetry(sim_hz);
 
         Ok(())
+    }
+
+    /// Block until all submitted GPU work has completed (benchmarks and tests only; never call
+    /// from an interactive frame path).
+    pub fn wait_for_gpu_idle(&self) {
+        if let Err(err) = self.gpu.device.poll(wgpu::PollType::wait_indefinitely()) {
+            log::warn!("wait_for_gpu_idle: device.poll failed: {err}");
+        }
     }
 
     pub fn step_simulation_headless(&mut self, steps: u32, dt_sec: f32) {
@@ -1249,6 +1256,61 @@ impl WatercolorEngine {
     }
 }
 
+/// Scheduling decision for one `tick_and_render` frame of the active wet layer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct SimStepPlan {
+    /// Simulation steps to encode this frame.
+    pub steps: u32,
+    /// Accumulator carried to the next frame (seconds).
+    pub accumulator: f32,
+    /// Physical time advanced by EACH step (seconds); always `<= MAX_SIM_SUBSTEP_DT`, so every
+    /// step costs exactly one CFL substep.
+    pub physical_dt: f32,
+}
+
+/// Maximum steps per frame while the frame loop keeps up with the simulation cadence.
+pub(crate) const MAX_SIM_STEPS_PER_FRAME: u32 = 3;
+
+/// Plans the simulation steps for one frame.
+///
+/// * **Cost-bounded degradation.** When `target_sim_hz` lowers the cadence (e.g. 30 Hz on a
+///   heavily wet 4K sheet), each step still advances only `MAX_SIM_SUBSTEP_DT` of physical time.
+///   Passing the full cadence period (1/30 s) would make `compute_cfl_substeps` split it into two
+///   1/60 s substeps and cancel the saving. Under load the wash therefore evolves in gentle slow
+///   motion (half speed at 30 Hz) instead of costing the same GPU time as 60 Hz.
+/// * **No spiral of death.** When the frame interval exceeds 1.5 cadence periods the loop is
+///   falling behind: at most one step is encoded and the accumulated debt is dropped, so a slow
+///   frame never schedules extra GPU work for the next one.
+pub(crate) fn plan_sim_steps(accumulator: f32, dt_sec: f32, cadence_step_dt: f32) -> SimStepPlan {
+    let cadence = if cadence_step_dt.is_finite() && cadence_step_dt > 0.0 {
+        cadence_step_dt
+    } else {
+        engine_media::MAX_SIM_SUBSTEP_DT
+    };
+    let dt = if dt_sec.is_finite() {
+        dt_sec.max(0.0)
+    } else {
+        0.0
+    };
+    let physical_dt = cadence.min(engine_media::MAX_SIM_SUBSTEP_DT);
+
+    if dt > cadence * 1.5 {
+        return SimStepPlan {
+            steps: 1,
+            accumulator: 0.0,
+            physical_dt,
+        };
+    }
+
+    let acc = (accumulator.max(0.0) + dt).min(cadence * MAX_SIM_STEPS_PER_FRAME as f32);
+    let steps = ((acc / cadence).floor() as u32).min(MAX_SIM_STEPS_PER_FRAME);
+    SimStepPlan {
+        steps,
+        accumulator: (acc - cadence * steps as f32).max(0.0),
+        physical_dt,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use engine_core::{CanvasSizePreset, PigmentId, StudioTheme, ToolKind, ViewportSafeInsets};
@@ -1258,6 +1320,67 @@ mod tests {
     use crate::engine::test_helpers::helper_mean_luma_rect;
     use crate::gpu_context::read_buffer_blocking;
     use crate::{EngineConfig, ViewportTransform, WatercolorEngine};
+
+    #[test]
+    fn degraded_cadence_costs_one_cfl_substep_per_step() {
+        use super::plan_sim_steps;
+        use engine_media::{compute_cfl_substeps, MAX_SIM_SUBSTEP_DT};
+
+        // 30 Hz cadence: one step every other 60 Hz frame, each step a single CFL substep.
+        let cadence = 1.0 / 30.0;
+        let mut acc = 0.0;
+        let mut substeps = 0;
+        for _ in 0..60 {
+            let plan = plan_sim_steps(acc, 1.0 / 60.0, cadence);
+            acc = plan.accumulator;
+            assert!(plan.physical_dt <= MAX_SIM_SUBSTEP_DT * 1.0001);
+            substeps += plan.steps * compute_cfl_substeps(plan.physical_dt).0;
+        }
+        // One second of 60 Hz frames: ~30 substeps (half the 60 Hz cost), never 60.
+        assert!(
+            (29..=31).contains(&substeps),
+            "substeps per second = {substeps}"
+        );
+
+        // Nominal 60 Hz cadence keeps real-time physics: ~60 single substeps per second.
+        let mut acc = 0.0;
+        let mut substeps = 0;
+        for _ in 0..60 {
+            let plan = plan_sim_steps(acc, 1.0 / 60.0, 1.0 / 60.0);
+            acc = plan.accumulator;
+            substeps += plan.steps * compute_cfl_substeps(plan.physical_dt).0;
+        }
+        assert!(
+            (59..=61).contains(&substeps),
+            "substeps per second = {substeps}"
+        );
+    }
+
+    #[test]
+    fn slow_frames_never_accumulate_simulation_debt() {
+        use super::plan_sim_steps;
+
+        // A 50 ms hitch at 60 Hz cadence: one step, debt dropped.
+        let plan = plan_sim_steps(0.0, 0.05, 1.0 / 60.0);
+        assert_eq!(plan.steps, 1);
+        assert_eq!(plan.accumulator, 0.0);
+
+        // Sustained overload never schedules more than one step per frame.
+        let mut acc = 0.0;
+        for _ in 0..20 {
+            let plan = plan_sim_steps(acc, 0.06, 1.0 / 30.0);
+            assert!(plan.steps <= 1);
+            acc = plan.accumulator;
+        }
+
+        // Moderate jitter (within 1.5 periods) is still caught up, bounded by the per-frame cap.
+        let plan = plan_sim_steps(1.0 / 60.0, 1.0 / 45.0, 1.0 / 60.0);
+        assert!(plan.steps >= 2 && plan.steps <= super::MAX_SIM_STEPS_PER_FRAME);
+
+        // Non-finite inputs are inert.
+        let plan = plan_sim_steps(0.0, f32::NAN, 1.0 / 60.0);
+        assert_eq!(plan.steps, 0);
+    }
 
     #[test]
     fn headless_studio_viewport_renders_both_themes_and_paper() {

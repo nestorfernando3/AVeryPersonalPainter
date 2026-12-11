@@ -60,6 +60,9 @@ jobs:
             --output apps/macos/Sources/CAvppEngine/include/avpp_engine.h
           git diff --exit-code apps/macos/Sources/CAvppEngine/include/avpp_engine.h
 
+      - name: Verify localization tables match the String Catalog
+        run: python3 scripts/sync-localization.py --check
+
       - name: Run workspace unit & headless GPU tests
         run: cargo test --locked --workspace
 

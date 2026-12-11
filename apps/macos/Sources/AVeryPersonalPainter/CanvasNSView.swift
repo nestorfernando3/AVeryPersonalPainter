@@ -1226,6 +1226,13 @@ final class CanvasNSView: NSView {
             return
         }
 
+        // While a file or engine operation holds the engine (save, open, export, drying, merge),
+        // the sheet is paused: refuse new strokes so no input is buffered against a frozen canvas.
+        if model.engineBridge.isPerformingBackgroundIO || model.isFileOperationInProgress {
+            NSSound.beep()
+            return
+        }
+
         // Auto-collapse unpinned physical palette, radial menu & transient top-bar popovers when brush touches paper
         model.dismissTransientPopoversForStroke()
         model.handleCanvasTouchDown()

@@ -247,6 +247,8 @@ pub struct WatercolorEngine {
     pub(crate) compositor: SpectralCompositor,
     pub(crate) viewport_renderer: ViewportRenderer,
     pub(crate) sim_accumulator: f32,
+    /// Coalescing key `(label, layer id, time)` of the last layer-property undo step.
+    pub(crate) last_layer_props_undo: Option<(&'static str, u64, std::time::Instant)>,
     pub(crate) ema_fps: f32,
     pub(crate) ema_frame_ms: f32,
 }

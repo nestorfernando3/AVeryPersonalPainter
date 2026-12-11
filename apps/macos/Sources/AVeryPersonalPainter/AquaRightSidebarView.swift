@@ -362,7 +362,7 @@ struct AquaRightSidebarView: View {
                 }
                 .opacity(showGhostTrigger ? 1.0 : 0.0)
                 .frame(width: 22, height: 22)
-                .contentShape(Circle())
+                .atelierHitTarget()
             }
             .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.92))
             .animation(reduceMotion ? .none : LiquidGlassMotion.hoverEase, value: showGhostTrigger)

@@ -12,8 +12,19 @@ use engine_media::{
 };
 
 use crate::engine::{LayerState, PagedLayerArchive};
-use crate::snapshot::UndoDelta;
+use crate::snapshot::{StructuralStateSnapshot, UndoDelta};
 use crate::{EngineError, WatercolorEngine};
+
+/// Undo labels for metadata-only layer-property steps (shown as `⌘Z` titles).
+pub(crate) const LAYER_UNDO_OPACITY: &str = "Opacidad de capa";
+pub(crate) const LAYER_UNDO_VISIBILITY: &str = "Visibilidad de capa";
+pub(crate) const LAYER_UNDO_LOCK: &str = "Bloqueo de capa";
+pub(crate) const LAYER_UNDO_BLEND: &str = "Modo de capa";
+pub(crate) const LAYER_UNDO_RENAME: &str = "Renombrar capa";
+
+/// Window within which consecutive changes of the same property on the same layer coalesce.
+pub(crate) const LAYER_PROPS_COALESCE_WINDOW: std::time::Duration =
+    std::time::Duration::from_millis(1500);
 
 impl WatercolorEngine {
     /// Estimated total GPU VRAM currently allocated by this engine (bytes):
@@ -589,6 +600,10 @@ impl WatercolorEngine {
         if layer.visible == visible {
             return;
         }
+        let before_meta = self.begin_layer_props_change();
+        let Some(layer) = self.layers.get_mut(idx) else {
+            return;
+        };
         layer.visible = visible;
         if idx == self.layers.active_index() {
             self.active_layer_mut().medium.mark_all_tiles_dirty();
@@ -596,6 +611,7 @@ impl WatercolorEngine {
         } else {
             self.rebuild_caches_and_recomposite();
         }
+        self.record_layer_props_undo(LAYER_UNDO_VISIBILITY, idx, before_meta);
     }
 
     pub fn set_layer_opacity(&mut self, idx: usize, opacity: f32) {
@@ -610,6 +626,10 @@ impl WatercolorEngine {
         if (layer.opacity - op).abs() < 1e-4 {
             return;
         }
+        let before_meta = self.begin_layer_props_change();
+        let Some(layer) = self.layers.get_mut(idx) else {
+            return;
+        };
         layer.opacity = op;
         if idx == self.layers.active_index() {
             self.active_layer_mut().medium.mark_all_tiles_dirty();
@@ -617,12 +637,19 @@ impl WatercolorEngine {
         } else {
             self.rebuild_caches_and_recomposite();
         }
+        self.record_layer_props_undo(LAYER_UNDO_OPACITY, idx, before_meta);
     }
 
     pub fn set_layer_locked(&mut self, idx: usize, locked: bool) {
+        match self.layers.get(idx) {
+            Some(layer) if layer.locked != locked => {}
+            _ => return,
+        }
+        let before_meta = self.begin_layer_props_change();
         if let Some(layer) = self.layers.get_mut(idx) {
             layer.locked = locked;
         }
+        self.record_layer_props_undo(LAYER_UNDO_LOCK, idx, before_meta);
     }
 
     pub fn set_layer_blend_mode(&mut self, idx: usize, blend_mode: LayerBlendMode) -> bool {
@@ -632,6 +659,10 @@ impl WatercolorEngine {
         if layer.blend_mode == blend_mode {
             return true;
         }
+        let before_meta = self.begin_layer_props_change();
+        let Some(layer) = self.layers.get_mut(idx) else {
+            return false;
+        };
         layer.blend_mode = blend_mode;
         if idx == self.layers.active_index() {
             self.active_layer_mut().medium.mark_all_tiles_dirty();
@@ -639,16 +670,64 @@ impl WatercolorEngine {
         } else {
             self.rebuild_caches_and_recomposite();
         }
+        self.record_layer_props_undo(LAYER_UNDO_BLEND, idx, before_meta);
         true
     }
 
     pub fn rename_layer(&mut self, idx: usize, name: &str) {
-        if let Some(layer) = self.layers.get_mut(idx) {
-            let trimmed = name.trim();
-            if !trimmed.is_empty() {
-                layer.name = trimmed.to_string();
-            }
+        let trimmed = name.trim();
+        match self.layers.get(idx) {
+            Some(layer) if !trimmed.is_empty() && layer.name != trimmed => {}
+            _ => return,
         }
+        let before_meta = self.begin_layer_props_change();
+        if let Some(layer) = self.layers.get_mut(idx) {
+            layer.name = trimmed.to_string();
+        }
+        self.record_layer_props_undo(LAYER_UNDO_RENAME, idx, before_meta);
+    }
+
+    /// Snapshot the layer stack before a property change (opacity, visibility, lock, blend, name).
+    /// Pending dabs and async undo are flushed so the property step lands after the last stroke.
+    fn begin_layer_props_change(&mut self) -> StructuralStateSnapshot {
+        self.flush_pending_dabs_on_active();
+        self.flush_pending_async_undo_blocking();
+        self.capture_structural_snapshot(false)
+    }
+
+    /// Push a metadata-only undo step for a layer-property change. Consecutive changes of the
+    /// same property on the same layer within [`LAYER_PROPS_COALESCE_WINDOW`] (a slider drag)
+    /// amend the previous step instead of flooding the history.
+    fn record_layer_props_undo(
+        &mut self,
+        label: &'static str,
+        idx: usize,
+        before_meta: StructuralStateSnapshot,
+    ) {
+        let Some(layer_id) = self.layers.get(idx).map(|l| l.id) else {
+            return;
+        };
+        let after_meta = self.capture_structural_snapshot(false);
+        let now = std::time::Instant::now();
+        let coalesce = matches!(
+            self.last_layer_props_undo,
+            Some((prev_label, prev_id, at))
+                if prev_label == label
+                    && prev_id == layer_id
+                    && now.duration_since(at) <= LAYER_PROPS_COALESCE_WINDOW
+        ) && self.undo_history.peek_undo_label() == Some(label)
+            && self.undo_history.redo_is_empty();
+        if !(coalesce && self.undo_history.amend_top_after_meta(after_meta.clone())) {
+            self.undo_history.push(UndoDelta {
+                label: label.to_string(),
+                before_tiles: BTreeMap::new(),
+                after_tiles: BTreeMap::new(),
+                before_meta: Some(before_meta),
+                after_meta: Some(after_meta),
+            });
+        }
+        self.last_layer_props_undo = Some((label, layer_id, now));
+        self.refresh_telemetry(self.target_sim_hz());
     }
 
     pub fn merge_layer_down(&mut self, idx: usize) -> bool {

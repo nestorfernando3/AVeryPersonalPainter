@@ -1,4 +1,4 @@
-/* Synchronized from Resources/Localizable.xcstrings (sourceLanguage: es). */
+/* Generated from Resources/Localizable.xcstrings by scripts/sync-localization.py. Do not edit. */
 
 "%@ (%@) — %@ · Arrastra a la porcelana para depositar" = "%@ (%@) — %@ · Arrastra a la porcelana para depositar";
 "%@ · %lld%% agua" = "%@ · %lld%% agua";
@@ -17,11 +17,16 @@
 "4K Cuadrado" = "4K Cuadrado";
 "5 tonos" = "5 tonos";
 "A4 H" = "A4 H";
+"A4 H 300" = "A4 H 300";
 "A4 Horizontal" = "A4 Horizontal";
+"A4 Horizontal · 300 ppp" = "A4 Horizontal · 300 ppp";
 "A4 V" = "A4 V";
+"A4 V 300" = "A4 V 300";
 "A4 Vertical" = "A4 Vertical";
+"A4 Vertical · 300 ppp" = "A4 Vertical · 300 ppp";
 "AVeryPersonalPainter — Estudio pictórico nativo bajo licencia Apache-2.0." = "AVeryPersonalPainter — Estudio pictórico nativo bajo licencia Apache-2.0.";
 "Abanico" = "Abanico";
+"Abre el nivel en Física del estudio para que la gravedad arrastre los lavados." = "Abre el nivel en Física del estudio para que la gravedad arrastre los lavados.";
 "Abre o arrastra una fotografía (PNG, JPEG, HEIC, WebP o TIFF) para estudiar valores y muestrear pigmentos." = "Abre o arrastra una fotografía (PNG, JPEG, HEIC, WebP o TIFF) para estudiar valores y muestrear pigmentos.";
 "Abriendo obra…" = "Abriendo obra…";
 "Abrir" = "Abrir";
@@ -81,6 +86,7 @@
 "Añadir nueva capa encima de la capa activa" = "Añadir nueva capa encima de la capa activa";
 "Añadir pigmento personalizado al estuche (espacios 15–16)" = "Añadir pigmento personalizado al estuche (espacios 15–16)";
 "Bajar capa" = "Bajar capa";
+"Bienvenida al estudio" = "Bienvenida al estudio";
 "Bloquear capa" = "Bloquear capa";
 "Bloquear capa %@" = "Bloquear capa %@";
 "Bloquear capa activa" = "Bloquear capa activa";
@@ -152,6 +158,7 @@
 "Crear pliego nuevo" = "Crear pliego nuevo";
 "Crema" = "Crema";
 "Crema Cálido" = "Crema Cálido";
+"Cuatro gestos para empezar. Todos los atajos están en la guía (⌘/)." = "Cuatro gestos para empezar. Todos los atajos están en la guía (⌘/).";
 "Cubriente" = "Cubriente";
 "Cuentagotas físico" = "Cuentagotas físico";
 "Cuentagotas físico (haz clic sobre la imagen o ⌥+clic para tomar una receta física)" = "Cuentagotas físico (haz clic sobre la imagen o ⌥+clic para tomar una receta física)";
@@ -212,6 +219,7 @@
 "El motor gráfico no está listo para completar «%@»." = "El motor gráfico no está listo para completar «%@».";
 "El motor gráfico reportó un error crítico durante la operación de archivo." = "El motor gráfico reportó un error crítico durante la operación de archivo.";
 "El motor gráfico se detuvo tras un error interno" = "El motor gráfico se detuvo tras un error interno";
+"El pigmento fluye mientras el papel está húmedo. Pulsa D para secar la capa al instante." = "El pigmento fluye mientras el papel está húmedo. Pulsa D para secar la capa al instante.";
 "El útil tiene agua limpia" = "El útil tiene agua limpia";
 "Elegir destino…" = "Elegir destino…";
 "Elegir imagen de referencia" = "Elegir imagen de referencia";
@@ -219,6 +227,8 @@
 "Elige el formato y el soporte de algodón físico para iniciar una nueva obra." = "Elige el formato y el soporte de algodón físico para iniciar una nueva obra.";
 "Eliminar capa" = "Eliminar capa";
 "Eliminar capa activa" = "Eliminar capa activa";
+"Empezar a pintar" = "Empezar a pintar";
+"Enjuaga el pincel" = "Enjuaga el pincel";
 "Enjuaga el útil con agua limpia (carga 0%)" = "Enjuaga el útil con agua limpia (carga 0%)";
 "Enjuagar el útil pictórico en el vaso de agua (W)" = "Enjuagar el útil pictórico en el vaso de agua (W)";
 "Enjuagar pincel, secar capa, pausar secado, humedecer soporte o mapa de humedad" = "Enjuagar pincel, secar capa, pausar secado, humedecer soporte o mapa de humedad";
@@ -279,6 +289,7 @@
 "Formato del pliego" = "Formato del pliego";
 "Fricción pincel seco" = "Fricción pincel seco";
 "Ftalo" = "Ftalo";
+"Fusionando capas…" = "Fusionando capas…";
 "Fusionar capa activa hacia abajo" = "Fusionar capa activa hacia abajo";
 "Fusionar hacia abajo" = "Fusionar hacia abajo";
 "Fusionar hacia abajo (seca si está húmeda)" = "Fusionar hacia abajo (seca si está húmeda)";
@@ -348,6 +359,7 @@
 "Imagen de referencia (%@)" = "Imagen de referencia (%@)";
 "Imagen de referencia…" = "Imagen de referencia…";
 "Imagen exportada" = "Imagen exportada";
+"Inclina el pliego" = "Inclina el pliego";
 "Inclinación del lienzo" = "Inclinación del lienzo";
 "Incompatibilidad de ABI entre la app y el motor nativo: se esperaba la versión %lld, pero se encontró la versión %lld." = "Incompatibilidad de ABI entre la app y el motor nativo: se esperaba la versión %lld, pero se encontró la versión %lld.";
 "Incompatibilidad de versión del motor gráfico" = "Incompatibilidad de versión del motor gráfico";
@@ -447,8 +459,10 @@
 "No se pudo abrir «%@»" = "No se pudo abrir «%@»";
 "No se pudo cargar la imagen" = "No se pudo cargar la imagen";
 "No se pudo exportar «%@»" = "No se pudo exportar «%@»";
+"No se pudo fusionar la capa" = "No se pudo fusionar la capa";
 "No se pudo guardar «%@»" = "No se pudo guardar «%@»";
 "No se pudo restaurar la recuperación automática" = "No se pudo restaurar la recuperación automática";
+"No se pudo secar la capa" = "No se pudo secar la capa";
 "Nombre de capa" = "Nombre de capa";
 "Nombre de la mezcla" = "Nombre de la mezcla";
 "Nombre del pigmento" = "Nombre del pigmento";
@@ -506,6 +520,7 @@
 "Pincel de agua" = "Pincel de agua";
 "Pincel de agua · alternar con último pincel" = "Pincel de agua · alternar con último pincel";
 "Pincel seco rugoso · atrapa las crestas del algodón" = "Pincel seco rugoso · atrapa las crestas del algodón";
+"Pinta con agua real" = "Pinta con agua real";
 "Pirrol" = "Pirrol";
 "Plano" = "Plano";
 "Plumilla" = "Plumilla";
@@ -523,6 +538,8 @@
 "Preferencias del estudio…" = "Preferencias del estudio…";
 "Prepara un pigmento antes de guardar" = "Prepara un pigmento antes de guardar";
 "Presión" = "Presión";
+"Pulsa I sobre el lienzo para recuperar los pigmentos de una mezcla." = "Pulsa I sobre el lienzo para recuperar los pigmentos de una mezcla.";
+"Pulsa W para lavar el útil en el vaso de agua antes de cambiar de color." = "Pulsa W para lavar el útil en el vaso de agua antes de cambiar de color.";
 "Pulsa para cargar esta mezcla guardada" = "Pulsa para cargar esta mezcla guardada";
 "Pulsa para guardar la mezcla activa en este pocillo" = "Pulsa para guardar la mezcla activa en este pocillo";
 "Punta almendrada · pétalos y veladuras suaves" = "Punta almendrada · pétalos y veladuras suaves";
@@ -600,6 +617,8 @@
 "Se perdió la conexión con el dispositivo gráfico (GPU)" = "Se perdió la conexión con el dispositivo gráfico (GPU)";
 "Seca" = "Seca";
 "Secado físico completado" = "Secado físico completado";
+"Secado instantáneo" = "Secado instantáneo";
+"Secando la capa…" = "Secando la capa…";
 "Secar" = "Secar";
 "Secar (D)" = "Secar (D)";
 "Secar capa al instante" = "Secar capa al instante";
@@ -643,6 +662,7 @@
 "Tinta oriental · gran contraste y barrido seco veloz" = "Tinta oriental · gran contraste y barrido seco veloz";
 "Titanio" = "Titanio";
 "Toca o arrastra para soltar agua limpia y diluir los lavados en la porcelana" = "Toca o arrastra para soltar agua limpia y diluir los lavados en la porcelana";
+"Toma la receta del papel" = "Toma la receta del papel";
 "Tono +" = "Tono +";
 "Tono físico sintetizado" = "Tono físico sintetizado";
 "Tono objetivo" = "Tono objetivo";
@@ -665,6 +685,7 @@
 "Veladura" = "Veladura";
 "Velocidad de secado" = "Velocidad de secado";
 "Ver pliego al 100 % real" = "Ver pliego al 100 % real";
+"Ver todos los atajos" = "Ver todos los atajos";
 "Violeta" = "Violeta";
 "Viridian" = "Viridian";
 "Visualiza la distribución de agua húmeda sobre el algodón" = "Visualiza la distribución de agua húmeda sobre el algodón";

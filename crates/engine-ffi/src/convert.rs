@@ -341,6 +341,8 @@ impl TryFrom<u32> for AvppCanvasPreset {
             2 => Ok(Self::CanvasA4Portrait),
             3 => Ok(Self::CanvasA4Landscape),
             4 => Ok(Self::Canvas3x2Landscape),
+            5 => Ok(Self::CanvasA4Portrait300),
+            6 => Ok(Self::CanvasA4Landscape300),
             other => Err(InvalidEnumValue {
                 type_name: "AvppCanvasPreset",
                 value: other,
@@ -357,6 +359,8 @@ impl From<AvppCanvasPreset> for CanvasSizePreset {
             AvppCanvasPreset::CanvasA4Portrait => Self::CanvasA4Portrait,
             AvppCanvasPreset::CanvasA4Landscape => Self::CanvasA4Landscape,
             AvppCanvasPreset::Canvas3x2Landscape => Self::Canvas3x2Landscape,
+            AvppCanvasPreset::CanvasA4Portrait300 => Self::CanvasA4Portrait300,
+            AvppCanvasPreset::CanvasA4Landscape300 => Self::CanvasA4Landscape300,
         }
     }
 }
@@ -369,6 +373,8 @@ impl From<CanvasSizePreset> for AvppCanvasPreset {
             CanvasSizePreset::CanvasA4Portrait => Self::CanvasA4Portrait,
             CanvasSizePreset::CanvasA4Landscape => Self::CanvasA4Landscape,
             CanvasSizePreset::Canvas3x2Landscape => Self::Canvas3x2Landscape,
+            CanvasSizePreset::CanvasA4Portrait300 => Self::CanvasA4Portrait300,
+            CanvasSizePreset::CanvasA4Landscape300 => Self::CanvasA4Landscape300,
         }
     }
 }

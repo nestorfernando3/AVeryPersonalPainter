@@ -12,6 +12,8 @@ public enum CanvasPresetChoice: UInt32, CaseIterable, Identifiable, Sendable {
     case a4Portrait = 2
     case a4Landscape = 3
     case ratio3x2 = 4
+    case a4Portrait300 = 5
+    case a4Landscape300 = 6
 
     public var id: UInt32 { rawValue }
 
@@ -22,6 +24,8 @@ public enum CanvasPresetChoice: UInt32, CaseIterable, Identifiable, Sendable {
         case .a4Portrait: StudioL10n.string("A4 Vertical")
         case .a4Landscape: StudioL10n.string("A4 Horizontal")
         case .ratio3x2: StudioL10n.string("3:2 Paisaje")
+        case .a4Portrait300: StudioL10n.string("A4 Vertical · 300 ppp")
+        case .a4Landscape300: StudioL10n.string("A4 Horizontal · 300 ppp")
         }
     }
 
@@ -32,6 +36,8 @@ public enum CanvasPresetChoice: UInt32, CaseIterable, Identifiable, Sendable {
         case .a4Portrait: StudioL10n.string("A4 V")
         case .a4Landscape: StudioL10n.string("A4 H")
         case .ratio3x2: "3:2"
+        case .a4Portrait300: StudioL10n.string("A4 V 300")
+        case .a4Landscape300: StudioL10n.string("A4 H 300")
         }
     }
 
@@ -42,6 +48,8 @@ public enum CanvasPresetChoice: UInt32, CaseIterable, Identifiable, Sendable {
         case .a4Portrait: "2048 × 2880"
         case .a4Landscape: "2880 × 2048"
         case .ratio3x2: "3072 × 2048"
+        case .a4Portrait300: "2496 × 3520"
+        case .a4Landscape300: "3520 × 2496"
         }
     }
 
@@ -52,6 +60,8 @@ public enum CanvasPresetChoice: UInt32, CaseIterable, Identifiable, Sendable {
         case .a4Portrait: CGSize(width: 2048, height: 2880)
         case .a4Landscape: CGSize(width: 2880, height: 2048)
         case .ratio3x2: CGSize(width: 3072, height: 2048)
+        case .a4Portrait300: CGSize(width: 2496, height: 3520)
+        case .a4Landscape300: CGSize(width: 3520, height: 2496)
         }
     }
 
@@ -62,6 +72,8 @@ public enum CanvasPresetChoice: UInt32, CaseIterable, Identifiable, Sendable {
         case .a4Portrait: UInt32(AvppCanvasPreset_CanvasA4Portrait.rawValue)
         case .a4Landscape: UInt32(AvppCanvasPreset_CanvasA4Landscape.rawValue)
         case .ratio3x2: UInt32(AvppCanvasPreset_Canvas3x2Landscape.rawValue)
+        case .a4Portrait300: UInt32(AvppCanvasPreset_CanvasA4Portrait300.rawValue)
+        case .a4Landscape300: UInt32(AvppCanvasPreset_CanvasA4Landscape300.rawValue)
         }
     }
 
@@ -127,6 +139,10 @@ public enum FileOperationKind: String, Equatable, Hashable, Sendable {
     case exporting
     case autosaving
     case restoringRecovery
+    /// Instant drying of a heavily wet active layer (seconds of GPU work on 4K sheets).
+    case drying
+    /// Merging the active layer down (dries it first, then bakes it into the layer below).
+    case mergingLayers
 
     public var symbolName: String {
         switch self {
@@ -135,6 +151,8 @@ public enum FileOperationKind: String, Equatable, Hashable, Sendable {
         case .exporting: "photo.on.rectangle.angled"
         case .autosaving: "clock.arrow.circlepath"
         case .restoringRecovery: "arrow.counterclockwise.circle"
+        case .drying: "sun.max"
+        case .mergingLayers: "square.3.layers.3d.down.right"
         }
     }
 
@@ -145,6 +163,8 @@ public enum FileOperationKind: String, Equatable, Hashable, Sendable {
         case .exporting: StudioL10n.string("Exportando imagen…")
         case .autosaving: StudioL10n.string("Guardando copia de seguridad…")
         case .restoringRecovery: StudioL10n.string("Restaurando recuperación automática…")
+        case .drying: StudioL10n.string("Secando la capa…")
+        case .mergingLayers: StudioL10n.string("Fusionando capas…")
         }
     }
 }
@@ -352,6 +372,16 @@ public struct DocumentFileIOHandlers {
 @Observable
 public final class DocumentController {
     public static let autosaveIntervalSeconds: Int = 60
+    /// Retry cadence while a due autosave is deferred by an active stroke or file operation.
+    public static let autosaveDeferredRetrySeconds: Int = 3
+    /// Upper bound of deferred retries (≈ one extra minute) before falling back to the next interval.
+    public static let autosaveDeferredMaxRetries: Int = 20
+
+    /// `true` when there is unsaved work but autosave must wait (active stroke or busy engine).
+    public var isAutosaveDeferred: Bool {
+        hasUnsavedChanges
+            && ((isActivelyPaintingProvider?() ?? false) || activeFileOperation != nil)
+    }
 
     public let recentDocumentsStore: RecentDocumentsStore
     public let autosaveManager: AutosaveManager
@@ -416,7 +446,32 @@ public final class DocumentController {
     public var exportFormatDraft: ExportFormatChoice = .png8DisplayP3
 
     /// Non-nil while a non-blocking `.avpp` save, open, export, or autosave runs off `@MainActor`.
-    public private(set) var activeFileOperation: FileOperationProgress? = nil
+    public private(set) var activeFileOperation: FileOperationProgress? = nil {
+        didSet {
+            guard oldValue?.id != activeFileOperation?.id else { return }
+            schedulePausedSheetVeil()
+        }
+    }
+
+    /// `true` once an engine-holding operation has lasted long enough to be noticed (350 ms), so the
+    /// canvas shows a paused veil without flashing on quick autosaves.
+    public private(set) var isPausedSheetVeilVisible: Bool = false
+
+    @ObservationIgnored private var pausedSheetVeilTask: Task<Void, Never>?
+
+    public static let pausedSheetVeilDelayMilliseconds: Int = 350
+
+    private func schedulePausedSheetVeil() {
+        pausedSheetVeilTask?.cancel()
+        pausedSheetVeilTask = nil
+        isPausedSheetVeilVisible = false
+        guard let opID = activeFileOperation?.id else { return }
+        pausedSheetVeilTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(DocumentController.pausedSheetVeilDelayMilliseconds))
+            guard !Task.isCancelled, let self, self.activeFileOperation?.id == opID else { return }
+            self.isPausedSheetVeilVisible = true
+        }
+    }
 
     /// Structured failure alert carrying real Rust FFI diagnostics + recovery actions.
     public var pendingErrorAlert: StudioErrorAlertState? = nil
@@ -557,6 +612,15 @@ public final class DocumentController {
         autosaveTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(DocumentController.autosaveIntervalSeconds))
+                guard !Task.isCancelled, self != nil else { break }
+                // If the artist is mid-stroke (or another file operation runs) when the interval
+                // elapses, retry every few seconds instead of waiting a whole extra interval.
+                var retries = 0
+                while !Task.isCancelled, self?.isAutosaveDeferred == true,
+                      retries < DocumentController.autosaveDeferredMaxRetries {
+                    try? await Task.sleep(for: .seconds(DocumentController.autosaveDeferredRetrySeconds))
+                    retries += 1
+                }
                 guard !Task.isCancelled, let self else { break }
                 _ = await self.performPeriodicAutosaveIfNeededAsync()
             }
@@ -601,6 +665,28 @@ public final class DocumentController {
             return true
         }
         return false
+    }
+
+    // MARK: - Long-Running Engine Operations
+
+    /// Runs a long engine operation (instant drying, layer merge) off `@MainActor` under the same
+    /// exclusive-operation guard and progress pill as file I/O, so it never overlaps a save/open.
+    @discardableResult
+    public func performExclusiveEngineOperation(
+        kind: FileOperationKind,
+        _ work: () async -> Result<Void, EngineError>
+    ) async -> Result<Void, EngineError> {
+        guard activeFileOperation == nil else {
+            return .failure(.operationAlreadyInProgress())
+        }
+        let op = FileOperationProgress(kind: kind, documentName: documentDisplayTitle)
+        activeFileOperation = op
+        defer {
+            if activeFileOperation?.id == op.id {
+                activeFileOperation = nil
+            }
+        }
+        return await work()
     }
 
     // MARK: - Save, Open, Export & Recovery (Non-Blocking Async + Sync Compat)

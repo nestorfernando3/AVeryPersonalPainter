@@ -63,6 +63,17 @@ struct StudioView: View {
                 CanvasRepresentable(model: model)
                     .ignoresSafeArea()
 
+                // Paused-sheet veil: while an operation holds the engine the canvas neither renders
+                // nor accepts strokes, so say so visually instead of looking frozen.
+                if model.isPausedSheetVeilVisible {
+                    Rectangle()
+                        .fill(Color.black.opacity(colorScheme == .dark ? 0.22 : 0.10))
+                        .ignoresSafeArea()
+                        .allowsHitTesting(false)
+                        .transition(.opacity)
+                        .accessibilityHidden(true)
+                }
+
                 if !model.isFocusMode {
                     VStack(spacing: 0) {
                         HStack(spacing: 0) {
@@ -213,12 +224,19 @@ struct StudioView: View {
                     .ignoresSafeArea()
                 }
 
+                if model.isWelcomeVisible && !model.isFocusMode {
+                    WelcomeTipsView(model: model)
+                        .transition(.opacity.combined(with: .scale(scale: 0.98)))
+                }
+
                 LiquidGlassWindowBezel()
                     .ignoresSafeArea()
                     .allowsHitTesting(false)
             }
             .animation(reduceMotion ? nil : LiquidGlassMotion.morphSpring, value: model.isFocusMode)
             .animation(reduceMotion ? nil : LiquidGlassMotion.morphSpring, value: model.isBrushDynamicsPopoverOpen)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: model.isPausedSheetVeilVisible)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: model.isWelcomeVisible)
         }
         .frame(minWidth: 1020, minHeight: 680)
         .preferredColorScheme(model.studioTheme.colorScheme)
@@ -411,6 +429,7 @@ struct StudioView: View {
                                     Circle()
                                         .strokeBorder(LiquidGlassTokens.bezelRim(for: colorScheme), lineWidth: 0.7)
                                 )
+                                .atelierHitTarget()
                         }
                         .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.92))
                         .padding(.top, 10.5)

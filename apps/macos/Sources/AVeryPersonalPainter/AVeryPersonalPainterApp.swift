@@ -955,6 +955,10 @@ struct AVeryPersonalPainterApp: App {
                     model.isShortcutsGuideOpen = true
                 }
                 .studioKeyboardShortcut(.shortcutsGuide)
+
+                Button(StudioL10n.string("Bienvenida al estudio")) {
+                    model.showWelcome()
+                }
             }
         }
     }

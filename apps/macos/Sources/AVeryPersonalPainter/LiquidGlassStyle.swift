@@ -39,38 +39,40 @@ enum LiquidGlassMotion {
 enum LiquidGlassTokens {
     // MARK: - Semantic Typography Scale
 
+    /// Text scale: 10 pt floor for all readable text (legibility over translucent glass on bright
+    /// paper), body at 12 pt. Legacy `micro`/`tiny`/`nano` names alias the 10 pt caption size.
     enum Typography {
         static let aboutTitle = Font.system(size: 19, weight: .semibold)
         static let sheetTitle = Font.system(size: 16, weight: .semibold)
         static let panelTitle = Font.system(size: 13.5, weight: .semibold)
         static let panelHeading = Font.system(size: 13, weight: .semibold)
         static let controlTitle = Font.system(size: 12, weight: .semibold)
-        static let body = Font.system(size: 11.5, weight: .regular)
-        static let bodyMedium = Font.system(size: 11.5, weight: .medium)
-        static let bodySemibold = Font.system(size: 11.5, weight: .semibold)
+        static let body = Font.system(size: 12, weight: .regular)
+        static let bodyMedium = Font.system(size: 12, weight: .medium)
+        static let bodySemibold = Font.system(size: 12, weight: .semibold)
         static let label = Font.system(size: 11, weight: .regular)
         static let labelMedium = Font.system(size: 11, weight: .medium)
         static let labelSemibold = Font.system(size: 11, weight: .semibold)
-        static let compactMedium = Font.system(size: 10.5, weight: .medium)
-        static let compactSemibold = Font.system(size: 10.5, weight: .semibold)
+        static let compactMedium = Font.system(size: 11, weight: .medium)
+        static let compactSemibold = Font.system(size: 11, weight: .semibold)
         static let sectionHeader = Font.system(size: 10, weight: .semibold)
         static let caption = Font.system(size: 10, weight: .regular)
         static let captionMedium = Font.system(size: 10, weight: .medium)
         static let captionSemibold = Font.system(size: 10, weight: .semibold)
-        static let micro = Font.system(size: 9.5, weight: .regular)
-        static let microMedium = Font.system(size: 9.5, weight: .medium)
-        static let microSemibold = Font.system(size: 9.5, weight: .semibold)
-        static let tiny = Font.system(size: 9, weight: .medium)
-        static let tinySemibold = Font.system(size: 9, weight: .semibold)
-        static let nano = Font.system(size: 8.5, weight: .semibold)
+        static let micro = Font.system(size: 10, weight: .regular)
+        static let microMedium = Font.system(size: 10, weight: .medium)
+        static let microSemibold = Font.system(size: 10, weight: .semibold)
+        static let tiny = Font.system(size: 10, weight: .medium)
+        static let tinySemibold = Font.system(size: 10, weight: .semibold)
+        static let nano = Font.system(size: 10, weight: .semibold)
 
         static let monoBody = Font.system(size: 11, weight: .regular, design: .monospaced)
         static let monoMetric = Font.system(size: 11, weight: .semibold, design: .monospaced)
-        static let monoLabel = Font.system(size: 10.5, weight: .semibold, design: .monospaced)
+        static let monoLabel = Font.system(size: 11, weight: .semibold, design: .monospaced)
         static let monoBadge = Font.system(size: 10, weight: .semibold, design: .monospaced)
-        static let monoCaption = Font.system(size: 9.5, weight: .regular, design: .monospaced)
-        static let monoCaptionSemibold = Font.system(size: 9.5, weight: .semibold, design: .monospaced)
-        static let monoMicro = Font.system(size: 9, weight: .medium, design: .monospaced)
+        static let monoCaption = Font.system(size: 10, weight: .regular, design: .monospaced)
+        static let monoCaptionSemibold = Font.system(size: 10, weight: .semibold, design: .monospaced)
+        static let monoMicro = Font.system(size: 10, weight: .medium, design: .monospaced)
         static let roundedHUD = Font.system(size: 11, design: .rounded)
         static let roundedChip = Font.system(size: 10, weight: .semibold, design: .rounded)
 
@@ -2150,5 +2152,16 @@ struct AquaGlassToggle: View {
         .accessibilityLabel(title)
         .accessibilityValue(isOn ? "Activado" : "Desactivado")
         .accessibilityAddTraits(.isButton)
+    }
+}
+
+// MARK: - Minimum Hit Target
+
+extension View {
+    /// Guarantees a 24 × 24 pt pointer/click area (WCAG 2.2 target size) around small icon buttons
+    /// without changing their drawn size.
+    func atelierHitTarget() -> some View {
+        frame(minWidth: 24, minHeight: 24)
+            .contentShape(Rectangle())
     }
 }

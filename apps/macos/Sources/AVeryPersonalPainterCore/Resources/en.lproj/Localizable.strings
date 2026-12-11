@@ -1,4 +1,4 @@
-/* Synchronized from Resources/Localizable.xcstrings (English localization). */
+/* Generated from Resources/Localizable.xcstrings by scripts/sync-localization.py. Do not edit. */
 
 "%@ (%@) — %@ · Arrastra a la porcelana para depositar" = "%@ (%@) — %@ · Drag onto porcelain to deposit";
 "%@ · %lld%% agua" = "%@ · %lld%% water";
@@ -17,11 +17,16 @@
 "4K Cuadrado" = "4K Square";
 "5 tonos" = "5 Tones";
 "A4 H" = "A4 L";
+"A4 H 300" = "A4 L 300";
 "A4 Horizontal" = "A4 Landscape";
+"A4 Horizontal · 300 ppp" = "A4 Landscape · 300 ppi";
 "A4 V" = "A4 P";
+"A4 V 300" = "A4 P 300";
 "A4 Vertical" = "A4 Portrait";
+"A4 Vertical · 300 ppp" = "A4 Portrait · 300 ppi";
 "AVeryPersonalPainter — Estudio pictórico nativo bajo licencia Apache-2.0." = "AVeryPersonalPainter — Native painting studio under the Apache-2.0 license.";
 "Abanico" = "Fan";
+"Abre el nivel en Física del estudio para que la gravedad arrastre los lavados." = "Open the level in Studio Physics so gravity pulls your washes.";
 "Abre o arrastra una fotografía (PNG, JPEG, HEIC, WebP o TIFF) para estudiar valores y muestrear pigmentos." = "Open or drag a photograph (PNG, JPEG, HEIC, WebP, or TIFF) to study values and sample pigments.";
 "Abriendo obra…" = "Opening artwork…";
 "Abrir" = "Open";
@@ -81,6 +86,7 @@
 "Añadir nueva capa encima de la capa activa" = "Add a new layer above the active layer";
 "Añadir pigmento personalizado al estuche (espacios 15–16)" = "Add custom pigment to the case (slots 15–16)";
 "Bajar capa" = "Move layer down";
+"Bienvenida al estudio" = "Welcome to the studio";
 "Bloquear capa" = "Lock Layer";
 "Bloquear capa %@" = "Lock layer %@";
 "Bloquear capa activa" = "Lock active layer";
@@ -152,6 +158,7 @@
 "Crear pliego nuevo" = "Create New Sheet";
 "Crema" = "Cream";
 "Crema Cálido" = "Warm Cream";
+"Cuatro gestos para empezar. Todos los atajos están en la guía (⌘/)." = "Four gestures to get started. Every shortcut is in the guide (⌘/).";
 "Cubriente" = "Opaque";
 "Cuentagotas físico" = "Physical Eyedropper";
 "Cuentagotas físico (haz clic sobre la imagen o ⌥+clic para tomar una receta física)" = "Physical eyedropper (click on the image or ⌥+click to sample a physical recipe)";
@@ -212,6 +219,7 @@
 "El motor gráfico no está listo para completar «%@»." = "The graphics engine is not ready to complete “%@”.";
 "El motor gráfico reportó un error crítico durante la operación de archivo." = "The graphics engine reported a critical error during the file operation.";
 "El motor gráfico se detuvo tras un error interno" = "The graphics engine stopped after an internal error";
+"El pigmento fluye mientras el papel está húmedo. Pulsa D para secar la capa al instante." = "Pigment flows while the paper is wet. Press D to dry the layer instantly.";
 "El útil tiene agua limpia" = "The brush holds clean water";
 "Elegir destino…" = "Choose Destination…";
 "Elegir imagen de referencia" = "Choose Reference Image";
@@ -219,6 +227,8 @@
 "Elige el formato y el soporte de algodón físico para iniciar una nueva obra." = "Choose the format and physical cotton support to start a new artwork.";
 "Eliminar capa" = "Delete Layer";
 "Eliminar capa activa" = "Delete active layer";
+"Empezar a pintar" = "Start painting";
+"Enjuaga el pincel" = "Rinse the brush";
 "Enjuaga el útil con agua limpia (carga 0%)" = "Rinses the brush with clean water (0% load)";
 "Enjuagar el útil pictórico en el vaso de agua (W)" = "Rinse painting tool in water jar (W)";
 "Enjuagar pincel, secar capa, pausar secado, humedecer soporte o mapa de humedad" = "Rinse brush, dry layer, pause drying, wet support, or wetness map";
@@ -279,6 +289,7 @@
 "Formato del pliego" = "Sheet Format";
 "Fricción pincel seco" = "Dry-Brush Friction";
 "Ftalo" = "Phthalo";
+"Fusionando capas…" = "Merging layers…";
 "Fusionar capa activa hacia abajo" = "Merge active layer down";
 "Fusionar hacia abajo" = "Merge Down";
 "Fusionar hacia abajo (seca si está húmeda)" = "Merge down (dries if wet)";
@@ -348,6 +359,7 @@
 "Imagen de referencia (%@)" = "Reference image (%@)";
 "Imagen de referencia…" = "Reference Image…";
 "Imagen exportada" = "Image exported";
+"Inclina el pliego" = "Tilt the sheet";
 "Inclinación del lienzo" = "Canvas Tilt";
 "Incompatibilidad de ABI entre la app y el motor nativo: se esperaba la versión %lld, pero se encontró la versión %lld." = "ABI mismatch between the app and native engine: expected version %lld, found version %lld.";
 "Incompatibilidad de versión del motor gráfico" = "Graphics engine version mismatch";
@@ -447,8 +459,10 @@
 "No se pudo abrir «%@»" = "Could not open “%@”";
 "No se pudo cargar la imagen" = "Could not load image";
 "No se pudo exportar «%@»" = "Could not export “%@”";
+"No se pudo fusionar la capa" = "Could not merge the layer";
 "No se pudo guardar «%@»" = "Could not save “%@”";
 "No se pudo restaurar la recuperación automática" = "Could not restore autosave recovery";
+"No se pudo secar la capa" = "Could not dry the layer";
 "Nombre de capa" = "Layer name";
 "Nombre de la mezcla" = "Mixture name";
 "Nombre del pigmento" = "Pigment name";
@@ -506,6 +520,7 @@
 "Pincel de agua" = "Water Brush";
 "Pincel de agua · alternar con último pincel" = "Water brush · toggle with last paint brush";
 "Pincel seco rugoso · atrapa las crestas del algodón" = "Rough dry brush · catches the cotton tooth";
+"Pinta con agua real" = "Paint with real water";
 "Pirrol" = "Pyrrol";
 "Plano" = "Flat";
 "Plumilla" = "Dip Pen";
@@ -523,6 +538,8 @@
 "Preferencias del estudio…" = "Studio Preferences…";
 "Prepara un pigmento antes de guardar" = "Mix a pigment before saving";
 "Presión" = "Pressure";
+"Pulsa I sobre el lienzo para recuperar los pigmentos de una mezcla." = "Press I on the canvas to recover the pigments of a mix.";
+"Pulsa W para lavar el útil en el vaso de agua antes de cambiar de color." = "Press W to rinse the tool in the water jar before switching colors.";
 "Pulsa para cargar esta mezcla guardada" = "Click to load this saved mixture";
 "Pulsa para guardar la mezcla activa en este pocillo" = "Click to save the active mixture into this well";
 "Punta almendrada · pétalos y veladuras suaves" = "Almond tip · petals and soft glazes";
@@ -600,6 +617,8 @@
 "Se perdió la conexión con el dispositivo gráfico (GPU)" = "Connection to the graphics device (GPU) was lost";
 "Seca" = "Dry";
 "Secado físico completado" = "Physical drying completed";
+"Secado instantáneo" = "Instant drying";
+"Secando la capa…" = "Drying layer…";
 "Secar" = "Dry";
 "Secar (D)" = "Dry (D)";
 "Secar capa al instante" = "Dry Layer Instantly";
@@ -643,6 +662,7 @@
 "Tinta oriental · gran contraste y barrido seco veloz" = "East Asian ink · high contrast and swift dry-brush sweep";
 "Titanio" = "Titanium";
 "Toca o arrastra para soltar agua limpia y diluir los lavados en la porcelana" = "Click or drag to drop clean water and dilute washes on the porcelain";
+"Toma la receta del papel" = "Pick the recipe from the paper";
 "Tono +" = "Hue +";
 "Tono físico sintetizado" = "Physical pigment synthesized";
 "Tono objetivo" = "Target hue";
@@ -665,6 +685,7 @@
 "Veladura" = "Glaze";
 "Velocidad de secado" = "Drying Speed";
 "Ver pliego al 100 % real" = "View sheet at 100% actual size";
+"Ver todos los atajos" = "See all shortcuts";
 "Violeta" = "Violet";
 "Viridian" = "Viridian";
 "Visualiza la distribución de agua húmeda sobre el algodón" = "Visualizes wet water distribution across the cotton paper";

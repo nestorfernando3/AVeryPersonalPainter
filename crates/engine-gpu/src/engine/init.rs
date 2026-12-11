@@ -101,12 +101,17 @@ impl WatercolorEngine {
                 let tray_buf = Arc::clone(&pigment_uniform_buffer);
                 let tray_handle = scope.spawn(|| CeramicMixingTray::new(device_ref, tray_buf));
                 let pipes = Arc::new(WatercolorPipelines::new(device_ref, queue_ref));
-                let (comp, vp) = comp_handle.join().expect("compositor init thread panicked");
-                let tray = tray_handle
-                    .join()
-                    .expect("mixing tray init thread panicked");
-                (pipes, comp, vp, tray)
-            });
+                // A panicking init thread surfaces as a typed error instead of unwinding through FFI.
+                let (comp, vp) = comp_handle.join().map_err(|_| {
+                    EngineError::Io(
+                        "compositor pipeline initialization thread panicked".to_string(),
+                    )
+                })?;
+                let tray = tray_handle.join().map_err(|_| {
+                    EngineError::Io("mixing tray initialization thread panicked".to_string())
+                })?;
+                Ok::<_, EngineError>((pipes, comp, vp, tray))
+            })?;
 
         let support_map = paper_thread.join().unwrap_or_else(|_| {
             ProceduralColdPressSupport::generate(SUPPORT_TEXTURE_SIZE, support_desc)
@@ -263,6 +268,7 @@ impl WatercolorEngine {
             compositor,
             viewport_renderer,
             sim_accumulator: 0.0,
+            last_layer_props_undo: None,
             ema_fps: 120.0,
             ema_frame_ms: 0.0,
         })
