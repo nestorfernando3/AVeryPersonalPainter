@@ -10,12 +10,21 @@ style = "both"
 prefix_with_name = true
 
 [export]
+exclude = [
+    "objc_retain",
+    "objc_release",
+]
 include = [
+    "AVPP_ABI_VERSION",
     "AvppEngine",
+    "AvppStatus",
     "StrokeSampleC",
     "EngineTelemetryC",
     "ViewportStateC",
+    "AvppSafeInsetsC",
+    "AvppBrushDynamicsC",
     "AvppToolKind",
+    "AvppMixingTrayMode",
     "AvppPigmentId",
     "AvppCanvasPreset",
     "AvppRenderMode",
@@ -28,6 +37,7 @@ include = [
     "AvppExportFormat",
     "AvppCustomOpacityLevel",
     "AvppPigmentSetKind",
+    "AvppLayerBlendMode",
     "AvppLayerInfoC",
     "AvppRecipeC",
     "AvppSampledRecipeC",
