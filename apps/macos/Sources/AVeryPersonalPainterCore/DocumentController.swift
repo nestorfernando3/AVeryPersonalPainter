@@ -90,8 +90,14 @@ public enum ExportFormatChoice: UInt32, CaseIterable, Identifiable, Sendable {
     case png8Srgb = 2
     case jpegDisplayP3 = 3
     case jpegSrgb = 4
+    case openRasterLayers = 5
+    /// Not an engine image format: the undo history replayed headlessly and encoded to H.264.
+    case timelapseMovie = 100
 
     public var id: UInt32 { rawValue }
+
+    /// `true` for the time-lapse film, which is produced by `TimelapseMovieWriter`, not `engine_export_image`.
+    public var isTimelapse: Bool { self == .timelapseMovie }
 
     public var label: String {
         switch self {
@@ -100,6 +106,8 @@ public enum ExportFormatChoice: UInt32, CaseIterable, Identifiable, Sendable {
         case .png8Srgb: StudioL10n.string("PNG 8-bit · sRGB perceptual")
         case .jpegDisplayP3: StudioL10n.string("JPEG · Display P3")
         case .jpegSrgb: StudioL10n.string("JPEG · sRGB perceptual")
+        case .openRasterLayers: StudioL10n.string("OpenRaster por capas")
+        case .timelapseMovie: StudioL10n.string("Time-lapse del proceso")
         }
     }
 
@@ -110,6 +118,8 @@ public enum ExportFormatChoice: UInt32, CaseIterable, Identifiable, Sendable {
         case .png8Srgb: StudioL10n.string("Conversión perceptual OKLCh → sRGB fiel para web")
         case .jpegDisplayP3: StudioL10n.string("Compresión ligera con perfil ICC Display P3")
         case .jpegSrgb: StudioL10n.string("Compatibilidad universal con mapeo perceptual OKLCh")
+        case .openRasterLayers: StudioL10n.string("Papel y una capa por PNG para Krita o GIMP; para seguir pintando, guarda en .avpp")
+        case .timelapseMovie: StudioL10n.string("Vídeo H.264 con cada paso del historial, sin tocar la obra abierta")
         }
     }
 
@@ -117,6 +127,8 @@ public enum ExportFormatChoice: UInt32, CaseIterable, Identifiable, Sendable {
         switch self {
         case .png8DisplayP3, .png16DisplayP3, .png8Srgb: "png"
         case .jpegDisplayP3, .jpegSrgb: "jpg"
+        case .openRasterLayers: "ora"
+        case .timelapseMovie: "mov"
         }
     }
 
@@ -127,6 +139,10 @@ public enum ExportFormatChoice: UInt32, CaseIterable, Identifiable, Sendable {
         case .png8Srgb: UInt32(AvppExportFormat_Png8Srgb.rawValue)
         case .jpegDisplayP3: UInt32(AvppExportFormat_JpegDisplayP3.rawValue)
         case .jpegSrgb: UInt32(AvppExportFormat_JpegSrgb.rawValue)
+        case .openRasterLayers: UInt32(AvppExportFormat_OpenRasterLayers.rawValue)
+        // Never sent to `engine_export_image` (routed to the time-lapse path); an invalid value
+        // makes any accidental call fail with `InvalidArgument` instead of exporting something else.
+        case .timelapseMovie: UInt32.max
         }
     }
 }
@@ -846,7 +862,7 @@ public final class DocumentController {
         switch result {
         case .success:
             onToast?(
-                StudioL10n.string("Imagen exportada"),
+                format.isTimelapse ? StudioL10n.string("Time-lapse exportado") : StudioL10n.string("Imagen exportada"),
                 "\(standardized.lastPathComponent) · \(format.label)"
             )
         case .failure(let error):

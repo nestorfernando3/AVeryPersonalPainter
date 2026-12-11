@@ -8,7 +8,8 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use engine_core::{
-    display_p3_icc_profile, gamut_map_linear_p3_oklch, linear_p3_to_oklab, ColorP3, ExportFormat,
+    display_p3_icc_profile, gamut_map_linear_p3_oklch, linear_p3_to_oklab, srgb_icc_profile,
+    ColorP3, ExportFormat,
 };
 use flate2::{Compress, Compression, FlushCompress, Status};
 use half::f16;
@@ -43,6 +44,8 @@ const LINEAR_SRGB_TO_LINEAR_P3: [[f64; 3]; 3] = [
 enum PngColorProfile {
     DisplayP3Icc,
     SrgbPerceptual,
+    /// Embedded sRGB ICC profile (`iCCP`) instead of the `sRGB` chunk (OpenRaster layers, ADR-0008).
+    SrgbIcc,
 }
 
 struct ParallelIdatStrip {
@@ -159,6 +162,19 @@ fn display_p3_iccp_chunk_data() -> &'static [u8] {
         let icc = display_p3_icc_profile();
         let mut out = Vec::with_capacity(icc.len() + 32);
         out.extend_from_slice(b"ICC Profile\0");
+        out.push(0u8); // Compression method 0: zlib deflate
+        let mut comp = Compress::new(Compression::default(), true);
+        let _ = deflate_push(&mut comp, &icc, &mut out, FlushCompress::Finish);
+        out
+    })
+}
+
+fn srgb_iccp_chunk_data() -> &'static [u8] {
+    static ICCP: OnceLock<Vec<u8>> = OnceLock::new();
+    ICCP.get_or_init(|| {
+        let icc = srgb_icc_profile();
+        let mut out = Vec::with_capacity(icc.len() + 32);
+        out.extend_from_slice(b"sRGB\0");
         out.push(0u8); // Compression method 0: zlib deflate
         let mut comp = Compress::new(Compression::default(), true);
         let _ = deflate_push(&mut comp, &icc, &mut out, FlushCompress::Finish);
@@ -302,6 +318,9 @@ fn write_png_from_strips<W: Write>(
     match profile {
         PngColorProfile::DisplayP3Icc => {
             write_png_chunk(writer, b"iCCP", display_p3_iccp_chunk_data())?;
+        }
+        PngColorProfile::SrgbIcc => {
+            write_png_chunk(writer, b"iCCP", srgb_iccp_chunk_data())?;
         }
         PngColorProfile::SrgbPerceptual => {
             write_png_chunk(writer, b"sRGB", &[0u8])?;
@@ -883,6 +902,12 @@ pub fn export_linear_p3_image(
                 .map_err(|e| EngineError::Io(format!("JPEG sRGB encode failed: {e}")))?;
             jpeg_bytes
         }
+        ExportFormat::OpenRasterLayers => {
+            return Err(EngineError::Io(
+                "OpenRaster is a layered export: use WatercolorEngine::export_openraster"
+                    .to_string(),
+            ));
+        }
     };
 
     write_bytes_atomic(path, &encoded)
@@ -1070,6 +1095,9 @@ pub fn export_rgba16f_p3_image(
                     .map_err(|e| EngineError::Io(format!("PNG8 sRGB flush failed: {e}")))
             })
         }
+        ExportFormat::OpenRasterLayers => Err(EngineError::Io(
+            "OpenRaster is a layered export: use WatercolorEngine::export_openraster".to_string(),
+        )),
         ExportFormat::JpegDisplayP3 | ExportFormat::JpegSrgb => {
             let is_p3 = matches!(format, ExportFormat::JpegDisplayP3);
             let oetf_f16 = f16_oetf_u8_lut();
@@ -1153,6 +1181,437 @@ pub fn export_rgba16f_p3_image(
                 .map_err(|e| EngineError::Io(format!("JPEG encode failed: {e}")))?;
             write_bytes_atomic(path, &jpeg_bytes)
         }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Layered OpenRaster export (ADR-0008)
+// ---------------------------------------------------------------------------------------------
+
+/// OpenRaster `mimetype` payload (must be the first, uncompressed ZIP entry).
+pub const ORA_MIMETYPE: &str = "image/openraster";
+/// Longest side of `Thumbnails/thumbnail.png` mandated by the OpenRaster specification.
+pub const ORA_THUMBNAIL_MAX_SIDE: u32 = 256;
+/// Overshoot (normalized encoded units) above which a filter channel counts as clipped.
+const ORA_CLIP_TOLERANCE: f32 = 1.0 / 255.0;
+
+/// W3C compositing operator an OpenRaster reader must apply to an exported layer.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum OraCompositeOp {
+    /// `svg:src-over`: opaque paper base.
+    SrcOver,
+    /// `svg:multiply`: transmission filter of `Normal` and `MultiplyGlaze` layers.
+    Multiply,
+    /// `svg:screen`: luminous lift of `ScreenLight` layers.
+    Screen,
+}
+
+impl OraCompositeOp {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::SrcOver => "svg:src-over",
+            Self::Multiply => "svg:multiply",
+            Self::Screen => "svg:screen",
+        }
+    }
+}
+
+/// One `<layer>` element of `stack.xml`.
+#[derive(Clone, Debug)]
+pub struct OraLayerEntry {
+    pub name: String,
+    pub src: String,
+    pub visible: bool,
+    pub op: OraCompositeOp,
+    pub locked: bool,
+}
+
+/// Summary of a finished layered OpenRaster export.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct OraExportReport {
+    /// Painted layers written (the paper base layer is not counted).
+    pub layer_count: u32,
+    /// Pixels where a multiply/screen layer had to be clamped (within the tolerated fraction):
+    /// the reader cannot reproduce them exactly.
+    pub clipped_pixels: u64,
+}
+
+fn parallel_row_chunks<T, F>(out: &mut [T], row_len: usize, height: usize, f: F)
+where
+    T: Send,
+    F: Fn(usize, &mut [T]) + Sync,
+{
+    if height == 0 || row_len == 0 {
+        return;
+    }
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(1, 10)
+        .min(height);
+    let chunk_rows = height.div_ceil(threads);
+    let f_ref = &f;
+    std::thread::scope(|scope| {
+        for (idx, chunk) in out.chunks_mut(chunk_rows * row_len).enumerate() {
+            scope.spawn(move || f_ref(idx * chunk_rows, chunk));
+        }
+    });
+}
+
+/// Convert a mapped `Rgba16Float` Linear Display P3 composite into perceptually gamut-mapped,
+/// transfer-encoded sRGB `[r, g, b]` triplets normalized to `u16` (the domain OpenRaster readers blend in).
+pub(crate) fn mapped_f16_p3_to_srgb_rgb16(
+    width: u32,
+    height: u32,
+    mapped_f16_bytes: &[u8],
+    padded_bytes_per_row: u32,
+) -> Result<Vec<u16>, EngineError> {
+    let wu = width as usize;
+    let hu = height as usize;
+    let unpadded_bpr = checked_rgba_len(width, 1, 8)?;
+    let padded_bpr = padded_bytes_per_row as usize;
+    if padded_bpr < unpadded_bpr || mapped_f16_bytes.len() < padded_bpr.saturating_mul(hu) {
+        return Err(EngineError::Io(format!(
+            "mapped f16 composite too small for {width}x{height} (padded row {padded_bpr} B)"
+        )));
+    }
+    let f16_f32 = f16_to_f32_lut();
+    let mut out = vec![0u16; wu * hu * 3];
+    parallel_row_chunks(&mut out, wu * 3, hu, |y0, chunk| {
+        for (row_off, dst_row) in chunk.chunks_mut(wu * 3).enumerate() {
+            let y = y0 + row_off;
+            let row_bytes = &mapped_f16_bytes[y * padded_bpr..y * padded_bpr + unpadded_bpr];
+            let halves: &[u16] = bytemuck::cast_slice(row_bytes);
+            let (src_px, _) = halves.as_chunks::<4>();
+            let (dst_px, _) = dst_row.as_chunks_mut::<3>();
+            for (px, dst) in src_px.iter().zip(dst_px.iter_mut()) {
+                let srgb = gamut_map_linear_p3_to_linear_srgb_oklch(ColorP3 {
+                    r: f16_f32[px[0] as usize],
+                    g: f16_f32[px[1] as usize],
+                    b: f16_f32[px[2] as usize],
+                });
+                dst[0] = linear_to_oetf_u16(srgb[0]);
+                dst[1] = linear_to_oetf_u16(srgb[1]);
+                dst[2] = linear_to_oetf_u16(srgb[2]);
+            }
+        }
+    });
+    Ok(out)
+}
+
+#[inline]
+fn u16_unit(v: u16) -> f32 {
+    v as f32 / 65535.0
+}
+
+#[inline]
+fn unit_u16(v: f32) -> u16 {
+    (v.clamp(0.0, 1.0) * 65535.0).round() as u16
+}
+
+/// Derive one OpenRaster pixel (`[r, g, b, a]`, unit floats, straight alpha) that turns the encoded
+/// `backdrop` (everything visible below the layer, paper included) into the encoded `target` (the
+/// same stack with the layer added) under W3C compositing on an opaque backdrop (ADR-0008).
+///
+/// * `Multiply`: filter `M = target / backdrop`, minimal alpha `a = 1 - min(M)`, colour
+///   `(M - min) / a`, so `cb * (1 - a + a * C) == cb * M`.
+/// * `Screen`: lift `s = 1 - (1 - target) / (1 - backdrop)`, alpha `a = max(s)`, colour `s / a`,
+///   so `cb + a * C * (1 - cb) == 1 - (1 - cb) * (1 - s)`.
+/// * `SrcOver`: minimal alpha that keeps `C = backdrop + (target - backdrop) / a` inside `[0, 1]`;
+///   exact for any change.
+///
+/// Returns the pixel and whether a channel had to be clamped (only possible for multiply/screen).
+pub fn derive_ora_filter_pixel(
+    backdrop: [f32; 3],
+    target: [f32; 3],
+    op: OraCompositeOp,
+) -> ([f32; 4], bool) {
+    const A_EPS: f32 = 0.5 / 65535.0;
+    let mut f = [0.0f32; 3];
+    let mut clipped = false;
+    match op {
+        OraCompositeOp::Multiply => {
+            for c in 0..3 {
+                let raw = if backdrop[c] > 1e-6 {
+                    target[c] / backdrop[c]
+                } else {
+                    1.0
+                };
+                clipped |= target[c] > backdrop[c] + ORA_CLIP_TOLERANCE;
+                f[c] = raw.clamp(0.0, 1.0);
+            }
+            let min = f[0].min(f[1]).min(f[2]);
+            let a = 1.0 - min;
+            if a <= A_EPS {
+                return ([0.0; 4], clipped);
+            }
+            (
+                [(f[0] - min) / a, (f[1] - min) / a, (f[2] - min) / a, a],
+                clipped,
+            )
+        }
+        OraCompositeOp::Screen => {
+            for c in 0..3 {
+                let headroom = 1.0 - backdrop[c];
+                let raw = if headroom > 1e-6 {
+                    1.0 - (1.0 - target[c]) / headroom
+                } else {
+                    0.0
+                };
+                clipped |= target[c] + ORA_CLIP_TOLERANCE < backdrop[c];
+                f[c] = raw.clamp(0.0, 1.0);
+            }
+            let a = f[0].max(f[1]).max(f[2]);
+            if a <= A_EPS {
+                return ([0.0; 4], clipped);
+            }
+            ([f[0] / a, f[1] / a, f[2] / a, a], clipped)
+        }
+        OraCompositeOp::SrcOver => {
+            let mut a = 0.0f32;
+            for c in 0..3 {
+                let (b, t) = (backdrop[c], target[c].clamp(0.0, 1.0));
+                let need = if t > b {
+                    (t - b) / (1.0 - b).max(1e-6)
+                } else {
+                    (b - t) / b.max(1e-6)
+                };
+                a = a.max(need);
+            }
+            let a = a.min(1.0);
+            if a <= A_EPS {
+                return ([0.0; 4], false);
+            }
+            for c in 0..3 {
+                f[c] = (backdrop[c] + (target[c] - backdrop[c]) / a).clamp(0.0, 1.0);
+            }
+            ([f[0], f[1], f[2], a], false)
+        }
+    }
+}
+
+#[inline]
+fn rgb16_unit_at(buf: &[u16], p: usize) -> [f32; 3] {
+    [u16_unit(buf[p]), u16_unit(buf[p + 1]), u16_unit(buf[p + 2])]
+}
+
+/// Pick the operator that reproduces a layer's measured effect: `Multiply` when it only darkens
+/// (transparent watercolour), `Screen` when it only lightens, `SrcOver` when it does both
+/// (e.g. an opaque light pigment over a dark wash). A small fraction of clamped pixels
+/// (`<= 0.2 %` of the pixels the layer changes) is tolerated before falling back.
+pub(crate) fn choose_ora_composite_op(
+    backdrop_rgb16: &[u16],
+    target_rgb16: &[u16],
+) -> OraCompositeOp {
+    let (mut changed, mut lightens, mut darkens) = (0u64, 0u64, 0u64);
+    for p in (0..backdrop_rgb16.len().min(target_rgb16.len())).step_by(3) {
+        let b = rgb16_unit_at(backdrop_rgb16, p);
+        let t = rgb16_unit_at(target_rgb16, p);
+        let up = (0..3).any(|c| t[c] > b[c] + ORA_CLIP_TOLERANCE);
+        let down = (0..3).any(|c| t[c] + ORA_CLIP_TOLERANCE < b[c]);
+        changed += u64::from(up || down);
+        lightens += u64::from(up);
+        darkens += u64::from(down);
+    }
+    let allowed = changed / 500;
+    if lightens <= allowed {
+        OraCompositeOp::Multiply
+    } else if darkens <= allowed {
+        OraCompositeOp::Screen
+    } else {
+        OraCompositeOp::SrcOver
+    }
+}
+
+/// Derive a full OpenRaster layer (big-endian RGBA16) from encoded sRGB backdrop and target renders.
+pub(crate) fn derive_ora_filter_layer_rgba16be(
+    width: u32,
+    height: u32,
+    backdrop_rgb16: &[u16],
+    target_rgb16: &[u16],
+    op: OraCompositeOp,
+) -> Result<(Vec<u8>, u64), EngineError> {
+    let wu = width as usize;
+    let hu = height as usize;
+    let n = wu * hu;
+    if backdrop_rgb16.len() != n * 3 || target_rgb16.len() != n * 3 {
+        return Err(EngineError::Io(format!(
+            "OpenRaster layer derivation buffer mismatch for {width}x{height}"
+        )));
+    }
+    let mut out = vec![0u8; n * 8];
+    let clipped = std::sync::atomic::AtomicU64::new(0);
+    parallel_row_chunks(&mut out, wu * 8, hu, |y0, chunk| {
+        let mut local_clipped = 0u64;
+        let (dst_px, _) = chunk.as_chunks_mut::<8>();
+        for (i, dst) in dst_px.iter_mut().enumerate() {
+            let p = (y0 * wu + i) * 3;
+            let (px, was_clipped) = derive_ora_filter_pixel(
+                rgb16_unit_at(backdrop_rgb16, p),
+                rgb16_unit_at(target_rgb16, p),
+                op,
+            );
+            local_clipped += u64::from(was_clipped);
+            for c in 0..4 {
+                dst[c * 2..c * 2 + 2].copy_from_slice(&unit_u16(px[c]).to_be_bytes());
+            }
+        }
+        clipped.fetch_add(local_clipped, std::sync::atomic::Ordering::Relaxed);
+    });
+    Ok((out, clipped.into_inner()))
+}
+
+/// Expand encoded RGB16 triplets into an opaque big-endian RGBA16 buffer.
+pub(crate) fn opaque_rgb16_to_rgba16be(rgb16: &[u16]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(rgb16.len() / 3 * 8);
+    for px in rgb16.as_chunks::<3>().0 {
+        out.extend_from_slice(&px[0].to_be_bytes());
+        out.extend_from_slice(&px[1].to_be_bytes());
+        out.extend_from_slice(&px[2].to_be_bytes());
+        out.extend_from_slice(&u16::MAX.to_be_bytes());
+    }
+    out
+}
+
+/// Box-filter encoded RGB16 down to an opaque RGBA8 thumbnail whose longest side is `max_side`.
+pub(crate) fn thumbnail_rgba8_from_rgb16(
+    width: u32,
+    height: u32,
+    rgb16: &[u16],
+    max_side: u32,
+) -> (u32, u32, Vec<u8>) {
+    let longest = width.max(height).max(1);
+    let (tw, th) = if longest <= max_side {
+        (width.max(1), height.max(1))
+    } else {
+        (
+            ((width as u64 * max_side as u64) / longest as u64).max(1) as u32,
+            ((height as u64 * max_side as u64) / longest as u64).max(1) as u32,
+        )
+    };
+    let (wu, hu) = (width as usize, height as usize);
+    let mut out = vec![0u8; tw as usize * th as usize * 4];
+    for ty in 0..th as usize {
+        let y0 = ty * hu / th as usize;
+        let y1 = ((ty + 1) * hu / th as usize).max(y0 + 1).min(hu);
+        for tx in 0..tw as usize {
+            let x0 = tx * wu / tw as usize;
+            let x1 = ((tx + 1) * wu / tw as usize).max(x0 + 1).min(wu);
+            let mut acc = [0u64; 3];
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let p = (y * wu + x) * 3;
+                    acc[0] += rgb16[p] as u64;
+                    acc[1] += rgb16[p + 1] as u64;
+                    acc[2] += rgb16[p + 2] as u64;
+                }
+            }
+            let count = ((y1 - y0) * (x1 - x0)).max(1) as u64;
+            let o = (ty * tw as usize + tx) * 4;
+            for c in 0..3 {
+                out[o + c] = ((acc[c] / count + 128) / 257).min(255) as u8;
+            }
+            out[o + 3] = 255;
+        }
+    }
+    (tw, th, out)
+}
+
+/// Encode big-endian sRGB RGBA16 into a 16-bit PNG carrying an embedded sRGB ICC profile.
+pub(crate) fn encode_png_rgba16_srgb(
+    width: u32,
+    height: u32,
+    rgba16_be: &[u8],
+) -> Result<Vec<u8>, EngineError> {
+    let expected = checked_rgba_len(width, height, 8)?;
+    if rgba16_be.len() != expected {
+        return Err(EngineError::Io(format!(
+            "sRGB RGBA16 buffer size mismatch: expected {expected} bytes for {width}x{height}, got {}",
+            rgba16_be.len()
+        )));
+    }
+    let row_bytes = (width as usize) * 8;
+    encode_png_parallel_vec(width, height, 16, PngColorProfile::SrgbIcc, |y, dst| {
+        dst.copy_from_slice(&rgba16_be[y * row_bytes..(y + 1) * row_bytes]);
+    })
+}
+
+/// Encode an sRGB RGBA8 buffer (used for the OpenRaster thumbnail).
+pub(crate) fn encode_png_rgba8_srgb_bytes(
+    width: u32,
+    height: u32,
+    rgba8: &[u8],
+) -> Result<Vec<u8>, EngineError> {
+    encode_png_rgba8_srgb(width, height, rgba8)
+}
+
+fn xml_escape_attr(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            c if (c as u32) < 0x20 && c != '\t' => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Build OpenRaster 0.0.6 `stack.xml` (layers listed top-most first, as the spec requires).
+pub fn ora_stack_xml(width: u32, height: u32, layers_top_to_bottom: &[OraLayerEntry]) -> String {
+    let mut xml = String::new();
+    xml.push_str("<?xml version='1.0' encoding='UTF-8'?>\n");
+    xml.push_str(&format!(
+        "<image version=\"0.0.6\" w=\"{width}\" h=\"{height}\">\n <stack>\n"
+    ));
+    for layer in layers_top_to_bottom {
+        xml.push_str(&format!(
+            "  <layer name=\"{}\" src=\"{}\" x=\"0\" y=\"0\" opacity=\"1.000\" visibility=\"{}\" composite-op=\"{}\"{}/>\n",
+            xml_escape_attr(&layer.name),
+            xml_escape_attr(&layer.src),
+            if layer.visible { "visible" } else { "hidden" },
+            layer.op.as_str(),
+            if layer.locked { " edit-locked=\"true\"" } else { "" },
+        ));
+    }
+    xml.push_str(" </stack>\n</image>\n");
+    xml
+}
+
+/// Streaming OpenRaster ZIP writer: `mimetype` first and stored, every entry stored (PNG payloads
+/// are already deflated).
+pub(crate) struct OraZipWriter<W: Write + std::io::Seek> {
+    zip: zip::ZipWriter<W>,
+}
+
+impl<W: Write + std::io::Seek> OraZipWriter<W> {
+    pub(crate) fn new(inner: W) -> Result<Self, EngineError> {
+        let mut writer = Self {
+            zip: zip::ZipWriter::new(inner),
+        };
+        writer.add("mimetype", ORA_MIMETYPE.as_bytes())?;
+        Ok(writer)
+    }
+
+    pub(crate) fn add(&mut self, name: &str, bytes: &[u8]) -> Result<(), EngineError> {
+        let stored = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        self.zip
+            .start_file(name, stored)
+            .map_err(|e| EngineError::Io(format!("ORA zip start '{name}' failed: {e}")))?;
+        self.zip
+            .write_all(bytes)
+            .map_err(|e| EngineError::Io(format!("ORA zip write '{name}' failed: {e}")))
+    }
+
+    pub(crate) fn finish(self) -> Result<W, EngineError> {
+        self.zip
+            .finish()
+            .map_err(|e| EngineError::Io(format!("ORA zip finish failed: {e}")))
     }
 }
 

@@ -248,7 +248,12 @@ enum StudioFilePanels {
         let panel = NSSavePanel()
         panel.title = StudioL10n.string("Exportar imagen (\(format.label))")
         panel.prompt = StudioL10n.string("Exportar")
-        panel.allowedContentTypes = format.fileExtension == "png" ? [.png] : [.jpeg]
+        panel.allowedContentTypes = switch format {
+        case .png8DisplayP3, .png16DisplayP3, .png8Srgb: [.png]
+        case .jpegDisplayP3, .jpegSrgb: [.jpeg]
+        case .timelapseMovie: [.quickTimeMovie]
+        case .openRasterLayers: [UTType(filenameExtension: "ora", conformingTo: .zip) ?? .zip]
+        }
         panel.canCreateDirectories = true
         panel.nameFieldStringValue = "\(model.documentDisplayTitle).\(format.fileExtension)"
 

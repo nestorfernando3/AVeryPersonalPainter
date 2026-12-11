@@ -15,6 +15,11 @@ Todos los cambios relevantes de **AVeryPersonalPainter** se documentan en este a
 - **Película amarillenta translúcida** en el lienzo del estudio; nunca aparece en exportaciones, miniaturas ni previsualizaciones.
 - **Formato `.avpp` v2** con el canal `tiles_mask.lz4` y migración automática desde v1, más deshacer/rehacer por *tile*. Ver [ADR-0009](./docs/adr/0009-masking-fluid-reserve-channel.md).
 
+### Salidas: OpenRaster por capas, time-lapse y miniaturas de Quick Look
+- **Exportación OpenRaster por capas (`.ora`):** `mimetype`, `stack.xml`, `mergedimage.png`, miniatura y un PNG de 16 bits por capa más el papel. Cada capa se deriva en contexto, sobre el fondo de las capas visibles inferiores, como filtro `svg:multiply`, `svg:screen` o `src-over` elegido por medición; al recomponerla con las reglas W3C reproduce el compuesto Kubelka-Munk con un ΔE2000 medio de 0,02 o menos en las pruebas. Los PNG llevan un perfil ICC sRGB incrustado (`iCCP`) para que Krita no los lea como lineales. Ver [ADR-0008](./docs/adr/0008-layered-openraster-export-in-context-layer-filters.md). FFI: `AvppExportFormat_OpenRasterLayers = 5`.
+- **Time-lapse del proceso (`.mov`):** reproduce el historial de deshacer en un motor sin ventana, desde una copia del documento en memoria, y codifica un fotograma por paso a H.264 (8 fps, 2 s de pausa final) con AVFoundation. La obra abierta, su historial y su selección no cambian. FFI: `engine_export_timelapse_frames` con progreso y cancelación.
+- **Miniaturas de Quick Look para `.avpp`:** extensión `AvppThumbnail.appex` (`QLThumbnailProvider`) que lee el `preview.png` del archivo sin descomprimir el lienzo. `scripts/package-macos.sh` la compila con `swiftc -application-extension`, la incrusta en `Contents/PlugIns` y la firma con *sandbox*.
+
 ### Auditoría 2026-12-11 · segunda ronda
 - **E/S sin pérdida de trazos:** durante guardar, abrir, exportar, secar o fusionar se rechazan los trazos nuevos, las muestras de un trazo en curso se conservan sin límite y el lienzo muestra un velo si la operación dura más de 350 ms.
 - **Deshacer de propiedades de capa:** opacidad, visibilidad, bloqueo, modo de fusión y nombre; un arrastre continuo de opacidad cuenta como un solo paso.

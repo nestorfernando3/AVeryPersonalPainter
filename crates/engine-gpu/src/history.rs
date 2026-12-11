@@ -171,6 +171,21 @@ impl UndoHistory {
         }
     }
 
+    /// Clone of the undo stack, oldest step first (used by the time-lapse replay, which must not
+    /// touch the live history).
+    pub fn cloned_undo_steps(&self) -> Vec<UndoDelta> {
+        self.undo_stack.iter().cloned().collect()
+    }
+
+    /// Build an unbounded history holding `steps` (oldest first) as its undo stack.
+    pub fn from_undo_steps(steps: Vec<UndoDelta>) -> Self {
+        let mut history = Self::new(usize::MAX);
+        for step in steps {
+            history.push(step);
+        }
+        history
+    }
+
     pub fn push(&mut self, delta: UndoDelta) {
         self.clear_redo();
         let bytes = delta.estimated_bytes();

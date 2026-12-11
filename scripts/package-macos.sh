@@ -109,6 +109,12 @@ if [[ ! -f "$ENTITLEMENTS_FILE" ]]; then
 fi
 plutil -lint "$ENTITLEMENTS_FILE" >/dev/null
 
+# Quick Look Thumbnail extension (.appex) sources: SwiftPM cannot build app extensions, so the
+# extension is compiled with swiftc and embedded in Contents/PlugIns below.
+QL_EXT_DIR="$ROOT_DIR/apps/macos/Extensions/AvppThumbnail"
+QL_EXT_ENTITLEMENTS="$QL_EXT_DIR/AvppThumbnail.entitlements"
+plutil -lint "$QL_EXT_DIR/Info.plist" "$QL_EXT_ENTITLEMENTS" >/dev/null
+
 if [[ "$NOTARIZE" -eq 1 && -z "$SIGN_IDENTITY" ]]; then
     echo "Error: --notarize requires a Developer ID signing identity (--sign-identity or APPLE_SIGN_IDENTITY)." >&2
     exit 1
@@ -240,14 +246,39 @@ if [[ ! -d "$RESOURCES_DIR/AVeryPersonalPainter_AVeryPersonalPainterCore.bundle"
     exit 1
 fi
 
+# Build the Quick Look Thumbnail extension from its sources plus the shared, dependency-free
+# `AvppPreviewReader.swift` (the same file the app's Core module compiles and tests).
+echo "==> Building Quick Look Thumbnail extension (AvppThumbnail.appex)..."
+APPEX_DIR="$CONTENTS_DIR/PlugIns/AvppThumbnail.appex"
+mkdir -p "$APPEX_DIR/Contents/MacOS"
+SWIFTC_OPT=(-Onone -g)
+if [[ "$CONFIG" == "release" ]]; then
+    SWIFTC_OPT=(-O)
+fi
+xcrun swiftc "${SWIFTC_OPT[@]}" -swift-version 5 \
+    -module-name AvppThumbnail -parse-as-library -application-extension \
+    -target arm64-apple-macos14.0 -sdk "$(xcrun --show-sdk-path)" \
+    "$QL_EXT_DIR/ThumbnailProvider.swift" \
+    "$ROOT_DIR/apps/macos/Sources/AVeryPersonalPainterCore/AvppPreviewReader.swift" \
+    -framework QuickLookThumbnailing -framework AppKit -framework ImageIO \
+    -Xlinker -e -Xlinker _NSExtensionMain \
+    -o "$APPEX_DIR/Contents/MacOS/AvppThumbnail"
+if [[ "$CONFIG" == "release" ]]; then
+    strip -x "$APPEX_DIR/Contents/MacOS/AvppThumbnail"
+fi
+cp -X "$QL_EXT_DIR/Info.plist" "$APPEX_DIR/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $SHORT_VERSION" "$APPEX_DIR/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" "$APPEX_DIR/Contents/Info.plist"
+plutil -lint "$APPEX_DIR/Contents/Info.plist" >/dev/null
+
 xattr -cr "$STAGED_APP" 2>/dev/null || true
 
 sign_code_item() {
     local target="$1"
-    local use_entitlements="$2"
+    local entitlements="$2"
     local args=(--force --options runtime)
-    if [[ "$use_entitlements" -eq 1 ]]; then
-        args+=(--entitlements "$ENTITLEMENTS_FILE")
+    if [[ -n "$entitlements" ]]; then
+        args+=(--entitlements "$entitlements")
     fi
     if [[ -n "$SIGN_IDENTITY" ]]; then
         args+=(--timestamp --sign "$SIGN_IDENTITY")
@@ -268,7 +299,12 @@ fi
 for nested_root in "$CONTENTS_DIR/Frameworks" "$CONTENTS_DIR/PlugIns" "$CONTENTS_DIR/XPCServices" "$CONTENTS_DIR/Helpers"; do
     if [[ -d "$nested_root" ]]; then
         while IFS= read -r nested_item; do
-            sign_code_item "$nested_item" 0
+            if [[ "$nested_item" == "$APPEX_DIR" ]]; then
+                # App extensions must carry the App Sandbox entitlement.
+                sign_code_item "$nested_item" "$QL_EXT_ENTITLEMENTS"
+            else
+                sign_code_item "$nested_item" ""
+            fi
         done < <(
             find "$nested_root" -depth \( -name "*.dylib" -o -name "*.so" -o -name "*.framework" -o -name "*.xpc" -o -name "*.appex" -o -name "*.app" \)
         )
@@ -276,11 +312,16 @@ for nested_root in "$CONTENTS_DIR/Frameworks" "$CONTENTS_DIR/PlugIns" "$CONTENTS
 done
 
 # 2. Sign main Mach-O executable with explicit entitlements.
-sign_code_item "$MACOS_DIR/AVeryPersonalPainter" 1
+sign_code_item "$MACOS_DIR/AVeryPersonalPainter" "$ENTITLEMENTS_FILE"
 
 # 3. Sign outer .app bundle last (without --deep).
-sign_code_item "$STAGED_APP" 1
+sign_code_item "$STAGED_APP" "$ENTITLEMENTS_FILE"
 
+codesign --verify --strict --verbose=2 "$APPEX_DIR"
+codesign --display --entitlements - "$APPEX_DIR" 2>/dev/null | grep -q "com.apple.security.app-sandbox" || {
+    echo "Error: AvppThumbnail.appex is not signed with the App Sandbox entitlement" >&2
+    exit 1
+}
 codesign --verify --strict --verbose=2 "$MACOS_DIR/AVeryPersonalPainter"
 codesign --verify --strict --verbose=2 "$STAGED_APP"
 
