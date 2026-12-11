@@ -4719,13 +4719,22 @@ public final class StudioModel {
         pendingCanvasPresetChange = nil
     }
 
+    /// Confirms a requested canvas format change explicitly (immune to SwiftUI `.alert` dismissal
+    /// setting `isPresented = false` before invoking button action closures) and routes cleanly
+    /// through `createNewDocument`.
+    @discardableResult
+    public func confirmCanvasPresetChange(to requested: CanvasPresetChoice) -> Bool {
+        pendingCanvasPresetChange = nil
+        guard requested != canvasPreset else { return false }
+        createNewDocument(preset: requested, support: supportKind, warmth: supportWarmth)
+        return true
+    }
+
     /// Confirms the staged canvas format change and routes cleanly through `createNewDocument`.
     @discardableResult
     public func confirmPendingCanvasPresetChange() -> Bool {
         guard let requested = pendingCanvasPresetChange else { return false }
-        pendingCanvasPresetChange = nil
-        createNewDocument(preset: requested, support: supportKind, warmth: supportWarmth)
-        return true
+        return confirmCanvasPresetChange(to: requested)
     }
 
     private func syncDocumentStateAfterLoad() {

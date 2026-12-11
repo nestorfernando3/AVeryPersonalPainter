@@ -259,12 +259,12 @@ struct StudioView: View {
             "¿Cambiar el formato del pliego?",
             isPresented: isCanvasPresetConfirmationPresented,
             presenting: model.pendingCanvasPresetChange
-        ) { _ in
+        ) { requested in
             if model.hasUnsavedChanges {
                 Button("Guardar y crear pliego nuevo") {
                     let saved = StudioFilePanels.saveAvppDocument(model: model, forceSaveAs: false)
                     if saved {
-                        model.confirmPendingCanvasPresetChange()
+                        model.confirmCanvasPresetChange(to: requested)
                     } else {
                         model.cancelPendingCanvasPresetChange()
                     }
@@ -272,7 +272,7 @@ struct StudioView: View {
             }
 
             Button("Crear pliego nuevo", role: .destructive) {
-                model.confirmPendingCanvasPresetChange()
+                model.confirmCanvasPresetChange(to: requested)
             }
 
             Button("Cancelar", role: .cancel) {

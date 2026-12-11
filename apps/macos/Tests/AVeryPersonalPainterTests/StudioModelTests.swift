@@ -1270,6 +1270,30 @@ struct StudioModelTests {
         #expect(model.canvasPreset == .a4Landscape)
         #expect(!model.hasUnsavedChanges)
         #expect(model.currentDocumentURL == nil)
+
+        // Simulate macOS SwiftUI .alert(isPresented:presenting:) dismissal order:
+        // isPresented becomes false (clearing pendingCanvasPresetChange) BEFORE the button action runs.
+        model.markDocumentDirty()
+        model.requestCanvasPresetChange(.preset4K)
+        let capturedPresented = model.pendingCanvasPresetChange
+        #expect(capturedPresented == .preset4K)
+        model.cancelPendingCanvasPresetChange()
+        #expect(model.pendingCanvasPresetChange == nil)
+        #expect(model.canvasPreset == .a4Landscape)
+        #expect(model.hasUnsavedChanges)
+
+        if let requested = capturedPresented {
+            #expect(model.confirmCanvasPresetChange(to: requested))
+        }
+        #expect(model.canvasPreset == .preset4K)
+        #expect(model.pendingCanvasPresetChange == nil)
+        #expect(!model.hasUnsavedChanges)
+        #expect(model.currentDocumentURL == nil)
+
+        // Confirming the already-active preset is a non-destructive no-op
+        model.markDocumentDirty()
+        #expect(!model.confirmCanvasPresetChange(to: .preset4K))
+        #expect(model.hasUnsavedChanges)
     }
 
     @Test("Brush slider updates debounce UserDefaults writes and flush cleanly on termination")
