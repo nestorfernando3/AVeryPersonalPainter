@@ -1,7 +1,9 @@
 // O(1) Full-Screen Triangle Viewport Presenter (60–120 fps).
 // Supports safe-inset studio framing, true GPU trilinear mipmap sampling (zero moiré),
 // scale-invariant physical drop & contact shadows, warm architectural studio desk textures,
-// north-west paper deckle rim highlight, and triangular-PDF screen-space micro-dithering.
+// north-west paper deckle rim highlight, Display P3 vs sRGB display color-space conversion,
+// and triangular-PDF (TPDF) perceptual micro-dithering across BOTH desk & watercolor canvas
+// before 8-bit `Bgra8UnormSrgb` / `Rgba8UnormSrgb` output.
 
 struct ViewportUniforms {
     view_size: vec2<f32>,
@@ -10,7 +12,11 @@ struct ViewportUniforms {
     zoom: f32,
     rotation_rad: f32,
     flip_x: u32,
-    // Bit 0: direct_canvas_mode, Bit 1: transparent_desk, Bit 2: is_premultiplied_alpha
+    // Bit 0: direct_canvas_mode
+    // Bit 1: transparent_desk
+    // Bit 2: is_premultiplied_alpha
+    // Bit 3: output_srgb (0 = Display P3, 1 = convert Linear P3 -> Linear sRGB & clamp)
+    // Bit 4: enable_tpdf_dither (apply perceptual 8-bit TPDF dither to canvas washes)
     direct_canvas_mode: u32,
     scale_factor: f32,
     studio_theme: u32,
@@ -62,16 +68,69 @@ fn smooth_noise_2d(p: vec2<f32>) -> f32 {
     return mix(mix(a, b, w.x), mix(c, d, w.x), w.y);
 }
 
+// Exact CIE D65 Linear Display P3 -> Linear sRGB transformation matrix (rows sum to 1.0).
+// Prevents oversaturation when presenting onto standard sRGB / non-P3 displays.
+fn linear_p3_to_linear_srgb(p3: vec3<f32>) -> vec3<f32> {
+    let srgb = vec3<f32>(
+        1.22494018 * p3.r - 0.22494018 * p3.g,
+        -0.04205695 * p3.r + 1.04205695 * p3.g,
+        -0.01963755 * p3.r - 0.07863605 * p3.g + 1.09827360 * p3.b,
+    );
+    return clamp(srgb, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn linear_to_srgb_transfer(c: vec3<f32>) -> vec3<f32> {
+    let cl = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+    let lo = cl * 12.92;
+    let hi = 1.055 * pow(max(cl, vec3<f32>(0.0031308)), vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055);
+    return select(hi, lo, cl <= vec3<f32>(0.0031308));
+}
+
+fn srgb_to_linear_transfer(s: vec3<f32>) -> vec3<f32> {
+    let cl = clamp(s, vec3<f32>(0.0), vec3<f32>(1.0));
+    let lo = cl / 12.92;
+    let hi = pow((cl + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
+    return select(hi, lo, cl <= vec3<f32>(0.04045));
+}
+
+// Perceptual 8-bit Triangular-PDF (TPDF) screen-space dither applied in sRGB-encoded code space
+// before converting back to linear for the hardware `UnormSrgb` render target. Eliminates subtle
+// watercolor wash banding across dark shadows, midtones, and pale luminous highlights uniformly!
+fn apply_display_color_and_tpdf_dither(
+    linear_p3: vec3<f32>,
+    screen_pos: vec2<f32>,
+    output_srgb: bool,
+    enable_dither: bool,
+) -> vec3<f32> {
+    var col = select(clamp(linear_p3, vec3<f32>(0.0), vec3<f32>(1.0)), linear_p3_to_linear_srgb(linear_p3), output_srgb);
+    if (!enable_dither) {
+        return col;
+    }
+    // Zero-mean triangular PDF in [-1.0, +1.0] with independent per-channel decorrelation.
+    let r0 = screen_hash(screen_pos);
+    let r1 = screen_hash(screen_pos + vec2<f32>(17.0, 31.0));
+    let r2 = screen_hash(screen_pos + vec2<f32>(53.0, 11.0));
+    let r3 = screen_hash(screen_pos + vec2<f32>(71.0, 97.0));
+    let tpdf = vec3<f32>(r0 + r1 - 1.0, r1 + r2 - 1.0, r2 + r3 - 1.0);
+    let encoded = linear_to_srgb_transfer(col);
+    let dithered_enc = clamp(encoded + tpdf * (0.75 / 255.0), vec3<f32>(0.0), vec3<f32>(1.0));
+    col = srgb_to_linear_transfer(dithered_enc);
+    return col;
+}
+
 @fragment
 fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let is_direct = (u.direct_canvas_mode & 1u) != 0u;
     let is_transparent_desk = (u.direct_canvas_mode & 2u) != 0u;
     let is_premul = (u.direct_canvas_mode & 4u) != 0u;
+    let output_srgb = (u.direct_canvas_mode & 8u) != 0u;
+    let enable_dither = (u.direct_canvas_mode & 16u) != 0u;
 
     if (is_direct) {
         let uv = pos.xy / max(u.view_size, vec2<f32>(1.0));
-        let col = textureSampleLevel(composite_tex, composite_sampler, uv, 0.0).rgb;
-        return vec4<f32>(clamp(col, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+        let raw_col = textureSampleLevel(composite_tex, composite_sampler, uv, 0.0).rgb;
+        let out_col = apply_display_color_and_tpdf_dither(raw_col, pos.xy, output_srgb, enable_dither);
+        return vec4<f32>(out_col, 1.0);
     }
 
     let safe_w = max(u.view_size.x - u.safe_insets.y - u.safe_insets.w, 64.0);
@@ -159,10 +218,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         }
 
         desk_col *= (1.0 - max(shadow_alpha, contact_shadow));
-
-        // Triangular-PDF screen-space micro-dithering (±0.5 / 255.0) eliminates 8-bit desk gradient banding.
-        let tpdf = screen_hash(pos.xy) + screen_hash(pos.xy + vec2<f32>(17.0, 31.0)) - 1.0;
-        desk_col = clamp(desk_col + vec3<f32>(tpdf * (0.5 / 255.0)), vec3<f32>(0.0), vec3<f32>(1.0));
+        desk_col = apply_display_color_and_tpdf_dither(desk_col, pos.xy, output_srgb, true);
 
         if (paper_cov <= 0.001) {
             return vec4<f32>(desk_col, 1.0);
@@ -201,6 +257,10 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         vec3<f32>(0.0),
         vec3<f32>(1.0),
     );
+
+    // Apply display color-space conversion (P3 vs sRGB) + perceptual TPDF micro-dithering to the
+    // canvas sheet BEFORE blending with the desk so opaque & transparent-desk outputs match bit-for-bit!
+    paper_col = apply_display_color_and_tpdf_dither(paper_col, pos.xy, output_srgb, enable_dither);
 
     if (is_transparent_desk) {
         let out_a = clamp(paper_cov + sh_a * (1.0 - paper_cov), 0.0, 1.0);

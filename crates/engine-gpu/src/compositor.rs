@@ -1,21 +1,306 @@
-//! True 3-Level Dirty-Tile Spectral Display P3 Compositor & GPU Layer Merge (ADR-0003/0004/0005).
+//! True 3-Level Sparse Dirty-Tile Spectral Display P3 Compositor & GPU Layer Merge (ADR-0003/0004/0005).
 //! Maintains:
-//! - `below_cache_RT` (`Rgba16Float` 5-slice 2D array: `R_lo, R_hi, T_lo, T_hi, aux`) allocated lazily
-//! - `above_cache_RT` (`Rgba16Float` 5-slice 2D array) allocated lazily
-//! - `composite_texture` (`Rgba16Float` Linear Display P3) updated incrementally ONLY for dirty `64x64` tiles!
+//! - Sparse tile-backed `below_cache` and `above_cache`:
+//!   - 4-slice `Rgba16Float` tiled atlas (`R_lo, R_hi, T_lo, T_hi`) allocated strictly for painted tiles
+//!   - Compact 2-channel (`Rg16Float` packed `u32`, 16 KiB/tile) sparse aux buffer (`wet_optical`, `burnish`)
+//!   - `u32` per-tile indirection table returning `UNALLOCATED_SLOT` for blank tiles (0 VRAM when blank!)
+//! - Pre-baked tileable `256x256` `Rg8Unorm` low-frequency paper macro-noise texture
+//! - GPU dirty-tile fingerprint filter + indirect dispatch (`dispatch_workgroups_indirect`) so unchanged
+//!   wet/dry tiles skip expensive 8-band 16-slot KM recomposition
+//! - `composite_texture` (`Rgba16Float` Linear Display P3) with lazy GPU mipmap pyramid (`<= 6` levels).
 
 use bytemuck::{Pod, Zeroable};
-use engine_core::{spectral_to_linear_p3_matrix, LayerBlendMode, TILE_SIZE};
+use engine_core::{
+    kubelka_munk_layer, spectral_to_linear_p3_matrix, LayerBlendMode, Spectral8, SpectralPair,
+    TILE_SIZE,
+};
 use engine_media::{
     TileChannelFamily, WatercolorMedium, COMMON_WGSL, TILE_FLAG_DRY_RT_NEEDS_INIT, UNALLOCATED_SLOT,
 };
 use half::f16;
 
-use crate::{EngineError, RenderMode};
+use crate::{read_buffer_blocking, EngineError, RenderMode};
 
 const COMPOSITE_WGSL: &str = include_str!("shaders/composite_dirty_tiles.wgsl");
 const BAKE_LEVEL_CACHE_WGSL: &str = include_str!("shaders/bake_level_cache.wgsl");
 const MERGE_LAYERS_WGSL: &str = include_str!("shaders/merge_layers.wgsl");
+
+const FILTER_DIRTY_TILES_WGSL: &str = r#"
+// Lightweight GPU per-tile optical fingerprint filter + indirect dispatch compaction.
+// Hashes every active optical input for candidate dirty tiles (fluid_full + 1px neighbor
+// border edges for meniscus normals, wet_conc[0..4], settled[0..4], dry_rt, graphite, flags,
+// and global scene_state_hash). Only tiles whose 64-bit fingerprint changed since the last
+// composite are appended to `filtered_tiles` and increment `indirect_args[2]`.
+
+struct DirtyFilterUniforms {
+    candidate_count: u32,
+    grid_w: u32,
+    grid_h: u32,
+    scene_state_hash: u32,
+
+    force_all: u32,
+    _pad0: u32,
+    _pad1: u32,
+    _pad2: u32,
+};
+
+@group(0) @binding(0) var<uniform> filter_u: DirtyFilterUniforms;
+@group(0) @binding(1) var<storage, read> tile_table: array<TileEntry>;
+@group(0) @binding(2) var<storage, read> candidate_tiles: array<u32>;
+@group(0) @binding(3) var<storage, read> fluid_full: array<u32>;
+
+@group(0) @binding(4) var<storage, read> wet_conc0: array<u32>;
+@group(0) @binding(5) var<storage, read> wet_conc1: array<u32>;
+@group(0) @binding(6) var<storage, read> wet_conc2: array<u32>;
+@group(0) @binding(7) var<storage, read> wet_conc3: array<u32>;
+
+@group(0) @binding(8) var<storage, read> settled_conc0: array<u32>;
+@group(0) @binding(9) var<storage, read> settled_conc1: array<u32>;
+@group(0) @binding(10) var<storage, read> settled_conc2: array<u32>;
+@group(0) @binding(11) var<storage, read> settled_conc3: array<u32>;
+
+@group(0) @binding(12) var<storage, read> dry_rt_slab0: array<u32>;
+@group(0) @binding(13) var<storage, read> dry_rt_slab1: array<u32>;
+@group(0) @binding(14) var<storage, read> dry_rt_slab2: array<u32>;
+@group(0) @binding(15) var<storage, read> dry_rt_slab3: array<u32>;
+
+@group(0) @binding(16) var<storage, read> graphite: array<u32>;
+@group(0) @binding(17) var<storage, read_write> tile_hashes: array<vec2<u32>>;
+@group(0) @binding(18) var<storage, read_write> filtered_tiles: array<u32>;
+@group(0) @binding(19) var<storage, read_write> indirect_args: array<atomic<u32>>;
+
+var<workgroup> sh_h0: array<u32, 64>;
+var<workgroup> sh_h1: array<u32, 64>;
+
+fn mix_u32(h: u32, v: u32) -> u32 {
+    var x = h ^ (v * 0x9E3779B1u + 0x85EBCA77u);
+    x = (x ^ (x >> 15u)) * 0x2C1B3C6Du;
+    return x ^ (x >> 12u);
+}
+
+fn read_dry_word(slab_idx: u32, idx: u32) -> u32 {
+    if (slab_idx == 0u) { return dry_rt_slab0[idx]; }
+    if (slab_idx == 1u) { return dry_rt_slab1[idx]; }
+    if (slab_idx == 2u) { return dry_rt_slab2[idx]; }
+    return dry_rt_slab3[idx];
+}
+
+@compute @workgroup_size(64, 1, 1)
+fn filter_dirty_tiles(
+    @builtin(workgroup_id) wid: vec3<u32>,
+    @builtin(local_invocation_id) lid_v: vec3<u32>,
+) {
+    if (wid.x >= filter_u.candidate_count) {
+        return;
+    }
+    let lid = lid_v.x;
+    let tile_idx = candidate_tiles[wid.x];
+    let entry = tile_table[tile_idx];
+
+    var h0 = mix_u32(filter_u.scene_state_hash ^ (tile_idx * 0x85EBCA6Bu), lid + 1u);
+    var h1 = mix_u32(filter_u.scene_state_hash + 0xC2B2AE35u, (tile_idx << 6u) ^ lid);
+
+    if (lid == 0u) {
+        h0 = mix_u32(h0, entry.flags);
+        h1 = mix_u32(h1, u32(entry.fluid_full_slot != UNALLOCATED_SLOT));
+        h0 = mix_u32(h0, u32(entry.dry_rt_slot != UNALLOCATED_SLOT));
+        h1 = mix_u32(h1, u32(entry.graphite_slot != UNALLOCATED_SLOT));
+    }
+
+    if (entry.fluid_full_slot != UNALLOCATED_SLOT) {
+        let base_slot = entry.fluid_full_slot * 4096u;
+        for (var k = lid; k < 4096u; k = k + 64u) {
+            let idx = (base_slot + k) * 2u;
+            let w0 = fluid_full[idx];
+            let w1 = fluid_full[idx + 1u];
+            if ((w0 | w1) != 0u) {
+                h0 = mix_u32(h0, w0 ^ (k * 0x27D4EB2Du));
+                h1 = mix_u32(h1, w1 ^ (k * 0x165667B1u));
+            }
+        }
+        // Hash 1-pixel fluid_full border strips from the 4 cardinal neighbors so cross-tile
+        // wet meniscus specular normals never miss a boundary update.
+        let tx = tile_idx % filter_u.grid_w;
+        let ty = tile_idx / filter_u.grid_w;
+        if (tx > 0u) {
+            let nb_slot = tile_table[tile_idx - 1u].fluid_full_slot;
+            if (nb_slot != UNALLOCATED_SLOT) {
+                let w = fluid_full[full_tile_u32_idx(nb_slot, TILE_SIZE - 1u, lid)];
+                if (w != 0u) { h0 = mix_u32(h0, w ^ 0x1111u); }
+            }
+        }
+        if (tx + 1u < filter_u.grid_w) {
+            let nb_slot = tile_table[tile_idx + 1u].fluid_full_slot;
+            if (nb_slot != UNALLOCATED_SLOT) {
+                let w = fluid_full[full_tile_u32_idx(nb_slot, 0u, lid)];
+                if (w != 0u) { h1 = mix_u32(h1, w ^ 0x2222u); }
+            }
+        }
+        if (ty > 0u) {
+            let nb_slot = tile_table[tile_idx - filter_u.grid_w].fluid_full_slot;
+            if (nb_slot != UNALLOCATED_SLOT) {
+                let w = fluid_full[full_tile_u32_idx(nb_slot, lid, TILE_SIZE - 1u)];
+                if (w != 0u) { h0 = mix_u32(h0, w ^ 0x3333u); }
+            }
+        }
+        if (ty + 1u < filter_u.grid_h) {
+            let nb_slot = tile_table[tile_idx + filter_u.grid_w].fluid_full_slot;
+            if (nb_slot != UNALLOCATED_SLOT) {
+                let w = fluid_full[full_tile_u32_idx(nb_slot, lid, 0u)];
+                if (w != 0u) { h1 = mix_u32(h1, w ^ 0x4444u); }
+            }
+        }
+    }
+
+    if (entry.wet_conc_slots.x != UNALLOCATED_SLOT) {
+        let base_slot = entry.wet_conc_slots.x * 4096u;
+        for (var k = lid; k < 4096u; k = k + 64u) {
+            let idx = (base_slot + k) * 2u;
+            let w0 = wet_conc0[idx];
+            let w1 = wet_conc0[idx + 1u];
+            if ((w0 | w1) != 0u) {
+                h0 = mix_u32(h0, w0 ^ (k * 3u + 1u));
+                h1 = mix_u32(h1, w1 ^ (k * 5u + 2u));
+            }
+        }
+    }
+    if (entry.wet_conc_slots.y != UNALLOCATED_SLOT) {
+        let base_slot = entry.wet_conc_slots.y * 4096u;
+        for (var k = lid; k < 4096u; k = k + 64u) {
+            let idx = (base_slot + k) * 2u;
+            let w0 = wet_conc1[idx];
+            let w1 = wet_conc1[idx + 1u];
+            if ((w0 | w1) != 0u) {
+                h0 = mix_u32(h0, w0 ^ (k * 7u + 3u));
+                h1 = mix_u32(h1, w1 ^ (k * 11u + 4u));
+            }
+        }
+    }
+    if (entry.wet_conc_slots.z != UNALLOCATED_SLOT) {
+        let base_slot = entry.wet_conc_slots.z * 4096u;
+        for (var k = lid; k < 4096u; k = k + 64u) {
+            let idx = (base_slot + k) * 2u;
+            let w0 = wet_conc2[idx];
+            let w1 = wet_conc2[idx + 1u];
+            if ((w0 | w1) != 0u) {
+                h0 = mix_u32(h0, w0 ^ (k * 13u + 5u));
+                h1 = mix_u32(h1, w1 ^ (k * 17u + 6u));
+            }
+        }
+    }
+    if (entry.wet_conc_slots.w != UNALLOCATED_SLOT) {
+        let base_slot = entry.wet_conc_slots.w * 4096u;
+        for (var k = lid; k < 4096u; k = k + 64u) {
+            let idx = (base_slot + k) * 2u;
+            let w0 = wet_conc3[idx];
+            let w1 = wet_conc3[idx + 1u];
+            if ((w0 | w1) != 0u) {
+                h0 = mix_u32(h0, w0 ^ (k * 19u + 7u));
+                h1 = mix_u32(h1, w1 ^ (k * 23u + 8u));
+            }
+        }
+    }
+
+    if (entry.settled_slots.x != UNALLOCATED_SLOT) {
+        let base_slot = entry.settled_slots.x * 4096u;
+        for (var k = lid; k < 4096u; k = k + 64u) {
+            let idx = (base_slot + k) * 2u;
+            let w0 = settled_conc0[idx];
+            let w1 = settled_conc0[idx + 1u];
+            if ((w0 | w1) != 0u) {
+                h0 = mix_u32(h0, w0 ^ (k * 29u + 9u));
+                h1 = mix_u32(h1, w1 ^ (k * 31u + 10u));
+            }
+        }
+    }
+    if (entry.settled_slots.y != UNALLOCATED_SLOT) {
+        let base_slot = entry.settled_slots.y * 4096u;
+        for (var k = lid; k < 4096u; k = k + 64u) {
+            let idx = (base_slot + k) * 2u;
+            let w0 = settled_conc1[idx];
+            let w1 = settled_conc1[idx + 1u];
+            if ((w0 | w1) != 0u) {
+                h0 = mix_u32(h0, w0 ^ (k * 37u + 11u));
+                h1 = mix_u32(h1, w1 ^ (k * 41u + 12u));
+            }
+        }
+    }
+    if (entry.settled_slots.z != UNALLOCATED_SLOT) {
+        let base_slot = entry.settled_slots.z * 4096u;
+        for (var k = lid; k < 4096u; k = k + 64u) {
+            let idx = (base_slot + k) * 2u;
+            let w0 = settled_conc2[idx];
+            let w1 = settled_conc2[idx + 1u];
+            if ((w0 | w1) != 0u) {
+                h0 = mix_u32(h0, w0 ^ (k * 43u + 13u));
+                h1 = mix_u32(h1, w1 ^ (k * 47u + 14u));
+            }
+        }
+    }
+    if (entry.settled_slots.w != UNALLOCATED_SLOT) {
+        let base_slot = entry.settled_slots.w * 4096u;
+        for (var k = lid; k < 4096u; k = k + 64u) {
+            let idx = (base_slot + k) * 2u;
+            let w0 = settled_conc3[idx];
+            let w1 = settled_conc3[idx + 1u];
+            if ((w0 | w1) != 0u) {
+                h0 = mix_u32(h0, w0 ^ (k * 53u + 15u));
+                h1 = mix_u32(h1, w1 ^ (k * 59u + 16u));
+            }
+        }
+    }
+
+    if (entry.dry_rt_slot != UNALLOCATED_SLOT && (entry.flags & TILE_FLAG_DRY_RT_NEEDS_INIT) == 0u) {
+        let slab_idx = (entry.dry_rt_slot >> 24u) & 0xFFu;
+        let local_slot = entry.dry_rt_slot & 0x00FFFFFFu;
+        let base_slot = local_slot * 4096u;
+        for (var k = lid; k < 4096u; k = k + 64u) {
+            let base = (base_slot + k) * 8u;
+            let a0 = read_dry_word(slab_idx, base + 0u) ^ read_dry_word(slab_idx, base + 2u);
+            let a1 = read_dry_word(slab_idx, base + 1u) ^ read_dry_word(slab_idx, base + 3u);
+            let b0 = read_dry_word(slab_idx, base + 4u) ^ read_dry_word(slab_idx, base + 6u);
+            let b1 = read_dry_word(slab_idx, base + 5u) ^ read_dry_word(slab_idx, base + 7u);
+            h0 = mix_u32(h0, (a0 ^ b0) + k * 61u);
+            h1 = mix_u32(h1, (a1 ^ b1) + k * 67u);
+        }
+    }
+
+    if (entry.graphite_slot != UNALLOCATED_SLOT) {
+        let base_slot = entry.graphite_slot * 4096u;
+        for (var k = lid; k < 4096u; k = k + 64u) {
+            let gw = graphite[base_slot + k];
+            if (gw != 0u) {
+                h0 = mix_u32(h0, gw ^ (k * 71u + 17u));
+                h1 = mix_u32(h1, (gw >> 16u) ^ (k * 73u + 18u));
+            }
+        }
+    }
+
+    sh_h0[lid] = h0;
+    sh_h1[lid] = h1;
+    workgroupBarrier();
+
+    for (var stride = 32u; stride > 0u; stride = stride >> 1u) {
+        if (lid < stride) {
+            sh_h0[lid] = mix_u32(sh_h0[lid], sh_h0[lid + stride]);
+            sh_h1[lid] = mix_u32(sh_h1[lid], sh_h1[lid + stride]);
+        }
+        workgroupBarrier();
+    }
+
+    if (lid == 0u) {
+        // Guarantee non-zero `x` so uninitialized `(0, 0)` tile hashes always trigger first composite!
+        let new_hash = vec2<u32>(sh_h0[0] | 1u, sh_h1[0]);
+        let prev_hash = tile_hashes[tile_idx];
+        if (filter_u.force_all != 0u || new_hash.x != prev_hash.x || new_hash.y != prev_hash.y) {
+            tile_hashes[tile_idx] = new_hash;
+            let out_idx = atomicAdd(&indirect_args[2], 1u);
+            filtered_tiles[out_idx] = tile_idx;
+        }
+    }
+}
+"#;
+
 const DOWNSAMPLE_MIP_WGSL: &str = r#"
 struct MipRectUniform {
     origin_x: u32,
@@ -50,9 +335,176 @@ fn downsample_composite_mip(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 "#;
 
-const LEVEL_CACHE_SLICES: u32 = 5;
+/// 4 `Rgba16Float` slices (`R_lo, R_hi, T_lo, T_hi`) — 2-channel aux moved to compact packed `u32` buffer!
+pub(crate) const LEVEL_CACHE_RT_SLICES: u32 = 4;
+/// Bytes per painted tile in the sparse RT atlas (`64 * 64 * 4 slices * 8 B = 128 KiB`).
+pub(crate) const LEVEL_CACHE_RT_TILE_BYTES: u64 =
+    (TILE_SIZE as u64) * (TILE_SIZE as u64) * (LEVEL_CACHE_RT_SLICES as u64) * 8;
+/// Bytes per painted tile in the compact 2-channel aux buffer (`64 * 64 * 4 B = 16 KiB` packed `Rg16Float`).
+pub(crate) const LEVEL_CACHE_AUX_TILE_BYTES: u64 = (TILE_SIZE as u64) * (TILE_SIZE as u64) * 4;
+/// Pre-baked tileable low-frequency paper macro-noise texture dimension (`256x256` `Rg8Unorm` = 128 KiB).
+pub(crate) const PAPER_MACRO_NOISE_SIZE: u32 = 256;
+
 const MAX_COMPOSITE_MIPS: u32 = 6;
 const MIP_RECT_STRIDE: usize = 256;
+
+/// Choose a tight `(atlas_cols, atlas_rows)` tile grid for `tile_count` sparse level-cache tiles.
+/// Returns `(0, 0)` for blank stacks (`tile_count == 0`).
+pub(crate) fn choose_sparse_atlas_grid(tile_count: u32) -> (u32, u32) {
+    if tile_count == 0 {
+        return (0, 0);
+    }
+    if tile_count <= 64 {
+        return (tile_count, 1);
+    }
+    let mut best_cols = 64u32;
+    let mut best_rows = tile_count.div_ceil(64).max(1);
+    let mut best_area = best_cols.saturating_mul(best_rows);
+    for cols in 1u32..=64 {
+        let rows = tile_count.div_ceil(cols);
+        if rows <= 128 {
+            let area = cols.saturating_mul(rows);
+            if area < best_area {
+                best_area = area;
+                best_cols = cols;
+                best_rows = rows;
+            }
+        }
+    }
+    (best_cols, best_rows)
+}
+
+/// Exact inverse Saunderson (1942) correction for one spectral band:
+/// converts measured external dry paper reflectance `r_ext` into internal reflectance `r_int`
+/// so forward Saunderson `k2(w)` is never double-applied to bare paper.
+pub(crate) fn saunderson_inverse_band(r_ext: f32, k1: f32, k2_dry: f32) -> f32 {
+    let k1 = k1.clamp(0.0, 0.2) as f64;
+    let k2 = k2_dry.clamp(0.0, 0.85) as f64;
+    let r = if r_ext.is_finite() {
+        r_ext.clamp(0.0, 1.0) as f64
+    } else {
+        0.0
+    };
+    let x = (r - k1).max(0.0);
+    let denom = ((1.0 - k1) * (1.0 - k2) + k2 * x).max(1e-7);
+    (x / denom).clamp(0.0, 1.0) as f32
+}
+
+/// Exact inverse Saunderson (1942) correction across all 8 canonical spectral bands.
+pub(crate) fn saunderson_inverse_spectral8(r_ext: &Spectral8, k1: f32, k2_dry: f32) -> Spectral8 {
+    let mut out = [0.0f32; 8];
+    for (dst, &src) in out.iter_mut().zip(r_ext.bands.iter()) {
+        *dst = saunderson_inverse_band(src, k1, k2_dry);
+    }
+    Spectral8::new(out)
+}
+
+/// Analytically invert one Kubelka-Munk band `(R, T) -> (K, S)` and scale optical thickness
+/// `(K, S) -> (opacity * K, opacity * S)`, returning physically consistent `(R', T')`.
+pub(crate) fn scale_spectral_pair_ks_cpu(pair: &SpectralPair, opacity: f32) -> SpectralPair {
+    let a_op = if opacity.is_finite() {
+        opacity.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    if a_op >= 0.999 {
+        return *pair;
+    }
+    if a_op <= 0.001 {
+        return SpectralPair::CLEAR;
+    }
+
+    let mut k_arr = [0.0f32; 8];
+    let mut s_arr = [0.0f32; 8];
+    for i in 0..8 {
+        let r = pair.r.bands[i].clamp(0.0, 0.9999) as f64;
+        let t = pair.t.bands[i].clamp(0.0, (1.0 - r as f32).max(0.0)) as f64;
+        if r < 1e-5 {
+            if t > 0.99999 {
+                k_arr[i] = 0.0;
+                s_arr[i] = 0.0;
+            } else {
+                // Pure Beer-Lambert absorption: S = 0, K = -ln(T).
+                k_arr[i] = (-t.max(1e-5).ln()) as f32;
+                s_arr[i] = 0.0;
+            }
+            continue;
+        }
+        let t_safe = t.max(1e-5);
+        let a = ((1.0 + r * r - t * t) / (2.0 * r)).max(1.0);
+        let b = (a * a - 1.0).max(0.0).sqrt();
+        let s = if b < 1e-4 {
+            r / t_safe
+        } else {
+            let br_over_t = (b * r) / t_safe;
+            br_over_t.asinh() / b
+        };
+        let k = (a - 1.0).max(0.0) * s;
+        k_arr[i] = k as f32;
+        s_arr[i] = s as f32;
+    }
+    kubelka_munk_layer(&Spectral8::new(k_arr), &Spectral8::new(s_arr), a_op)
+}
+
+fn periodic_hash21(ix: u32, iy: u32, seed: u32) -> f32 {
+    let mut n = ix
+        .wrapping_mul(374_761_393)
+        .wrapping_add(iy.wrapping_mul(668_265_263))
+        .wrapping_add(seed.wrapping_mul(2_246_822_519));
+    n = (n ^ (n >> 13)).wrapping_mul(1_274_126_177);
+    n ^= n >> 16;
+    (n & 0x00FF_FFFF) as f32 / 16_777_215.0
+}
+
+fn periodic_value_noise_2d(u: f32, v: f32, period: u32, seed: u32) -> f32 {
+    let p = period as f32;
+    let x = u * p;
+    let y = v * p;
+    let ix0 = (x.floor() as i32).rem_euclid(period as i32) as u32;
+    let iy0 = (y.floor() as i32).rem_euclid(period as i32) as u32;
+    let ix1 = (ix0 + 1) % period;
+    let iy1 = (iy0 + 1) % period;
+    let fx = x - x.floor();
+    let fy = y - y.floor();
+    let wx = fx * fx * (3.0 - 2.0 * fx);
+    let wy = fy * fy * (3.0 - 2.0 * fy);
+    let a = periodic_hash21(ix0, iy0, seed);
+    let b = periodic_hash21(ix1, iy0, seed);
+    let c = periodic_hash21(ix0, iy1, seed);
+    let d = periodic_hash21(ix1, iy1, seed);
+    let top = a + (b - a) * wx;
+    let bot = c + (d - c) * wx;
+    top + (bot - top) * wy
+}
+
+/// Generate a seamlessly tileable `256x256` `Rg8Unorm` low-frequency paper macro-noise map
+/// matching the 3-octave physical frequency spectrum (`~0.028, 0.073, 0.165` cycles/mm over 256 mm):
+/// - Channel R: height macro variation (`paper_seed`)
+/// - Channel G: sheet tone variation (`paper_seed ^ 0x7712`)
+pub(crate) fn generate_paper_macro_noise_rg8(paper_seed: u32) -> Vec<u8> {
+    let size = PAPER_MACRO_NOISE_SIZE as usize;
+    let mut out = vec![0u8; size * size * 2];
+    let inv_size = 1.0 / (size as f32);
+    let eval_octaves = |u: f32, v: f32, seed: u32| -> f32 {
+        let n1 = periodic_value_noise_2d(u, v, 7, seed ^ 0x19B4_A31D);
+        let n2 =
+            periodic_value_noise_2d((u + 0.173) % 1.0, (v + 0.091) % 1.0, 19, seed ^ 0x5E21_74A9);
+        let n3 =
+            periodic_value_noise_2d((u + 0.037) % 1.0, (v + 0.294) % 1.0, 42, seed ^ 0x8F4C_103B);
+        (0.50 * n1 + 0.32 * n2 + 0.18 * n3).clamp(0.0, 1.0)
+    };
+    let tone_seed = paper_seed ^ 0x7712;
+    for y in 0..size {
+        let v = (y as f32 + 0.5) * inv_size;
+        for x in 0..size {
+            let u = (x as f32 + 0.5) * inv_size;
+            let idx = (y * size + x) * 2;
+            out[idx] = (eval_octaves(u, v, paper_seed) * 255.0).round() as u8;
+            out[idx + 1] = (eval_octaves(u, v, tone_seed) * 255.0).round() as u8;
+        }
+    }
+    out
+}
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
@@ -63,7 +515,21 @@ struct MipRectUniformGpu {
     height: u32,
 }
 
-type PreviewBgKey = (u64, usize, usize, usize, usize, [usize; 4]);
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Pod, Zeroable)]
+struct DirtyFilterUniformsGpu {
+    candidate_count: u32,
+    grid_w: u32,
+    grid_h: u32,
+    scene_state_hash: u32,
+
+    force_all: u32,
+    _pad0: u32,
+    _pad1: u32,
+    _pad2: u32,
+}
+
+type PreviewBgKey = (u64, usize, usize, usize, usize, [usize; 4], u32);
 
 struct StandalonePreviewScratch {
     width: u32,
@@ -94,9 +560,9 @@ struct CompositorUniformsGpu {
     active_blend_mode: u32,
 
     active_opacity: f32,
-    _pad1: f32,
-    _pad2: f32,
-    _pad3: f32,
+    below_atlas_cols: u32,
+    above_atlas_cols: u32,
+    _pad3: u32,
 
     p3_r_lo: [f32; 4],
     p3_r_hi: [f32; 4],
@@ -114,15 +580,15 @@ struct LevelCacheUniformsGpu {
     grid_w: u32,
     grid_h: u32,
 
+    tile_count: u32,
+    atlas_cols: u32,
     has_prev: u32,
     blend_mode: u32,
-    _pad1: u32,
-    _pad2: u32,
 
     layer_opacity: f32,
+    _pad1: f32,
+    _pad2: f32,
     _pad3: f32,
-    _pad4: f32,
-    _pad5: f32,
 }
 
 #[repr(C)]
@@ -138,22 +604,39 @@ struct MergeUniformsGpu {
     _pad5: f32,
 }
 
-struct LevelCacheTexture {
-    _texture: wgpu::Texture,
-    view: wgpu::TextureView,
+/// Sparse tile-backed spectral level cache (`below_cache` or `above_cache`).
+/// Allocates GPU memory strictly proportional to painted tiles (0 bytes when blank!).
+pub(crate) struct SparseLevelCache {
+    atlas_cols: u32,
+    capacity_tiles: u32,
+    allocated_tiles: u32,
+    total_grid_tiles: u32,
+    _rt_atlas: wgpu::Texture,
+    rt_view: wgpu::TextureView,
+    aux_buffer: wgpu::Buffer,
+    tile_table_buffer: wgpu::Buffer,
+    bake_tiles_buffer: wgpu::Buffer,
     vram_bytes: u64,
 }
 
-impl LevelCacheTexture {
-    fn new(device: &wgpu::Device, label: &'static str, width: u32, height: u32) -> Self {
-        let w = width.max(1);
-        let h = height.max(1);
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
+impl SparseLevelCache {
+    fn new(
+        device: &wgpu::Device,
+        label: &'static str,
+        capacity_tiles: u32,
+        total_grid_tiles: u32,
+    ) -> Self {
+        let cap = capacity_tiles.max(1);
+        let (atlas_cols, atlas_rows) = choose_sparse_atlas_grid(cap);
+        let actual_cap = atlas_cols * atlas_rows;
+        let atlas_w = atlas_cols * TILE_SIZE;
+        let atlas_h = atlas_rows * TILE_SIZE;
+        let rt_atlas = device.create_texture(&wgpu::TextureDescriptor {
             label: Some(label),
             size: wgpu::Extent3d {
-                width: w,
-                height: h,
-                depth_or_array_layers: LEVEL_CACHE_SLICES,
+                width: atlas_w,
+                height: atlas_h,
+                depth_or_array_layers: LEVEL_CACHE_RT_SLICES,
             },
             mip_level_count: 1,
             sample_count: 1,
@@ -163,30 +646,268 @@ impl LevelCacheTexture {
             view_formats: &[],
             texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2Array),
         });
-        let view = texture.create_view(&wgpu::TextureViewDescriptor {
+        let rt_view = rt_atlas.create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(wgpu::TextureViewDimension::D2Array),
             ..Default::default()
         });
-        let vram_bytes = (w as u64) * (h as u64) * (LEVEL_CACHE_SLICES as u64) * 8;
+        let aux_bytes = (actual_cap as u64) * LEVEL_CACHE_AUX_TILE_BYTES;
+        let aux_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("sparse_level_cache_aux_rg16f"),
+            size: aux_bytes,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let table_bytes = (total_grid_tiles.max(1) as u64) * 4;
+        let tile_table_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("sparse_level_cache_tile_table"),
+            size: table_bytes,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bake_list_bytes = (actual_cap as u64) * 4;
+        let bake_tiles_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("sparse_level_cache_bake_tiles"),
+            size: bake_list_bytes,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let rt_bytes = (actual_cap as u64) * LEVEL_CACHE_RT_TILE_BYTES;
+        let vram_bytes = rt_bytes + aux_bytes + table_bytes + bake_list_bytes;
         Self {
-            _texture: texture,
-            view,
+            atlas_cols,
+            capacity_tiles: actual_cap,
+            allocated_tiles: 0,
+            total_grid_tiles: total_grid_tiles.max(1),
+            _rt_atlas: rt_atlas,
+            rt_view,
+            aux_buffer,
+            tile_table_buffer,
+            bake_tiles_buffer,
             vram_bytes,
+        }
+    }
+
+    fn upload_tile_mapping(
+        &mut self,
+        queue: &wgpu::Queue,
+        total_grid_tiles: u32,
+        painted_tiles: &[u32],
+    ) {
+        let mut table = vec![UNALLOCATED_SLOT; total_grid_tiles.max(1) as usize];
+        for (slot, &tile_idx) in painted_tiles.iter().enumerate() {
+            if let Some(entry) = table.get_mut(tile_idx as usize) {
+                *entry = slot as u32;
+            }
+        }
+        queue.write_buffer(&self.tile_table_buffer, 0, bytemuck::cast_slice(&table));
+        if !painted_tiles.is_empty() {
+            queue.write_buffer(
+                &self.bake_tiles_buffer,
+                0,
+                bytemuck::cast_slice(painted_tiles),
+            );
+        }
+        self.allocated_tiles = painted_tiles.len() as u32;
+    }
+
+    /// Reconcile an optional sparse level cache against `painted_tiles`:
+    /// - Drops to `None` (0 VRAM) when `painted_tiles` is empty.
+    /// - Reuses existing GPU allocations when capacity fits without excessive slack (`<= 2x`).
+    /// - Reallocates tightly (growing or shrinking) otherwise.
+    ///
+    /// Returns `true` if underlying GPU buffers/textures were reallocated or dropped.
+    pub(crate) fn reconcile(
+        slot: &mut Option<Self>,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        label: &'static str,
+        total_grid_tiles: u32,
+        painted_tiles: &[u32],
+    ) -> bool {
+        if painted_tiles.is_empty() {
+            return slot.take().is_some();
+        }
+        let needed = painted_tiles.len() as u32;
+        let mut reallocated = false;
+        let needs_new = match slot.as_ref() {
+            None => true,
+            Some(c) => {
+                c.total_grid_tiles != total_grid_tiles.max(1)
+                    || needed > c.capacity_tiles
+                    || (c.capacity_tiles > 64 && c.capacity_tiles > needed.saturating_mul(2))
+            }
+        };
+        if needs_new {
+            *slot = Some(Self::new(device, label, needed, total_grid_tiles));
+            reallocated = true;
+        }
+        if let Some(cache) = slot.as_mut() {
+            cache.upload_tile_mapping(queue, total_grid_tiles, painted_tiles);
+        }
+        reallocated
+    }
+
+    pub(crate) fn allocated_tiles(&self) -> u32 {
+        self.allocated_tiles
+    }
+
+    #[cfg(test)]
+    pub(crate) fn capacity_tiles(&self) -> u32 {
+        self.capacity_tiles
+    }
+
+    pub(crate) fn vram_bytes(&self) -> u64 {
+        self.vram_bytes
+    }
+}
+
+struct DummyLevelCache {
+    _rt_atlas: wgpu::Texture,
+    rt_view: wgpu::TextureView,
+    aux_buffer: wgpu::Buffer,
+    tile_table_buffer: wgpu::Buffer,
+}
+
+impl DummyLevelCache {
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        let rt_atlas = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("dummy_sparse_level_cache_rt"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: LEVEL_CACHE_RT_SLICES,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2Array),
+        });
+        let rt_view = rt_atlas.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        let aux_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("dummy_sparse_level_cache_aux"),
+            size: 4,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let tile_table_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("dummy_sparse_level_cache_table"),
+            size: 4,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(&tile_table_buffer, 0, bytemuck::bytes_of(&UNALLOCATED_SLOT));
+        queue.write_buffer(&aux_buffer, 0, bytemuck::bytes_of(&0u32));
+        Self {
+            _rt_atlas: rt_atlas,
+            rt_view,
+            aux_buffer,
+            tile_table_buffer,
         }
     }
 }
 
-type CompCacheKey = (u64, u64, usize, usize, [usize; 4], u64);
+struct PaperMacroNoiseGpu {
+    seed: u32,
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    vram_bytes: u64,
+}
 
-/// Incremental 3-level dirty-tile spectral compositor outputting Linear Display P3 `Rgba16Float`
-/// with a GPU-generated mipmap pyramid (`<= 6` levels) for zero-moiré trilinear viewport sampling.
+impl PaperMacroNoiseGpu {
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue, seed: u32) -> Self {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("paper_macro_noise_256_rg8"),
+            size: wgpu::Extent3d {
+                width: PAPER_MACRO_NOISE_SIZE,
+                height: PAPER_MACRO_NOISE_SIZE,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rg8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let vram_bytes = (PAPER_MACRO_NOISE_SIZE as u64) * (PAPER_MACRO_NOISE_SIZE as u64) * 2;
+        let mut s = Self {
+            seed: seed.wrapping_add(1),
+            texture,
+            view,
+            vram_bytes,
+        };
+        s.ensure_seed(queue, seed);
+        s
+    }
+
+    fn ensure_seed(&mut self, queue: &wgpu::Queue, seed: u32) {
+        if self.seed == seed {
+            return;
+        }
+        let data = generate_paper_macro_noise_rg8(seed);
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &data,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(PAPER_MACRO_NOISE_SIZE * 2),
+                rows_per_image: Some(PAPER_MACRO_NOISE_SIZE),
+            },
+            wgpu::Extent3d {
+                width: PAPER_MACRO_NOISE_SIZE,
+                height: PAPER_MACRO_NOISE_SIZE,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.seed = seed;
+    }
+}
+
+/// Active multi-layer sparse level-cache bake session supporting streaming page-in/out of
+/// LZ4-paginated inactive layers without ever spiking VRAM.
+pub(crate) struct LevelCacheBakeSession {
+    is_below: bool,
+    layer_count: usize,
+    tile_count: u32,
+    scratch: Option<SparseLevelCache>,
+}
+
+type CompCacheKey = (u64, u64, usize, usize, [usize; 4], u64);
+type FilterCacheKey = (u64, u64, usize, usize, [usize; 4], u64);
+
+fn mix_scene_hash(mut h: u64, val: u64) -> u64 {
+    h ^= val.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    h = (h ^ (h >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    h = (h ^ (h >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    h ^ (h >> 31)
+}
+
+/// Incremental 3-level sparse dirty-tile spectral compositor outputting Linear Display P3
+/// `Rgba16Float` with a GPU-generated mipmap pyramid (`<= 6` levels) for zero-moiré trilinear
+/// viewport sampling.
 pub struct SpectralCompositor {
     canvas_width: u32,
     canvas_height: u32,
+    total_grid_tiles: u32,
     composite_texture: wgpu::Texture,
     composite_mip_count: u32,
     composite_full_view: wgpu::TextureView,
     composite_mip_views: Vec<wgpu::TextureView>,
+
+    paper_macro_noise: PaperMacroNoiseGpu,
 
     downsample_bgl: wgpu::BindGroupLayout,
     downsample_pipeline: wgpu::ComputePipeline,
@@ -196,12 +917,25 @@ pub struct SpectralCompositor {
     mip_dirty_rect: Option<[u32; 4]>,
     mipmap_regen_count: u64,
 
-    below_cache: Option<LevelCacheTexture>,
-    above_cache: Option<LevelCacheTexture>,
-    dummy_cache: LevelCacheTexture,
+    below_cache: Option<SparseLevelCache>,
+    above_cache: Option<SparseLevelCache>,
+    dummy_cache: DummyLevelCache,
     has_below: bool,
     has_above: bool,
     cache_generation: u64,
+    support_state_gen: u64,
+    pigment_state_gen: u64,
+
+    // GPU selective dirty-tile hash filter & indirect dispatch state
+    filter_uniform_buffer: wgpu::Buffer,
+    filter_bgl: wgpu::BindGroupLayout,
+    filter_pipeline: wgpu::ComputePipeline,
+    tile_hash_buffer: wgpu::Buffer,
+    filtered_dirty_tiles_buffer: wgpu::Buffer,
+    indirect_dispatch_buffer: wgpu::Buffer,
+    indirect_init_buffer: wgpu::Buffer,
+    filter_cached_bgs: Vec<(FilterCacheKey, wgpu::BindGroup)>,
+    filter_state_gen: u64,
 
     uniform_buffer: wgpu::Buffer,
     bgl: wgpu::BindGroupLayout,
@@ -223,7 +957,16 @@ pub struct SpectralCompositor {
 }
 
 impl SpectralCompositor {
-    pub fn new(device: &wgpu::Device, canvas_width: u32, canvas_height: u32) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        canvas_width: u32,
+        canvas_height: u32,
+        paper_seed: u32,
+    ) -> Self {
+        let total_grid_tiles =
+            canvas_width.max(1).div_ceil(TILE_SIZE) * canvas_height.max(1).div_ceil(TILE_SIZE);
+
         let downsample_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("composite_downsample_bgl"),
             entries: &[
@@ -300,8 +1043,85 @@ impl SpectralCompositor {
             canvas_width,
             canvas_height,
         );
-        let dummy_cache = LevelCacheTexture::new(device, "dummy_level_cache_rt", 1, 1);
+        let dummy_cache = DummyLevelCache::new(device, queue);
+        let paper_macro_noise = PaperMacroNoiseGpu::new(device, queue, paper_seed);
 
+        // --- GPU Selective Dirty-Tile Filter Pipeline ---
+        let filter_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("dirty_filter_uniform_buffer"),
+            size: std::mem::size_of::<DirtyFilterUniformsGpu>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let filter_source = format!("{COMMON_WGSL}\n{FILTER_DIRTY_TILES_WGSL}");
+        let filter_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("filter_dirty_tiles_shader"),
+            source: wgpu::ShaderSource::Wgsl(filter_source.into()),
+        });
+        let filter_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("filter_dirty_tiles_bgl"),
+            entries: &[
+                bgl_uniform(0),
+                bgl_storage_ro(1),
+                bgl_storage_ro(2),
+                bgl_storage_ro(3),
+                bgl_storage_ro(4),
+                bgl_storage_ro(5),
+                bgl_storage_ro(6),
+                bgl_storage_ro(7),
+                bgl_storage_ro(8),
+                bgl_storage_ro(9),
+                bgl_storage_ro(10),
+                bgl_storage_ro(11),
+                bgl_storage_ro(12),
+                bgl_storage_ro(13),
+                bgl_storage_ro(14),
+                bgl_storage_ro(15),
+                bgl_storage_ro(16),
+                bgl_storage_rw(17),
+                bgl_storage_rw(18),
+                bgl_storage_rw(19),
+            ],
+        });
+        let filter_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("filter_dirty_tiles_pl"),
+            bind_group_layouts: &[Some(&filter_bgl)],
+            immediate_size: 0,
+        });
+        let filter_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("filter_dirty_tiles"),
+            layout: Some(&filter_pl),
+            module: &filter_module,
+            entry_point: Some("filter_dirty_tiles"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            cache: None,
+        });
+        let (tile_hash_buffer, filtered_dirty_tiles_buffer) =
+            Self::create_dirty_filter_buffers(device, total_grid_tiles);
+        let indirect_dispatch_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("composite_indirect_dispatch_args"),
+            size: 16,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::INDIRECT
+                | wgpu::BufferUsages::COPY_DST
+                | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let indirect_init_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("composite_indirect_init_args"),
+            size: 16,
+            usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let init_args: [u32; 4] = [TILE_SIZE / 8, TILE_SIZE / 8, 0, 0];
+        queue.write_buffer(&indirect_init_buffer, 0, bytemuck::cast_slice(&init_args));
+        queue.write_buffer(
+            &indirect_dispatch_buffer,
+            0,
+            bytemuck::cast_slice(&init_args),
+        );
+
+        // --- Dirty-Tile Spectral Compositor Pipeline ---
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("compositor_uniform_buffer"),
             size: std::mem::size_of::<CompositorUniformsGpu>() as u64,
@@ -340,10 +1160,15 @@ impl SpectralCompositor {
                 bgl_tex2d(19),
                 bgl_tex2d(20),
                 bgl_sampler(21),
-                bgl_tex2d_array(22),
+                bgl_tex2d(22),
                 bgl_tex2d_array(23),
+                bgl_storage_ro(24),
+                bgl_storage_ro(25),
+                bgl_tex2d_array(26),
+                bgl_storage_ro(27),
+                bgl_storage_ro(28),
                 wgpu::BindGroupLayoutEntry {
-                    binding: 24,
+                    binding: 29,
                     visibility: wgpu::ShaderStages::COMPUTE,
                     ty: wgpu::BindingType::StorageTexture {
                         access: wgpu::StorageTextureAccess::WriteOnly,
@@ -370,7 +1195,7 @@ impl SpectralCompositor {
             cache: None,
         });
 
-        // --- 3-Level Spectral Cache Builder Pipeline ---
+        // --- 3-Level Sparse Spectral Cache Builder Pipeline ---
         let level_cache_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("level_cache_uniform_buffer"),
             size: std::mem::size_of::<LevelCacheUniformsGpu>() as u64,
@@ -402,9 +1227,11 @@ impl SpectralCompositor {
                 bgl_storage_ro(14),
                 bgl_storage_ro(15),
                 bgl_storage_ro(16),
-                bgl_tex2d_array(17),
+                bgl_storage_ro(17),
+                bgl_tex2d_array(18),
+                bgl_storage_ro(19),
                 wgpu::BindGroupLayoutEntry {
-                    binding: 18,
+                    binding: 20,
                     visibility: wgpu::ShaderStages::COMPUTE,
                     ty: wgpu::BindingType::StorageTexture {
                         access: wgpu::StorageTextureAccess::WriteOnly,
@@ -413,6 +1240,7 @@ impl SpectralCompositor {
                     },
                     count: None,
                 },
+                bgl_storage_rw(21),
             ],
         });
         let lc_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -485,10 +1313,12 @@ impl SpectralCompositor {
         Self {
             canvas_width,
             canvas_height,
+            total_grid_tiles,
             composite_texture,
             composite_mip_count,
             composite_full_view,
             composite_mip_views,
+            paper_macro_noise,
             downsample_bgl,
             downsample_pipeline,
             downsample_rect_buffer,
@@ -502,6 +1332,17 @@ impl SpectralCompositor {
             has_below: false,
             has_above: false,
             cache_generation: 1,
+            support_state_gen: 1,
+            pigment_state_gen: 1,
+            filter_uniform_buffer,
+            filter_bgl,
+            filter_pipeline,
+            tile_hash_buffer,
+            filtered_dirty_tiles_buffer,
+            indirect_dispatch_buffer,
+            indirect_init_buffer,
+            filter_cached_bgs: Vec::with_capacity(8),
+            filter_state_gen: 1,
             uniform_buffer,
             bgl,
             pipeline,
@@ -517,6 +1358,26 @@ impl SpectralCompositor {
             merge_pipeline,
             p3_matrix: spectral_to_linear_p3_matrix(),
         }
+    }
+
+    fn create_dirty_filter_buffers(
+        device: &wgpu::Device,
+        total_grid_tiles: u32,
+    ) -> (wgpu::Buffer, wgpu::Buffer) {
+        let count = total_grid_tiles.max(1) as u64;
+        let tile_hash_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("compositor_tile_state_hashes"),
+            size: count * 8,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let filtered_dirty_tiles_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("compositor_filtered_dirty_tiles"),
+            size: count * 4,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        (tile_hash_buffer, filtered_dirty_tiles_buffer)
     }
 
     fn max_mips(width: u32, height: u32) -> u32 {
@@ -635,6 +1496,8 @@ impl SpectralCompositor {
     pub fn resize_canvas(&mut self, device: &wgpu::Device, width: u32, height: u32) {
         self.canvas_width = width;
         self.canvas_height = height;
+        self.total_grid_tiles =
+            width.max(1).div_ceil(TILE_SIZE) * height.max(1).div_ceil(TILE_SIZE);
         let (tex, mip_count, full_view, mip_views, downsample_bgs) =
             Self::create_mipmapped_composite(
                 device,
@@ -654,8 +1517,25 @@ impl SpectralCompositor {
         self.above_cache = None;
         self.has_below = false;
         self.has_above = false;
+        let (tile_hash_buf, filtered_buf) =
+            Self::create_dirty_filter_buffers(device, self.total_grid_tiles);
+        self.tile_hash_buffer = tile_hash_buf;
+        self.filtered_dirty_tiles_buffer = filtered_buf;
+        self.filter_state_gen = self.filter_state_gen.wrapping_add(1);
         self.cache_generation = self.cache_generation.wrapping_add(1);
         self.cached_bgs.clear();
+        self.filter_cached_bgs.clear();
+    }
+
+    /// Notify compositor when shared support uniform (e.g. warmth) or pigment table changes so
+    /// the GPU dirty-tile hash filter automatically invalidates affected tiles.
+    pub fn set_optical_state_generations(&mut self, support_gen: u64, pigment_gen: u64) {
+        self.support_state_gen = support_gen;
+        self.pigment_state_gen = pigment_gen;
+    }
+
+    pub fn ensure_paper_macro_noise_seed(&mut self, queue: &wgpu::Queue, paper_seed: u32) {
+        self.paper_macro_noise.ensure_seed(queue, paper_seed);
     }
 
     pub fn composite_view(&self) -> &wgpu::TextureView {
@@ -664,6 +1544,29 @@ impl SpectralCompositor {
 
     pub fn composite_mip_count(&self) -> u32 {
         self.composite_mip_count
+    }
+
+    /// Number of sparse painted tile slots currently allocated across `below_cache` and `above_cache`.
+    pub fn level_cache_allocated_tiles(&self) -> (u32, u32) {
+        (
+            self.below_cache
+                .as_ref()
+                .map_or(0, SparseLevelCache::allocated_tiles),
+            self.above_cache
+                .as_ref()
+                .map_or(0, SparseLevelCache::allocated_tiles),
+        )
+    }
+
+    /// VRAM bytes currently consumed exclusively by the sparse `below_cache` + `above_cache`.
+    pub fn level_cache_vram_bytes(&self) -> u64 {
+        self.below_cache
+            .as_ref()
+            .map_or(0, SparseLevelCache::vram_bytes)
+            + self
+                .above_cache
+                .as_ref()
+                .map_or(0, SparseLevelCache::vram_bytes)
     }
 
     /// Whether mip levels `1..composite_mip_count` are stale relative to mip 0.
@@ -685,6 +1588,15 @@ impl SpectralCompositor {
         &mut self,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
+    ) -> bool {
+        self.ensure_mipmaps_fresh_with_timestamps(queue, encoder, None)
+    }
+
+    pub fn ensure_mipmaps_fresh_with_timestamps(
+        &mut self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        timestamp_query: Option<(&wgpu::QuerySet, u32, u32)>,
     ) -> bool {
         if !self.mipmaps_dirty || self.composite_mip_count <= 1 {
             return false;
@@ -727,13 +1639,27 @@ impl SpectralCompositor {
             &rect_buf[..mip_passes * MIP_RECT_STRIDE],
         );
 
+        let last_lvl = self.composite_mip_count - 1;
         for lvl in 1..self.composite_mip_count {
             let idx = (lvl - 1) as usize;
             let r = rects[idx];
             let dyn_offset = (idx * MIP_RECT_STRIDE) as u32;
+            let ts = timestamp_query.and_then(|(qs, start_idx, end_idx)| {
+                let begin = if lvl == 1 { Some(start_idx) } else { None };
+                let end = if lvl == last_lvl { Some(end_idx) } else { None };
+                if begin.is_some() || end.is_some() {
+                    Some(wgpu::ComputePassTimestampWrites {
+                        query_set: qs,
+                        beginning_of_pass_write_index: begin,
+                        end_of_pass_write_index: end,
+                    })
+                } else {
+                    None
+                }
+            });
             let mut mip_pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("downsample_composite_mip_pass"),
-                timestamp_writes: None,
+                timestamp_writes: ts,
             });
             mip_pass.set_pipeline(&self.downsample_pipeline);
             mip_pass.set_bind_group(0, &self.downsample_bgs[idx], &[dyn_offset]);
@@ -745,24 +1671,301 @@ impl SpectralCompositor {
         true
     }
 
-    pub fn vram_bytes(&self) -> u64 {
+    /// Exact estimated GPU VRAM consumed by the compositor:
+    /// `composite_texture` mip pyramid + `paper_macro_noise` + sparse `below_cache` + sparse
+    /// `above_cache` + dirty-tile hash/filter buffers.
+    pub fn estimated_vram_bytes(&self) -> u64 {
         let mut bytes = 0u64;
         for lvl in 0..self.composite_mip_count {
             let mw = (self.canvas_width >> lvl).max(1) as u64;
             let mh = (self.canvas_height >> lvl).max(1) as u64;
             bytes += mw * mh * 8;
         }
-        if let Some(b) = self.below_cache.as_ref() {
-            bytes += b.vram_bytes;
-        }
-        if let Some(a) = self.above_cache.as_ref() {
-            bytes += a.vram_bytes;
-        }
+        bytes += self.paper_macro_noise.vram_bytes;
+        bytes += self.level_cache_vram_bytes();
+        // Dirty-tile fingerprint & indirect compaction buffers (12 B/tile = 48 KiB at 4K).
+        bytes += (self.total_grid_tiles.max(1) as u64) * 12;
         bytes
     }
 
-    /// Rebuild `below_cache_RT` and `above_cache_RT` whenever layer stack, selection,
-    /// visibility, opacity, blend mode, merge, or undo changes (NEVER during active brush strokes!).
+    /// Begin baking a stack of visible layers (`is_below = true` -> `below_cache`, `false` -> `above_cache`)
+    /// strictly over the union of painted `union_tiles`.
+    /// When `union_tiles` is empty or `layer_count == 0`, frees the cache to **0 VRAM** and returns `None`.
+    pub(crate) fn begin_level_cache_bake(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        is_below: bool,
+        union_tiles: &[u32],
+        layer_count: usize,
+    ) -> Option<LevelCacheBakeSession> {
+        let label = if is_below {
+            "below_sparse_cache_rt"
+        } else {
+            "above_sparse_cache_rt"
+        };
+        let target_slot = if is_below {
+            &mut self.below_cache
+        } else {
+            &mut self.above_cache
+        };
+        if layer_count == 0 || union_tiles.is_empty() {
+            SparseLevelCache::reconcile(
+                target_slot,
+                device,
+                queue,
+                label,
+                self.total_grid_tiles,
+                &[],
+            );
+            if is_below {
+                self.has_below = false;
+            } else {
+                self.has_above = false;
+            }
+            return None;
+        }
+        SparseLevelCache::reconcile(
+            target_slot,
+            device,
+            queue,
+            label,
+            self.total_grid_tiles,
+            union_tiles,
+        );
+        let tile_count = union_tiles.len() as u32;
+        let scratch = if layer_count > 1 {
+            let target = target_slot.as_ref()?;
+            let mut sc = SparseLevelCache::new(
+                device,
+                "level_cache_sparse_scratch_rt",
+                target.capacity_tiles,
+                self.total_grid_tiles,
+            );
+            sc.allocated_tiles = tile_count;
+            Some(sc)
+        } else {
+            None
+        };
+        Some(LevelCacheBakeSession {
+            is_below,
+            layer_count,
+            tile_count,
+            scratch,
+        })
+    }
+
+    /// Bake a single layer (`pass_idx` in `0..session.layer_count`) into the active sparse
+    /// level-cache bake session, dispatching strictly `session.tile_count` tiles.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn bake_layer_into_session(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        session: &LevelCacheBakeSession,
+        pass_idx: usize,
+        medium: &WatercolorMedium,
+        opacity: f32,
+        blend_mode: LayerBlendMode,
+    ) {
+        let target_opt = if session.is_below {
+            self.below_cache.as_ref()
+        } else {
+            self.above_cache.as_ref()
+        };
+        let Some(final_target) = target_opt else {
+            return;
+        };
+        let (gw, gh) = medium.tiles().grid_dims();
+        let u = LevelCacheUniformsGpu {
+            canvas_w: self.canvas_width,
+            canvas_h: self.canvas_height,
+            grid_w: gw,
+            grid_h: gh,
+            tile_count: session.tile_count,
+            atlas_cols: final_target.atlas_cols,
+            has_prev: u32::from(pass_idx > 0),
+            blend_mode: blend_mode as u32,
+            layer_opacity: opacity.clamp(0.0, 1.0),
+            _pad1: 0.0,
+            _pad2: 0.0,
+            _pad3: 0.0,
+        };
+        queue.write_buffer(&self.level_cache_uniform_buffer, 0, bytemuck::bytes_of(&u));
+
+        // Choose ping-pong parity so the final pass (`pass_idx == layer_count - 1`) ALWAYS writes to `final_target`!
+        let write_to_final = (session.layer_count - 1 - pass_idx).is_multiple_of(2);
+        let (prev_rt_view, prev_aux_buf, dst_rt_view, dst_aux_buf) =
+            if let Some(sc) = session.scratch.as_ref() {
+                if write_to_final {
+                    if pass_idx == 0 {
+                        (
+                            &self.dummy_cache.rt_view,
+                            &self.dummy_cache.aux_buffer,
+                            &final_target.rt_view,
+                            &final_target.aux_buffer,
+                        )
+                    } else {
+                        (
+                            &sc.rt_view,
+                            &sc.aux_buffer,
+                            &final_target.rt_view,
+                            &final_target.aux_buffer,
+                        )
+                    }
+                } else if pass_idx == 0 {
+                    (
+                        &self.dummy_cache.rt_view,
+                        &self.dummy_cache.aux_buffer,
+                        &sc.rt_view,
+                        &sc.aux_buffer,
+                    )
+                } else {
+                    (
+                        &final_target.rt_view,
+                        &final_target.aux_buffer,
+                        &sc.rt_view,
+                        &sc.aux_buffer,
+                    )
+                }
+            } else {
+                (
+                    &self.dummy_cache.rt_view,
+                    &self.dummy_cache.aux_buffer,
+                    &final_target.rt_view,
+                    &final_target.aux_buffer,
+                )
+            };
+
+        let slabs = medium.dry_rt_slab_buffers();
+        let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("level_cache_sparse_bg"),
+            layout: &self.level_cache_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.level_cache_uniform_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: medium.pigment_uniform_buffer().as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: medium.tiles().tile_table_buffer().as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: medium.tiles().fluid_full_read_buffer().as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: medium.tiles().wet_conc_read_buffer(0).as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: medium.tiles().wet_conc_read_buffer(1).as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: medium.tiles().wet_conc_read_buffer(2).as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: medium.tiles().wet_conc_read_buffer(3).as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 8,
+                    resource: medium.tiles().settled_buffer(0).as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 9,
+                    resource: medium.tiles().settled_buffer(1).as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 10,
+                    resource: medium.tiles().settled_buffer(2).as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 11,
+                    resource: medium.tiles().settled_buffer(3).as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 12,
+                    resource: slabs[0].as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 13,
+                    resource: slabs[1].as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 14,
+                    resource: slabs[2].as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 15,
+                    resource: slabs[3].as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 16,
+                    resource: medium.tiles().graphite_buffer().as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 17,
+                    resource: final_target.bake_tiles_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 18,
+                    resource: wgpu::BindingResource::TextureView(prev_rt_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 19,
+                    resource: prev_aux_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 20,
+                    resource: wgpu::BindingResource::TextureView(dst_rt_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 21,
+                    resource: dst_aux_buf.as_entire_binding(),
+                },
+            ],
+        });
+
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("bake_level_cache_sparse_pass"),
+        });
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("bake_level_cache_sparse"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.level_cache_pipeline);
+            pass.set_bind_group(0, &bg, &[]);
+            pass.dispatch_workgroups(TILE_SIZE / 8, TILE_SIZE / 8, session.tile_count);
+        }
+        queue.submit(Some(enc.finish()));
+    }
+
+    pub(crate) fn finish_level_cache_bake(
+        &mut self,
+        is_below: bool,
+        session: Option<LevelCacheBakeSession>,
+    ) {
+        let active = session.is_some();
+        drop(session); // Immediately release temporary sparse scratch atlas!
+        if is_below {
+            self.has_below = active;
+        } else {
+            self.has_above = active;
+        }
+        self.cache_generation = self.cache_generation.wrapping_add(1);
+        self.cached_bgs.clear();
+    }
+
+    /// Convenience one-shot rebuild of `below_cache` and `above_cache` for resident layers.
+    #[allow(dead_code)]
     pub fn rebuild_level_caches(
         &mut self,
         device: &wgpu::Device,
@@ -770,176 +1973,239 @@ impl SpectralCompositor {
         below_layers: &[(&WatercolorMedium, f32, LayerBlendMode)],
         above_layers: &[(&WatercolorMedium, f32, LayerBlendMode)],
     ) {
-        let visible_below: Vec<(&WatercolorMedium, f32, LayerBlendMode)> = below_layers
-            .iter()
-            .copied()
-            .filter(|&(_, op, _)| op > 0.001)
-            .collect();
-        let visible_above: Vec<(&WatercolorMedium, f32, LayerBlendMode)> = above_layers
-            .iter()
-            .copied()
-            .filter(|&(_, op, _)| op > 0.001)
-            .collect();
-
-        if visible_below.is_empty() {
-            self.below_cache = None;
-            self.has_below = false;
-        } else {
-            if self.below_cache.is_none() {
-                self.below_cache = Some(LevelCacheTexture::new(
-                    device,
-                    "below_cache_rt",
-                    self.canvas_width,
-                    self.canvas_height,
-                ));
+        let collect_union = |layers: &[(&WatercolorMedium, f32, LayerBlendMode)]| -> Vec<u32> {
+            let mut tiles = Vec::new();
+            for &(med, op, _) in layers {
+                if op > 0.001 {
+                    tiles.extend_from_slice(&med.tiles().non_empty_tile_indices());
+                }
             }
-            let target = self.below_cache.as_ref().unwrap();
-            self.bake_stack_into_cache(device, queue, &visible_below, target);
-            self.has_below = true;
-        }
-
-        if visible_above.is_empty() {
-            self.above_cache = None;
-            self.has_above = false;
-        } else {
-            if self.above_cache.is_none() {
-                self.above_cache = Some(LevelCacheTexture::new(
-                    device,
-                    "above_cache_rt",
-                    self.canvas_width,
-                    self.canvas_height,
-                ));
-            }
-            let target = self.above_cache.as_ref().unwrap();
-            self.bake_stack_into_cache(device, queue, &visible_above, target);
-            self.has_above = true;
-        }
-
-        self.cache_generation = self.cache_generation.wrapping_add(1);
-        self.cached_bgs.clear();
-    }
-
-    fn bake_stack_into_cache(
-        &self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        layers: &[(&WatercolorMedium, f32, LayerBlendMode)],
-        final_target: &LevelCacheTexture,
-    ) {
-        if layers.is_empty() {
-            return;
-        }
-        let n = layers.len();
-        let scratch = if n > 1 {
-            Some(LevelCacheTexture::new(
-                device,
-                "level_cache_scratch_rt",
-                self.canvas_width,
-                self.canvas_height,
-            ))
-        } else {
-            None
+            tiles.sort_unstable();
+            tiles.dedup();
+            tiles
         };
 
-        let wg_x = self.canvas_width.div_ceil(8);
-        let wg_y = self.canvas_height.div_ceil(8);
+        let visible_below: Vec<_> = below_layers
+            .iter()
+            .copied()
+            .filter(|&(_, op, _)| op > 0.001)
+            .collect();
+        let below_union = collect_union(&visible_below);
+        let below_session =
+            self.begin_level_cache_bake(device, queue, true, &below_union, visible_below.len());
+        if let Some(ref sess) = below_session {
+            for (i, &(med, op, bm)) in visible_below.iter().enumerate() {
+                self.bake_layer_into_session(device, queue, sess, i, med, op, bm);
+            }
+        }
+        self.finish_level_cache_bake(true, below_session);
 
-        // Choose starting target parity so the final pass (`i == n - 1`) ALWAYS writes to `final_target`!
-        for (i, &(medium, opacity, blend_mode)) in layers.iter().enumerate() {
-            let (gw, gh) = medium.tiles().grid_dims();
-            let u = LevelCacheUniformsGpu {
-                canvas_w: self.canvas_width,
-                canvas_h: self.canvas_height,
-                grid_w: gw,
-                grid_h: gh,
-                has_prev: u32::from(i > 0),
-                blend_mode: blend_mode as u32,
-                _pad1: 0,
-                _pad2: 0,
-                layer_opacity: opacity.clamp(0.0, 1.0),
-                _pad3: 0.0,
-                _pad4: 0.0,
-                _pad5: 0.0,
-            };
-            queue.write_buffer(&self.level_cache_uniform_buffer, 0, bytemuck::bytes_of(&u));
+        let visible_above: Vec<_> = above_layers
+            .iter()
+            .copied()
+            .filter(|&(_, op, _)| op > 0.001)
+            .collect();
+        let above_union = collect_union(&visible_above);
+        let above_session =
+            self.begin_level_cache_bake(device, queue, false, &above_union, visible_above.len());
+        if let Some(ref sess) = above_session {
+            for (i, &(med, op, bm)) in visible_above.iter().enumerate() {
+                self.bake_layer_into_session(device, queue, sess, i, med, op, bm);
+            }
+        }
+        self.finish_level_cache_bake(false, above_session);
+    }
 
-            let write_to_final = (n - 1 - i).is_multiple_of(2);
-            let (prev_view, dst_view) = if let Some(sc) = scratch.as_ref() {
-                if write_to_final {
-                    (
-                        if i == 0 {
-                            &self.dummy_cache.view
-                        } else {
-                            &sc.view
-                        },
-                        &final_target.view,
-                    )
-                } else {
-                    (
-                        if i == 0 {
-                            &self.dummy_cache.view
-                        } else {
-                            &final_target.view
-                        },
-                        &sc.view,
-                    )
-                }
-            } else {
-                (&self.dummy_cache.view, &final_target.view)
-            };
+    /// Incrementally composite ONLY genuinely changed dirty tiles of `active_medium` between
+    /// sparse `below_cache` and `above_cache` into mip 0 of the Linear Display P3 `Rgba16Float`
+    /// texture using the GPU dirty-tile fingerprint filter + indirect dispatch!
+    #[allow(clippy::too_many_arguments)]
+    pub fn composite_dirty(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        active_medium: &mut WatercolorMedium,
+        active_layer_id: u64,
+        active_opacity: f32,
+        active_blend_mode: LayerBlendMode,
+        render_mode: RenderMode,
+    ) -> u32 {
+        self.composite_dirty_with_timestamps(
+            device,
+            queue,
+            encoder,
+            active_medium,
+            active_layer_id,
+            active_opacity,
+            active_blend_mode,
+            render_mode,
+            None,
+        )
+    }
 
-            let slabs = medium.dry_rt_slab_buffers();
+    #[allow(clippy::too_many_arguments)]
+    pub fn composite_dirty_with_timestamps(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        active_medium: &mut WatercolorMedium,
+        active_layer_id: u64,
+        active_opacity: f32,
+        active_blend_mode: LayerBlendMode,
+        render_mode: RenderMode,
+        timestamp_query: Option<(&wgpu::QuerySet, u32, u32)>,
+    ) -> u32 {
+        let (dirty_count, dirty_bounds) = active_medium.flush_dirty_tiles_to_gpu_with_bounds(queue);
+        if dirty_count == 0 {
+            return 0;
+        }
+
+        let (cw, ch) = active_medium.tiles().canvas_dims();
+        let (gw, gh) = active_medium.tiles().grid_dims();
+        let params = active_medium.params();
+        self.paper_macro_noise.ensure_seed(queue, params.paper_seed);
+        let m = self.p3_matrix;
+
+        let clamped_opacity = active_opacity.clamp(0.0, 1.0);
+        let below_atlas_cols = self.below_cache.as_ref().map_or(1, |c| c.atlas_cols);
+        let above_atlas_cols = self.above_cache.as_ref().map_or(1, |c| c.atlas_cols);
+
+        // Build global optical scene fingerprint so ANY change in layer, opacity, blend mode,
+        // render mode, paper seed, gravity, support warmth/kind, pigments, or level caches
+        // automatically invalidates affected tiles in `filter_dirty_tiles`.
+        let mut sh = 0x517C_C1B7_2722_0A95u64;
+        sh = mix_scene_hash(sh, active_layer_id);
+        sh = mix_scene_hash(sh, clamped_opacity.to_bits() as u64);
+        sh = mix_scene_hash(sh, active_blend_mode as u64);
+        sh = mix_scene_hash(sh, render_mode as u64);
+        sh = mix_scene_hash(sh, params.paper_seed as u64);
+        sh = mix_scene_hash(
+            sh,
+            (params.gravity[0].to_bits() as u64) | ((params.gravity[1].to_bits() as u64) << 32),
+        );
+        sh = mix_scene_hash(sh, self.cache_generation);
+        sh = mix_scene_hash(sh, self.support_state_gen);
+        sh = mix_scene_hash(sh, self.pigment_state_gen);
+        sh = mix_scene_hash(
+            sh,
+            u64::from(self.has_below) | (u64::from(self.has_above) << 1),
+        );
+        let scene_state_hash = ((sh ^ (sh >> 32)) as u32) | 1u32;
+
+        let filter_u = DirtyFilterUniformsGpu {
+            candidate_count: dirty_count,
+            grid_w: gw,
+            grid_h: gh,
+            scene_state_hash,
+            force_all: 0,
+            _pad0: 0,
+            _pad1: 0,
+            _pad2: 0,
+        };
+        queue.write_buffer(
+            &self.filter_uniform_buffer,
+            0,
+            bytemuck::bytes_of(&filter_u),
+        );
+
+        let u = CompositorUniformsGpu {
+            canvas_w: cw,
+            canvas_h: ch,
+            grid_w: gw,
+            grid_h: gh,
+            gravity: params.gravity,
+            render_mode: render_mode as u32,
+            paper_seed: params.paper_seed,
+            dirty_count,
+            has_below: u32::from(self.has_below),
+            has_above: u32::from(self.has_above),
+            active_blend_mode: active_blend_mode as u32,
+            active_opacity: clamped_opacity,
+            below_atlas_cols,
+            above_atlas_cols,
+            _pad3: 0,
+            p3_r_lo: [m[0][0], m[0][1], m[0][2], m[0][3]],
+            p3_r_hi: [m[0][4], m[0][5], m[0][6], m[0][7]],
+            p3_g_lo: [m[1][0], m[1][1], m[1][2], m[1][3]],
+            p3_g_hi: [m[1][4], m[1][5], m[1][6], m[1][7]],
+            p3_b_lo: [m[2][0], m[2][1], m[2][2], m[2][3]],
+            p3_b_hi: [m[2][4], m[2][5], m[2][6], m[2][7]],
+        };
+        queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&u));
+
+        let (pool_gen, fh_idx, ff_idx, wc_idxs) = active_medium.tiles().pool_state_key();
+
+        // 1. Bind & run lightweight GPU dirty-tile fingerprint filter pass -> fills indirect args!
+        let filter_key = (
+            active_layer_id,
+            pool_gen,
+            fh_idx,
+            ff_idx,
+            wc_idxs,
+            self.filter_state_gen,
+        );
+        let filter_bg_idx = if let Some(pos) = self
+            .filter_cached_bgs
+            .iter()
+            .position(|(k, _)| *k == filter_key)
+        {
+            pos
+        } else {
+            let slabs = active_medium.dry_rt_slab_buffers();
+            let tiles = active_medium.tiles();
             let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("level_cache_bg"),
-                layout: &self.level_cache_bgl,
+                label: Some("filter_dirty_tiles_bg"),
+                layout: &self.filter_bgl,
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,
-                        resource: self.level_cache_uniform_buffer.as_entire_binding(),
+                        resource: self.filter_uniform_buffer.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 1,
-                        resource: medium.pigment_uniform_buffer().as_entire_binding(),
+                        resource: tiles.tile_table_buffer().as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 2,
-                        resource: medium.tiles().tile_table_buffer().as_entire_binding(),
+                        resource: tiles.dirty_tiles_buffer().as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 3,
-                        resource: medium.tiles().fluid_full_read_buffer().as_entire_binding(),
+                        resource: tiles.fluid_full_read_buffer().as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 4,
-                        resource: medium.tiles().wet_conc_read_buffer(0).as_entire_binding(),
+                        resource: tiles.wet_conc_read_buffer(0).as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 5,
-                        resource: medium.tiles().wet_conc_read_buffer(1).as_entire_binding(),
+                        resource: tiles.wet_conc_read_buffer(1).as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 6,
-                        resource: medium.tiles().wet_conc_read_buffer(2).as_entire_binding(),
+                        resource: tiles.wet_conc_read_buffer(2).as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 7,
-                        resource: medium.tiles().wet_conc_read_buffer(3).as_entire_binding(),
+                        resource: tiles.wet_conc_read_buffer(3).as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 8,
-                        resource: medium.tiles().settled_buffer(0).as_entire_binding(),
+                        resource: tiles.settled_buffer(0).as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 9,
-                        resource: medium.tiles().settled_buffer(1).as_entire_binding(),
+                        resource: tiles.settled_buffer(1).as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 10,
-                        resource: medium.tiles().settled_buffer(2).as_entire_binding(),
+                        resource: tiles.settled_buffer(2).as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 11,
-                        resource: medium.tiles().settled_buffer(3).as_entire_binding(),
+                        resource: tiles.settled_buffer(3).as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 12,
@@ -959,86 +2225,30 @@ impl SpectralCompositor {
                     },
                     wgpu::BindGroupEntry {
                         binding: 16,
-                        resource: medium.tiles().graphite_buffer().as_entire_binding(),
+                        resource: tiles.graphite_buffer().as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 17,
-                        resource: wgpu::BindingResource::TextureView(prev_view),
+                        resource: self.tile_hash_buffer.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 18,
-                        resource: wgpu::BindingResource::TextureView(dst_view),
+                        resource: self.filtered_dirty_tiles_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 19,
+                        resource: self.indirect_dispatch_buffer.as_entire_binding(),
                     },
                 ],
             });
-
-            let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("bake_level_cache_pass"),
-            });
-            {
-                let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("bake_level_cache"),
-                    timestamp_writes: None,
-                });
-                pass.set_pipeline(&self.level_cache_pipeline);
-                pass.set_bind_group(0, &bg, &[]);
-                pass.dispatch_workgroups(wg_x, wg_y, 1);
+            if self.filter_cached_bgs.len() >= 8 {
+                self.filter_cached_bgs.remove(0);
             }
-            queue.submit(Some(enc.finish()));
-        }
-    }
-
-    /// Incrementally composite ONLY dirty tiles of `active_medium` between `below_cache_RT`
-    /// and `above_cache_RT` into mip 0 of the Linear Display P3 `Rgba16Float` texture, marking
-    /// the mipmap pyramid dirty for lazy regeneration when the viewport actually minifies!
-    #[allow(clippy::too_many_arguments)]
-    pub fn composite_dirty(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
-        active_medium: &mut WatercolorMedium,
-        active_layer_id: u64,
-        active_opacity: f32,
-        active_blend_mode: LayerBlendMode,
-        render_mode: RenderMode,
-    ) -> u32 {
-        let (dirty_count, dirty_bounds) = active_medium.flush_dirty_tiles_to_gpu_with_bounds(queue);
-        if dirty_count == 0 {
-            return 0;
-        }
-
-        let (cw, ch) = active_medium.tiles().canvas_dims();
-        let (gw, gh) = active_medium.tiles().grid_dims();
-        let params = active_medium.params();
-        let m = self.p3_matrix;
-
-        let u = CompositorUniformsGpu {
-            canvas_w: cw,
-            canvas_h: ch,
-            grid_w: gw,
-            grid_h: gh,
-            gravity: params.gravity,
-            render_mode: render_mode as u32,
-            paper_seed: params.paper_seed,
-            dirty_count,
-            has_below: u32::from(self.has_below),
-            has_above: u32::from(self.has_above),
-            active_blend_mode: active_blend_mode as u32,
-            active_opacity: active_opacity.clamp(0.0, 1.0),
-            _pad1: 0.0,
-            _pad2: 0.0,
-            _pad3: 0.0,
-            p3_r_lo: [m[0][0], m[0][1], m[0][2], m[0][3]],
-            p3_r_hi: [m[0][4], m[0][5], m[0][6], m[0][7]],
-            p3_g_lo: [m[1][0], m[1][1], m[1][2], m[1][3]],
-            p3_g_hi: [m[1][4], m[1][5], m[1][6], m[1][7]],
-            p3_b_lo: [m[2][0], m[2][1], m[2][2], m[2][3]],
-            p3_b_hi: [m[2][4], m[2][5], m[2][6], m[2][7]],
+            self.filter_cached_bgs.push((filter_key, bg));
+            self.filter_cached_bgs.len() - 1
         };
-        queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&u));
 
-        let (pool_gen, fh_idx, ff_idx, wc_idxs) = active_medium.tiles().pool_state_key();
+        // 2. Bind sparse level caches + filtered dirty tile list for indirect spectral composite.
         let key = (
             active_layer_id,
             pool_gen,
@@ -1052,16 +2262,22 @@ impl SpectralCompositor {
         } else {
             let slabs = active_medium.dry_rt_slab_buffers();
             let support = active_medium.support_gpu();
-            let below_view = self
-                .below_cache
-                .as_ref()
-                .map(|c| &c.view)
-                .unwrap_or(&self.dummy_cache.view);
-            let above_view = self
-                .above_cache
-                .as_ref()
-                .map(|c| &c.view)
-                .unwrap_or(&self.dummy_cache.view);
+            let (below_rt_view, below_table_buf, below_aux_buf) = match self.below_cache.as_ref() {
+                Some(c) => (&c.rt_view, &c.tile_table_buffer, &c.aux_buffer),
+                None => (
+                    &self.dummy_cache.rt_view,
+                    &self.dummy_cache.tile_table_buffer,
+                    &self.dummy_cache.aux_buffer,
+                ),
+            };
+            let (above_rt_view, above_table_buf, above_aux_buf) = match self.above_cache.as_ref() {
+                Some(c) => (&c.rt_view, &c.tile_table_buffer, &c.aux_buffer),
+                None => (
+                    &self.dummy_cache.rt_view,
+                    &self.dummy_cache.tile_table_buffer,
+                    &self.dummy_cache.aux_buffer,
+                ),
+            };
 
             let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("compositor_bg"),
@@ -1088,10 +2304,7 @@ impl SpectralCompositor {
                     },
                     wgpu::BindGroupEntry {
                         binding: 4,
-                        resource: active_medium
-                            .tiles()
-                            .dirty_tiles_buffer()
-                            .as_entire_binding(),
+                        resource: self.filtered_dirty_tiles_buffer.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 5,
@@ -1178,14 +2391,34 @@ impl SpectralCompositor {
                     },
                     wgpu::BindGroupEntry {
                         binding: 22,
-                        resource: wgpu::BindingResource::TextureView(below_view),
+                        resource: wgpu::BindingResource::TextureView(&self.paper_macro_noise.view),
                     },
                     wgpu::BindGroupEntry {
                         binding: 23,
-                        resource: wgpu::BindingResource::TextureView(above_view),
+                        resource: wgpu::BindingResource::TextureView(below_rt_view),
                     },
                     wgpu::BindGroupEntry {
                         binding: 24,
+                        resource: below_table_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 25,
+                        resource: below_aux_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 26,
+                        resource: wgpu::BindingResource::TextureView(above_rt_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 27,
+                        resource: above_table_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 28,
+                        resource: above_aux_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 29,
                         resource: wgpu::BindingResource::TextureView(&self.composite_mip_views[0]),
                     },
                 ],
@@ -1197,15 +2430,43 @@ impl SpectralCompositor {
             self.cached_bgs.len() - 1
         };
 
+        // Reset indirect dispatch count to `[TILE_SIZE/8, TILE_SIZE/8, 0, 0]` in-order inside encoder.
+        encoder.copy_buffer_to_buffer(
+            &self.indirect_init_buffer,
+            0,
+            &self.indirect_dispatch_buffer,
+            0,
+            16,
+        );
+
+        let filter_bg = &self.filter_cached_bgs[filter_bg_idx].1;
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("filter_dirty_tiles_pass"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.filter_pipeline);
+            pass.set_bind_group(0, filter_bg, &[]);
+            pass.dispatch_workgroups(dirty_count, 1, 1);
+        }
+
+        let comp_ts =
+            timestamp_query.map(
+                |(qs, start_idx, end_idx)| wgpu::ComputePassTimestampWrites {
+                    query_set: qs,
+                    beginning_of_pass_write_index: Some(start_idx),
+                    end_of_pass_write_index: Some(end_idx),
+                },
+            );
         let bg = &self.cached_bgs[bg_idx].1;
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("composite_dirty_tiles_pass"),
-                timestamp_writes: None,
+                timestamp_writes: comp_ts,
             });
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, bg, &[]);
-            pass.dispatch_workgroups(TILE_SIZE / 8, TILE_SIZE / 8, dirty_count);
+            pass.dispatch_workgroups_indirect(&self.indirect_dispatch_buffer, 0);
         }
 
         // Accumulate dirty pixel bounding box for incremental mipmap downsampling!
@@ -1224,8 +2485,32 @@ impl SpectralCompositor {
         dirty_count
     }
 
-    /// Merge consolidated dry `top` layer onto `bottom` layer via spectral blend mode scaled by
-    /// `top_opacity`, plus merge their insoluble graphite `RG16F` channels!
+    /// Read back the exact number of tiles that passed GPU fingerprint filtering in the most
+    /// recent `composite_dirty` dispatch (diagnostics/testing).
+    pub fn read_last_filtered_dirty_tile_count(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Result<u32, EngineError> {
+        let staging = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("indirect_dispatch_count_readback"),
+            size: 16,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("copy_indirect_dispatch_count"),
+        });
+        enc.copy_buffer_to_buffer(&self.indirect_dispatch_buffer, 0, &staging, 0, 16);
+        queue.submit(Some(enc.finish()));
+        read_buffer_blocking(device, &staging, "indirect_dispatch_count", |bytes| {
+            let words: &[u32] = bytemuck::cast_slice(bytes);
+            Ok(words[2])
+        })
+    }
+
+    /// Merge consolidated dry `top` layer onto `bottom` layer via spectral blend mode with K & S
+    /// physically scaled by `top_opacity`, plus merge their insoluble graphite `RG16F` channels!
     pub fn merge_layer_down_gpu(
         &mut self,
         device: &wgpu::Device,
@@ -1385,10 +2670,9 @@ impl SpectralCompositor {
         }
         bottom.tiles_mut().sync_gpu_metadata(queue);
         self.cached_bgs.clear();
+        self.filter_cached_bgs.clear();
     }
 
-    /// Read back the full-resolution Linear Display P3 `Rgba16Float` composite texture as `Vec<f32>`
-    /// (`canvas_width * canvas_height * 4` linear Display P3 floats) for 8/16-bit PNG & JPEG export!
     /// Map the composite `Rgba16Float` GPU texture into CPU-readable memory and pass `(width,
     /// height, padded_bytes_per_row, mapped_bytes)` directly to `f`, avoiding intermediate `Vec<f32>`
     /// copies during 4K export.
@@ -1441,34 +2725,9 @@ impl SpectralCompositor {
         );
         queue.submit(Some(encoder.finish()));
 
-        let (tx, rx) = std::sync::mpsc::channel();
-        staging.slice(..).map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
-        let _ = device.poll(wgpu::PollType::wait_indefinitely());
-        match rx.recv() {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => {
-                return Err(EngineError::Readback(format!(
-                    "composite map_async failed: {e}"
-                )))
-            }
-            Err(e) => {
-                return Err(EngineError::Readback(format!(
-                    "composite readback channel error: {e}"
-                )))
-            }
-        }
-
-        let result = {
-            let mapped = staging
-                .slice(..)
-                .get_mapped_range()
-                .map_err(|e| EngineError::Readback(format!("composite get_mapped_range: {e}")))?;
-            f(w, h, padded_bpr, &mapped)
-        };
-        staging.unmap();
-        result
+        read_buffer_blocking(device, &staging, "composite_linear_p3", |mapped| {
+            f(w, h, padded_bpr, mapped)
+        })
     }
 
     #[allow(dead_code)]
@@ -1527,7 +2786,7 @@ impl SpectralCompositor {
 
     /// Encode compositing and staging copy of a standalone lightweight `WatercolorMedium` (such as
     /// a `256x64` or `448x96` brush preview strip) directly into the caller's `CommandEncoder`,
-    /// caching its 25-binding `BindGroup` across previews with zero per-preview buffer allocation.
+    /// caching its `BindGroup` across previews with zero per-preview buffer allocation.
     pub fn encode_standalone_medium_composite_and_copy(
         &self,
         device: &wgpu::Device,
@@ -1556,9 +2815,9 @@ impl SpectralCompositor {
             has_above: 0,
             active_blend_mode: LayerBlendMode::Normal as u32,
             active_opacity: 1.0,
-            _pad1: 0.0,
-            _pad2: 0.0,
-            _pad3: 0.0,
+            below_atlas_cols: 1,
+            above_atlas_cols: 1,
+            _pad3: 0,
             p3_r_lo: [m[0][0], m[0][1], m[0][2], m[0][3]],
             p3_r_hi: [m[0][4], m[0][5], m[0][6], m[0][7]],
             p3_g_lo: [m[1][0], m[1][1], m[1][2], m[1][3]],
@@ -1617,12 +2876,12 @@ impl SpectralCompositor {
                 tiles.wet_conc_read_idx(2),
                 tiles.wet_conc_read_idx(3),
             ],
+            self.paper_macro_noise.seed,
         );
 
         let bg_idx = if let Some(pos) = scratch.cached_bgs.iter().position(|(k, _)| *k == bg_key) {
             pos
         } else {
-            // Evict stale entries when pool_generation or medium/support changes.
             if scratch.cached_bgs.len() >= 8 {
                 scratch.cached_bgs.clear();
             }
@@ -1721,14 +2980,34 @@ impl SpectralCompositor {
                     },
                     wgpu::BindGroupEntry {
                         binding: 22,
-                        resource: wgpu::BindingResource::TextureView(&self.dummy_cache.view),
+                        resource: wgpu::BindingResource::TextureView(&self.paper_macro_noise.view),
                     },
                     wgpu::BindGroupEntry {
                         binding: 23,
-                        resource: wgpu::BindingResource::TextureView(&self.dummy_cache.view),
+                        resource: wgpu::BindingResource::TextureView(&self.dummy_cache.rt_view),
                     },
                     wgpu::BindGroupEntry {
                         binding: 24,
+                        resource: self.dummy_cache.tile_table_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 25,
+                        resource: self.dummy_cache.aux_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 26,
+                        resource: wgpu::BindingResource::TextureView(&self.dummy_cache.rt_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 27,
+                        resource: self.dummy_cache.tile_table_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 28,
+                        resource: self.dummy_cache.aux_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 29,
                         resource: wgpu::BindingResource::TextureView(&scratch.out_view),
                     },
                 ],
@@ -1788,90 +3067,71 @@ impl SpectralCompositor {
         let unpadded_bpr = (cw as usize) * 8;
         let staging = &scratch.staging;
 
-        let (tx, rx) = std::sync::mpsc::channel();
-        staging.slice(..).map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
-        let _ = device.poll(wgpu::PollType::wait_indefinitely());
-        match rx.recv() {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => {
-                return Err(EngineError::Readback(format!(
-                    "preview map_async failed: {e}"
-                )))
-            }
-            Err(e) => {
-                return Err(EngineError::Readback(format!(
-                    "preview readback channel error: {e}"
-                )))
-            }
-        }
-
-        let mapped = staging
-            .slice(..)
-            .get_mapped_range()
-            .map_err(|e| EngineError::Readback(format!("preview get_mapped_range: {e}")))?;
-
-        let oetf_f16 = crate::document::f16_oetf_u8_lut();
-        let mut rgba = vec![0u8; (out_w as usize) * (out_h as usize) * 4];
-        if out_w == cw && out_h == ch {
-            for row in 0..ch as usize {
-                let row_bytes = &mapped[row * padded_bpr..row * padded_bpr + unpadded_bpr];
-                let halves: &[u16] = bytemuck::cast_slice(row_bytes);
-                let (src_px, _) = halves.as_chunks::<4>();
-                let dst_row = &mut rgba[row * (cw as usize) * 4..(row + 1) * (cw as usize) * 4];
-                let (dst_px, _) = dst_row.as_chunks_mut::<4>();
-                for (src, dst) in src_px.iter().zip(dst_px.iter_mut()) {
-                    dst[0] = oetf_f16[src[0] as usize];
-                    dst[1] = oetf_f16[src[1] as usize];
-                    dst[2] = oetf_f16[src[2] as usize];
-                    dst[3] = 255;
-                }
-            }
-        } else {
-            let src_w = cw as usize;
-            let src_h = ch as usize;
-            let sx_scale = src_w as f32 / out_w as f32;
-            let sy_scale = src_h as f32 / out_h as f32;
-            for oy in 0..out_h as usize {
-                let fy = ((oy as f32 + 0.5) * sy_scale - 0.5).clamp(0.0, (src_h - 1) as f32);
-                let y0 = fy.floor() as usize;
-                let y1 = (y0 + 1).min(src_h - 1);
-                let wy = fy - y0 as f32;
-                let row0: &[u16] =
-                    bytemuck::cast_slice(&mapped[y0 * padded_bpr..y0 * padded_bpr + unpadded_bpr]);
-                let row1: &[u16] =
-                    bytemuck::cast_slice(&mapped[y1 * padded_bpr..y1 * padded_bpr + unpadded_bpr]);
-                let dst_row = &mut rgba[oy * (out_w as usize) * 4..(oy + 1) * (out_w as usize) * 4];
-                let (dst_px, _) = dst_row.as_chunks_mut::<4>();
-                for (ox, dst) in dst_px.iter_mut().enumerate() {
-                    let fx = ((ox as f32 + 0.5) * sx_scale - 0.5).clamp(0.0, (src_w - 1) as f32);
-                    let x0 = fx.floor() as usize;
-                    let x1 = (x0 + 1).min(src_w - 1);
-                    let wx = fx - x0 as f32;
-                    let i0 = x0 * 4;
-                    let i1 = x1 * 4;
-                    for c in 0..3 {
-                        let c00 = f16::from_bits(row0[i0 + c]).to_f32();
-                        let c10 = f16::from_bits(row0[i1 + c]).to_f32();
-                        let c01 = f16::from_bits(row1[i0 + c]).to_f32();
-                        let c11 = f16::from_bits(row1[i1 + c]).to_f32();
-                        let top = c00 * (1.0 - wx) + c10 * wx;
-                        let bot = c01 * (1.0 - wx) + c11 * wx;
-                        let lin = top * (1.0 - wy) + bot * wy;
-                        dst[c] = oetf_f16[f16::from_f32(lin).to_bits() as usize];
+        read_buffer_blocking(device, staging, "standalone_preview", |mapped| {
+            let oetf_f16 = crate::document::f16_oetf_u8_lut();
+            let mut rgba = vec![0u8; (out_w as usize) * (out_h as usize) * 4];
+            if out_w == cw && out_h == ch {
+                for row in 0..ch as usize {
+                    let row_bytes = &mapped[row * padded_bpr..row * padded_bpr + unpadded_bpr];
+                    let halves: &[u16] = bytemuck::cast_slice(row_bytes);
+                    let (src_px, _) = halves.as_chunks::<4>();
+                    let dst_row = &mut rgba[row * (cw as usize) * 4..(row + 1) * (cw as usize) * 4];
+                    let (dst_px, _) = dst_row.as_chunks_mut::<4>();
+                    for (src, dst) in src_px.iter().zip(dst_px.iter_mut()) {
+                        dst[0] = oetf_f16[src[0] as usize];
+                        dst[1] = oetf_f16[src[1] as usize];
+                        dst[2] = oetf_f16[src[2] as usize];
+                        dst[3] = 255;
                     }
-                    dst[3] = 255;
+                }
+            } else {
+                let src_w = cw as usize;
+                let src_h = ch as usize;
+                let sx_scale = src_w as f32 / out_w as f32;
+                let sy_scale = src_h as f32 / out_h as f32;
+                for oy in 0..out_h as usize {
+                    let fy = ((oy as f32 + 0.5) * sy_scale - 0.5).clamp(0.0, (src_h - 1) as f32);
+                    let y0 = fy.floor() as usize;
+                    let y1 = (y0 + 1).min(src_h - 1);
+                    let wy = fy - y0 as f32;
+                    let row0: &[u16] = bytemuck::cast_slice(
+                        &mapped[y0 * padded_bpr..y0 * padded_bpr + unpadded_bpr],
+                    );
+                    let row1: &[u16] = bytemuck::cast_slice(
+                        &mapped[y1 * padded_bpr..y1 * padded_bpr + unpadded_bpr],
+                    );
+                    let dst_row =
+                        &mut rgba[oy * (out_w as usize) * 4..(oy + 1) * (out_w as usize) * 4];
+                    let (dst_px, _) = dst_row.as_chunks_mut::<4>();
+                    for (ox, dst) in dst_px.iter_mut().enumerate() {
+                        let fx =
+                            ((ox as f32 + 0.5) * sx_scale - 0.5).clamp(0.0, (src_w - 1) as f32);
+                        let x0 = fx.floor() as usize;
+                        let x1 = (x0 + 1).min(src_w - 1);
+                        let wx = fx - x0 as f32;
+                        let i0 = x0 * 4;
+                        let i1 = x1 * 4;
+                        for c in 0..3 {
+                            let c00 = f16::from_bits(row0[i0 + c]).to_f32();
+                            let c10 = f16::from_bits(row0[i1 + c]).to_f32();
+                            let c01 = f16::from_bits(row1[i0 + c]).to_f32();
+                            let c11 = f16::from_bits(row1[i1 + c]).to_f32();
+                            let top = c00 * (1.0 - wx) + c10 * wx;
+                            let bot = c01 * (1.0 - wx) + c11 * wx;
+                            let lin = top * (1.0 - wy) + bot * wy;
+                            dst[c] = oetf_f16[f16::from_f32(lin).to_bits() as usize];
+                        }
+                        dst[3] = 255;
+                    }
                 }
             }
-        }
-        drop(mapped);
-        staging.unmap();
-        Ok(rgba)
+            Ok(rgba)
+        })
     }
 
     pub fn invalidate_bind_group(&mut self) {
         self.cached_bgs.clear();
+        self.filter_cached_bgs.clear();
     }
 }
 
@@ -1946,5 +3206,357 @@ fn bgl_sampler(binding: u32) -> wgpu::BindGroupLayoutEntry {
         visibility: wgpu::ShaderStages::COMPUTE,
         ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
         count: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_core::{kubelka_compose_layers, saunderson_apply, saunderson_k2_for_water};
+
+    fn headless_device_queue() -> (wgpu::Device, wgpu::Queue) {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+            apply_limit_buckets: false,
+        }))
+        .expect("headless adapter");
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("compositor_unit_test_device"),
+            required_features: wgpu::Features::empty(),
+            required_limits: adapter.limits(),
+            experimental_features: wgpu::ExperimentalFeatures::disabled(),
+            memory_hints: wgpu::MemoryHints::Performance,
+            trace: wgpu::Trace::Off,
+            ..Default::default()
+        }))
+        .expect("headless device")
+    }
+
+    #[test]
+    fn sparse_atlas_grid_layout_is_tight_and_zero_for_blank() {
+        assert_eq!(choose_sparse_atlas_grid(0), (0, 0));
+        assert_eq!(choose_sparse_atlas_grid(1), (1, 1));
+        assert_eq!(choose_sparse_atlas_grid(16), (16, 1));
+        assert_eq!(choose_sparse_atlas_grid(64), (64, 1));
+
+        for count in [65u32, 100, 101, 200, 512, 1024, 4096] {
+            let (cols, rows) = choose_sparse_atlas_grid(count);
+            assert!(
+                (1..=64).contains(&cols),
+                "cols={cols} out of bounds for {count}"
+            );
+            assert!(
+                (1..=128).contains(&rows),
+                "rows={rows} out of bounds for {count}"
+            );
+            assert!(
+                cols * rows >= count,
+                "atlas {cols}x{rows} too small for {count}"
+            );
+            let slack = (cols * rows - count) as f64 / count as f64;
+            assert!(
+                slack < 0.05,
+                "atlas {cols}x{rows} wasted {:.1}% for {count} tiles",
+                slack * 100.0
+            );
+        }
+    }
+
+    #[test]
+    fn sparse_level_cache_allocates_reuses_shrinks_and_evicts_to_zero_vram() {
+        let (device, queue) = headless_device_queue();
+        let total_4k_tiles = 4096u32;
+        let mut cache: Option<SparseLevelCache> = None;
+
+        // 1. Blank stack -> 0 bytes allocated!
+        assert!(!SparseLevelCache::reconcile(
+            &mut cache,
+            &device,
+            &queue,
+            "test_sparse",
+            total_4k_tiles,
+            &[],
+        ));
+        assert!(cache.is_none());
+
+        // 2. Allocate 12 painted tiles -> ~1.7 MiB instead of 671 MiB!
+        let tiles_12: Vec<u32> = (0..12).map(|i| i * 37).collect();
+        assert!(SparseLevelCache::reconcile(
+            &mut cache,
+            &device,
+            &queue,
+            "test_sparse",
+            total_4k_tiles,
+            &tiles_12,
+        ));
+        let c = cache.as_ref().expect("allocated");
+        assert_eq!(c.allocated_tiles(), 12);
+        assert_eq!(c.capacity_tiles(), 12);
+        let expected_12 = 12 * (LEVEL_CACHE_RT_TILE_BYTES + LEVEL_CACHE_AUX_TILE_BYTES)
+            + (total_4k_tiles as u64) * 4
+            + 12 * 4;
+        assert_eq!(c.vram_bytes(), expected_12);
+        assert!(
+            c.vram_bytes() < 2 * 1024 * 1024,
+            "12-tile sparse cache must be < 2 MiB, got {}",
+            c.vram_bytes()
+        );
+
+        // 3. Slightly fewer tiles (10 <= 12) reuses allocation without churning GPU buffers.
+        let tiles_10: Vec<u32> = (0..10).collect();
+        assert!(!SparseLevelCache::reconcile(
+            &mut cache,
+            &device,
+            &queue,
+            "test_sparse",
+            total_4k_tiles,
+            &tiles_10,
+        ));
+        assert_eq!(cache.as_ref().unwrap().allocated_tiles(), 10);
+
+        // 4. Grow to 200 tiles -> reallocates tightly.
+        let tiles_200: Vec<u32> = (0..200).collect();
+        assert!(SparseLevelCache::reconcile(
+            &mut cache,
+            &device,
+            &queue,
+            "test_sparse",
+            total_4k_tiles,
+            &tiles_200,
+        ));
+        let vram_200 = cache.as_ref().unwrap().vram_bytes();
+        assert_eq!(cache.as_ref().unwrap().allocated_tiles(), 200);
+        assert!(
+            vram_200 < 32 * 1024 * 1024,
+            "200-tile sparse cache must be < 32 MiB, got {vram_200}"
+        );
+
+        // 5. Drop down to 8 tiles (< cap/2 and cap > 64) -> shrinks VRAM back down!
+        let tiles_8: Vec<u32> = (0..8).collect();
+        assert!(SparseLevelCache::reconcile(
+            &mut cache,
+            &device,
+            &queue,
+            "test_sparse",
+            total_4k_tiles,
+            &tiles_8,
+        ));
+        assert!(cache.as_ref().unwrap().vram_bytes() < vram_200 / 10);
+
+        // 6. Evict back to blank -> 0 bytes VRAM!
+        assert!(SparseLevelCache::reconcile(
+            &mut cache,
+            &device,
+            &queue,
+            "test_sparse",
+            total_4k_tiles,
+            &[],
+        ));
+        assert!(cache.is_none());
+    }
+
+    #[test]
+    fn compositor_empty_4k_vram_accounting_has_zero_level_cache_overhead() {
+        let (device, queue) = headless_device_queue();
+        let comp = SpectralCompositor::new(&device, &queue, 4096, 4096, 0x51A7_E90D);
+        assert_eq!(comp.level_cache_allocated_tiles(), (0, 0));
+        assert_eq!(comp.level_cache_vram_bytes(), 0);
+
+        // 4K mipmapped composite (~170.6 MiB) + 128 KiB macro noise + 48 KiB filter buffers << 200 MiB
+        // (down from >1.5 GiB with dense below/above level caches!).
+        let mib = comp.estimated_vram_bytes() as f64 / (1024.0 * 1024.0);
+        assert!(
+            (165.0..185.0).contains(&mib),
+            "empty 4K compositor VRAM expected ~171 MiB, got {mib:.2} MiB"
+        );
+    }
+
+    #[test]
+    fn baked_paper_macro_noise_is_deterministic_bounded_and_seamlessly_tileable() {
+        let a = generate_paper_macro_noise_rg8(0x51A7_E90D);
+        let b = generate_paper_macro_noise_rg8(0x51A7_E90D);
+        let c = generate_paper_macro_noise_rg8(0xDEAD_BEEF);
+        assert_eq!(
+            a.len(),
+            (PAPER_MACRO_NOISE_SIZE * PAPER_MACRO_NOISE_SIZE * 2) as usize
+        );
+        assert_eq!(a, b, "macro noise must be deterministic per seed");
+        assert_ne!(a, c, "different seeds must produce distinct macro noise");
+
+        // Verify low-frequency seamless wrap-around continuity across left/right and top/bottom edges.
+        let s = PAPER_MACRO_NOISE_SIZE as usize;
+        let mut max_h_seam = 0i32;
+        let mut max_v_seam = 0i32;
+        for i in 0..s {
+            let left = a[(i * s) * 2] as i32;
+            let right = a[(i * s + (s - 1)) * 2] as i32;
+            max_h_seam = max_h_seam.max((left - right).abs());
+
+            let top = a[i * 2] as i32;
+            let bot = a[((s - 1) * s + i) * 2] as i32;
+            max_v_seam = max_v_seam.max((top - bot).abs());
+        }
+        assert!(
+            max_h_seam <= 18 && max_v_seam <= 18,
+            "tileable 256x256 macro noise must wrap seamlessly (max_h={max_h_seam}, max_v={max_v_seam})"
+        );
+    }
+
+    #[test]
+    fn inverse_saunderson_roundtrips_measured_paper_reflectance_exactly() {
+        let k1 = 0.026f32;
+        let k2_dry = saunderson_k2_for_water(0.0);
+        let measured = Spectral8::new([0.82, 0.86, 0.89, 0.91, 0.93, 0.94, 0.95, 0.92]);
+        let internal = saunderson_inverse_spectral8(&measured, k1, k2_dry);
+        let recovered = saunderson_apply(&internal, k1, k2_dry);
+        for b in 0..8 {
+            assert!(
+                (recovered.bands[b] - measured.bands[b]).abs() < 1e-5,
+                "band {b}: measured={} internal={} recovered={}",
+                measured.bands[b],
+                internal.bands[b],
+                recovered.bands[b]
+            );
+            assert!(
+                internal.bands[b] > measured.bands[b],
+                "internal paper reflectance ({}) must exceed external measured ({}) for bright paper",
+                internal.bands[b],
+                measured.bands[b]
+            );
+        }
+        // Wet shift with k2_wet > k2_dry must physically darken the inverted internal paper!
+        let wet_refl = saunderson_apply(&internal, k1, saunderson_k2_for_water(1.0));
+        assert!(wet_refl.mean() < measured.mean() - 0.01);
+    }
+
+    #[test]
+    fn ks_opacity_scaling_obeys_semigroup_beer_lambert_and_energy_conservation() {
+        // 1. General scattering + absorbing pigment layer (e.g. semi-opaque Yellow Ochre).
+        let k = Spectral8::new([2.4, 1.8, 0.9, 0.35, 0.22, 0.18, 0.16, 0.15]);
+        let s = Spectral8::new([0.45, 0.55, 0.72, 0.88, 0.92, 0.85, 0.78, 0.70]);
+        let full = kubelka_munk_layer(&k, &s, 1.0);
+        let half = scale_spectral_pair_ks_cpu(&full, 0.5);
+        let recomposed = kubelka_compose_layers(&half, &half);
+        for b in 0..8 {
+            assert!(
+                (recomposed.r.bands[b] - full.r.bands[b]).abs() < 1e-4,
+                "semigroup R mismatch band {b}: {} vs {}",
+                recomposed.r.bands[b],
+                full.r.bands[b]
+            );
+            assert!(
+                (recomposed.t.bands[b] - full.t.bands[b]).abs() < 1e-4,
+                "semigroup T mismatch band {b}: {} vs {}",
+                recomposed.t.bands[b],
+                full.t.bands[b]
+            );
+            assert!(half.r.bands[b] >= 0.0 && half.t.bands[b] >= 0.0);
+            assert!(half.r.bands[b] + half.t.bands[b] <= 1.0001);
+        }
+
+        // 2. Pure Beer-Lambert absorption limit (S = 0): T(alpha) == T^alpha!
+        let beer = kubelka_munk_layer(&Spectral8::new([1.6; 8]), &Spectral8::new([0.0; 8]), 1.0);
+        let beer_30 = scale_spectral_pair_ks_cpu(&beer, 0.3);
+        let expected_t = beer.t.bands[0].powf(0.3);
+        assert!(beer_30.r.bands[0] < 1e-5);
+        assert!(
+            (beer_30.t.bands[0] - expected_t).abs() < 1e-4,
+            "Beer-Lambert T(0.3)={}, expected {expected_t}",
+            beer_30.t.bands[0]
+        );
+
+        // 3. Pure scattering conservative limit (K = 0): R + T == 1 and semigroup holds!
+        let scatter = kubelka_munk_layer(&Spectral8::new([0.0; 8]), &Spectral8::new([1.5; 8]), 1.0);
+        let scatter_half = scale_spectral_pair_ks_cpu(&scatter, 0.5);
+        let scatter_re = kubelka_compose_layers(&scatter_half, &scatter_half);
+        assert!((scatter_half.r.bands[0] + scatter_half.t.bands[0] - 1.0).abs() < 1e-4);
+        assert!((scatter_re.r.bands[0] - scatter.r.bands[0]).abs() < 1e-4);
+
+        // 4. Boundary opacities 0.0 and 1.0.
+        let zero = scale_spectral_pair_ks_cpu(&full, 0.0);
+        assert_eq!(zero, SpectralPair::CLEAR);
+        let one = scale_spectral_pair_ks_cpu(&full, 1.0);
+        assert_eq!(one, full);
+    }
+
+    #[test]
+    fn dirty_tile_fingerprint_filter_skips_unchanged_candidate_tiles() {
+        use engine_core::{
+            PigmentCatalog, ProceduralColdPressSupport, SupportDescriptor, SupportKind,
+        };
+        use engine_media::{
+            create_pigment_table_buffer, SupportGpuResources, WatercolorPipelines,
+            WatercolorSimParams,
+        };
+        use std::sync::Arc;
+
+        let (device, queue) = headless_device_queue();
+        let (cw, ch) = (512u32, 512u32); // 8x8 = 64 tiles
+        let desc = SupportDescriptor::for_kind(SupportKind::ColdPressCotton, 8.0, 0.35, 0x1234);
+        let support_map = ProceduralColdPressSupport::generate(256, desc);
+        let support_gpu = Arc::new(SupportGpuResources::upload(&device, &queue, &support_map));
+        let catalog = PigmentCatalog::v1_full();
+        let pigment_buf =
+            create_pigment_table_buffer(&device, &queue, &catalog.to_gpu_slot_table());
+        let pipelines = Arc::new(WatercolorPipelines::new(&device, &queue));
+        let mut medium = WatercolorMedium::new_shared(
+            &device,
+            &queue,
+            cw,
+            ch,
+            support_gpu,
+            pigment_buf,
+            pipelines,
+            WatercolorSimParams::default(),
+        );
+        let mut comp = SpectralCompositor::new(&device, &queue, cw, ch, 0x1234);
+
+        // Pass 1: First full composite of all 64 tiles.
+        medium.mark_all_tiles_dirty();
+        let mut enc1 = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("test_filter_pass1"),
+        });
+        comp.composite_dirty(
+            &device,
+            &queue,
+            &mut enc1,
+            &mut medium,
+            1,
+            1.0,
+            LayerBlendMode::Normal,
+            RenderMode::StudioPaper,
+        );
+        queue.submit(Some(enc1.finish()));
+        let first_count = comp
+            .read_last_filtered_dirty_tile_count(&device, &queue)
+            .expect("read pass 1 count");
+        assert_eq!(first_count, 64, "initial composite must shade all 64 tiles");
+
+        // Pass 2: Mark ALL 64 tiles dirty again with ZERO optical changes -> filter MUST skip 100%!
+        medium.mark_all_tiles_dirty();
+        let mut enc2 = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("test_filter_pass2"),
+        });
+        comp.composite_dirty(
+            &device,
+            &queue,
+            &mut enc2,
+            &mut medium,
+            1,
+            1.0,
+            LayerBlendMode::Normal,
+            RenderMode::StudioPaper,
+        );
+        queue.submit(Some(enc2.finish()));
+        let second_count = comp
+            .read_last_filtered_dirty_tile_count(&device, &queue)
+            .expect("read pass 2 count");
+        assert_eq!(
+            second_count, 0,
+            "unchanged candidate dirty tiles must be filtered out completely (got {second_count})"
+        );
     }
 }

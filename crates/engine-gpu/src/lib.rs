@@ -11,7 +11,7 @@ pub mod snapshot;
 mod viewport;
 
 use core::ffi::c_void;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -30,7 +30,7 @@ use engine_media::{
     create_pigment_table_buffer, snap_logical_point_into_nearest_well, tile_grid_dims,
     write_pigment_table_buffer, CeramicMixingTray, DryingMode, MediumModule, SupportGpuResources,
     TileChannelKind, WatercolorMedium, WatercolorPipelines, WatercolorSimParams, MIXING_TRAY_SIZE,
-    MIXING_TRAY_WELL_CENTERS, MIXING_TRAY_WELL_COUNT,
+    MIXING_TRAY_WELL_CENTERS, MIXING_TRAY_WELL_COUNT, UNALLOCATED_SLOT,
 };
 use engine_stroke::{
     FootprintDab, PressureCurvePreset, PressureSpline, StabilizationMode, StrokePhase,
@@ -67,6 +67,94 @@ impl RenderMode {
             _ => Self::StudioPaper,
         }
     }
+}
+
+/// Target display color space for viewport presentation.
+#[repr(u32)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default)]
+pub enum DisplayColorSpace {
+    /// Wide-gamut Apple Display P3 output (matches Display P3 `CAMetalLayer` surfaces).
+    #[default]
+    DisplayP3 = 0,
+    /// Standard sRGB / Rec.709 display output (converts Linear Display P3 -> Linear sRGB and
+    /// clamps to prevent oversaturation on non-P3 displays).
+    Srgb = 1,
+}
+
+impl DisplayColorSpace {
+    pub fn from_u32(v: u32) -> Self {
+        match v {
+            1 => Self::Srgb,
+            _ => Self::DisplayP3,
+        }
+    }
+}
+
+/// Default soft VRAM residency budget for inactive GPU layers (512 MiB — safe on 8 GB unified-memory Macs).
+pub const DEFAULT_INACTIVE_LAYER_VRAM_BUDGET_BYTES: u64 = 512 * 1024 * 1024;
+/// Default memory-aware total VRAM budget ceiling for layer creation (3 GiB).
+pub const DEFAULT_MAX_TOTAL_VRAM_BUDGET_BYTES: u64 = 3 * 1024 * 1024 * 1024;
+
+/// Optional GPU pass timings collected via `wgpu::Features::TIMESTAMP_QUERY` when enabled.
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct GpuPassTimings {
+    pub composite_ms: f64,
+    pub mipmap_ms: f64,
+    pub viewport_ms: f64,
+    pub total_gpu_ms: f64,
+    pub sample_count: u64,
+}
+
+/// Shared blocking GPU->CPU staging buffer readback helper deduplicating `map_async` + `mpsc` + `device.poll`.
+/// Always checks `device.poll(...)`, validates the mapping callback, and unmaps the buffer before returning.
+pub(crate) fn read_buffer_blocking<R, F>(
+    device: &wgpu::Device,
+    buffer: &wgpu::Buffer,
+    label: &str,
+    f: F,
+) -> Result<R, EngineError>
+where
+    F: FnOnce(&[u8]) -> Result<R, EngineError>,
+{
+    let (tx, rx) = std::sync::mpsc::channel();
+    buffer.slice(..).map_async(wgpu::MapMode::Read, move |res| {
+        let _ = tx.send(res);
+    });
+    if let Err(err) = device.poll(wgpu::PollType::wait_indefinitely()) {
+        buffer.unmap();
+        return Err(EngineError::Readback(format!(
+            "{label} device.poll failed: {err}"
+        )));
+    }
+    match rx.recv() {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => {
+            buffer.unmap();
+            return Err(EngineError::Readback(format!(
+                "{label} map_async failed: {e}"
+            )));
+        }
+        Err(e) => {
+            buffer.unmap();
+            return Err(EngineError::Readback(format!(
+                "{label} readback channel error: {e}"
+            )));
+        }
+    }
+    let result = {
+        let mapped = match buffer.slice(..).get_mapped_range() {
+            Ok(m) => m,
+            Err(e) => {
+                buffer.unmap();
+                return Err(EngineError::Readback(format!(
+                    "{label} get_mapped_range failed: {e}"
+                )));
+            }
+        };
+        f(&mapped)
+    };
+    buffer.unmap();
+    result
 }
 
 /// Camera transform for smooth 60–120 fps pan, zoom, free rotation, horizontal flip,
@@ -200,6 +288,17 @@ struct SurfaceContext {
     surface_supports_transparent_desk: bool,
 }
 
+/// LZ4-compressed CPU RAM archive of an evicted inactive layer's GPU tiles (ADR-0004/0005).
+struct PagedLayerArchive {
+    tiles_lz4: Vec<((u32, TileChannelKind), Vec<u8>)>,
+    non_empty_tiles: Vec<u32>,
+    wet_state: LayerWetState,
+    has_graphite: bool,
+    has_paint: bool,
+    has_bank3_wet_or_settled: bool,
+    compressed_bytes: u64,
+}
+
 struct LayerState {
     id: u64,
     name: String,
@@ -208,10 +307,23 @@ struct LayerState {
     locked: bool,
     blend_mode: LayerBlendMode,
     medium: WatercolorMedium,
+    last_used_epoch: u64,
+    /// Bit 0 = custom slot 14 painted since last dry bake; Bit 1 = custom slot 15 painted.
+    custom_slots_dirty_mask: u8,
+    paged_out: Option<PagedLayerArchive>,
 }
 
 impl LayerState {
     fn info(&self) -> LayerInfo {
+        let (wet_state, has_graphite, has_paint) = if let Some(paged) = self.paged_out.as_ref() {
+            (paged.wet_state, paged.has_graphite, paged.has_paint)
+        } else {
+            (
+                self.medium.wet_state(),
+                self.medium.tiles().has_any_graphite(),
+                self.medium.tiles().has_any_paint(),
+            )
+        };
         LayerInfo {
             id: self.id,
             name: self.name.clone(),
@@ -219,16 +331,318 @@ impl LayerState {
             opacity: self.opacity,
             locked: self.locked,
             blend_mode: self.blend_mode,
-            wet_state: self.medium.wet_state(),
-            has_graphite: self.medium.tiles().has_any_graphite(),
-            has_paint: self.medium.tiles().has_any_paint(),
+            wet_state,
+            has_graphite,
+            has_paint,
         }
+    }
+
+    fn non_empty_tile_indices(&self) -> Vec<u32> {
+        if let Some(paged) = self.paged_out.as_ref() {
+            paged.non_empty_tiles.clone()
+        } else {
+            self.medium.tiles().non_empty_tile_indices()
+        }
+    }
+
+    fn has_bank3_wet_or_settled(&self) -> bool {
+        if let Some(paged) = self.paged_out.as_ref() {
+            paged.has_bank3_wet_or_settled
+        } else {
+            self.medium.tiles().entries().iter().any(|e| {
+                e.wet_conc_slots[3] != UNALLOCATED_SLOT || e.settled_slots[3] != UNALLOCATED_SLOT
+            })
+        }
+    }
+
+    fn is_paged_out(&self) -> bool {
+        self.paged_out.is_some()
+    }
+}
+
+/// Reusable ring pool of `COPY_DST | MAP_READ` staging buffers for non-blocking stroke-end CoW undo.
+struct StagingBufferRing {
+    free: Vec<wgpu::Buffer>,
+    pooled_bytes: u64,
+}
+
+const MAX_STAGING_RING_BUFFERS: usize = 8;
+const MAX_STAGING_RING_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_INFLIGHT_ASYNC_UNDO: usize = 4;
+
+impl StagingBufferRing {
+    fn new() -> Self {
+        Self {
+            free: Vec::with_capacity(MAX_STAGING_RING_BUFFERS),
+            pooled_bytes: 0,
+        }
+    }
+
+    fn acquire(&mut self, device: &wgpu::Device, min_bytes: u64, label: &str) -> wgpu::Buffer {
+        let req = min_bytes.max(16);
+        let max_reuse = req.saturating_mul(2).max(256 * 1024);
+        if let Some((idx, _)) = self
+            .free
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.size() >= req && b.size() <= max_reuse)
+            .min_by_key(|(_, b)| b.size())
+        {
+            let buf = self.free.swap_remove(idx);
+            self.pooled_bytes = self.pooled_bytes.saturating_sub(buf.size());
+            return buf;
+        }
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: req,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        })
+    }
+
+    fn release(&mut self, buffer: wgpu::Buffer) {
+        let sz = buffer.size();
+        if self.free.len() < MAX_STAGING_RING_BUFFERS
+            && self.pooled_bytes.saturating_add(sz) <= MAX_STAGING_RING_BYTES
+        {
+            self.pooled_bytes = self.pooled_bytes.saturating_add(sz);
+            self.free.push(buffer);
+        }
+    }
+
+    fn vram_bytes(&self) -> u64 {
+        self.pooled_bytes
     }
 }
 
 struct PendingTileCapture {
     staging: wgpu::Buffer,
     entries: Vec<(TileChannelKey, u64, u64)>,
+}
+
+struct ArmedStagingCapture {
+    staging: wgpu::Buffer,
+    entries: Vec<(TileChannelKey, u64, u64)>,
+    ready: Arc<AtomicBool>,
+    failed: Arc<AtomicBool>,
+}
+
+impl ArmedStagingCapture {
+    fn arm(cap: PendingTileCapture) -> Self {
+        let ready = Arc::new(AtomicBool::new(false));
+        let failed = Arc::new(AtomicBool::new(false));
+        let ready_cb = Arc::clone(&ready);
+        let failed_cb = Arc::clone(&failed);
+        cap.staging
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |res| {
+                if res.is_err() {
+                    failed_cb.store(true, Ordering::Release);
+                }
+                ready_cb.store(true, Ordering::Release);
+            });
+        Self {
+            staging: cap.staging,
+            entries: cap.entries,
+            ready,
+            failed,
+        }
+    }
+
+    fn is_ready(&self) -> bool {
+        self.ready.load(Ordering::Acquire)
+    }
+
+    fn is_failed(&self) -> bool {
+        self.failed.load(Ordering::Acquire)
+    }
+}
+
+struct PendingAsyncUndoCapture {
+    label: String,
+    before_empty_keys: Vec<TileChannelKey>,
+    before_captures: Vec<ArmedStagingCapture>,
+    after_capture: Option<ArmedStagingCapture>,
+    estimated_bytes: u64,
+    staging_bytes: u64,
+}
+
+impl PendingAsyncUndoCapture {
+    fn is_ready(&self) -> bool {
+        self.before_captures
+            .iter()
+            .all(ArmedStagingCapture::is_ready)
+            && self
+                .after_capture
+                .as_ref()
+                .is_none_or(ArmedStagingCapture::is_ready)
+    }
+
+    fn any_failed(&self) -> bool {
+        self.before_captures
+            .iter()
+            .any(ArmedStagingCapture::is_failed)
+            || self
+                .after_capture
+                .as_ref()
+                .is_some_and(ArmedStagingCapture::is_failed)
+    }
+}
+
+const TIMESTAMP_QUERY_COUNT: u32 = 6;
+const TIMESTAMP_BUFFER_BYTES: u64 = (TIMESTAMP_QUERY_COUNT as u64) * 8;
+
+struct TimestampStagingSlot {
+    buffer: wgpu::Buffer,
+    pending_ready: Option<Arc<AtomicBool>>,
+    mask: u8,
+}
+
+struct GpuTimestampProfiler {
+    query_set: wgpu::QuerySet,
+    resolve_buffer: wgpu::Buffer,
+    staging_slots: [TimestampStagingSlot; 2],
+    next_slot: usize,
+    timestamp_period_ns: f64,
+    enabled: bool,
+    last_timings: GpuPassTimings,
+}
+
+impl GpuTimestampProfiler {
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        let query_set = device.create_query_set(&wgpu::QuerySetDescriptor {
+            label: Some("avpp_gpu_timestamp_queries"),
+            ty: wgpu::QueryType::Timestamp,
+            count: TIMESTAMP_QUERY_COUNT,
+        });
+        let resolve_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("avpp_gpu_timestamp_resolve"),
+            size: TIMESTAMP_BUFFER_BYTES,
+            usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let make_slot = |label: &'static str| TimestampStagingSlot {
+            buffer: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: TIMESTAMP_BUFFER_BYTES,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            }),
+            pending_ready: None,
+            mask: 0,
+        };
+        Self {
+            query_set,
+            resolve_buffer,
+            staging_slots: [
+                make_slot("avpp_gpu_timestamp_staging_0"),
+                make_slot("avpp_gpu_timestamp_staging_1"),
+            ],
+            next_slot: 0,
+            timestamp_period_ns: queue.get_timestamp_period() as f64,
+            enabled: false,
+            last_timings: GpuPassTimings::default(),
+        }
+    }
+
+    fn poll_readbacks(&mut self, device: &wgpu::Device, blocking: bool) {
+        if !self.staging_slots.iter().any(|s| s.pending_ready.is_some()) {
+            return;
+        }
+        let poll_ty = if blocking {
+            wgpu::PollType::wait_indefinitely()
+        } else {
+            wgpu::PollType::Poll
+        };
+        let _ = device.poll(poll_ty);
+        for slot in &mut self.staging_slots {
+            let ready = slot
+                .pending_ready
+                .as_ref()
+                .is_some_and(|f| f.load(Ordering::Acquire));
+            if !ready {
+                continue;
+            }
+            if let Ok(mapped) = slot.buffer.slice(..).get_mapped_range() {
+                let ticks: &[u64] = bytemuck::cast_slice(&mapped);
+                if ticks.len() >= TIMESTAMP_QUERY_COUNT as usize {
+                    let ns_to_ms = self.timestamp_period_ns / 1_000_000.0;
+                    let delta_ms = |start: u64, end: u64| -> f64 {
+                        if end >= start {
+                            (end - start) as f64 * ns_to_ms
+                        } else {
+                            0.0
+                        }
+                    };
+                    let comp_ms = if (slot.mask & 1) != 0 {
+                        delta_ms(ticks[0], ticks[1])
+                    } else {
+                        0.0
+                    };
+                    let mip_ms = if (slot.mask & 2) != 0 {
+                        delta_ms(ticks[2], ticks[3])
+                    } else {
+                        0.0
+                    };
+                    let vp_ms = if (slot.mask & 4) != 0 {
+                        delta_ms(ticks[4], ticks[5])
+                    } else {
+                        0.0
+                    };
+                    self.last_timings = GpuPassTimings {
+                        composite_ms: comp_ms,
+                        mipmap_ms: mip_ms,
+                        viewport_ms: vp_ms,
+                        total_gpu_ms: comp_ms + mip_ms + vp_ms,
+                        sample_count: self.last_timings.sample_count.saturating_add(1),
+                    };
+                }
+            }
+            slot.buffer.unmap();
+            slot.pending_ready = None;
+            slot.mask = 0;
+        }
+    }
+
+    fn encode_resolve(&mut self, encoder: &mut wgpu::CommandEncoder, mask: u8) -> Option<usize> {
+        if !self.enabled || mask == 0 {
+            return None;
+        }
+        for offset in 0..2 {
+            let idx = (self.next_slot + offset) % 2;
+            if self.staging_slots[idx].pending_ready.is_none() {
+                encoder.resolve_query_set(
+                    &self.query_set,
+                    0..TIMESTAMP_QUERY_COUNT,
+                    &self.resolve_buffer,
+                    0,
+                );
+                encoder.copy_buffer_to_buffer(
+                    &self.resolve_buffer,
+                    0,
+                    &self.staging_slots[idx].buffer,
+                    0,
+                    TIMESTAMP_BUFFER_BYTES,
+                );
+                self.staging_slots[idx].mask = mask;
+                self.next_slot = (idx + 1) % 2;
+                return Some(idx);
+            }
+        }
+        None
+    }
+
+    fn arm_slot(&mut self, slot_idx: usize) {
+        let ready = Arc::new(AtomicBool::new(false));
+        let ready_cb = Arc::clone(&ready);
+        self.staging_slots[slot_idx]
+            .buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |_res| {
+                ready_cb.store(true, Ordering::Release);
+            });
+        self.staging_slots[slot_idx].pending_ready = Some(ready);
+    }
 }
 
 struct ActiveStrokeUndo {
@@ -328,6 +742,7 @@ pub struct WatercolorEngine {
     viewport: ViewportTransform,
     render_mode: RenderMode,
     studio_theme: StudioTheme,
+    display_color_space: DisplayColorSpace,
     stroke_pipeline: StrokePipeline,
     pending_dabs: Vec<FootprintDab>,
     gravity: Vec2,
@@ -351,6 +766,7 @@ pub struct WatercolorEngine {
     pigment_uniform_buffer: Arc<wgpu::Buffer>,
     pipelines: Arc<WatercolorPipelines>,
     preview_scratch: std::cell::RefCell<Option<BrushPreviewScratch>>,
+    support_state_gen: u64,
     custom_pigment_gen: u64,
     cached_recipe_preview_key: RecipePreviewCacheKey,
     cached_recipe_preview_p3: ColorP3,
@@ -358,15 +774,30 @@ pub struct WatercolorEngine {
     // Multi-layer stack (bottom = 0 .. top = len-1), guaranteed non-empty (ADR-0003)
     layers: LayerStack<LayerState>,
     next_layer_id: u64,
+    layer_lru_epoch: u64,
+    inactive_layer_vram_budget_bytes: u64,
+    max_vram_budget_bytes: u64,
+    layer_eviction_count: u64,
+    layer_page_in_count: u64,
 
-    // Live 512x512 GPU ceramic mixing tray & CoW LZ4 Undo/Redo
+    // Live ceramic mixing tray (dirty-tracked readback cache) & non-blocking CoW LZ4 Undo/Redo
     mixing_tray: CeramicMixingTray,
+    tray_render_dirty: bool,
+    cached_tray_rgba8: Option<Vec<u8>>,
+    tray_snapshot_dirty: bool,
+    cached_tray_lz4: Option<Vec<u8>>,
+    tray_render_readback_count: u64,
+    tray_snapshot_readback_count: u64,
     pending_tray_undo: Option<StructuralStateSnapshot>,
     undo_history: UndoHistory,
     active_stroke_undo: Option<ActiveStrokeUndo>,
+    undo_staging_ring: StagingBufferRing,
+    pending_async_undo: VecDeque<PendingAsyncUndoCapture>,
+    async_undo_finalized_count: u64,
 
     compositor: SpectralCompositor,
     viewport_renderer: ViewportRenderer,
+    gpu_profiler: Option<GpuTimestampProfiler>,
     sim_accumulator: f32,
     ema_fps: f32,
     ema_frame_ms: f32,
@@ -434,7 +865,8 @@ impl WatercolorEngine {
         }))
         .map_err(|_| EngineError::NoAdapter)?;
 
-        let optional_features = adapter.features() & wgpu::Features::TEXTURE_FORMAT_16BIT_NORM;
+        let optional_features = adapter.features()
+            & (wgpu::Features::TEXTURE_FORMAT_16BIT_NORM | wgpu::Features::TIMESTAMP_QUERY);
         let (device, queue) =
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
                 label: Some("avpp_watercolor_device"),
@@ -549,13 +981,25 @@ impl WatercolorEngine {
             .as_ref()
             .map(|c| c.config.format)
             .unwrap_or(wgpu::TextureFormat::Bgra8UnormSrgb);
+        let display_color_space = match surface_ctx.as_ref() {
+            Some(ctx) if ctx.config.color_space != wgpu::SurfaceColorSpace::DisplayP3 => {
+                DisplayColorSpace::Srgb
+            }
+            _ => DisplayColorSpace::DisplayP3,
+        };
+        let gpu_profiler = if device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+            Some(GpuTimestampProfiler::new(&device, &queue))
+        } else {
+            None
+        };
 
         // Compile independent WGSL/Metal pipeline groups in parallel across threads while the
         // background paper thread finishes synthesizing the 1024x1024 cotton sheet!
+        let paper_seed_u32 = config.paper_seed as u32;
         let (pipelines, mut compositor, viewport_renderer, mixing_tray) =
             std::thread::scope(|scope| {
                 let comp_handle = scope.spawn(|| {
-                    let comp = SpectralCompositor::new(&device, cw, ch);
+                    let comp = SpectralCompositor::new(&device, &queue, cw, ch, paper_seed_u32);
                     let mut vp = ViewportRenderer::new(&device, surface_format);
                     vp.bind_composite(&device, comp.composite_view());
                     (comp, vp)
@@ -618,7 +1062,7 @@ impl WatercolorEngine {
         let (tx, ty) = tile_grid_dims(cw, ch);
         let vram_bytes = layer0_medium.estimated_vram_bytes()
             + support_gpu.vram_bytes
-            + compositor.vram_bytes()
+            + compositor.estimated_vram_bytes()
             + mixing_tray.vram_bytes();
         log::info!(
             "Initialized WatercolorEngine v1 ({}x{}, adapter={:?}, vram={:.1} MiB, rgba16f_px_bytes={})",
@@ -637,6 +1081,9 @@ impl WatercolorEngine {
             locked: false,
             blend_mode: LayerBlendMode::Normal,
             medium: layer0_medium,
+            last_used_epoch: 1,
+            custom_slots_dirty_mask: 0,
+            paged_out: None,
         });
 
         let active_recipe_p3 = recipe_preview_p3(
@@ -654,6 +1101,7 @@ impl WatercolorEngine {
             viewport: ViewportTransform::default(),
             render_mode: RenderMode::StudioPaper,
             studio_theme: StudioTheme::LightStone,
+            display_color_space,
             stroke_pipeline: StrokePipeline::new(StrokePipelineConfig::default()),
             pending_dabs: Vec::new(),
             gravity: Vec2::ZERO,
@@ -695,17 +1143,33 @@ impl WatercolorEngine {
             pigment_uniform_buffer,
             pipelines,
             preview_scratch: std::cell::RefCell::new(None),
+            support_state_gen: 1,
             custom_pigment_gen: 0,
             cached_recipe_preview_key,
             cached_recipe_preview_p3: active_recipe_p3,
             layers,
             next_layer_id: 2,
+            layer_lru_epoch: 1,
+            inactive_layer_vram_budget_bytes: DEFAULT_INACTIVE_LAYER_VRAM_BUDGET_BYTES,
+            max_vram_budget_bytes: DEFAULT_MAX_TOTAL_VRAM_BUDGET_BYTES,
+            layer_eviction_count: 0,
+            layer_page_in_count: 0,
             mixing_tray,
+            tray_render_dirty: true,
+            cached_tray_rgba8: None,
+            tray_snapshot_dirty: true,
+            cached_tray_lz4: None,
+            tray_render_readback_count: 0,
+            tray_snapshot_readback_count: 0,
             pending_tray_undo: None,
             undo_history: UndoHistory::default(),
             active_stroke_undo: None,
+            undo_staging_ring: StagingBufferRing::new(),
+            pending_async_undo: VecDeque::new(),
+            async_undo_finalized_count: 0,
             compositor,
             viewport_renderer,
+            gpu_profiler,
             sim_accumulator: 0.0,
             ema_fps: 120.0,
             ema_frame_ms: 0.0,
@@ -729,6 +1193,359 @@ impl WatercolorEngine {
     fn record_gpu_error(&self, msg: String) {
         log::error!("{msg}");
         self.gpu_errors.record_error(msg);
+    }
+
+    /// Estimated total GPU VRAM currently allocated by this engine (bytes):
+    /// resident layers' GPU tile slabs + cotton paper support textures + sparse compositor
+    /// (composite mip pyramid + sparse below/above level caches + macro-noise + dirty filter)
+    /// + ceramic mixing tray + staging ring buffers.
+    pub fn estimated_vram_bytes(&self) -> u64 {
+        let layers_vram: u64 = self
+            .layers
+            .iter()
+            .map(|l| l.medium.estimated_vram_bytes())
+            .sum();
+        let pending_undo_staging: u64 = self
+            .pending_async_undo
+            .iter()
+            .map(|p| p.staging_bytes)
+            .sum();
+        layers_vram
+            + self.support_gpu.vram_bytes
+            + self.compositor.estimated_vram_bytes()
+            + self.mixing_tray.vram_bytes()
+            + self.undo_staging_ring.vram_bytes()
+            + pending_undo_staging
+    }
+
+    /// Total GPU VRAM currently held by inactive (non-selected) layers (bytes).
+    pub fn inactive_layers_vram_bytes(&self) -> u64 {
+        let active_idx = self.layers.active_index();
+        self.layers
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| i != active_idx)
+            .map(|(_, l)| l.medium.estimated_vram_bytes())
+            .sum()
+    }
+
+    /// Number of inactive layers currently paginated out to LZ4-compressed CPU RAM.
+    pub fn paged_out_layer_count(&self) -> usize {
+        self.layers.iter().filter(|l| l.is_paged_out()).count()
+    }
+
+    /// Total LZ4-compressed CPU RAM bytes currently held by paginated inactive layers.
+    pub fn paged_out_ram_bytes(&self) -> u64 {
+        self.layers
+            .iter()
+            .filter_map(|l| l.paged_out.as_ref().map(|p| p.compressed_bytes))
+            .sum()
+    }
+
+    /// Returns `true` if layer `idx` is currently paginated out to CPU LZ4 RAM.
+    pub fn is_layer_paged_out(&self, idx: usize) -> bool {
+        self.layers.get(idx).is_some_and(LayerState::is_paged_out)
+    }
+
+    /// Total number of LRU inactive-layer evictions performed by this engine instance.
+    pub fn layer_eviction_count(&self) -> u64 {
+        self.layer_eviction_count
+    }
+
+    /// Total number of on-demand inactive-layer page-ins performed by this engine instance.
+    pub fn layer_page_in_count(&self) -> u64 {
+        self.layer_page_in_count
+    }
+
+    /// Configure the soft GPU VRAM residency budget for inactive layers (bytes) and immediately
+    /// run LRU/LZ4 pagination if inactive layers currently exceed `budget_bytes`.
+    pub fn set_inactive_layer_vram_budget(&mut self, budget_bytes: u64) {
+        self.inactive_layer_vram_budget_bytes = budget_bytes;
+        self.enforce_inactive_layer_vram_budget();
+        self.refresh_telemetry(self.target_sim_hz());
+    }
+
+    /// Configure the memory-aware total VRAM budget ceiling (bytes) used to cap layer creation.
+    pub fn set_max_vram_budget(&mut self, budget_bytes: u64) {
+        self.max_vram_budget_bytes = budget_bytes;
+    }
+
+    /// Memory-aware maximum layer count permitted under the current canvas size & VRAM budget
+    /// (bounded above by `crate::document::MAX_LAYERS`, always `>= 1`).
+    pub fn effective_max_layers(&self) -> usize {
+        let base_overhead = self.support_gpu.vram_bytes
+            + self.compositor.estimated_vram_bytes()
+            + self.mixing_tray.vram_bytes();
+        let per_layer_floor = self.per_layer_metadata_vram_bytes().max(64 * 1024);
+        if self.max_vram_budget_bytes <= base_overhead {
+            return 1;
+        }
+        let headroom = self.max_vram_budget_bytes - base_overhead;
+        let mem_cap = (headroom / per_layer_floor).max(1) as usize;
+        mem_cap.min(crate::document::MAX_LAYERS)
+    }
+
+    fn per_layer_metadata_vram_bytes(&self) -> u64 {
+        let total_tiles = self.active_layer().medium.tiles().total_tiles().max(1) as u64;
+        // Each layer keeps a tile_table (64 B/tile) + active/dirty lists (8 B/tile).
+        total_tiles * 72
+    }
+
+    /// VRAM bytes currently consumed exclusively by the compositor's sparse `below`/`above` caches.
+    pub fn compositor_level_cache_vram_bytes(&self) -> u64 {
+        self.compositor.level_cache_vram_bytes()
+    }
+
+    /// Count of allocated sparse tile slots in `(below_cache, above_cache)`.
+    pub fn compositor_level_cache_allocated_tiles(&self) -> (u32, u32) {
+        self.compositor.level_cache_allocated_tiles()
+    }
+
+    /// Read back the exact number of tiles that passed GPU dirty-tile fingerprint filtering
+    /// in the most recent `composite_dirty` dispatch.
+    pub fn last_filtered_dirty_tile_count(&self) -> Result<u32, EngineError> {
+        self.compositor
+            .read_last_filtered_dirty_tile_count(&self.device, &self.queue)
+    }
+
+    /// Number of stroke-end CoW undo captures currently in flight in the non-blocking staging ring.
+    pub fn pending_async_undo_count(&self) -> usize {
+        self.pending_async_undo.len()
+    }
+
+    /// Cumulative number of stroke-end undo captures finalized from the async staging ring.
+    pub fn async_undo_finalized_count(&self) -> u64 {
+        self.async_undo_finalized_count
+    }
+
+    /// Synchronously flush all pending async stroke-end undo captures into `undo_history`.
+    pub fn flush_pending_undo(&mut self) {
+        self.flush_pending_async_undo_blocking();
+        self.refresh_telemetry(self.target_sim_hz());
+    }
+
+    /// Number of blocking GPU readbacks performed by `render_mixing_tray_rgba8`.
+    pub fn tray_render_readback_count(&self) -> u64 {
+        self.tray_render_readback_count
+    }
+
+    /// Number of blocking GPU readbacks performed for mixing-tray LZ4 snapshots.
+    pub fn tray_snapshot_readback_count(&self) -> u64 {
+        self.tray_snapshot_readback_count
+    }
+
+    /// Set the target display color space (`DisplayP3` vs `Srgb`) for viewport presentation.
+    pub fn set_display_color_space(&mut self, color_space: DisplayColorSpace) {
+        self.display_color_space = color_space;
+    }
+
+    /// Current target display color space for viewport presentation.
+    pub fn display_color_space(&self) -> DisplayColorSpace {
+        self.display_color_space
+    }
+
+    /// Returns `true` if the active GPU adapter/device supports `wgpu::Features::TIMESTAMP_QUERY`.
+    pub fn supports_gpu_timestamps(&self) -> bool {
+        self.gpu_profiler.is_some()
+    }
+
+    /// Enable or disable optional GPU pass timestamp profiling (`wgpu::Features::TIMESTAMP_QUERY`).
+    /// Returns `true` if GPU timestamp profiling is active after the call (always `false` on
+    /// adapters that do not expose `TIMESTAMP_QUERY`).
+    pub fn set_gpu_profiling_enabled(&mut self, enabled: bool) -> bool {
+        if let Some(profiler) = self.gpu_profiler.as_mut() {
+            profiler.enabled = enabled;
+            profiler.enabled
+        } else {
+            false
+        }
+    }
+
+    /// Whether optional GPU timestamp profiling is currently enabled.
+    pub fn gpu_profiling_enabled(&self) -> bool {
+        self.gpu_profiler.as_ref().is_some_and(|p| p.enabled)
+    }
+
+    /// Most recently measured GPU pass timings (zeros if profiling is disabled or unsupported).
+    pub fn last_gpu_pass_timings(&self) -> GpuPassTimings {
+        self.gpu_profiler
+            .as_ref()
+            .map(|p| p.last_timings)
+            .unwrap_or_default()
+    }
+
+    /// Flush any in-flight GPU timestamp readbacks synchronously and return updated timings.
+    pub fn flush_gpu_timings(&mut self) -> GpuPassTimings {
+        if let Some(profiler) = self.gpu_profiler.as_mut() {
+            profiler.poll_readbacks(&self.device, true);
+            profiler.last_timings
+        } else {
+            GpuPassTimings::default()
+        }
+    }
+
+    fn touch_layer(&mut self, idx: usize) {
+        self.layer_lru_epoch = self.layer_lru_epoch.saturating_add(1);
+        let epoch = self.layer_lru_epoch;
+        if let Some(layer) = self.layers.get_mut(idx) {
+            layer.last_used_epoch = epoch;
+        }
+    }
+
+    /// Evict an inactive layer's GPU tile pools into LZ4-compressed CPU RAM to reclaim VRAM.
+    fn page_out_layer(&mut self, idx: usize) -> bool {
+        if idx == self.layers.active_index() || idx >= self.layers.len() {
+            return false;
+        }
+        if self.layers[idx].is_paged_out() {
+            return false;
+        }
+        let non_empty_tiles = self.layers[idx].medium.tiles().non_empty_tile_indices();
+        if non_empty_tiles.is_empty() {
+            return false;
+        }
+
+        let wet_state = self.layers[idx].medium.wet_state();
+        let has_graphite = self.layers[idx].medium.tiles().has_any_graphite();
+        let has_paint = self.layers[idx].medium.tiles().has_any_paint();
+        let has_bank3_wet_or_settled = self.layers[idx].has_bank3_wet_or_settled();
+        let tiles_lz4 = self.layers[idx]
+            .medium
+            .tiles()
+            .capture_layer_tile_lz4(&self.device, &self.queue);
+        let compressed_bytes: u64 = tiles_lz4.iter().map(|(_, b)| b.len() as u64).sum();
+
+        // Drop all GPU slab pools for this inactive layer!
+        self.layers[idx]
+            .medium
+            .clear_with_device(&self.device, &self.queue);
+        self.layers[idx].paged_out = Some(PagedLayerArchive {
+            tiles_lz4,
+            non_empty_tiles,
+            wet_state,
+            has_graphite,
+            has_paint,
+            has_bank3_wet_or_settled,
+            compressed_bytes,
+        });
+        self.layer_eviction_count = self.layer_eviction_count.saturating_add(1);
+        self.compositor.invalidate_bind_group();
+        true
+    }
+
+    /// Transparently page a paginated layer back into GPU tile pools on demand.
+    fn ensure_layer_resident(&mut self, idx: usize) -> Result<(), EngineError> {
+        if idx >= self.layers.len() {
+            return Ok(());
+        }
+        if let Some(archive) = self.layers[idx].paged_out.take() {
+            let work: Vec<((u32, TileChannelKind), &[u8])> = archive
+                .tiles_lz4
+                .iter()
+                .map(|(k, v)| (*k, v.as_slice()))
+                .collect();
+            if let Err(err) = self.layers[idx].medium.tiles_mut().restore_layer_tile_lz4(
+                &self.device,
+                &self.queue,
+                &work,
+            ) {
+                // Restore archive on error so no user layer data is ever lost.
+                self.layers[idx].paged_out = Some(archive);
+                return Err(EngineError::Io(format!(
+                    "failed to page layer {idx} back into GPU VRAM: {err}"
+                )));
+            }
+            let active_idx = self.layers.active_index();
+            self.layers[idx]
+                .medium
+                .set_paused_inactive(idx != active_idx);
+            self.layers[idx].medium.refresh_wet_state();
+            self.layer_page_in_count = self.layer_page_in_count.saturating_add(1);
+            self.compositor.invalidate_bind_group();
+        }
+        self.touch_layer(idx);
+        Ok(())
+    }
+
+    /// Enforce `inactive_layer_vram_budget_bytes` by evicting the least-recently-used inactive
+    /// painted layers to LZ4 CPU RAM until resident inactive GPU memory fits within budget.
+    fn enforce_inactive_layer_vram_budget(&mut self) {
+        let active_idx = self.layers.active_index();
+        while self.inactive_layers_vram_bytes() > self.inactive_layer_vram_budget_bytes {
+            let victim = self
+                .layers
+                .iter()
+                .enumerate()
+                .filter(|&(i, l)| {
+                    i != active_idx
+                        && !l.is_paged_out()
+                        && !l.medium.tiles().non_empty_tile_indices().is_empty()
+                })
+                .min_by_key(|&(_, l)| l.last_used_epoch)
+                .map(|(i, _)| i);
+            let Some(victim_idx) = victim else {
+                break;
+            };
+            if !self.page_out_layer(victim_idx) {
+                break;
+            }
+        }
+    }
+
+    fn evict_all_evictable_inactive_layers(&mut self) {
+        let active_idx = self.layers.active_index();
+        loop {
+            let victim = self
+                .layers
+                .iter()
+                .enumerate()
+                .filter(|&(i, l)| {
+                    i != active_idx
+                        && !l.is_paged_out()
+                        && !l.medium.tiles().non_empty_tile_indices().is_empty()
+                })
+                .min_by_key(|&(_, l)| l.last_used_epoch)
+                .map(|(i, _)| i);
+            let Some(victim_idx) = victim else {
+                break;
+            };
+            if !self.page_out_layer(victim_idx) {
+                break;
+            }
+        }
+    }
+
+    /// Bake any painted wet/settled Bank 3 tiles referencing custom slot `target_slot` (14 or 15)
+    /// into `dry_RT` across ALL layers (transparently paging in paginated layers when needed)
+    /// BEFORE `pigment_uniform_buffer` is overwritten with the new custom pigment K/S!
+    fn bake_custom_pigment_slot_across_all_layers(&mut self, target_slot: usize) {
+        let slot_bit = 1u8 << target_slot.saturating_sub(14).min(1);
+        let mut layers_to_bake = Vec::new();
+        for (idx, layer) in self.layers.iter().enumerate() {
+            let dirty = (layer.custom_slots_dirty_mask & slot_bit) != 0;
+            if dirty && layer.has_bank3_wet_or_settled() {
+                layers_to_bake.push((idx, layer.is_paged_out()));
+            }
+        }
+        if layers_to_bake.is_empty() {
+            return;
+        }
+        for (idx, was_paged_out) in layers_to_bake {
+            if let Err(err) = self.ensure_layer_resident(idx) {
+                self.record_gpu_error(format!(
+                    "failed to page in layer {idx} before baking custom slot {target_slot}: {err}"
+                ));
+                continue;
+            }
+            self.layers[idx]
+                .medium
+                .consolidate_settled_into_dry_rt(&self.device, &self.queue);
+            self.layers[idx].custom_slots_dirty_mask = 0;
+            if was_paged_out && idx != self.layers.active_index() {
+                let _ = self.page_out_layer(idx);
+            }
+        }
+        self.sync_active_layer_controls();
     }
 
     #[inline]
@@ -805,6 +1622,9 @@ impl WatercolorEngine {
             locked: false,
             blend_mode: LayerBlendMode::Normal,
             medium,
+            last_used_epoch: self.layer_lru_epoch.saturating_add(1),
+            custom_slots_dirty_mask: 0,
+            paged_out: None,
         }
     }
 
@@ -856,22 +1676,75 @@ impl WatercolorEngine {
     }
 
     fn rebuild_level_caches(&mut self) {
-        let below: Vec<(&WatercolorMedium, f32, LayerBlendMode)> = self
-            .layers
-            .below_active()
-            .iter()
-            .filter(|l| l.visible && l.opacity > 0.001)
-            .map(|l| (&l.medium, l.opacity, l.blend_mode))
+        let active_idx = self.layers.active_index();
+        let below_indices: Vec<usize> = (0..active_idx)
+            .filter(|&i| self.layers[i].visible && self.layers[i].opacity > 0.001)
             .collect();
-        let above: Vec<(&WatercolorMedium, f32, LayerBlendMode)> = self
-            .layers
-            .above_active()
-            .iter()
-            .filter(|l| l.visible && l.opacity > 0.001)
-            .map(|l| (&l.medium, l.opacity, l.blend_mode))
+        let above_indices: Vec<usize> = ((active_idx + 1)..self.layers.len())
+            .filter(|&i| self.layers[i].visible && self.layers[i].opacity > 0.001)
             .collect();
-        self.compositor
-            .rebuild_level_caches(&self.device, &self.queue, &below, &above);
+
+        self.bake_sparse_level_stack(true, &below_indices);
+        self.bake_sparse_level_stack(false, &above_indices);
+    }
+
+    /// Stream-bake visible layers in `layer_indices` into sparse `below_cache` (`is_below=true`)
+    /// or `above_cache` (`is_below=false`). Paginated inactive layers are hydrated one at a time
+    /// and immediately dropped again after their GPU bake pass is submitted, preventing VRAM spikes!
+    fn bake_sparse_level_stack(&mut self, is_below: bool, layer_indices: &[usize]) {
+        let mut union_tiles = Vec::new();
+        for &idx in layer_indices {
+            union_tiles.extend_from_slice(&self.layers[idx].non_empty_tile_indices());
+        }
+        union_tiles.sort_unstable();
+        union_tiles.dedup();
+
+        let session = self.compositor.begin_level_cache_bake(
+            &self.device,
+            &self.queue,
+            is_below,
+            &union_tiles,
+            layer_indices.len(),
+        );
+        if let Some(ref sess) = session {
+            for (pass_idx, &layer_idx) in layer_indices.iter().enumerate() {
+                let opacity = self.layers[layer_idx].opacity;
+                let blend_mode = self.layers[layer_idx].blend_mode;
+                let was_paged_out = self.layers[layer_idx].is_paged_out();
+                if was_paged_out {
+                    let layer = &mut self.layers[layer_idx];
+                    if let Some(archive) = layer.paged_out.as_ref() {
+                        let work: Vec<((u32, TileChannelKind), &[u8])> = archive
+                            .tiles_lz4
+                            .iter()
+                            .map(|(k, v)| (*k, v.as_slice()))
+                            .collect();
+                        // Temporarily restore tiles onto GPU while keeping `paged_out` intact.
+                        let _ = layer.medium.tiles_mut().restore_layer_tile_lz4(
+                            &self.device,
+                            &self.queue,
+                            &work,
+                        );
+                    }
+                }
+                self.compositor.bake_layer_into_session(
+                    &self.device,
+                    &self.queue,
+                    sess,
+                    pass_idx,
+                    &self.layers[layer_idx].medium,
+                    opacity,
+                    blend_mode,
+                );
+                if was_paged_out {
+                    // Release transient GPU pools immediately; Metal retains submitted command buffers.
+                    self.layers[layer_idx]
+                        .medium
+                        .clear_with_device(&self.device, &self.queue);
+                }
+            }
+        }
+        self.compositor.finish_level_cache_bake(is_below, session);
     }
 
     fn composite_active_dirty_internal(&mut self, force_mipmaps: bool) {
@@ -911,29 +1784,47 @@ impl WatercolorEngine {
 
     fn rebuild_caches_and_recomposite(&mut self) {
         self.rebuild_level_caches();
+        self.support_state_gen = self.support_state_gen.wrapping_add(1);
+        self.compositor
+            .set_optical_state_generations(self.support_state_gen, self.custom_pigment_gen);
         self.active_layer_mut().medium.mark_all_tiles_dirty();
         self.composite_active_dirty_now();
     }
 
-    fn capture_structural_snapshot(&self, include_tray: bool) -> StructuralStateSnapshot {
+    fn capture_tray_lz4_cached(&mut self) -> Vec<u8> {
+        if !self.tray_snapshot_dirty {
+            if let Some(cached) = self.cached_tray_lz4.as_ref() {
+                return cached.clone();
+            }
+        }
+        let lz4 = self
+            .mixing_tray
+            .capture_lz4_snapshot(&self.device, &self.queue);
+        self.tray_snapshot_readback_count = self.tray_snapshot_readback_count.saturating_add(1);
+        self.cached_tray_lz4 = Some(lz4.clone());
+        self.tray_snapshot_dirty = false;
+        lz4
+    }
+
+    fn capture_structural_snapshot(&mut self, include_tray: bool) -> StructuralStateSnapshot {
+        let tray = if include_tray {
+            let tray_lz4 = self.capture_tray_lz4_cached();
+            Some(MixingTraySnapshot {
+                width: MIXING_TRAY_SIZE,
+                height: MIXING_TRAY_SIZE,
+                pigment_set: self.pigment_set,
+                active_recipe: self.brush.recipe,
+                tray_lz4,
+            })
+        } else {
+            None
+        };
         StructuralStateSnapshot {
             support_kind: self.support_kind,
             support_warmth: self.support_warmth,
             active_layer_index: self.layers.active_index(),
             layers: self.layers.iter().map(LayerState::info).collect(),
-            tray: if include_tray {
-                Some(MixingTraySnapshot {
-                    width: MIXING_TRAY_SIZE,
-                    height: MIXING_TRAY_SIZE,
-                    pigment_set: self.pigment_set,
-                    active_recipe: self.brush.recipe,
-                    tray_lz4: self
-                        .mixing_tray
-                        .capture_lz4_snapshot(&self.device, &self.queue),
-                })
-            } else {
-                None
-            },
+            tray,
         }
     }
 
@@ -974,6 +1865,22 @@ impl WatercolorEngine {
         layer_idx: usize,
     ) -> BTreeMap<TileChannelKey, CompressedTilePayload> {
         let layer = &self.layers[layer_idx];
+        if let Some(paged) = layer.paged_out.as_ref() {
+            let mut map = BTreeMap::new();
+            for ((ti, ch), lz4_bytes) in &paged.tiles_lz4 {
+                map.insert(
+                    TileChannelKey {
+                        layer_id: layer.id,
+                        tile_idx: *ti,
+                        channel: to_snapshot_channel(*ch),
+                    },
+                    CompressedTilePayload {
+                        lz4_bytes: Some(lz4_bytes.clone()),
+                    },
+                );
+            }
+            return map;
+        }
         let captured = layer
             .medium
             .tiles()
@@ -1071,13 +1978,13 @@ impl WatercolorEngine {
         }
 
         let pending_capture = if total_bytes > 0 {
-            let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("cow_before_tile_staging"),
-                size: total_bytes,
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            });
+            let staging = self.undo_staging_ring.acquire(
+                &self.device,
+                total_bytes,
+                "cow_before_tile_staging",
+            );
             let mut entries = Vec::with_capacity(copy_plan.len());
+            let tiles = self.layers[layer_idx].medium.tiles();
             for (key, ti, ch, dst_off, len) in copy_plan {
                 if let Some((src_buf, src_off, _)) = tiles.locate_channel_buffer(ti, ch) {
                     encoder.copy_buffer_to_buffer(src_buf, src_off, &staging, dst_off, len);
@@ -1105,10 +2012,24 @@ impl WatercolorEngine {
         }
     }
 
+    fn record_active_custom_slot_usage(&mut self) {
+        let mut mask = 0u8;
+        if self.brush.recipe.slots[14] > 1e-6 {
+            mask |= 1 << 0;
+        }
+        if self.brush.recipe.slots[15] > 1e-6 {
+            mask |= 1 << 1;
+        }
+        if mask != 0 && !self.brush.tool.is_dry_media() {
+            self.active_layer_mut().custom_slots_dirty_mask |= mask;
+        }
+    }
+
     fn flush_pending_dabs_on_active(&mut self) {
         if self.pending_dabs.is_empty() {
             return;
         }
+        self.record_active_custom_slot_usage();
         let dabs = core::mem::take(&mut self.pending_dabs);
         let touched = self.active_layer().medium.predict_touched_tiles(&dabs);
 
@@ -1125,11 +2046,17 @@ impl WatercolorEngine {
         self.queue.submit(Some(enc.finish()));
     }
 
-    fn finalize_active_stroke_undo(&mut self) {
+    /// Non-blocking stroke-end CoW undo capture: encodes the after-state GPU tile copies into a
+    /// reusable staging-ring buffer, submits, arms `map_async`, and enqueues into
+    /// `pending_async_undo` WITHOUT calling blocking `device.poll(wait_indefinitely)` on pen-up!
+    fn enqueue_active_stroke_undo_async(&mut self) {
         let Some(active_undo) = self.active_stroke_undo.take() else {
             return;
         };
         if active_undo.captured_tiles.is_empty() {
+            for cap in active_undo.pending_before_captures {
+                self.undo_staging_ring.release(cap.staging);
+            }
             return;
         }
         let Some(layer_idx) = self
@@ -1137,44 +2064,47 @@ impl WatercolorEngine {
             .iter()
             .position(|l| l.id == active_undo.layer_id)
         else {
+            for cap in active_undo.pending_before_captures {
+                self.undo_staging_ring.release(cap.staging);
+            }
             return;
         };
         let tracked_channels = active_undo.channels();
         let mut tiles_list: Vec<u32> = active_undo.captured_tiles.into_iter().collect();
         tiles_list.sort_unstable();
 
-        // Encode after-state capture into a single staging buffer, then wait for BOTH
-        // pending before-captures and after-capture in ONE single `device.poll`!
-        let layer_tiles = self.layers[layer_idx].medium.tiles();
         let mut after_plan: Vec<(TileChannelKey, u32, TileChannelKind, u64, u64)> = Vec::new();
         let mut after_total_bytes = 0u64;
-        for &ti in &tiles_list {
-            for &ch in tracked_channels {
-                if let Some((_, _, len)) = layer_tiles.locate_channel_buffer(ti, ch) {
-                    let key = TileChannelKey {
-                        layer_id: active_undo.layer_id,
-                        tile_idx: ti,
-                        channel: to_snapshot_channel(ch),
-                    };
-                    after_plan.push((key, ti, ch, after_total_bytes, len));
-                    after_total_bytes += len;
+        {
+            let layer_tiles = self.layers[layer_idx].medium.tiles();
+            for &ti in &tiles_list {
+                for &ch in tracked_channels {
+                    if let Some((_, _, len)) = layer_tiles.locate_channel_buffer(ti, ch) {
+                        let key = TileChannelKey {
+                            layer_id: active_undo.layer_id,
+                            tile_idx: ti,
+                            channel: to_snapshot_channel(ch),
+                        };
+                        after_plan.push((key, ti, ch, after_total_bytes, len));
+                        after_total_bytes += len;
+                    }
                 }
             }
         }
 
         let after_capture = if after_total_bytes > 0 {
-            let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("cow_after_tile_staging"),
-                size: after_total_bytes,
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            });
+            let staging = self.undo_staging_ring.acquire(
+                &self.device,
+                after_total_bytes,
+                "cow_after_tile_staging",
+            );
             let mut enc = self
                 .device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("cow_after_tile_capture"),
                 });
             let mut entries = Vec::with_capacity(after_plan.len());
+            let layer_tiles = self.layers[layer_idx].medium.tiles();
             for (key, ti, ch, dst_off, len) in after_plan {
                 if let Some((src_buf, src_off, _)) = layer_tiles.locate_channel_buffer(ti, ch) {
                     enc.copy_buffer_to_buffer(src_buf, src_off, &staging, dst_off, len);
@@ -1187,54 +2117,125 @@ impl WatercolorEngine {
             None
         };
 
-        // Arm `map_async` on ALL pending before buffers + after buffer simultaneously, then ONE poll!
-        let mut receivers = Vec::with_capacity(
-            active_undo.pending_before_captures.len() + usize::from(after_capture.is_some()),
-        );
-        for cap in &active_undo.pending_before_captures {
-            let (tx, rx) = std::sync::mpsc::channel();
-            cap.staging
-                .slice(..)
-                .map_async(wgpu::MapMode::Read, move |r| {
-                    let _ = tx.send(r);
-                });
-            receivers.push(rx);
-        }
-        if let Some(cap) = after_capture.as_ref() {
-            let (tx, rx) = std::sync::mpsc::channel();
-            cap.staging
-                .slice(..)
-                .map_async(wgpu::MapMode::Read, move |r| {
-                    let _ = tx.send(r);
-                });
-            receivers.push(rx);
+        if active_undo.pending_before_captures.is_empty() && after_capture.is_none() {
+            return;
         }
 
-        if receivers.is_empty() {
-            return;
-        }
-        if let Err(err) = self.device.poll(wgpu::PollType::wait_indefinitely()) {
-            self.record_gpu_error(format!(
-                "device.poll failed during stroke undo readback: {err}"
-            ));
-            for cap in &active_undo.pending_before_captures {
-                cap.staging.unmap();
-            }
-            if let Some(cap) = after_capture.as_ref() {
-                cap.staging.unmap();
-            }
-            return;
-        }
-        let all_ok = receivers
+        let before_staging_bytes: u64 = active_undo
+            .pending_before_captures
+            .iter()
+            .map(|c| c.staging.size())
+            .sum();
+        let after_staging_bytes = after_capture.as_ref().map_or(0, |c| c.staging.size());
+        let staging_bytes = before_staging_bytes.saturating_add(after_staging_bytes);
+        let raw_payload_bytes: u64 = active_undo
+            .pending_before_captures
+            .iter()
+            .flat_map(|c| c.entries.iter().map(|e| e.2))
+            .sum::<u64>()
+            .saturating_add(after_total_bytes);
+        // Realistic compressed estimate while in-flight (LZ4 typically achieves ~3-6x on sparse tiles).
+        let estimated_bytes = (raw_payload_bytes / 4).max(64);
+
+        let armed_before: Vec<ArmedStagingCapture> = active_undo
+            .pending_before_captures
             .into_iter()
-            .all(|rx| matches!(rx.recv(), Ok(Ok(()))));
-        if !all_ok {
-            for cap in &active_undo.pending_before_captures {
-                cap.staging.unmap();
+            .map(ArmedStagingCapture::arm)
+            .collect();
+        let armed_after = after_capture.map(ArmedStagingCapture::arm);
+        let before_empty_keys: Vec<TileChannelKey> = active_undo.before_tiles.into_keys().collect();
+
+        // A newly completed stroke immediately supersedes any redo future.
+        self.undo_history.clear_redo();
+        self.pending_async_undo.push_back(PendingAsyncUndoCapture {
+            label: active_undo.label,
+            before_empty_keys,
+            before_captures: armed_before,
+            after_capture: armed_after,
+            estimated_bytes,
+            staging_bytes,
+        });
+
+        // Bound maximum simultaneous in-flight staging captures if caller fires rapid strokes without ticking.
+        while self.pending_async_undo.len() > MAX_INFLIGHT_ASYNC_UNDO {
+            self.flush_oldest_pending_async_undo_blocking();
+        }
+    }
+
+    /// Non-blocking poll invoked each `tick_and_render`: finalizes any completed stroke-end CoW
+    /// staging captures from the front of the FIFO ring into `undo_history`.
+    fn poll_pending_async_undo_nonblocking(&mut self) {
+        if self.pending_async_undo.is_empty() {
+            return;
+        }
+        let _ = self.device.poll(wgpu::PollType::Poll);
+        while self
+            .pending_async_undo
+            .front()
+            .is_some_and(PendingAsyncUndoCapture::is_ready)
+        {
+            if let Some(pending) = self.pending_async_undo.pop_front() {
+                self.finalize_mapped_undo_capture(pending);
             }
-            if let Some(cap) = after_capture.as_ref() {
-                cap.staging.unmap();
+        }
+    }
+
+    fn flush_oldest_pending_async_undo_blocking(&mut self) {
+        let Some(pending) = self.pending_async_undo.pop_front() else {
+            return;
+        };
+        if !pending.is_ready() {
+            if let Err(err) = self.device.poll(wgpu::PollType::wait_indefinitely()) {
+                self.record_gpu_error(format!(
+                    "device.poll failed while flushing oldest async undo capture: {err}"
+                ));
+                self.release_pending_undo_buffers(pending);
+                return;
             }
+        }
+        self.finalize_mapped_undo_capture(pending);
+    }
+
+    /// Synchronously flush ALL in-flight async stroke-end undo captures in FIFO order before any
+    /// undo/redo, save/load, export, or layer topology mutation so semantics stay 100% deterministic.
+    fn flush_pending_async_undo_blocking(&mut self) {
+        if self.active_stroke_undo.is_some() {
+            self.enqueue_active_stroke_undo_async();
+        }
+        if self.pending_async_undo.is_empty() {
+            return;
+        }
+        let needs_poll = self.pending_async_undo.iter().any(|p| !p.is_ready());
+        if needs_poll {
+            if let Err(err) = self.device.poll(wgpu::PollType::wait_indefinitely()) {
+                self.record_gpu_error(format!(
+                    "device.poll failed during async undo ring flush: {err}"
+                ));
+                while let Some(pending) = self.pending_async_undo.pop_front() {
+                    self.release_pending_undo_buffers(pending);
+                }
+                return;
+            }
+        }
+        while let Some(pending) = self.pending_async_undo.pop_front() {
+            self.finalize_mapped_undo_capture(pending);
+        }
+    }
+
+    fn release_pending_undo_buffers(&mut self, pending: PendingAsyncUndoCapture) {
+        for cap in pending.before_captures {
+            cap.staging.unmap();
+            self.undo_staging_ring.release(cap.staging);
+        }
+        if let Some(cap) = pending.after_capture {
+            cap.staging.unmap();
+            self.undo_staging_ring.release(cap.staging);
+        }
+    }
+
+    fn finalize_mapped_undo_capture(&mut self, pending: PendingAsyncUndoCapture) {
+        if pending.any_failed() || !pending.is_ready() {
+            self.release_pending_undo_buffers(pending);
             return;
         }
 
@@ -1243,8 +2244,8 @@ impl WatercolorEngine {
         let mut trimmed_before = BTreeMap::new();
         let mut trimmed_after = BTreeMap::new();
         {
-            let before_views: Vec<_> = active_undo
-                .pending_before_captures
+            let before_views: Vec<_> = pending
+                .before_captures
                 .iter()
                 .filter_map(|c| {
                     c.staging
@@ -1254,7 +2255,7 @@ impl WatercolorEngine {
                         .map(|view| (view, &c.entries))
                 })
                 .collect();
-            let after_view = after_capture.as_ref().and_then(|c| {
+            let after_view = pending.after_capture.as_ref().and_then(|c| {
                 c.staging
                     .slice(..)
                     .get_mapped_range()
@@ -1263,14 +2264,14 @@ impl WatercolorEngine {
             });
 
             let mut before_raw: HashMap<TileChannelKey, Option<&[u8]>> = HashMap::with_capacity(
-                active_undo.before_tiles.len()
-                    + active_undo
-                        .pending_before_captures
+                pending.before_empty_keys.len()
+                    + pending
+                        .before_captures
                         .iter()
                         .map(|c| c.entries.len())
                         .sum::<usize>(),
             );
-            for &key in active_undo.before_tiles.keys() {
+            for &key in &pending.before_empty_keys {
                 before_raw.insert(key, None);
             }
             for (view, entries) in &before_views {
@@ -1352,22 +2353,23 @@ impl WatercolorEngine {
             }
         }
 
-        for cap in &active_undo.pending_before_captures {
-            cap.staging.unmap();
-        }
-        if let Some(cap) = after_capture.as_ref() {
-            cap.staging.unmap();
-        }
+        let label = pending.label.clone();
+        self.release_pending_undo_buffers(pending);
 
         if !trimmed_before.is_empty() {
             self.undo_history.push(UndoDelta {
-                label: active_undo.label,
+                label,
                 before_tiles: trimmed_before,
                 after_tiles: trimmed_after,
                 before_meta: None,
                 after_meta: None,
             });
+            self.async_undo_finalized_count = self.async_undo_finalized_count.saturating_add(1);
         }
+    }
+
+    fn finalize_active_stroke_undo(&mut self) {
+        self.flush_pending_async_undo_blocking();
     }
 
     pub fn resize_surface(&mut self, width: u32, height: u32, scale_factor: f32) {
@@ -1407,10 +2409,12 @@ impl WatercolorEngine {
         warmth: f32,
         seed: u64,
     ) {
+        self.flush_pending_async_undo_blocking();
         self.config.canvas_preset = preset;
         self.config.paper_seed = seed;
         self.support_kind = support;
         self.support_warmth = warmth.clamp(0.0, 1.0);
+        self.support_state_gen = self.support_state_gen.wrapping_add(1);
 
         let (cw, ch) = preset.dimensions();
         let px_per_mm = preset.px_per_mm();
@@ -1426,10 +2430,15 @@ impl WatercolorEngine {
         self.sim_accumulator = 0.0;
 
         self.compositor.resize_canvas(&self.device, cw, ch);
+        self.compositor
+            .ensure_paper_macro_noise_seed(&self.queue, seed as u32);
+        self.compositor
+            .set_optical_state_generations(self.support_state_gen, self.custom_pigment_gen);
         self.viewport_renderer
             .bind_composite(&self.device, self.compositor.composite_view());
 
         self.next_layer_id = 2;
+        self.layer_lru_epoch = self.layer_lru_epoch.saturating_add(1);
         let layer0 = self.create_fresh_layer(1, "Capa 1".to_string());
         self.layers.replace(LayerStack::new(layer0));
         self.sync_active_layer_controls();
@@ -1471,6 +2480,7 @@ impl WatercolorEngine {
         water: f32,
         load: f32,
     ) {
+        self.flush_pending_async_undo_blocking();
         if self.pending_tray_undo.is_some() {
             self.commit_mixing_tray_stroke();
         }
@@ -1484,6 +2494,8 @@ impl WatercolorEngine {
             water,
             load,
         );
+        self.tray_render_dirty = true;
+        self.tray_snapshot_dirty = true;
         self.set_pigment_recipe(picked);
         let after_meta = self.capture_structural_snapshot(true);
         self.undo_history.push(UndoDelta {
@@ -1607,13 +2619,17 @@ impl WatercolorEngine {
                         &self.brush,
                         &mut self.pending_dabs,
                     );
-                    self.active_stroke_undo = None;
+                    if let Some(active_undo) = self.active_stroke_undo.take() {
+                        for cap in active_undo.pending_before_captures {
+                            self.undo_staging_ring.release(cap.staging);
+                        }
+                    }
                     continue;
                 }
                 StrokePhase::Down => {
                     if self.active_stroke_undo.is_some() {
                         self.flush_pending_dabs_on_active();
-                        self.finalize_active_stroke_undo();
+                        self.enqueue_active_stroke_undo_async();
                     }
                     let label = if self.brush.tool.is_dry_media() {
                         format!("Trazo {}", self.brush.tool.profile().name)
@@ -1662,7 +2678,8 @@ impl WatercolorEngine {
                         &mut self.pending_dabs,
                     );
                     self.flush_pending_dabs_on_active();
-                    self.finalize_active_stroke_undo();
+                    // Non-blocking staging-buffer ring capture (ZERO blocking `device.poll` on pen-up!).
+                    self.enqueue_active_stroke_undo_async();
                     // Refresh deferred mipmaps cleanly on stroke end so zoomed-out views stay crisp.
                     self.composite_active_dirty_internal(true);
                     self.refresh_telemetry(self.target_sim_hz());
@@ -1676,6 +2693,7 @@ impl WatercolorEngine {
             return;
         }
         self.flush_pending_dabs_on_active();
+        self.flush_pending_async_undo_blocking();
         let active_idx = self.layers.active_index();
         let before_tiles = self.capture_all_layer_tiles_compressed(active_idx);
 
@@ -1723,6 +2741,7 @@ impl WatercolorEngine {
             return;
         }
         self.flush_pending_dabs_on_active();
+        self.flush_pending_async_undo_blocking();
         let wet_tiles: Vec<u32> = self.active_layer().medium.tiles().active_tiles().to_vec();
         if wet_tiles.is_empty() {
             self.layers
@@ -1775,6 +2794,7 @@ impl WatercolorEngine {
         self.pending_dabs.clear();
         self.stroke_pipeline.reset();
         self.active_stroke_undo = None;
+        self.flush_pending_async_undo_blocking();
         self.pending_tray_undo = None;
         self.sim_accumulator = 0.0;
 
@@ -1783,6 +2803,7 @@ impl WatercolorEngine {
             .active_mut()
             .medium
             .clear_with_device(&self.device, &self.queue);
+        self.active_layer_mut().custom_slots_dirty_mask = 0;
         self.compositor.invalidate_bind_group();
         self.composite_active_dirty_now();
 
@@ -1820,11 +2841,17 @@ impl WatercolorEngine {
             1.0 / 60.0
         };
 
-        // 1. Poll async tile-stats & reservoir readback on the SINGLE active layer (ADR-0003).
+        // 1. Poll async tile-stats & reservoir readback on the SINGLE active layer (ADR-0003),
+        //    plus non-blocking completion of any in-flight stroke-end CoW undo staging buffers
+        //    and optional GPU timestamp query readbacks!
         self.layers
             .active_mut()
             .medium
             .poll_async_readback(&self.device, &self.queue);
+        self.poll_pending_async_undo_nonblocking();
+        if let Some(profiler) = self.gpu_profiler.as_mut() {
+            profiler.poll_readbacks(&self.device, false);
+        }
 
         let sim_hz = self.target_sim_hz();
         let step_dt = 1.0 / sim_hz;
@@ -1861,6 +2888,7 @@ impl WatercolorEngine {
 
         // 2. Apply queued brush dabs into sparse pools + live GPU brush reservoir.
         if !self.pending_dabs.is_empty() {
+            self.record_active_custom_slot_usage();
             let dabs = core::mem::take(&mut self.pending_dabs);
             self.layers.active_mut().medium.apply_dabs(
                 &self.device,
@@ -1899,7 +2927,8 @@ impl WatercolorEngine {
             None
         };
 
-        // 4. Incrementally composite ONLY dirty tiles via 3-level spectral cache!
+        // 4. Incrementally composite ONLY genuinely changed dirty tiles via GPU fingerprint filter
+        //    + indirect dispatch + sparse 3-level spectral caches!
         let active_id = self.active_layer().id;
         let active_opacity = if self.active_layer().visible {
             self.active_layer().opacity
@@ -1908,7 +2937,17 @@ impl WatercolorEngine {
         };
         let active_blend = self.active_layer().blend_mode;
         let eff_scale = self.current_effective_scale();
-        self.compositor.composite_dirty(
+        let profiling_active = self.gpu_profiler.as_ref().is_some_and(|p| p.enabled);
+        let mut ts_mask = 0u8;
+
+        let comp_ts = if profiling_active {
+            self.gpu_profiler
+                .as_ref()
+                .map(|p| (&p.query_set, 0u32, 1u32))
+        } else {
+            None
+        };
+        let dirty_dispatched = self.compositor.composite_dirty_with_timestamps(
             &self.device,
             &self.queue,
             &mut encoder,
@@ -1917,12 +2956,30 @@ impl WatercolorEngine {
             active_opacity,
             active_blend,
             self.render_mode,
+            comp_ts,
         );
+        if profiling_active && dirty_dispatched > 0 {
+            ts_mask |= 1;
+        }
+
         // Lazy mipmap pyramid update: ONLY regenerate when viewport actually minifies (`eff_scale < 0.88`),
         // avoiding wasted full-4K mip dispatches while painting zoomed-in at 120 Hz!
         if eff_scale < 0.88 {
-            self.compositor
-                .ensure_mipmaps_fresh(&self.queue, &mut encoder);
+            let mip_ts = if profiling_active {
+                self.gpu_profiler
+                    .as_ref()
+                    .map(|p| (&p.query_set, 2u32, 3u32))
+            } else {
+                None
+            };
+            if self.compositor.ensure_mipmaps_fresh_with_timestamps(
+                &self.queue,
+                &mut encoder,
+                mip_ts,
+            ) && profiling_active
+            {
+                ts_mask |= 2;
+            }
         }
 
         // 5. Present O(1) viewport quad if attached to a live `CAMetalLayer` surface.
@@ -1957,7 +3014,14 @@ impl WatercolorEngine {
                 let (cw, ch) = self.layers.active().medium.tiles().canvas_dims();
                 let is_premultiplied =
                     ctx.config.alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied;
-                self.viewport_renderer.render_to_view(
+                let vp_ts = if profiling_active {
+                    self.gpu_profiler
+                        .as_ref()
+                        .map(|p| (&p.query_set, 4u32, 5u32))
+                } else {
+                    None
+                };
+                self.viewport_renderer.render_to_view_configured(
                     &self.queue,
                     &mut encoder,
                     &view,
@@ -1972,14 +3036,28 @@ impl WatercolorEngine {
                     false,
                     ctx.surface_supports_transparent_desk,
                     is_premultiplied,
+                    self.display_color_space,
+                    true,
+                    vp_ts,
                 );
+                if profiling_active {
+                    ts_mask |= 4;
+                }
             }
         }
+
+        let ts_slot = self
+            .gpu_profiler
+            .as_mut()
+            .and_then(|p| p.encode_resolve(&mut encoder, ts_mask));
 
         self.queue.submit(Some(encoder.finish()));
 
         if let Some(slot_idx) = readback_slot {
             self.layers.active_mut().medium.arm_stats_readback(slot_idx);
+        }
+        if let (Some(profiler), Some(slot_idx)) = (self.gpu_profiler.as_mut(), ts_slot) {
+            profiler.arm_slot(slot_idx);
         }
         if let Some(frame) = acquired_frame {
             self.queue.present(frame);
@@ -2045,7 +3123,22 @@ impl WatercolorEngine {
         out_width: u32,
         out_height: u32,
     ) -> Result<Vec<u8>, EngineError> {
-        self.render_offscreen_rgba8(out_width, out_height, true)
+        self.render_offscreen_rgba8_with_space(
+            out_width,
+            out_height,
+            true,
+            DisplayColorSpace::DisplayP3,
+        )
+    }
+
+    /// Render the active canvas sheet directly to an 8-bit standard sRGB RGBA buffer (converting
+    /// Linear Display P3 -> Linear sRGB and clamping so non-P3 displays never oversaturate).
+    pub fn render_to_rgba8_srgb(
+        &mut self,
+        out_width: u32,
+        out_height: u32,
+    ) -> Result<Vec<u8>, EngineError> {
+        self.render_offscreen_rgba8_with_space(out_width, out_height, true, DisplayColorSpace::Srgb)
     }
 
     /// Render the full studio viewport (desk surround, safe-inset framing, scale-invariant shadows,
@@ -2055,7 +3148,12 @@ impl WatercolorEngine {
         out_width: u32,
         out_height: u32,
     ) -> Result<Vec<u8>, EngineError> {
-        self.render_offscreen_rgba8(out_width, out_height, false)
+        self.render_offscreen_rgba8_with_space(
+            out_width,
+            out_height,
+            false,
+            DisplayColorSpace::DisplayP3,
+        )
     }
 
     /// Number of mipmap levels currently allocated on the GPU composite texture (`<= 6`).
@@ -2063,11 +3161,27 @@ impl WatercolorEngine {
         self.compositor.composite_mip_count()
     }
 
+    #[allow(dead_code)]
     fn render_offscreen_rgba8(
         &mut self,
         out_width: u32,
         out_height: u32,
         direct_canvas_mode: bool,
+    ) -> Result<Vec<u8>, EngineError> {
+        self.render_offscreen_rgba8_with_space(
+            out_width,
+            out_height,
+            direct_canvas_mode,
+            self.display_color_space,
+        )
+    }
+
+    fn render_offscreen_rgba8_with_space(
+        &mut self,
+        out_width: u32,
+        out_height: u32,
+        direct_canvas_mode: bool,
+        color_space: DisplayColorSpace,
     ) -> Result<Vec<u8>, EngineError> {
         let w = out_width.max(1);
         let h = out_height.max(1);
@@ -2077,7 +3191,7 @@ impl WatercolorEngine {
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("render_to_rgba8_display_p3"),
+                label: Some("render_to_rgba8_offscreen"),
             });
 
         let active_id = self.active_layer().id;
@@ -2118,7 +3232,7 @@ impl WatercolorEngine {
         let target_view = target_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
         let (cw, ch) = self.active_layer().medium.tiles().canvas_dims();
-        self.viewport_renderer.render_to_view(
+        self.viewport_renderer.render_to_view_configured(
             &self.queue,
             &mut encoder,
             &target_view,
@@ -2133,6 +3247,9 @@ impl WatercolorEngine {
             true,
             false,
             false,
+            color_space,
+            true,
+            None,
         );
 
         let unpadded_bpr = w * 4;
@@ -2171,45 +3288,20 @@ impl WatercolorEngine {
 
         self.queue.submit(Some(encoder.finish()));
 
-        let (tx, rx) = std::sync::mpsc::channel();
-        staging
-            .slice(..)
-            .map_async(wgpu::MapMode::Read, move |res| {
-                let _ = tx.send(res);
-            });
-        if let Err(err) = self.device.poll(wgpu::PollType::wait_indefinitely()) {
-            let msg = format!("device.poll failed during offscreen readback: {err}");
-            self.record_gpu_error(msg.clone());
-            staging.unmap();
-            return Err(EngineError::Readback(msg));
-        }
-
-        match rx.recv() {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => return Err(EngineError::Readback(format!("map_async failed: {e}"))),
-            Err(e) => {
-                return Err(EngineError::Readback(format!(
-                    "readback channel error: {e}"
-                )))
+        let res = read_buffer_blocking(&self.device, &staging, "offscreen_rgba8", |mapped| {
+            let mut out = vec![0u8; (w as usize) * (h as usize) * 4];
+            for row in 0..h as usize {
+                let src_start = row * padded_bpr as usize;
+                let dst_start = row * unpadded_bpr as usize;
+                out[dst_start..dst_start + unpadded_bpr as usize]
+                    .copy_from_slice(&mapped[src_start..src_start + unpadded_bpr as usize]);
             }
+            Ok(out)
+        });
+        if let Err(ref err) = res {
+            self.record_gpu_error(err.to_string());
         }
-
-        let mapped = staging
-            .slice(..)
-            .get_mapped_range()
-            .map_err(|e| EngineError::Readback(format!("get_mapped_range failed: {e}")))?;
-
-        let mut out = vec![0u8; (w as usize) * (h as usize) * 4];
-        for row in 0..h as usize {
-            let src_start = row * padded_bpr as usize;
-            let dst_start = row * unpadded_bpr as usize;
-            out[dst_start..dst_start + unpadded_bpr as usize]
-                .copy_from_slice(&mapped[src_start..src_start + unpadded_bpr as usize]);
-        }
-        drop(mapped);
-        staging.unmap();
-
-        Ok(out)
+        res
     }
 
     pub fn telemetry(&self) -> EngineTelemetry {
@@ -2241,15 +3333,13 @@ impl WatercolorEngine {
         let active = self.active_layer();
         let (cw, ch) = active.medium.tiles().canvas_dims();
         let res = active.medium.reservoir_state();
-        let layers_vram: u64 = self
-            .layers
+        let vram_bytes = self.estimated_vram_bytes();
+        let pending_undo_steps = self.pending_async_undo.len();
+        let pending_undo_bytes: u64 = self
+            .pending_async_undo
             .iter()
-            .map(|l| l.medium.estimated_vram_bytes())
+            .map(|p| p.estimated_bytes)
             .sum();
-        let vram_bytes = layers_vram
-            + self.support_gpu.vram_bytes
-            + self.compositor.vram_bytes()
-            + self.mixing_tray.vram_bytes();
 
         self.telemetry = EngineTelemetry {
             fps: self.ema_fps,
@@ -2265,11 +3355,14 @@ impl WatercolorEngine {
             brush_pigment_remaining: res.pigment_remaining,
             layer_count: self.layers.len() as u32,
             active_layer_index: self.layers.active_index() as u32,
-            can_undo: self.undo_history.can_undo(),
+            can_undo: self.undo_history.can_undo() || pending_undo_steps > 0,
             can_redo: self.undo_history.can_redo(),
-            undo_steps: self.undo_history.undo_len() as u32,
+            undo_steps: (self.undo_history.undo_len() + pending_undo_steps) as u32,
             redo_steps: self.undo_history.redo_len() as u32,
-            undo_ram_bytes: self.undo_history.total_bytes(),
+            undo_ram_bytes: self
+                .undo_history
+                .total_bytes()
+                .saturating_add(pending_undo_bytes),
             active_recipe_p3,
         };
     }
@@ -2303,6 +3396,13 @@ impl WatercolorEngine {
         name: &str,
     ) -> Result<PigmentGpuData, EngineError> {
         let target_slot = if slot >= 15 { 15 } else { 14 };
+        // Flush pending work and bake any existing painted tiles referencing `target_slot` into
+        // `dry_RT` across ALL layers (including paginated layers!) BEFORE redefining the global
+        // custom K/S slot so existing strokes on any layer are NEVER recolored!
+        self.flush_pending_dabs_on_active();
+        self.flush_pending_async_undo_blocking();
+        self.bake_custom_pigment_slot_across_all_layers(target_slot);
+
         let (k, s) = engine_core::upsample_p3_to_pigment_ks(color_p3, opacity);
         let clean_name = if name.trim().is_empty() {
             if target_slot == 14 {
@@ -2325,12 +3425,18 @@ impl WatercolorEngine {
         self.custom_pigments[target_slot - 14] = Some(entry);
         self.custom_pigment_gen = self.custom_pigment_gen.wrapping_add(1);
         self.upload_pigment_table();
+        self.tray_render_dirty = true;
+        self.compositor
+            .set_optical_state_generations(self.support_state_gen, self.custom_pigment_gen);
 
         // Automatically load the newly created custom pigment into the active brush recipe!
         let recipe =
             PigmentRecipe::single_slot(target_slot, self.brush.water, self.brush.load.max(0.65));
         self.set_pigment_recipe(recipe);
-        self.active_layer_mut().medium.mark_all_tiles_dirty();
+        // Invalidate & rebuild ALL layer caches (below, above, and active), not just active layer!
+        self.rebuild_caches_and_recomposite();
+        self.enforce_inactive_layer_vram_budget();
+        self.refresh_telemetry(self.target_sim_hz());
         Ok(gpu_data)
     }
 
@@ -2391,6 +3497,7 @@ impl WatercolorEngine {
         if self.support_kind == kind && (self.support_warmth - w).abs() < 1e-4 {
             return;
         }
+        self.flush_pending_async_undo_blocking();
         let before_meta = self.capture_structural_snapshot(false);
         self.apply_support_internal(kind, w);
         let after_meta = self.capture_structural_snapshot(false);
@@ -2443,6 +3550,9 @@ impl WatercolorEngine {
             }
             self.compositor.invalidate_bind_group();
         }
+        self.support_state_gen = self.support_state_gen.wrapping_add(1);
+        self.compositor
+            .set_optical_state_generations(self.support_state_gen, self.custom_pigment_gen);
         self.active_layer_mut().medium.mark_all_tiles_dirty();
         self.composite_active_dirty_now();
     }
@@ -2476,6 +3586,27 @@ impl WatercolorEngine {
             return usize::MAX;
         }
         self.flush_pending_dabs_on_active();
+        self.flush_pending_async_undo_blocking();
+
+        let min_new = self.per_layer_metadata_vram_bytes();
+        if self.estimated_vram_bytes().saturating_add(min_new) > self.max_vram_budget_bytes
+            || self.layers.len() >= self.effective_max_layers()
+        {
+            self.evict_all_evictable_inactive_layers();
+        }
+        if self.estimated_vram_bytes().saturating_add(min_new) > self.max_vram_budget_bytes
+            || self.layers.len() >= self.effective_max_layers()
+        {
+            log::warn!(
+                "add_layer rejected: memory-aware layer cap reached (layers={}, effective_max={}, est_vram={} B, max_budget={} B)",
+                self.layers.len(),
+                self.effective_max_layers(),
+                self.estimated_vram_bytes(),
+                self.max_vram_budget_bytes
+            );
+            return usize::MAX;
+        }
+
         let before_meta = self.capture_structural_snapshot(false);
 
         let id = self.next_layer_id;
@@ -2487,8 +3618,10 @@ impl WatercolorEngine {
         };
         let new_layer = self.create_fresh_layer(id, clean_name);
         let insert_idx = self.layers.insert_above_active(new_layer);
+        self.touch_layer(insert_idx);
         self.sync_active_layer_controls();
         self.rebuild_caches_and_recomposite();
+        self.enforce_inactive_layer_vram_budget();
 
         let after_meta = self.capture_structural_snapshot(false);
         self.undo_history.push(UndoDelta {
@@ -2507,18 +3640,58 @@ impl WatercolorEngine {
             return None;
         }
         self.flush_pending_dabs_on_active();
+        self.flush_pending_async_undo_blocking();
+
+        let min_new = self.per_layer_metadata_vram_bytes();
+        if self.estimated_vram_bytes().saturating_add(min_new) > self.max_vram_budget_bytes
+            || self.layers.len() >= self.effective_max_layers()
+        {
+            self.evict_all_evictable_inactive_layers();
+        }
+        if self.estimated_vram_bytes().saturating_add(min_new) > self.max_vram_budget_bytes
+            || self.layers.len() >= self.effective_max_layers()
+        {
+            log::warn!(
+                "duplicate_layer rejected: memory-aware layer cap reached (layers={}, effective_max={}, est_vram={} B, max_budget={} B)",
+                self.layers.len(),
+                self.effective_max_layers(),
+                self.estimated_vram_bytes(),
+                self.max_vram_budget_bytes
+            );
+            return None;
+        }
+
         let before_meta = self.capture_structural_snapshot(false);
 
         let id = self.next_layer_id;
         self.next_layer_id += 1;
         let src_info = self.layers[idx].info();
+        let src_custom_mask = self.layers[idx].custom_slots_dirty_mask;
         let mut dup = self.create_fresh_layer(id, format!("{} copia", src_info.name));
         dup.visible = src_info.visible;
         dup.opacity = src_info.opacity;
         dup.blend_mode = src_info.blend_mode;
         dup.locked = false;
+        dup.custom_slots_dirty_mask = src_custom_mask;
 
-        {
+        if let Some(paged) = self.layers[idx].paged_out.as_ref() {
+            let work: Vec<((u32, TileChannelKind), &[u8])> = paged
+                .tiles_lz4
+                .iter()
+                .map(|(k, v)| (*k, v.as_slice()))
+                .collect();
+            if let Err(err) =
+                dup.medium
+                    .tiles_mut()
+                    .restore_layer_tile_lz4(&self.device, &self.queue, &work)
+            {
+                self.record_gpu_error(format!(
+                    "duplicate_layer failed restoring paged layer {idx}: {err}"
+                ));
+                return None;
+            }
+            dup.medium.refresh_wet_state();
+        } else {
             let mut enc = self
                 .device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -2535,8 +3708,10 @@ impl WatercolorEngine {
         }
 
         let insert_idx = self.layers.insert_at(idx + 1, dup, true);
+        self.touch_layer(insert_idx);
         self.sync_active_layer_controls();
         self.rebuild_caches_and_recomposite();
+        self.enforce_inactive_layer_vram_budget();
 
         let after_tiles = self.capture_all_layer_tiles_compressed(insert_idx);
         let after_meta = self.capture_structural_snapshot(false);
@@ -2556,14 +3731,20 @@ impl WatercolorEngine {
             return false;
         }
         self.flush_pending_dabs_on_active();
+        self.flush_pending_async_undo_blocking();
         let before_meta = self.capture_structural_snapshot(false);
         let before_tiles = self.capture_all_layer_tiles_compressed(idx);
 
         if self.layers.remove(idx).is_none() {
             return false;
         }
+        let active_idx = self.layers.active_index();
+        if let Err(err) = self.ensure_layer_resident(active_idx) {
+            self.record_gpu_error(err.to_string());
+        }
         self.sync_active_layer_controls();
         self.rebuild_caches_and_recomposite();
+        self.enforce_inactive_layer_vram_budget();
 
         let after_meta = self.capture_structural_snapshot(false);
         self.undo_history.push(UndoDelta {
@@ -2586,9 +3767,15 @@ impl WatercolorEngine {
         }
         self.flush_pending_dabs_on_active();
         self.finalize_active_stroke_undo();
+        if let Err(err) = self.ensure_layer_resident(idx) {
+            self.record_gpu_error(err.to_string());
+            return false;
+        }
         self.layers.select(idx);
+        self.touch_layer(idx);
         self.sync_active_layer_controls();
         self.rebuild_caches_and_recomposite();
+        self.enforce_inactive_layer_vram_budget();
         self.refresh_telemetry(self.target_sim_hz());
         true
     }
@@ -2598,6 +3785,7 @@ impl WatercolorEngine {
             return false;
         }
         self.flush_pending_dabs_on_active();
+        self.flush_pending_async_undo_blocking();
         let before_meta = self.capture_structural_snapshot(false);
 
         if !self.layers.move_item(from, to) {
@@ -2605,6 +3793,7 @@ impl WatercolorEngine {
         }
         self.sync_active_layer_controls();
         self.rebuild_caches_and_recomposite();
+        self.enforce_inactive_layer_vram_budget();
 
         let after_meta = self.capture_structural_snapshot(false);
         self.undo_history.push(UndoDelta {
@@ -2701,13 +3890,25 @@ impl WatercolorEngine {
         let mut before_tiles = self.capture_all_layer_tiles_compressed(idx - 1);
         before_tiles.extend(self.capture_all_layer_tiles_compressed(idx));
 
+        // Transparently page both layers back into VRAM before GPU Kubelka merge.
+        if let Err(err) = self.ensure_layer_resident(idx) {
+            self.record_gpu_error(err.to_string());
+            return false;
+        }
+        if let Err(err) = self.ensure_layer_resident(idx - 1) {
+            self.record_gpu_error(err.to_string());
+            return false;
+        }
+
         // ADR-0003: Run dry_instantly + full settled->dry_RT consolidation on BOTH layers before merging!
         self.layers[idx]
             .medium
             .consolidate_settled_into_dry_rt(&self.device, &self.queue);
+        self.layers[idx].custom_slots_dirty_mask = 0;
         self.layers[idx - 1]
             .medium
             .consolidate_settled_into_dry_rt(&self.device, &self.queue);
+        self.layers[idx - 1].custom_slots_dirty_mask = 0;
 
         let top_opacity = if self.layers[idx].visible {
             self.layers[idx].opacity
@@ -2730,8 +3931,10 @@ impl WatercolorEngine {
 
         self.layers.remove(idx);
         self.layers.select(idx - 1);
+        self.touch_layer(idx - 1);
         self.sync_active_layer_controls();
         self.rebuild_caches_and_recomposite();
+        self.enforce_inactive_layer_vram_budget();
 
         let after_tiles = self.capture_all_layer_tiles_compressed(self.layers.active_index());
         let after_meta = self.capture_structural_snapshot(false);
@@ -2778,6 +3981,7 @@ impl WatercolorEngine {
         mode: MixingTrayToolMode,
     ) {
         if is_start && mode != MixingTrayToolMode::SampleOnly {
+            self.flush_pending_async_undo_blocking();
             if self.pending_tray_undo.is_some() {
                 self.commit_mixing_tray_stroke();
             }
@@ -2795,6 +3999,10 @@ impl WatercolorEngine {
             mode,
             &self.brush.recipe,
         );
+        if mode != MixingTrayToolMode::SampleOnly {
+            self.tray_render_dirty = true;
+            self.tray_snapshot_dirty = true;
+        }
         if matches!(
             mode,
             MixingTrayToolMode::MixBrush | MixingTrayToolMode::SampleOnly
@@ -2806,6 +4014,7 @@ impl WatercolorEngine {
     /// Commit any pending interactive mixing-tray stroke snapshot into the document Undo history.
     pub fn commit_mixing_tray_stroke(&mut self) {
         if let Some(before_meta) = self.pending_tray_undo.take() {
+            self.flush_pending_async_undo_blocking();
             let after_meta = self.capture_structural_snapshot(true);
             self.undo_history.push(UndoDelta {
                 label: "Mezcla en porcelana".to_string(),
@@ -3379,11 +4588,14 @@ impl WatercolorEngine {
     }
 
     pub fn clear_mixing_tray(&mut self) {
+        self.flush_pending_async_undo_blocking();
         if self.pending_tray_undo.is_some() {
             self.commit_mixing_tray_stroke();
         }
         let before_meta = self.capture_structural_snapshot(true);
         self.mixing_tray.clear(&self.device, &self.queue);
+        self.tray_render_dirty = true;
+        self.tray_snapshot_dirty = true;
         let after_meta = self.capture_structural_snapshot(true);
         self.undo_history.push(UndoDelta {
             label: "Limpiar bandeja de mezcla".to_string(),
@@ -3396,9 +4608,19 @@ impl WatercolorEngine {
     }
 
     pub fn render_mixing_tray_rgba8(&mut self) -> Result<Vec<u8>, EngineError> {
-        self.mixing_tray
+        if !self.tray_render_dirty {
+            if let Some(cached) = self.cached_tray_rgba8.as_ref() {
+                return Ok(cached.clone());
+            }
+        }
+        let rendered = self
+            .mixing_tray
             .render_rgba8(&self.device, &self.queue)
-            .map_err(EngineError::Readback)
+            .map_err(EngineError::Readback)?;
+        self.tray_render_readback_count = self.tray_render_readback_count.saturating_add(1);
+        self.cached_tray_rgba8 = Some(rendered.clone());
+        self.tray_render_dirty = false;
+        Ok(rendered)
     }
 
     pub fn sample_canvas_physical(&mut self, x: f32, y: f32) -> SampledRecipeResult {
@@ -3460,11 +4682,31 @@ impl WatercolorEngine {
         // 2. Otherwise compose 8-band dried reflectance across all visible layers and run CPU NNLS (< 0.2 ms)!
         let mut stack = SpectralPair::CLEAR;
         let mut any_paint = false;
+        let mut paged_in_any = false;
+        let (gw, _) = self.active_layer().medium.tiles().grid_dims();
+        let sample_tile_idx = (py / engine_core::TILE_SIZE) * gw + (px / engine_core::TILE_SIZE);
         let gpu_table = self.catalog.to_gpu_slot_table_with_custom(&custom_slots);
-        for layer in &self.layers {
-            if !layer.visible || layer.opacity <= 0.001 {
+        let layer_count = self.layers.len();
+        for layer_idx in 0..layer_count {
+            if !self.layers[layer_idx].visible || self.layers[layer_idx].opacity <= 0.001 {
                 continue;
             }
+            if let Some(paged) = self.layers[layer_idx].paged_out.as_ref() {
+                // Skip blank tiles on paginated layers without paging them back into VRAM.
+                if paged
+                    .non_empty_tiles
+                    .binary_search(&sample_tile_idx)
+                    .is_err()
+                {
+                    continue;
+                }
+                if let Err(err) = self.ensure_layer_resident(layer_idx) {
+                    self.record_gpu_error(err.to_string());
+                    continue;
+                }
+                paged_in_any = true;
+            }
+            let layer = &self.layers[layer_idx];
             let r = layer
                 .medium
                 .tiles()
@@ -3500,14 +4742,11 @@ impl WatercolorEngine {
                 any_paint = true;
             }
             if layer.opacity < 0.999 {
-                let a = layer.opacity.clamp(0.0, 1.0);
-                for b in 0..8 {
-                    layer_pair.r.bands[b] *= a;
-                    layer_pair.t.bands[b] = 1.0 - a + a * layer_pair.t.bands[b];
-                }
+                layer_pair = compositor::scale_spectral_pair_ks_cpu(&layer_pair, layer.opacity);
             }
             stack = match layer.blend_mode {
                 LayerBlendMode::Normal => kubelka_compose_layers(&stack, &layer_pair),
+                // Artistic blend mode (non-KM): deepened glaze multiplication.
                 LayerBlendMode::MultiplyGlaze => {
                     let mut glaze = layer_pair;
                     for b in 0..8 {
@@ -3516,6 +4755,7 @@ impl WatercolorEngine {
                     }
                     kubelka_compose_layers(&stack, &glaze)
                 }
+                // Artistic blend mode (non-KM): luminous screen highlight lift.
                 LayerBlendMode::ScreenLight => {
                     let top_cov = (0..8)
                         .map(|b| {
@@ -3548,6 +4788,9 @@ impl WatercolorEngine {
         }
 
         if !any_paint {
+            if paged_in_any {
+                self.enforce_inactive_layer_vram_budget();
+            }
             // Bare paper sampled -> return current brush recipe unchanged without fallback noise.
             let preview_p3 = recipe_preview_p3(
                 &self.brush.recipe,
@@ -3565,13 +4808,18 @@ impl WatercolorEngine {
             };
         }
 
-        let over_paper = kubelka_compose_layers(&SpectralPair::opaque(paper_refl), &stack);
-        let dry_refl = saunderson_apply(&over_paper.r, 0.03, saunderson_k2_for_water(0.0));
+        let k2_dry = saunderson_k2_for_water(0.0);
+        let paper_internal = compositor::saunderson_inverse_spectral8(&paper_refl, 0.03, k2_dry);
+        let over_paper = kubelka_compose_layers(&SpectralPair::opaque(paper_internal), &stack);
+        let dry_refl = saunderson_apply(&over_paper.r, 0.03, k2_dry);
         let mut matched =
             nnls_match_pigments(&dry_refl, &paper_refl, self.catalog.all_pigments(), 2.0);
 
         if matched.used_custom_fallback {
             if let Some((fk, fs)) = matched.fallback_ks {
+                self.flush_pending_async_undo_blocking();
+                // Isolate existing strokes referencing slot 15 across ALL layers before redefining.
+                self.bake_custom_pigment_slot_across_all_layers(15);
                 let entry = CustomPigmentEntry {
                     slot: 15,
                     name: "Muestra".to_string(),
@@ -3581,10 +4829,18 @@ impl WatercolorEngine {
                     preview_p3: matched.preview_p3,
                 };
                 self.custom_pigments[1] = Some(entry);
+                self.custom_pigment_gen = self.custom_pigment_gen.wrapping_add(1);
                 self.upload_pigment_table();
+                self.compositor
+                    .set_optical_state_generations(self.support_state_gen, self.custom_pigment_gen);
+                self.tray_render_dirty = true;
+                self.rebuild_caches_and_recomposite();
                 matched.recipe =
                     PigmentRecipe::single_slot(15, matched.recipe.water, matched.recipe.load);
             }
+        }
+        if paged_in_any || matched.used_custom_fallback {
+            self.enforce_inactive_layer_vram_budget();
         }
         self.set_pigment_recipe(matched.recipe);
         matched
@@ -3703,6 +4959,10 @@ impl WatercolorEngine {
                     }
                     None => self.mixing_tray.clear(&self.device, &self.queue),
                 }
+                self.tray_render_dirty = true;
+                self.tray_snapshot_dirty = true;
+                self.cached_tray_rgba8 = None;
+                self.cached_tray_lz4 = None;
                 self.pigment_set = tray.pigment_set;
                 self.set_pigment_recipe(tray.active_recipe);
             }
@@ -3714,6 +4974,8 @@ impl WatercolorEngine {
             let recipe = self.brush.recipe;
             let dynamics = self.brush.dynamics;
             let drying_paused = self.drying_paused;
+            let new_epoch = self.layer_lru_epoch.saturating_add(1);
+            self.layer_lru_epoch = new_epoch;
             let device = &self.device;
             let queue = &self.queue;
             let support_gpu = &self.support_gpu;
@@ -3759,6 +5021,9 @@ impl WatercolorEngine {
                             locked: info.locked,
                             blend_mode: info.blend_mode,
                             medium,
+                            last_used_epoch: new_epoch,
+                            custom_slots_dirty_mask: 0,
+                            paged_out: None,
                         }
                     },
                 )
@@ -3767,8 +5032,17 @@ impl WatercolorEngine {
         }
 
         let active_idx = self.layers.active_index();
+        self.ensure_layer_resident(active_idx)?;
         for (layer_id, entries) in per_layer {
             if let Some(idx) = self.layers.position(|l| l.id == layer_id) {
+                self.ensure_layer_resident(idx)?;
+                let restored_bank3 = entries.iter().any(|((_, ch), v)| {
+                    v.is_some()
+                        && matches!(
+                            ch,
+                            TileChannelKind::WetBank(3) | TileChannelKind::SettledBank(3)
+                        )
+                });
                 let borrowed: Vec<engine_media::RestoreTileEntry<'_>> =
                     entries.iter().map(|(k, v)| (*k, v.as_deref())).collect();
                 self.layers[idx].medium.tiles_mut().restore_tiles_bytes(
@@ -3776,6 +5050,9 @@ impl WatercolorEngine {
                     &self.queue,
                     &borrowed,
                 );
+                if restored_bank3 {
+                    self.layers[idx].custom_slots_dirty_mask |= 0b11;
+                }
                 self.layers[idx].medium.refresh_wet_state();
                 if idx != active_idx {
                     rebuild_caches = true;
@@ -3790,6 +5067,7 @@ impl WatercolorEngine {
         } else {
             self.composite_active_dirty_now();
         }
+        self.enforce_inactive_layer_vram_budget();
         self.refresh_telemetry(self.target_sim_hz());
         Ok(())
     }
@@ -3837,7 +5115,7 @@ impl WatercolorEngine {
     }
 
     pub fn can_undo(&self) -> bool {
-        self.undo_history.can_undo()
+        self.undo_history.can_undo() || !self.pending_async_undo.is_empty()
     }
 
     pub fn can_redo(&self) -> bool {
@@ -3878,25 +5156,31 @@ impl WatercolorEngine {
             layers: self.layers.iter().map(LayerState::info).collect(),
         };
 
+        let tray_lz4 = self.capture_tray_lz4_cached();
         let mixing_tray = MixingTraySnapshot {
             width: MIXING_TRAY_SIZE,
             height: MIXING_TRAY_SIZE,
             pigment_set: self.pigment_set,
             active_recipe: self.brush.recipe,
-            tray_lz4: self
-                .mixing_tray
-                .capture_lz4_snapshot(&self.device, &self.queue),
+            tray_lz4,
         };
 
         let mut layer_archives = Vec::with_capacity(self.layers.len());
         for layer in &self.layers {
-            let lz4_tiles = layer
-                .medium
-                .tiles()
-                .capture_layer_tile_lz4(&self.device, &self.queue);
             let mut tiles = BTreeMap::new();
-            for ((ti, ch), lz4_bytes) in lz4_tiles {
-                tiles.insert((ti, to_snapshot_channel(ch)), lz4_bytes);
+            if let Some(paged) = layer.paged_out.as_ref() {
+                // Paginated inactive layers already hold lossless LZ4 tiles in RAM — zero GPU page-in needed!
+                for ((ti, ch), lz4_bytes) in &paged.tiles_lz4 {
+                    tiles.insert((*ti, to_snapshot_channel(*ch)), lz4_bytes.clone());
+                }
+            } else {
+                let lz4_tiles = layer
+                    .medium
+                    .tiles()
+                    .capture_layer_tile_lz4(&self.device, &self.queue);
+                for ((ti, ch), lz4_bytes) in lz4_tiles {
+                    tiles.insert((ti, to_snapshot_channel(ch)), lz4_bytes);
+                }
             }
             layer_archives.push(LayerTileArchive {
                 info: layer.info(),
@@ -4008,6 +5292,12 @@ impl WatercolorEngine {
             layer.locked = la.info.locked;
             layer.blend_mode = la.info.blend_mode;
 
+            let has_bank3_tiles = la.tiles.keys().any(|&(_, ch)| {
+                matches!(
+                    ch,
+                    SnapshotChannel::WetBank(3) | SnapshotChannel::SettledBank(3)
+                )
+            });
             let work: Vec<((u32, TileChannelKind), &[u8])> = la
                 .tiles
                 .iter()
@@ -4018,6 +5308,9 @@ impl WatercolorEngine {
                 .tiles_mut()
                 .restore_layer_tile_lz4(&self.device, &self.queue, &work)
                 .map_err(EngineError::Io)?;
+            if has_bank3_tiles {
+                layer.custom_slots_dirty_mask = 0b11;
+            }
             layer.medium.refresh_wet_state();
             restored_layers.push(layer);
         }
@@ -4026,10 +5319,12 @@ impl WatercolorEngine {
             .map_err(|e| EngineError::Io(format!("invalid restored layer stack: {e}")))?;
 
         // 5. Infallible transactional commit — every fallible operation has already succeeded!
+        self.flush_pending_async_undo_blocking();
         self.config.canvas_preset = m.canvas_preset;
         self.config.paper_seed = m.support_seed;
         self.support_kind = m.support_kind;
         self.support_warmth = support_warmth;
+        self.support_state_gen = self.support_state_gen.wrapping_add(1);
         if support_was_cached {
             new_support_gpu.write_descriptor_uniform(&self.queue, &support_desc);
         } else {
@@ -4049,6 +5344,8 @@ impl WatercolorEngine {
         self.sim_accumulator = 0.0;
 
         self.compositor.resize_canvas(&self.device, cw, ch);
+        self.compositor
+            .ensure_paper_macro_noise_seed(&self.queue, m.support_seed as u32);
         self.viewport_renderer
             .bind_composite(&self.device, self.compositor.composite_view());
 
@@ -4056,6 +5353,8 @@ impl WatercolorEngine {
         self.custom_pigments = new_custom_pigments;
         self.custom_pigment_gen = self.custom_pigment_gen.wrapping_add(1);
         self.upload_pigment_table();
+        self.compositor
+            .set_optical_state_generations(self.support_state_gen, self.custom_pigment_gen);
 
         match decoded_tray {
             Some(raw) => {
@@ -4066,18 +5365,26 @@ impl WatercolorEngine {
             }
             None => self.mixing_tray.clear(&self.device, &self.queue),
         }
+        self.tray_render_dirty = true;
+        self.tray_snapshot_dirty = true;
+        self.cached_tray_rgba8 = None;
+        self.cached_tray_lz4 = None;
 
         self.layers.replace(new_layer_stack);
         self.next_layer_id = max_id.saturating_add(1);
+        let active_idx = self.layers.active_index();
+        self.touch_layer(active_idx);
         self.sync_active_layer_controls();
         self.set_pigment_recipe(archive.mixing_tray.active_recipe);
         self.rebuild_caches_and_recomposite();
+        self.enforce_inactive_layer_vram_budget();
         self.refresh_telemetry(self.target_sim_hz());
         Ok(())
     }
 
     pub fn export_image(&mut self, path: &Path, format: ExportFormat) -> Result<(), EngineError> {
         self.flush_pending_dabs_on_active();
+        self.flush_pending_async_undo_blocking();
         self.composite_active_dirty_internal(true);
         self.compositor.with_composite_f16_mapped(
             &self.device,
@@ -4089,8 +5396,14 @@ impl WatercolorEngine {
     }
 
     pub fn new_document(&mut self, preset: CanvasSizePreset, support: SupportKind, warmth: f32) {
+        self.flush_pending_async_undo_blocking();
         self.mixing_tray.clear(&self.device, &self.queue);
+        self.tray_render_dirty = true;
+        self.tray_snapshot_dirty = true;
+        self.cached_tray_rgba8 = None;
+        self.cached_tray_lz4 = None;
         self.custom_pigments = [None, None];
+        self.custom_pigment_gen = self.custom_pigment_gen.wrapping_add(1);
         self.upload_pigment_table();
         self.reset_document_internal(preset, support, warmth, self.config.paper_seed);
     }
@@ -5240,28 +6553,22 @@ mod tests {
                 },
             );
             eng.queue.submit(Some(encoder.finish()));
-            let slice = staging.slice(..);
-            let (tx, rx) = std::sync::mpsc::channel();
-            slice.map_async(wgpu::MapMode::Read, move |res| {
-                let _ = tx.send(res);
-            });
-            eng.device
-                .poll(wgpu::PollType::wait_indefinitely())
-                .expect("poll readback buffer");
-            rx.recv()
-                .expect("map channel")
-                .expect("map readback buffer");
-            let mapped = slice.get_mapped_range().expect("mapped readback range");
-            let mut out = vec![0u8; (w * h * 4) as usize];
-            for row in 0..h as usize {
-                let src = row * padded_bpr as usize;
-                let dst = row * unpadded_bpr as usize;
-                out[dst..dst + unpadded_bpr as usize]
-                    .copy_from_slice(&mapped[src..src + unpadded_bpr as usize]);
-            }
-            drop(mapped);
-            staging.unmap();
-            out
+            read_buffer_blocking(
+                &eng.device,
+                &staging,
+                "transparent surface readback",
+                |mapped: &[u8]| {
+                    let mut out = vec![0u8; (w * h * 4) as usize];
+                    for row in 0..h as usize {
+                        let src = row * padded_bpr as usize;
+                        let dst = row * unpadded_bpr as usize;
+                        out[dst..dst + unpadded_bpr as usize]
+                            .copy_from_slice(&mapped[src..src + unpadded_bpr as usize]);
+                    }
+                    Ok(out)
+                },
+            )
+            .expect("read back transparent surface")
         };
 
         for is_premul in [true, false] {
@@ -5349,6 +6656,7 @@ mod tests {
             0.90,
             &mut t,
         );
+        engine.flush_pending_undo();
         assert!(engine.undo_history.undo_len() >= 2);
 
         // 1. Corrupt ONE tile in the top (sequential <16 tiles) undo delta while keeping all other

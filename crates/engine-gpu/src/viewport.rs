@@ -1,10 +1,11 @@
 //! O(1) Full-Screen Triangle Viewport Presenter (60–120 fps) with `StudioTheme`
-//! (`LightStone` warm studio linen/stone vs `DarkNeutral` calm dark desk) and Direct Canvas Blitter.
+//! (`LightStone` warm studio linen/stone vs `DarkNeutral` calm dark desk), Direct Canvas Blitter,
+//! Display P3 vs sRGB color-space presentation, and perceptual 8-bit TPDF micro-dithering.
 
 use bytemuck::{Pod, Zeroable};
 use engine_core::StudioTheme;
 
-use crate::ViewportTransform;
+use crate::{DisplayColorSpace, ViewportTransform};
 
 const VIEWPORT_WGSL: &str = include_str!("shaders/viewport.wgsl");
 
@@ -17,7 +18,8 @@ struct ViewportUniformsGpu {
     zoom: f32,
     rotation_rad: f32,
     flip_x: u32,
-    /// Bit 0: `direct_canvas_mode`; Bit 1: `transparent_desk`; Bit 2: `is_premultiplied_alpha`.
+    /// Bit 0: `direct_canvas_mode`; Bit 1: `transparent_desk`; Bit 2: `is_premultiplied_alpha`;
+    /// Bit 3: `output_srgb` (`DisplayColorSpace::Srgb`); Bit 4: `enable_tpdf_dither`.
     direct_canvas_mode: u32,
     scale_factor: f32,
     studio_theme: u32,
@@ -195,6 +197,7 @@ impl ViewportRenderer {
         }));
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub fn render_to_view(
         &self,
@@ -213,6 +216,48 @@ impl ViewportRenderer {
         transparent_desk: bool,
         is_premultiplied_alpha: bool,
     ) {
+        self.render_to_view_configured(
+            queue,
+            encoder,
+            target_view,
+            view_width,
+            view_height,
+            canvas_width,
+            canvas_height,
+            viewport,
+            scale_factor,
+            studio_theme,
+            direct_canvas_mode,
+            use_rgba_export_pipeline,
+            transparent_desk,
+            is_premultiplied_alpha,
+            DisplayColorSpace::DisplayP3,
+            true,
+            None,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_to_view_configured(
+        &self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        target_view: &wgpu::TextureView,
+        view_width: u32,
+        view_height: u32,
+        canvas_width: u32,
+        canvas_height: u32,
+        viewport: ViewportTransform,
+        scale_factor: f32,
+        studio_theme: StudioTheme,
+        direct_canvas_mode: bool,
+        use_rgba_export_pipeline: bool,
+        transparent_desk: bool,
+        is_premultiplied_alpha: bool,
+        display_color_space: DisplayColorSpace,
+        enable_tpdf_dither: bool,
+        timestamp_query: Option<(&wgpu::QuerySet, u32, u32)>,
+    ) {
         let Some(bg) = self.bind_group.as_ref() else {
             return;
         };
@@ -220,9 +265,12 @@ impl ViewportRenderer {
         let insets = viewport.safe_insets.sanitized();
         let effective_transparent_desk =
             transparent_desk && !use_rgba_export_pipeline && !direct_canvas_mode;
+        let output_srgb = display_color_space == DisplayColorSpace::Srgb;
         let mode_flags = u32::from(direct_canvas_mode)
             | (u32::from(effective_transparent_desk) << 1)
-            | (u32::from(is_premultiplied_alpha) << 2);
+            | (u32::from(is_premultiplied_alpha) << 2)
+            | (u32::from(output_srgb) << 3)
+            | (u32::from(enable_tpdf_dither) << 4);
         let u = ViewportUniformsGpu {
             view_size: [view_width.max(1) as f32, view_height.max(1) as f32],
             canvas_size: [canvas_width.max(1) as f32, canvas_height.max(1) as f32],
@@ -261,6 +309,13 @@ impl ViewportRenderer {
             }
         };
 
+        let ts_writes =
+            timestamp_query.map(|(qs, start_idx, end_idx)| wgpu::RenderPassTimestampWrites {
+                query_set: qs,
+                beginning_of_pass_write_index: Some(start_idx),
+                end_of_pass_write_index: Some(end_idx),
+            });
+
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("viewport_present_pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -273,7 +328,7 @@ impl ViewportRenderer {
                 },
             })],
             depth_stencil_attachment: None,
-            timestamp_writes: None,
+            timestamp_writes: ts_writes,
             occlusion_query_set: None,
             multiview_mask: None,
         });

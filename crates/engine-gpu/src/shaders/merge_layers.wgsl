@@ -1,6 +1,12 @@
 // GPU Merge Layer Down pass (ADR-0003/0004):
-// Composites `top` layer's consolidated `dry_RT` (scaled by `top_opacity`) over `bottom`
-// layer's `dry_RT` via Kubelka (1948), and merges `top` graphite into `bottom` graphite!
+// Composites `top` layer's consolidated `dry_RT` (with optical thickness K & S physically scaled
+// by `top_opacity`, NOT naive linear R/T lerp) over `bottom` layer's `dry_RT`, and merges `top`
+// graphite into `bottom` graphite.
+//
+// Blend modes:
+//   - `LAYER_BLEND_NORMAL (0)`: Exact physical Kubelka (1948) stratified glazing.
+//   - `LAYER_BLEND_MULTIPLY_GLAZE (1)`: Artistic (non-physical) subtractive glaze blend mode.
+//   - `LAYER_BLEND_SCREEN_LIGHT (2)`: Artistic (non-physical) luminous highlight lift blend mode.
 
 struct MergeUniforms {
     tile_count: u32,
@@ -30,6 +36,48 @@ struct MergeUniforms {
 
 @group(0) @binding(12) var<storage, read_write> bot_graphite: array<u32>;
 @group(0) @binding(13) var<storage, read> top_graphite: array<u32>;
+
+fn merge_scale_rt_vec4_ks(r_in: vec4<f32>, t_in: vec4<f32>, alpha: f32) -> array<vec4<f32>, 2> {
+    let r = clamp(r_in, vec4<f32>(0.0), vec4<f32>(0.9999));
+    let t = clamp(t_in, vec4<f32>(0.0), vec4<f32>(1.0) - r);
+    let t_safe = max(t, vec4<f32>(1e-5));
+    let r_safe = max(r, vec4<f32>(1e-5));
+
+    // Exact Kubelka (1948) inverse `(R, T) -> (K, S)` scaled by optical thickness `alpha`.
+    let a = max((vec4<f32>(1.0) + r * r - t * t) / (2.0 * r_safe), vec4<f32>(1.0));
+    let b = sqrt(max(a * a - vec4<f32>(1.0), vec4<f32>(0.0)));
+    let br_over_t = (b * r) / t_safe;
+    let bs = log(br_over_t + sqrt(br_over_t * br_over_t + vec4<f32>(1.0)));
+
+    let low_b = b < vec4<f32>(1e-4);
+    let s_general = bs / max(b, vec4<f32>(1e-4));
+    let s_pure_scatter = r / t_safe;
+    var s = select(s_general, s_pure_scatter, low_b);
+    var k = max(a - vec4<f32>(1.0), vec4<f32>(0.0)) * s;
+
+    let low_r = r < vec4<f32>(1e-5);
+    s = select(s, vec4<f32>(0.0), low_r);
+    k = select(k, -log(t_safe), low_r);
+
+    let is_clear = low_r & (t > vec4<f32>(0.99999));
+    k = select(k, vec4<f32>(0.0), is_clear);
+    s = select(s, vec4<f32>(0.0), is_clear);
+
+    return km_vec4_rt(k * alpha, s * alpha);
+}
+
+fn merge_scale_spectral_pair_ks(pair: SpectralPair8, opacity: f32) -> SpectralPair8 {
+    let a = clamp(opacity, 0.0, 1.0);
+    if (a >= 0.999) {
+        return pair;
+    }
+    if (a <= 0.001) {
+        return identity_spectral_pair();
+    }
+    let lo = merge_scale_rt_vec4_ks(pair.r_lo, pair.t_lo, a);
+    let hi = merge_scale_rt_vec4_ks(pair.r_hi, pair.t_hi, a);
+    return SpectralPair8(lo[0], hi[0], lo[1], hi[1]);
+}
 
 fn read_bot_dry(slab_idx: u32, base: u32) -> SpectralPair8 {
     var w0 = 0u; var w1 = 0u; var w2 = 0u; var w3 = 0u;
@@ -111,12 +159,13 @@ fn merge_layer_tiles(@builtin(global_invocation_id) gid: vec3<u32>) {
     let ly = gid.y;
     let top_op = clamp(merge_u.top_opacity, 0.0, 1.0);
 
-    // 1. Compose `top` dry_RT (scaled by `top_opacity`) over `bottom` dry_RT via Kubelka (1948).
+    // 1. Compose `top` dry_RT (physically scaling K & S by `top_opacity`) over `bottom` dry_RT.
+    //    `Normal` uses exact Kubelka (1948); `MultiplyGlaze` / `ScreenLight` are artistic blend modes.
     let top_has_dry = top_e.dry_rt_slot != UNALLOCATED_SLOT && (top_e.flags & TILE_FLAG_DRY_RT_NEEDS_INIT) == 0u;
     if (top_has_dry && bot_e.dry_rt_slot != UNALLOCATED_SLOT) {
         let top_slab = (top_e.dry_rt_slot >> 24u) & 0xFFu;
         let top_local = top_e.dry_rt_slot & 0x00FFFFFFu;
-        let top_pair = scale_spectral_pair_opacity(
+        let top_pair = merge_scale_spectral_pair_ks(
             read_top_dry(top_slab, dry_rt_u32_idx(top_local, lx, ly)),
             top_op,
         );
