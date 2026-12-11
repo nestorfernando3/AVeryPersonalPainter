@@ -15,7 +15,7 @@ use engine_core::{
     TILE_SIZE,
 };
 use engine_media::{
-    TileChannelFamily, WatercolorMedium, COMMON_WGSL, TILE_FLAG_DRY_RT_NEEDS_INIT, UNALLOCATED_SLOT,
+    MediumModule, TileChannelFamily, COMMON_WGSL, TILE_FLAG_DRY_RT_NEEDS_INIT, UNALLOCATED_SLOT,
 };
 use half::f16;
 
@@ -1764,7 +1764,7 @@ impl SpectralCompositor {
         queue: &wgpu::Queue,
         session: &LevelCacheBakeSession,
         pass_idx: usize,
-        medium: &WatercolorMedium,
+        medium: &dyn MediumModule,
         opacity: f32,
         blend_mode: LayerBlendMode,
     ) {
@@ -1776,7 +1776,7 @@ impl SpectralCompositor {
         let Some(final_target) = target_opt else {
             return;
         };
-        let (gw, gh) = medium.tiles().grid_dims();
+        let (gw, gh) = medium.tile_pool().grid_dims();
         let u = LevelCacheUniformsGpu {
             canvas_w: self.canvas_width,
             canvas_h: self.canvas_height,
@@ -1838,6 +1838,7 @@ impl SpectralCompositor {
             };
 
         let slabs = medium.dry_rt_slab_buffers();
+        let tiles = medium.tile_pool();
         let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("level_cache_sparse_bg"),
             layout: &self.level_cache_bgl,
@@ -1852,43 +1853,43 @@ impl SpectralCompositor {
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: medium.tiles().tile_table_buffer().as_entire_binding(),
+                    resource: tiles.tile_table_buffer().as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 3,
-                    resource: medium.tiles().fluid_full_read_buffer().as_entire_binding(),
+                    resource: tiles.fluid_full_read_buffer().as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 4,
-                    resource: medium.tiles().wet_conc_read_buffer(0).as_entire_binding(),
+                    resource: tiles.wet_conc_read_buffer(0).as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 5,
-                    resource: medium.tiles().wet_conc_read_buffer(1).as_entire_binding(),
+                    resource: tiles.wet_conc_read_buffer(1).as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 6,
-                    resource: medium.tiles().wet_conc_read_buffer(2).as_entire_binding(),
+                    resource: tiles.wet_conc_read_buffer(2).as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 7,
-                    resource: medium.tiles().wet_conc_read_buffer(3).as_entire_binding(),
+                    resource: tiles.wet_conc_read_buffer(3).as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 8,
-                    resource: medium.tiles().settled_buffer(0).as_entire_binding(),
+                    resource: tiles.settled_buffer(0).as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 9,
-                    resource: medium.tiles().settled_buffer(1).as_entire_binding(),
+                    resource: tiles.settled_buffer(1).as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 10,
-                    resource: medium.tiles().settled_buffer(2).as_entire_binding(),
+                    resource: tiles.settled_buffer(2).as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 11,
-                    resource: medium.tiles().settled_buffer(3).as_entire_binding(),
+                    resource: tiles.settled_buffer(3).as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 12,
@@ -1908,7 +1909,7 @@ impl SpectralCompositor {
                 },
                 wgpu::BindGroupEntry {
                     binding: 16,
-                    resource: medium.tiles().graphite_buffer().as_entire_binding(),
+                    resource: tiles.graphite_buffer().as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 17,
@@ -1970,14 +1971,14 @@ impl SpectralCompositor {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        below_layers: &[(&WatercolorMedium, f32, LayerBlendMode)],
-        above_layers: &[(&WatercolorMedium, f32, LayerBlendMode)],
+        below_layers: &[(&dyn MediumModule, f32, LayerBlendMode)],
+        above_layers: &[(&dyn MediumModule, f32, LayerBlendMode)],
     ) {
-        let collect_union = |layers: &[(&WatercolorMedium, f32, LayerBlendMode)]| -> Vec<u32> {
+        let collect_union = |layers: &[(&dyn MediumModule, f32, LayerBlendMode)]| -> Vec<u32> {
             let mut tiles = Vec::new();
             for &(med, op, _) in layers {
                 if op > 0.001 {
-                    tiles.extend_from_slice(&med.tiles().non_empty_tile_indices());
+                    tiles.extend_from_slice(&med.tile_pool().non_empty_tile_indices());
                 }
             }
             tiles.sort_unstable();
@@ -2025,7 +2026,7 @@ impl SpectralCompositor {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
-        active_medium: &mut WatercolorMedium,
+        active_medium: &mut dyn MediumModule,
         active_layer_id: u64,
         active_opacity: f32,
         active_blend_mode: LayerBlendMode,
@@ -2050,7 +2051,7 @@ impl SpectralCompositor {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
-        active_medium: &mut WatercolorMedium,
+        active_medium: &mut dyn MediumModule,
         active_layer_id: u64,
         active_opacity: f32,
         active_blend_mode: LayerBlendMode,
@@ -2062,9 +2063,10 @@ impl SpectralCompositor {
             return 0;
         }
 
-        let (cw, ch) = active_medium.tiles().canvas_dims();
-        let (gw, gh) = active_medium.tiles().grid_dims();
-        let params = active_medium.params();
+        let (cw, ch) = active_medium.tile_pool().canvas_dims();
+        let (gw, gh) = active_medium.tile_pool().grid_dims();
+        let params = active_medium.sim_params();
+        let optical = active_medium.optical_descriptor();
         self.paper_macro_noise.ensure_seed(queue, params.paper_seed);
         let m = self.p3_matrix;
 
@@ -2072,11 +2074,16 @@ impl SpectralCompositor {
         let below_atlas_cols = self.below_cache.as_ref().map_or(1, |c| c.atlas_cols);
         let above_atlas_cols = self.above_cache.as_ref().map_or(1, |c| c.atlas_cols);
 
-        // Build global optical scene fingerprint so ANY change in layer, opacity, blend mode,
-        // render mode, paper seed, gravity, support warmth/kind, pigments, or level caches
-        // automatically invalidates affected tiles in `filter_dirty_tiles`.
+        // Build global optical scene fingerprint so ANY change in layer, medium optical descriptor,
+        // opacity, blend mode, render mode, paper seed, gravity, support warmth/kind, pigments, or
+        // level caches automatically invalidates affected tiles in `filter_dirty_tiles`.
         let mut sh = 0x517C_C1B7_2722_0A95u64;
         sh = mix_scene_hash(sh, active_layer_id);
+        sh = mix_scene_hash(sh, active_medium.kind() as u64);
+        sh = mix_scene_hash(
+            sh,
+            (optical.gloss_k2.to_bits() as u64) | ((optical.specular_mask.to_bits() as u64) << 32),
+        );
         sh = mix_scene_hash(sh, clamped_opacity.to_bits() as u64);
         sh = mix_scene_hash(sh, active_blend_mode as u64);
         sh = mix_scene_hash(sh, render_mode as u64);
@@ -2135,7 +2142,7 @@ impl SpectralCompositor {
         };
         queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&u));
 
-        let (pool_gen, fh_idx, ff_idx, wc_idxs) = active_medium.tiles().pool_state_key();
+        let (pool_gen, fh_idx, ff_idx, wc_idxs) = active_medium.tile_pool().pool_state_key();
 
         // 1. Bind & run lightweight GPU dirty-tile fingerprint filter pass -> fills indirect args!
         let filter_key = (
@@ -2154,7 +2161,7 @@ impl SpectralCompositor {
             pos
         } else {
             let slabs = active_medium.dry_rt_slab_buffers();
-            let tiles = active_medium.tiles();
+            let tiles = active_medium.tile_pool();
             let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("filter_dirty_tiles_bg"),
                 layout: &self.filter_bgl,
@@ -2298,7 +2305,7 @@ impl SpectralCompositor {
                     wgpu::BindGroupEntry {
                         binding: 3,
                         resource: active_medium
-                            .tiles()
+                            .tile_pool()
                             .tile_table_buffer()
                             .as_entire_binding(),
                     },
@@ -2309,53 +2316,65 @@ impl SpectralCompositor {
                     wgpu::BindGroupEntry {
                         binding: 5,
                         resource: active_medium
-                            .tiles()
+                            .tile_pool()
                             .fluid_full_read_buffer()
                             .as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 6,
                         resource: active_medium
-                            .tiles()
+                            .tile_pool()
                             .wet_conc_read_buffer(0)
                             .as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 7,
                         resource: active_medium
-                            .tiles()
+                            .tile_pool()
                             .wet_conc_read_buffer(1)
                             .as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 8,
                         resource: active_medium
-                            .tiles()
+                            .tile_pool()
                             .wet_conc_read_buffer(2)
                             .as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 9,
                         resource: active_medium
-                            .tiles()
+                            .tile_pool()
                             .wet_conc_read_buffer(3)
                             .as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 10,
-                        resource: active_medium.tiles().settled_buffer(0).as_entire_binding(),
+                        resource: active_medium
+                            .tile_pool()
+                            .settled_buffer(0)
+                            .as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 11,
-                        resource: active_medium.tiles().settled_buffer(1).as_entire_binding(),
+                        resource: active_medium
+                            .tile_pool()
+                            .settled_buffer(1)
+                            .as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 12,
-                        resource: active_medium.tiles().settled_buffer(2).as_entire_binding(),
+                        resource: active_medium
+                            .tile_pool()
+                            .settled_buffer(2)
+                            .as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 13,
-                        resource: active_medium.tiles().settled_buffer(3).as_entire_binding(),
+                        resource: active_medium
+                            .tile_pool()
+                            .settled_buffer(3)
+                            .as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 14,
@@ -2375,7 +2394,10 @@ impl SpectralCompositor {
                     },
                     wgpu::BindGroupEntry {
                         binding: 18,
-                        resource: active_medium.tiles().graphite_buffer().as_entire_binding(),
+                        resource: active_medium
+                            .tile_pool()
+                            .graphite_buffer()
+                            .as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 19,
@@ -2515,8 +2537,8 @@ impl SpectralCompositor {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        bottom: &mut WatercolorMedium,
-        top: &WatercolorMedium,
+        bottom: &mut dyn MediumModule,
+        top: &dyn MediumModule,
         top_opacity: f32,
         top_blend_mode: LayerBlendMode,
     ) {
@@ -2526,7 +2548,7 @@ impl SpectralCompositor {
         let mut alloc_enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("merge_layer_alloc"),
         });
-        for (idx, top_e) in top.tiles().entries().iter().enumerate() {
+        for (idx, top_e) in top.tile_pool().entries().iter().enumerate() {
             let ti = idx as u32;
             let top_has_dry = top_e.dry_rt_slot != UNALLOCATED_SLOT
                 && (top_e.flags & TILE_FLAG_DRY_RT_NEEDS_INIT) == 0;
@@ -2535,7 +2557,7 @@ impl SpectralCompositor {
                 continue;
             }
             if top_has_dry {
-                bottom.tiles_mut().ensure_channel_family(
+                bottom.tile_pool_mut().ensure_channel_family(
                     ti,
                     TileChannelFamily::DryRt,
                     device,
@@ -2545,7 +2567,7 @@ impl SpectralCompositor {
             }
             if top_has_g {
                 bottom
-                    .tiles_mut()
+                    .tile_pool_mut()
                     .ensure_graphite_tile(ti, device, &mut alloc_enc);
             }
             tiles_to_merge.push(ti);
@@ -2556,7 +2578,7 @@ impl SpectralCompositor {
             return;
         }
 
-        bottom.tiles_mut().sync_gpu_metadata(queue);
+        bottom.tile_pool_mut().sync_gpu_metadata(queue);
         if tiles_to_merge.len() > self.merge_tiles_capacity {
             let cap = tiles_to_merge.len().next_power_of_two().max(4096);
             self.merge_tiles_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -2601,11 +2623,11 @@ impl SpectralCompositor {
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: bottom.tiles().tile_table_buffer().as_entire_binding(),
+                    resource: bottom.tile_pool().tile_table_buffer().as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 3,
-                    resource: top.tiles().tile_table_buffer().as_entire_binding(),
+                    resource: top.tile_pool().tile_table_buffer().as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 4,
@@ -2641,11 +2663,11 @@ impl SpectralCompositor {
                 },
                 wgpu::BindGroupEntry {
                     binding: 12,
-                    resource: bottom.tiles().graphite_buffer().as_entire_binding(),
+                    resource: bottom.tile_pool().graphite_buffer().as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 13,
-                    resource: top.tiles().graphite_buffer().as_entire_binding(),
+                    resource: top.tile_pool().graphite_buffer().as_entire_binding(),
                 },
             ],
         });
@@ -2664,11 +2686,13 @@ impl SpectralCompositor {
         }
         queue.submit(Some(enc.finish()));
 
-        bottom.tiles_mut().mark_dry_rt_initialized(&dry_init_tiles);
+        bottom
+            .tile_pool_mut()
+            .mark_dry_rt_initialized(&dry_init_tiles);
         for &ti in &tiles_to_merge {
-            bottom.tiles_mut().mark_tile_dirty(ti);
+            bottom.tile_pool_mut().mark_tile_dirty(ti);
         }
-        bottom.tiles_mut().sync_gpu_metadata(queue);
+        bottom.tile_pool_mut().sync_gpu_metadata(queue);
         self.cached_bgs.clear();
         self.filter_cached_bgs.clear();
     }
@@ -2784,7 +2808,7 @@ impl SpectralCompositor {
         })
     }
 
-    /// Encode compositing and staging copy of a standalone lightweight `WatercolorMedium` (such as
+    /// Encode compositing and staging copy of a standalone lightweight [`MediumModule`] (such as
     /// a `256x64` or `448x96` brush preview strip) directly into the caller's `CommandEncoder`,
     /// caching its `BindGroup` across previews with zero per-preview buffer allocation.
     pub fn encode_standalone_medium_composite_and_copy(
@@ -2792,14 +2816,14 @@ impl SpectralCompositor {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
-        medium: &mut WatercolorMedium,
+        medium: &mut dyn MediumModule,
         render_mode: RenderMode,
     ) {
         medium.mark_all_tiles_dirty();
-        let dirty_count = medium.flush_dirty_tiles_to_gpu(queue);
-        let (cw, ch) = medium.tiles().canvas_dims();
-        let (gw, gh) = medium.tiles().grid_dims();
-        let params = medium.params();
+        let (dirty_count, _) = medium.flush_dirty_tiles_to_gpu_with_bounds(queue);
+        let (cw, ch) = medium.tile_pool().canvas_dims();
+        let (gw, gh) = medium.tile_pool().grid_dims();
+        let params = medium.sim_params();
         let m = self.p3_matrix;
 
         let u = CompositorUniformsGpu {
@@ -2863,7 +2887,7 @@ impl SpectralCompositor {
         queue.write_buffer(&scratch.uniform_buf, 0, bytemuck::bytes_of(&u));
 
         let support = medium.support_gpu();
-        let tiles = medium.tiles();
+        let tiles = medium.tile_pool();
         let bg_key: PreviewBgKey = (
             tiles.pool_generation(),
             tiles.tile_table_buffer() as *const wgpu::Buffer as usize,
@@ -3068,7 +3092,7 @@ impl SpectralCompositor {
         let staging = &scratch.staging;
 
         read_buffer_blocking(device, staging, "standalone_preview", |mapped| {
-            let oetf_f16 = crate::document::f16_oetf_u8_lut();
+            let oetf_f16 = crate::export::f16_oetf_u8_lut();
             let mut rgba = vec![0u8; (out_w as usize) * (out_h as usize) * 4];
             if out_w == cw && out_h == ch {
                 for row in 0..ch as usize {
@@ -3488,8 +3512,8 @@ mod tests {
             PigmentCatalog, ProceduralColdPressSupport, SupportDescriptor, SupportKind,
         };
         use engine_media::{
-            create_pigment_table_buffer, SupportGpuResources, WatercolorPipelines,
-            WatercolorSimParams,
+            create_pigment_table_buffer, MediumKind, SupportGpuResources, WatercolorMedium,
+            WatercolorPipelines, WatercolorSimParams,
         };
         use std::sync::Arc;
 
@@ -3557,6 +3581,30 @@ mod tests {
         assert_eq!(
             second_count, 0,
             "unchanged candidate dirty tiles must be filtered out completely (got {second_count})"
+        );
+
+        // Pass 3: Switching `MediumKind` updates `OpticalDescriptor`, invalidating scene fingerprint.
+        medium.set_kind(MediumKind::Gouache);
+        let mut enc3 = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("test_filter_pass3_optical_change"),
+        });
+        comp.composite_dirty(
+            &device,
+            &queue,
+            &mut enc3,
+            &mut medium,
+            1,
+            1.0,
+            LayerBlendMode::Normal,
+            RenderMode::StudioPaper,
+        );
+        queue.submit(Some(enc3.finish()));
+        let third_count = comp
+            .read_last_filtered_dirty_tile_count(&device, &queue)
+            .expect("read pass 3 count");
+        assert_eq!(
+            third_count, 64,
+            "OpticalDescriptor / MediumKind change must invalidate dirty-tile fingerprint filter"
         );
     }
 }

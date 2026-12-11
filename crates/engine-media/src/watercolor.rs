@@ -23,7 +23,10 @@ use crate::tile_pool::{
     SparseTileManager, TilePoolStats, MAX_DRY_RT_SLABS, TILE_FLAG_DRY_RT_NEEDS_INIT,
     UNALLOCATED_SLOT,
 };
-use crate::{DryingMode, MediumModule, TileChannelFamily, TileCoord, WatercolorSimParams};
+use crate::{
+    DryingMode, MediumKind, MediumModule, OpticalDescriptor, TileChannelFamily, TileCoord,
+    WatercolorSimParams,
+};
 
 pub const COMMON_WGSL: &str = include_str!("shaders/common.wgsl");
 const BRUSH_DAB_WGSL: &str = include_str!("shaders/brush_dab.wgsl");
@@ -592,6 +595,7 @@ impl MediumBindGroupCache {
 /// GPU watercolor & dry graphite simulation module owning per-layer sparse multi-slab pools,
 /// sharing compiled pipelines, physical support textures, and 16-slot pigment uniforms across layers.
 pub struct WatercolorMedium {
+    medium_kind: MediumKind,
     tiles: SparseTileManager,
     support: Arc<SupportGpuResources>,
     pigment_uniform_buffer: Arc<wgpu::Buffer>,
@@ -754,6 +758,7 @@ impl WatercolorMedium {
         ];
 
         let mut medium = Self {
+            medium_kind: MediumKind::Watercolor,
             tiles,
             support,
             pigment_uniform_buffer,
@@ -917,6 +922,15 @@ impl WatercolorMedium {
         self.aux_buffer_gen = self.aux_buffer_gen.wrapping_add(1);
         self.tiles.sync_gpu_metadata(queue);
         self.write_sim_uniforms(queue, 1.0 / 60.0, 0, None);
+    }
+
+    pub fn medium_kind(&self) -> MediumKind {
+        self.medium_kind
+    }
+
+    pub fn set_medium_kind(&mut self, kind: MediumKind) {
+        self.medium_kind = kind;
+        self.tiles.mark_all_tiles_dirty();
     }
 
     pub fn params(&self) -> WatercolorSimParams {
@@ -2339,11 +2353,31 @@ impl WatercolorMedium {
 
 impl MediumModule for WatercolorMedium {
     fn id(&self) -> &'static str {
-        "watercolor"
+        self.medium_kind.id()
+    }
+
+    fn kind(&self) -> MediumKind {
+        self.medium_kind
+    }
+
+    fn set_kind(&mut self, kind: MediumKind) {
+        self.set_medium_kind(kind);
+    }
+
+    fn optical_descriptor(&self) -> OpticalDescriptor {
+        self.medium_kind.optical_descriptor_for_state(
+            self.wet_state,
+            self.tiles.has_any_graphite(),
+            self.active_tile_fraction(),
+        )
     }
 
     fn wet_state(&self) -> LayerWetState {
         self.wet_state
+    }
+
+    fn refresh_wet_state(&mut self) {
+        WatercolorMedium::refresh_wet_state(self);
     }
 
     fn active_tile_count(&self) -> u32 {
@@ -2356,6 +2390,50 @@ impl MediumModule for WatercolorMedium {
 
     fn estimated_vram_bytes(&self) -> u64 {
         self.tile_stats().vram_bytes
+    }
+
+    fn tile_stats(&self) -> TilePoolStats {
+        WatercolorMedium::tile_stats(self)
+    }
+
+    fn reservoir_state(&self) -> BrushReservoirState {
+        WatercolorMedium::reservoir_state(self)
+    }
+
+    fn tile_pool(&self) -> &SparseTileManager {
+        WatercolorMedium::tiles(self)
+    }
+
+    fn tile_pool_mut(&mut self) -> &mut SparseTileManager {
+        WatercolorMedium::tiles_mut(self)
+    }
+
+    fn support_gpu(&self) -> &SupportGpuResources {
+        WatercolorMedium::support_gpu(self)
+    }
+
+    fn pigment_uniform_buffer(&self) -> &wgpu::Buffer {
+        WatercolorMedium::pigment_uniform_buffer(self)
+    }
+
+    fn dry_rt_slab_buffers(&self) -> [&wgpu::Buffer; MAX_DRY_RT_SLABS] {
+        WatercolorMedium::dry_rt_slab_buffers(self)
+    }
+
+    fn sim_params(&self) -> WatercolorSimParams {
+        WatercolorMedium::params(self)
+    }
+
+    fn mark_all_tiles_dirty(&mut self) {
+        WatercolorMedium::mark_all_tiles_dirty(self);
+    }
+
+    fn flush_dirty_tiles_to_gpu_with_bounds(&mut self, queue: &wgpu::Queue) -> (u32, [u32; 4]) {
+        WatercolorMedium::flush_dirty_tiles_to_gpu_with_bounds(self, queue)
+    }
+
+    fn predict_touched_tiles(&self, dabs: &[FootprintDab]) -> Vec<u32> {
+        WatercolorMedium::predict_touched_tiles(self, dabs)
     }
 
     fn apply_dabs(
@@ -2668,6 +2746,87 @@ impl MediumModule for WatercolorMedium {
         self.refresh_wet_state();
     }
 
+    fn step_simulation_batch(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        steps: u32,
+        dt_sec: f32,
+    ) {
+        WatercolorMedium::step_simulation_batch(self, device, queue, encoder, steps, dt_sec);
+    }
+
+    fn wet_entire_support(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        amount: f32,
+    ) {
+        WatercolorMedium::wet_entire_support(self, device, queue, encoder, amount);
+    }
+
+    fn dry_instantly(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        WatercolorMedium::dry_instantly(self, device, queue);
+    }
+
+    fn consolidate_settled_into_dry_rt(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        WatercolorMedium::consolidate_settled_into_dry_rt(self, device, queue);
+    }
+
+    fn set_support_gpu(&mut self, support: Arc<SupportGpuResources>) {
+        WatercolorMedium::set_support_gpu(self, support);
+    }
+
+    fn set_active_recipe(&mut self, recipe: Option<PigmentRecipe>) {
+        WatercolorMedium::set_active_recipe(self, recipe);
+    }
+
+    fn set_active_dynamics(&mut self, dynamics: BrushDynamics) {
+        WatercolorMedium::set_active_dynamics(self, dynamics);
+    }
+
+    fn reset_reservoir_for_rinse(&mut self, queue: &wgpu::Queue) {
+        WatercolorMedium::reset_reservoir_for_rinse(self, queue);
+    }
+
+    fn set_drying_speed(&mut self, speed: f32) {
+        WatercolorMedium::set_drying_speed(self, speed);
+    }
+
+    fn set_gravity(&mut self, tilt_x: f32, tilt_y: f32) {
+        WatercolorMedium::set_gravity(self, tilt_x, tilt_y);
+    }
+
+    fn set_drying_mode(&mut self, mode: DryingMode) {
+        WatercolorMedium::set_drying_mode(self, mode);
+    }
+
+    fn set_paused_inactive(&mut self, paused: bool) {
+        WatercolorMedium::set_paused_inactive(self, paused);
+    }
+
+    fn poll_async_readback(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        WatercolorMedium::poll_async_readback(self, device, queue);
+    }
+
+    fn encode_stats_readback_if_due(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        force: bool,
+    ) -> Option<usize> {
+        WatercolorMedium::encode_stats_readback_if_due(self, encoder, force)
+    }
+
+    fn arm_stats_readback(&mut self, slot_idx: usize) {
+        WatercolorMedium::arm_stats_readback(self, slot_idx);
+    }
+
+    fn sync_tile_stats_blocking(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        WatercolorMedium::sync_tile_stats_blocking(self, device, queue);
+    }
+
     fn clear(&mut self, queue: &wgpu::Queue) {
         self.tiles.mark_all_tiles_dirty();
         self.tile_dry_streak.fill(0);
@@ -2682,6 +2841,23 @@ impl MediumModule for WatercolorMedium {
         Self::write_default_reservoir(queue, &self.reservoir_buffer, 0.65, 0.72);
         self.reservoir_state = BrushReservoirState::default();
         self.tiles.sync_gpu_metadata(queue);
+    }
+
+    fn clear_all(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        WatercolorMedium::clear_with_device(self, device, queue);
+    }
+
+    fn clone_layer_state(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        dst: &mut dyn MediumModule,
+    ) {
+        dst.set_kind(self.medium_kind);
+        self.tiles
+            .clone_gpu_tiles_into(device, queue, encoder, dst.tile_pool_mut());
+        dst.refresh_wet_state();
     }
 }
 
@@ -3219,5 +3395,93 @@ mod tests {
             settled_after < settled_before && settled_after >= 1,
             "dry_instantly must release empty halo settled slots while preserving painted tile (before={settled_before}, after={settled_after})"
         );
+    }
+
+    #[test]
+    fn polymorphic_medium_module_and_layer_medium_dispatch_end_to_end() {
+        let (device, queue) = create_headless_device();
+        let support = ProceduralColdPressSupport::generate(
+            256,
+            SupportDescriptor::cold_press_cotton(2048.0 / 260.0, 0x51A7_E90D),
+        );
+        let catalog = PigmentCatalog::v1_full();
+
+        let src_wc = WatercolorMedium::new(
+            &device,
+            &queue,
+            256,
+            256,
+            &support,
+            &catalog,
+            WatercolorSimParams::default(),
+        );
+        let dst_wc = WatercolorMedium::new_shared(
+            &device,
+            &queue,
+            256,
+            256,
+            src_wc.support_gpu_arc(),
+            src_wc.pigment_uniform_arc(),
+            src_wc.pipelines_arc(),
+            WatercolorSimParams::default(),
+        );
+
+        let mut layer_src = crate::LayerMedium::watercolor(src_wc);
+        let mut layer_dst = crate::LayerMedium::custom(Box::new(dst_wc));
+
+        // Drive exclusively through `&mut dyn MediumModule` trait object dispatch!
+        let m_src: &mut dyn MediumModule = layer_src.as_module_mut();
+        assert_eq!(m_src.kind(), MediumKind::Watercolor);
+        assert_eq!(m_src.id(), "watercolor");
+        assert!(!m_src.has_active_wet_tiles());
+        let dry_opt = m_src.optical_descriptor();
+
+        let dab = make_wet_dab(
+            [128.0, 128.0],
+            14.0,
+            PigmentId::UltramarineBlue as u32,
+            true,
+        );
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("polymorphic_dab_and_sim"),
+        });
+        m_src.apply_dabs(&device, &queue, &mut enc, &[dab]);
+        m_src.step_simulation_batch(&device, &queue, &mut enc, 2, 1.0 / 60.0);
+        queue.submit(Some(enc.finish()));
+
+        assert!(m_src.has_active_wet_tiles());
+        assert!(m_src.estimated_vram_bytes() > 0);
+        let wet_opt = m_src.optical_descriptor();
+        assert!(
+            wet_opt.gloss_k2 > dry_opt.gloss_k2 && wet_opt.specular_mask > dry_opt.specular_mask,
+            "wet OpticalDescriptor must report higher Saunderson k2 and specular mask"
+        );
+
+        // Clone GPU layer state polymorphically into `LayerMedium::Custom(Box<dyn MediumModule>)`.
+        let mut clone_enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("polymorphic_clone"),
+        });
+        layer_src.clone_layer_state(&device, &queue, &mut clone_enc, layer_dst.as_module_mut());
+        queue.submit(Some(clone_enc.finish()));
+
+        assert!(layer_dst.has_active_wet_tiles());
+        assert_eq!(
+            layer_dst.tile_pool().non_empty_tile_indices(),
+            layer_src.tile_pool().non_empty_tile_indices()
+        );
+
+        // Switch optical kind on the cloned custom module and verify drying + clearing via trait.
+        layer_dst.set_kind(MediumKind::Gouache);
+        assert_eq!(layer_dst.kind(), MediumKind::Gouache);
+        assert_eq!(layer_dst.id(), "gouache");
+        let gouache_opt = layer_dst.optical_descriptor();
+        assert!(gouache_opt.r.bands[0] > wet_opt.r.bands[0] * 3.0);
+
+        layer_dst.dry_instantly(&device, &queue);
+        assert!(!layer_dst.has_active_wet_tiles());
+        assert_eq!(layer_dst.wet_state(), LayerWetState::Dry);
+
+        layer_dst.clear_all(&device, &queue);
+        assert!(layer_dst.tile_pool().non_empty_tile_indices().is_empty());
     }
 }
