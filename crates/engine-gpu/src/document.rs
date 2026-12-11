@@ -27,6 +27,17 @@ use crate::EngineError;
 
 /// Current `.avpp` document schema version (ADR-0006).
 pub const AVPP_SCHEMA_VERSION: u32 = 1;
+/// Minimum `.avpp` schema version supported for migration.
+pub const MIN_SUPPORTED_AVPP_SCHEMA_VERSION: u32 = 1;
+/// Maximum number of layers permitted in a single `.avpp` document / studio stack.
+pub const MAX_LAYERS: usize = 32;
+/// Maximum number of ZIP entries permitted inside a single `.avpp` archive.
+pub const MAX_ARCHIVE_ENTRIES: usize = 512;
+/// Maximum cumulative uncompressed byte budget across all entries in a single `.avpp` archive (2 GiB).
+pub const MAX_ARCHIVE_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// Valid custom pigment slot indices (`+` user palette slots 14 and 15).
+pub const CUSTOM_PIGMENT_SLOT_MIN: u32 = 14;
+pub const CUSTOM_PIGMENT_SLOT_MAX: u32 = 15;
 /// 4-byte binary magic prefix for `layers/<layer_id>/tiles_<channel>.lz4` channel blobs.
 pub const AVPP_TILE_MAGIC: [u8; 4] = *b"AVPT";
 /// 4-byte binary magic prefix for `palette/mixing_tray.lz4`.
@@ -36,6 +47,28 @@ const AVPP_TRAY_FORMAT_VERSION: u32 = 1;
 const JPEG_EXPORT_QUALITY: u8 = 95;
 const MAX_JSON_ENTRY_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_ARCHIVE_ENTRY_BYTES: u64 = 512 * 1024 * 1024;
+
+/// Configurable resource limits enforced while loading untrusted `.avpp` archives.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct ArchiveBudgets {
+    pub max_layers: usize,
+    pub max_entries: usize,
+    pub max_json_entry_bytes: u64,
+    pub max_entry_bytes: u64,
+    pub max_total_bytes: u64,
+}
+
+impl Default for ArchiveBudgets {
+    fn default() -> Self {
+        Self {
+            max_layers: MAX_LAYERS,
+            max_entries: MAX_ARCHIVE_ENTRIES,
+            max_json_entry_bytes: MAX_JSON_ENTRY_BYTES,
+            max_entry_bytes: MAX_ARCHIVE_ENTRY_BYTES,
+            max_total_bytes: MAX_ARCHIVE_TOTAL_BYTES,
+        }
+    }
+}
 
 static ATOMIC_TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -150,6 +183,32 @@ where
         ))
     })?;
     guard.disarm();
+    sync_parent_dir(target)?;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn sync_parent_dir(target: &Path) -> Result<(), EngineError> {
+    let parent = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let dir = File::open(parent).map_err(|e| {
+        EngineError::Io(format!(
+            "failed to open parent directory '{}' for fsync: {e}",
+            parent.display()
+        ))
+    })?;
+    dir.sync_all().map_err(|e| {
+        EngineError::Io(format!(
+            "failed to fsync parent directory '{}': {e}",
+            parent.display()
+        ))
+    })
+}
+
+#[cfg(not(unix))]
+fn sync_parent_dir(_target: &Path) -> Result<(), EngineError> {
     Ok(())
 }
 
@@ -284,9 +343,19 @@ fn encode_tile_channel_blob(tiles: &[(u32, &[u8])]) -> Result<Vec<u8>, EngineErr
     Ok(out)
 }
 
+fn max_tiles_for_dimensions(width: u32, height: u32) -> Result<u32, EngineError> {
+    let (tx, ty) = engine_media::tile_grid_dims(width, height);
+    tx.checked_mul(ty).ok_or_else(|| {
+        EngineError::Io(format!(
+            "tile grid dimensions {tx}x{ty} overflow u32 for canvas {width}x{height}"
+        ))
+    })
+}
+
 fn decode_tile_channel_blob(
     bytes: &[u8],
     channel: SnapshotChannel,
+    max_tiles: u32,
     out_tiles: &mut BTreeMap<(u32, SnapshotChannel), Vec<u8>>,
 ) -> Result<(), EngineError> {
     if bytes.len() < 8 {
@@ -301,6 +370,11 @@ fn decode_tile_channel_blob(
         )));
     }
     let count = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
+    if count > max_tiles as usize {
+        return Err(EngineError::Io(format!(
+            "tile count {count} exceeds canvas tile grid capacity ({max_tiles}) for {channel:?}"
+        )));
+    }
     let remaining = bytes.len() - 8;
     let min_needed = count.checked_mul(8).ok_or_else(|| {
         EngineError::Io(format!(
@@ -326,6 +400,11 @@ fn decode_tile_channel_blob(
             bytes[offset + 2],
             bytes[offset + 3],
         ]);
+        if tile_idx >= max_tiles {
+            return Err(EngineError::Io(format!(
+                "tile_idx {tile_idx} out of bounds for canvas tile grid (max {max_tiles}) in {channel:?}"
+            )));
+        }
         let payload_len = u32::from_le_bytes([
             bytes[offset + 4],
             bytes[offset + 5],
@@ -334,9 +413,9 @@ fn decode_tile_channel_blob(
         ]) as usize;
         offset += 8;
 
-        if payload_len == 0 {
+        if payload_len < 4 {
             return Err(EngineError::Io(format!(
-                "empty tile payload for tile {tile_idx} in {channel:?}"
+                "truncated tile LZ4 payload ({payload_len} bytes < 4) for tile {tile_idx} in {channel:?}"
             )));
         }
         let end = offset.checked_add(payload_len).ok_or_else(|| {
@@ -350,6 +429,16 @@ fn decode_tile_channel_blob(
                 bytes.len() - offset
             )));
         }
+        let tile_slice = &bytes[offset..end];
+        let declared_uncompressed =
+            u32::from_le_bytes([tile_slice[0], tile_slice[1], tile_slice[2], tile_slice[3]])
+                as usize;
+        if declared_uncompressed > crate::snapshot::MAX_SNAPSHOT_TILE_BYTES {
+            return Err(EngineError::Io(format!(
+                "tile {tile_idx} in {channel:?} declared LZ4 uncompressed size {declared_uncompressed} exceeds limit {}",
+                crate::snapshot::MAX_SNAPSHOT_TILE_BYTES
+            )));
+        }
 
         let key = (tile_idx, channel);
         if out_tiles.contains_key(&key) {
@@ -357,7 +446,7 @@ fn decode_tile_channel_blob(
                 "duplicate tile entry for tile {tile_idx} in {channel:?}"
             )));
         }
-        out_tiles.insert(key, bytes[offset..end].to_vec());
+        out_tiles.insert(key, tile_slice.to_vec());
         offset = end;
     }
 
@@ -434,19 +523,43 @@ fn decode_mixing_tray_blob(bytes: &[u8]) -> Result<MixingTraySnapshot, EngineErr
 
     let header: MixingTrayHeader = serde_json::from_slice(&bytes[16..header_end])
         .map_err(|e| EngineError::Io(format!("invalid mixing tray JSON header: {e}")))?;
+    if header.width == 0 || header.height == 0 {
+        return Err(EngineError::Io(format!(
+            "invalid mixing tray dimensions {}x{}",
+            header.width, header.height
+        )));
+    }
+    let tray_lz4 = &bytes[header_end..total_end];
+    if !tray_lz4.is_empty() {
+        if tray_lz4.len() < 4 {
+            return Err(EngineError::Io(format!(
+                "truncated mixing tray LZ4 payload ({} bytes < 4)",
+                tray_lz4.len()
+            )));
+        }
+        let declared_uncompressed =
+            u32::from_le_bytes([tray_lz4[0], tray_lz4[1], tray_lz4[2], tray_lz4[3]]) as u64;
+        if declared_uncompressed > engine_media::mixing_tray::TRAY_BUFFER_BYTES {
+            return Err(EngineError::Io(format!(
+                "mixing tray LZ4 declared uncompressed size {declared_uncompressed} exceeds limit {}",
+                engine_media::mixing_tray::TRAY_BUFFER_BYTES
+            )));
+        }
+    }
     Ok(MixingTraySnapshot {
         width: header.width,
         height: header.height,
         pigment_set: header.pigment_set,
         active_recipe: header.active_recipe,
-        tray_lz4: bytes[header_end..total_end].to_vec(),
+        tray_lz4: tray_lz4.to_vec(),
     })
 }
 
 fn read_zip_file_bounded<R: Read>(
     mut file: zip::read::ZipFile<'_, R>,
     entry_name: &str,
-    max_bytes: u64,
+    max_entry_bytes: u64,
+    remaining_total_bytes: &mut u64,
 ) -> Result<Vec<u8>, EngineError> {
     if file.compression() != CompressionMethod::Stored {
         return Err(EngineError::Io(format!(
@@ -455,34 +568,50 @@ fn read_zip_file_bounded<R: Read>(
         )));
     }
     let declared_size = file.size();
-    if declared_size > max_bytes {
+    if declared_size > max_entry_bytes {
         return Err(EngineError::Io(format!(
-            "entry '{entry_name}' declared size {declared_size} exceeds limit {max_bytes}"
+            "entry '{entry_name}' declared size {declared_size} exceeds entry limit {max_entry_bytes}"
         )));
     }
+    if declared_size > *remaining_total_bytes {
+        return Err(EngineError::Io(format!(
+            "entry '{entry_name}' declared size {declared_size} exceeds remaining archive byte budget {}",
+            *remaining_total_bytes
+        )));
+    }
+    let effective_limit = max_entry_bytes.min(*remaining_total_bytes);
     let cap = (declared_size as usize).min(16 * 1024 * 1024);
     let mut out = Vec::with_capacity(cap);
-    let mut limited = (&mut file).take(max_bytes.saturating_add(1));
+    let mut limited = (&mut file).take(effective_limit.saturating_add(1));
     limited
         .read_to_end(&mut out)
         .map_err(|e| EngineError::Io(format!("failed to read '{entry_name}': {e}")))?;
-    if out.len() as u64 > max_bytes {
+    let actual_size = out.len() as u64;
+    if actual_size > max_entry_bytes {
         return Err(EngineError::Io(format!(
-            "entry '{entry_name}' actual size exceeds limit {max_bytes}"
+            "entry '{entry_name}' actual size exceeds entry limit {max_entry_bytes}"
         )));
     }
+    if actual_size > *remaining_total_bytes {
+        return Err(EngineError::Io(format!(
+            "entry '{entry_name}' actual size {actual_size} exceeds remaining archive byte budget {}",
+            *remaining_total_bytes
+        )));
+    }
+    *remaining_total_bytes -= actual_size;
     Ok(out)
 }
 
 fn read_required_zip_entry(
     zip: &mut ZipArchive<File>,
     entry_name: &str,
-    max_bytes: u64,
+    max_entry_bytes: u64,
+    remaining_total_bytes: &mut u64,
 ) -> Result<Vec<u8>, EngineError> {
     let file = zip
         .by_name(entry_name)
         .map_err(|e| EngineError::Io(format!("missing or unreadable '{entry_name}': {e}")))?;
-    read_zip_file_bounded(file, entry_name, max_bytes)
+    read_zip_file_bounded(file, entry_name, max_entry_bytes, remaining_total_bytes)
 }
 
 fn decode_png_rgba8(png_bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), EngineError> {
@@ -966,7 +1095,69 @@ fn encode_png_rgba8_srgb(
     Ok(out)
 }
 
-fn validate_manifest(manifest: &DocumentManifest) -> Result<(), EngineError> {
+/// Apply a single sequential schema upgrade step `v -> v + 1`.
+fn migrate_manifest_step(manifest: &mut DocumentManifest) -> Result<(), EngineError> {
+    let from = manifest.schema_version;
+    // Future schema migrations (e.g. `1 => migrate_v1_to_v2(manifest)`) plug in here sequentially
+    // so multi-hop upgrades remain deterministic and auditable.
+    Err(EngineError::Io(format!(
+        "missing .avpp schema migration step from version {from} to {AVPP_SCHEMA_VERSION}"
+    )))
+}
+
+/// Migrate a deserialized `.avpp` [`DocumentManifest`] to [`AVPP_SCHEMA_VERSION`].
+///
+/// - Rejects `schema_version < MIN_SUPPORTED_AVPP_SCHEMA_VERSION` (corrupt or unversioned).
+/// - Rejects `schema_version > AVPP_SCHEMA_VERSION` with an explicit forward-compatibility error.
+/// - Steps supported older versions sequentially up to `AVPP_SCHEMA_VERSION` and normalizes
+///   legacy optional/non-finite numeric metadata.
+pub fn migrate_manifest(mut manifest: DocumentManifest) -> Result<DocumentManifest, EngineError> {
+    if manifest.schema_version < MIN_SUPPORTED_AVPP_SCHEMA_VERSION {
+        return Err(EngineError::Io(format!(
+            "invalid .avpp schema_version {} (minimum supported is {MIN_SUPPORTED_AVPP_SCHEMA_VERSION})",
+            manifest.schema_version
+        )));
+    }
+    if manifest.schema_version > AVPP_SCHEMA_VERSION {
+        return Err(EngineError::Io(format!(
+            "unsupported newer .avpp schema_version {} (this build supports up to {AVPP_SCHEMA_VERSION}); update AVeryPersonalPainter to open this file",
+            manifest.schema_version
+        )));
+    }
+
+    while manifest.schema_version < AVPP_SCHEMA_VERSION {
+        let prev = manifest.schema_version;
+        migrate_manifest_step(&mut manifest)?;
+        if manifest.schema_version <= prev {
+            return Err(EngineError::Io(format!(
+                "non-advancing .avpp schema migration at version {prev}"
+            )));
+        }
+    }
+
+    if !manifest.px_per_mm.is_finite() || manifest.px_per_mm <= 0.0 {
+        manifest.px_per_mm = manifest.canvas_preset.px_per_mm();
+    }
+    if !manifest.support_warmth.is_finite() {
+        manifest.support_warmth = manifest.support_kind.default_warmth();
+    } else {
+        manifest.support_warmth = manifest.support_warmth.clamp(0.0, 1.0);
+    }
+    for layer in &mut manifest.layers {
+        if !layer.opacity.is_finite() {
+            layer.opacity = 1.0;
+        } else {
+            layer.opacity = layer.opacity.clamp(0.0, 1.0);
+        }
+    }
+
+    Ok(manifest)
+}
+
+fn validate_manifest_with_limit(
+    manifest: &DocumentManifest,
+    max_layers: usize,
+) -> Result<(), EngineError> {
     if manifest.schema_version != AVPP_SCHEMA_VERSION {
         return Err(EngineError::Io(format!(
             "unsupported .avpp schema_version {} (expected {AVPP_SCHEMA_VERSION})",
@@ -979,7 +1170,25 @@ fn validate_manifest(manifest: &DocumentManifest) -> Result<(), EngineError> {
             manifest.width, manifest.height
         )));
     }
-    if !manifest.layers.is_empty() && manifest.active_layer_index >= manifest.layers.len() {
+    let (preset_w, preset_h) = manifest.canvas_preset.dimensions();
+    if manifest.width != preset_w || manifest.height != preset_h {
+        return Err(EngineError::Io(format!(
+            ".avpp canvas dimensions {}x{} do not match preset {:?} (expected {}x{})",
+            manifest.width, manifest.height, manifest.canvas_preset, preset_w, preset_h
+        )));
+    }
+    if manifest.layers.is_empty() {
+        return Err(EngineError::Io(
+            ".avpp manifest must contain at least one layer".to_string(),
+        ));
+    }
+    if manifest.layers.len() > max_layers {
+        return Err(EngineError::Io(format!(
+            ".avpp manifest layer count {} exceeds maximum supported limit ({max_layers})",
+            manifest.layers.len()
+        )));
+    }
+    if manifest.active_layer_index >= manifest.layers.len() {
         return Err(EngineError::Io(format!(
             "active_layer_index {} out of bounds for {} layers",
             manifest.active_layer_index,
@@ -995,12 +1204,32 @@ fn validate_manifest(manifest: &DocumentManifest) -> Result<(), EngineError> {
             )));
         }
     }
+    let mut seen_custom_slots = HashSet::with_capacity(2);
+    for cp in &manifest.custom_pigments {
+        if !(CUSTOM_PIGMENT_SLOT_MIN..=CUSTOM_PIGMENT_SLOT_MAX).contains(&cp.slot) {
+            return Err(EngineError::Io(format!(
+                "invalid custom pigment slot {} in .avpp manifest (expected {CUSTOM_PIGMENT_SLOT_MIN} or {CUSTOM_PIGMENT_SLOT_MAX})",
+                cp.slot
+            )));
+        }
+        if !seen_custom_slots.insert(cp.slot) {
+            return Err(EngineError::Io(format!(
+                "duplicate custom pigment slot {} in .avpp manifest",
+                cp.slot
+            )));
+        }
+    }
     Ok(())
+}
+
+fn validate_manifest(manifest: &DocumentManifest) -> Result<(), EngineError> {
+    validate_manifest_with_limit(manifest, MAX_LAYERS)
 }
 
 /// Save a complete AVeryPersonalPainter document atomically to a single `.avpp` ZIP `STORE` file.
 pub fn save_avpp_atomic(path: &Path, archive: &AvppArchiveData) -> Result<(), EngineError> {
     validate_manifest(&archive.manifest)?;
+    let max_tiles = max_tiles_for_dimensions(archive.manifest.width, archive.manifest.height)?;
     if archive.manifest.layers.len() != archive.layer_archives.len() {
         return Err(EngineError::Io(format!(
             "manifest layer count ({}) does not match layer_archives count ({})",
@@ -1037,6 +1266,11 @@ pub fn save_avpp_atomic(path: &Path, archive: &AvppArchiveData) -> Result<(), En
     for layer in &archive.layer_archives {
         let mut by_channel: BTreeMap<SnapshotChannel, Vec<(u32, &[u8])>> = BTreeMap::new();
         for (&(tile_idx, channel), lz4_bytes) in &layer.tiles {
+            if tile_idx >= max_tiles {
+                return Err(EngineError::Io(format!(
+                    "cannot save out-of-range tile_idx {tile_idx} (canvas tile grid max {max_tiles}) in {channel:?}"
+                )));
+            }
             if lz4_bytes.is_empty() {
                 continue;
             }
@@ -1090,16 +1324,28 @@ pub fn save_avpp_atomic(path: &Path, archive: &AvppArchiveData) -> Result<(), En
 
 /// Load a complete `.avpp` single-file document from disk (including decoded `preview.png`).
 pub fn load_avpp(path: &Path) -> Result<AvppArchiveData, EngineError> {
-    load_avpp_internal(path, true)
+    load_avpp_internal(path, true, ArchiveBudgets::default())
+}
+
+/// Load a complete `.avpp` single-file document enforcing explicit [`ArchiveBudgets`].
+pub fn load_avpp_with_budgets(
+    path: &Path,
+    budgets: ArchiveBudgets,
+) -> Result<AvppArchiveData, EngineError> {
+    load_avpp_internal(path, true, budgets)
 }
 
 /// Load a `.avpp` document for engine restoration, validating `preview.png` framing/signature
-/// without decoding unused 512x512 thumbnail pixels.
+/// without decoding unused preview thumbnail pixels.
 pub fn load_avpp_for_engine(path: &Path) -> Result<AvppArchiveData, EngineError> {
-    load_avpp_internal(path, false)
+    load_avpp_internal(path, false, ArchiveBudgets::default())
 }
 
-fn load_avpp_internal(path: &Path, decode_preview: bool) -> Result<AvppArchiveData, EngineError> {
+fn load_avpp_internal(
+    path: &Path,
+    decode_preview: bool,
+    budgets: ArchiveBudgets,
+) -> Result<AvppArchiveData, EngineError> {
     let file = File::open(path)
         .map_err(|e| EngineError::Io(format!("failed to open '{}': {e}", path.display())))?;
     let mut zip = ZipArchive::new(file).map_err(|e| {
@@ -1109,14 +1355,60 @@ fn load_avpp_internal(path: &Path, decode_preview: bool) -> Result<AvppArchiveDa
         ))
     })?;
 
-    let manifest_bytes = read_required_zip_entry(&mut zip, "manifest.json", MAX_JSON_ENTRY_BYTES)?;
-    let manifest: DocumentManifest = serde_json::from_slice(&manifest_bytes)
+    if zip.len() > budgets.max_entries {
+        return Err(EngineError::Io(format!(
+            ".avpp archive '{}' contains {} entries, exceeding limit {}",
+            path.display(),
+            zip.len(),
+            budgets.max_entries
+        )));
+    }
+
+    // Pre-scan archive central directory to enforce global declared uncompressed byte budget
+    // BEFORE allocating or reading any large payload.
+    let mut declared_total_bytes = 0u64;
+    for i in 0..zip.len() {
+        let entry = zip
+            .by_index(i)
+            .map_err(|e| EngineError::Io(format!("failed to inspect zip entry #{i}: {e}")))?;
+        declared_total_bytes = declared_total_bytes
+            .checked_add(entry.size())
+            .ok_or_else(|| {
+                EngineError::Io(format!(
+                    ".avpp archive '{}' declared total size overflows u64",
+                    path.display()
+                ))
+            })?;
+        if declared_total_bytes > budgets.max_total_bytes {
+            return Err(EngineError::Io(format!(
+                ".avpp archive '{}' declared total size {declared_total_bytes} exceeds global budget {}",
+                path.display(),
+                budgets.max_total_bytes
+            )));
+        }
+    }
+
+    let mut remaining_total_bytes = budgets.max_total_bytes;
+
+    let manifest_bytes = read_required_zip_entry(
+        &mut zip,
+        "manifest.json",
+        budgets.max_json_entry_bytes,
+        &mut remaining_total_bytes,
+    )?;
+    let raw_manifest: DocumentManifest = serde_json::from_slice(&manifest_bytes)
         .map_err(|e| EngineError::Io(format!("failed to parse manifest.json: {e}")))?;
-    validate_manifest(&manifest)?;
+    let manifest = migrate_manifest(raw_manifest)?;
+    validate_manifest_with_limit(&manifest, budgets.max_layers)?;
+    let max_tiles = max_tiles_for_dimensions(manifest.width, manifest.height)?;
 
     let (preview_width, preview_height, preview_rgba8_p3) = if decode_preview {
-        let preview_bytes =
-            read_required_zip_entry(&mut zip, "preview.png", MAX_ARCHIVE_ENTRY_BYTES)?;
+        let preview_bytes = read_required_zip_entry(
+            &mut zip,
+            "preview.png",
+            budgets.max_entry_bytes,
+            &mut remaining_total_bytes,
+        )?;
         decode_png_rgba8(&preview_bytes)?
     } else {
         let mut entry = zip
@@ -1128,12 +1420,19 @@ fn load_avpp_internal(path: &Path, decode_preview: bool) -> Result<AvppArchiveDa
                 entry.compression()
             )));
         }
-        if entry.size() > MAX_ARCHIVE_ENTRY_BYTES {
+        let preview_size = entry.size();
+        if preview_size > budgets.max_entry_bytes {
             return Err(EngineError::Io(format!(
-                "entry 'preview.png' declared size {} exceeds limit {MAX_ARCHIVE_ENTRY_BYTES}",
-                entry.size()
+                "entry 'preview.png' declared size {preview_size} exceeds limit {}",
+                budgets.max_entry_bytes
             )));
         }
+        if preview_size > remaining_total_bytes {
+            return Err(EngineError::Io(format!(
+                "entry 'preview.png' declared size {preview_size} exceeds remaining archive byte budget {remaining_total_bytes}"
+            )));
+        }
+        remaining_total_bytes -= preview_size;
         let mut sig = [0u8; 8];
         entry
             .read_exact(&mut sig)
@@ -1146,8 +1445,12 @@ fn load_avpp_internal(path: &Path, decode_preview: bool) -> Result<AvppArchiveDa
         (0, 0, Vec::new())
     };
 
-    let tray_bytes =
-        read_required_zip_entry(&mut zip, "palette/mixing_tray.lz4", MAX_ARCHIVE_ENTRY_BYTES)?;
+    let tray_bytes = read_required_zip_entry(
+        &mut zip,
+        "palette/mixing_tray.lz4",
+        budgets.max_entry_bytes,
+        &mut remaining_total_bytes,
+    )?;
     let mixing_tray = decode_mixing_tray_blob(&tray_bytes)?;
 
     let mut layer_index_by_id: HashMap<u64, usize> = HashMap::with_capacity(manifest.layers.len());
@@ -1183,8 +1486,18 @@ fn load_avpp_internal(path: &Path, decode_preview: bool) -> Result<AvppArchiveDa
                 "duplicate channel archive entry '{name}'"
             )));
         }
-        let blob = read_zip_file_bounded(entry, &name, MAX_ARCHIVE_ENTRY_BYTES)?;
-        decode_tile_channel_blob(&blob, channel, &mut layer_archives[layer_idx].tiles)?;
+        let blob = read_zip_file_bounded(
+            entry,
+            &name,
+            budgets.max_entry_bytes,
+            &mut remaining_total_bytes,
+        )?;
+        decode_tile_channel_blob(
+            &blob,
+            channel,
+            max_tiles,
+            &mut layer_archives[layer_idx].tiles,
+        )?;
     }
 
     Ok(AvppArchiveData {
@@ -2008,40 +2321,58 @@ mod tests {
         assert_eq!(&blob[..4], b"AVPT");
 
         let mut decoded = BTreeMap::new();
-        decode_tile_channel_blob(&blob, SnapshotChannel::DryRt, &mut decoded).expect("decode blob");
+        decode_tile_channel_blob(&blob, SnapshotChannel::DryRt, 1024, &mut decoded)
+            .expect("decode blob");
         assert_eq!(decoded.len(), 2);
         assert_eq!(decoded[&(3, SnapshotChannel::DryRt)], p1);
         assert_eq!(decoded[&(42, SnapshotChannel::DryRt)], p2);
 
-        // Truncation, bad magic, inflated count, trailing bytes all return clean Err.
+        // Out-of-range tile_idx (42 >= max_tiles 40) returns clean Err.
         assert!(
-            decode_tile_channel_blob(&blob[..6], SnapshotChannel::DryRt, &mut BTreeMap::new())
+            decode_tile_channel_blob(&blob, SnapshotChannel::DryRt, 40, &mut BTreeMap::new())
                 .is_err()
         );
+
+        // Truncation, bad magic, inflated count, trailing bytes all return clean Err.
+        assert!(decode_tile_channel_blob(
+            &blob[..6],
+            SnapshotChannel::DryRt,
+            1024,
+            &mut BTreeMap::new()
+        )
+        .is_err());
         assert!(decode_tile_channel_blob(
             &blob[..blob.len() - 1],
             SnapshotChannel::DryRt,
+            1024,
             &mut BTreeMap::new()
         )
         .is_err());
         let mut bad_magic = blob.clone();
         bad_magic[0] = b'X';
-        assert!(
-            decode_tile_channel_blob(&bad_magic, SnapshotChannel::DryRt, &mut BTreeMap::new())
-                .is_err()
-        );
+        assert!(decode_tile_channel_blob(
+            &bad_magic,
+            SnapshotChannel::DryRt,
+            1024,
+            &mut BTreeMap::new()
+        )
+        .is_err());
         let mut trailing = blob.clone();
         trailing.push(0x99);
-        assert!(
-            decode_tile_channel_blob(&trailing, SnapshotChannel::DryRt, &mut BTreeMap::new())
-                .is_err()
-        );
+        assert!(decode_tile_channel_blob(
+            &trailing,
+            SnapshotChannel::DryRt,
+            1024,
+            &mut BTreeMap::new()
+        )
+        .is_err());
         let mut huge_count = vec![0u8; 8];
         huge_count[..4].copy_from_slice(b"AVPT");
         huge_count[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(decode_tile_channel_blob(
             &huge_count,
             SnapshotChannel::DryRt,
+            1024,
             &mut BTreeMap::new()
         )
         .is_err());
@@ -2163,5 +2494,84 @@ mod tests {
             let out = reader.next_frame(&mut decoded).expect("decode PNG8 sRGB");
             assert_eq!(&decoded[..out.buffer_size()], rgba8.as_slice());
         }
+    }
+
+    #[test]
+    fn migrate_manifest_handles_versions_and_normalizes_legacy_numeric_defaults() {
+        use engine_core::{
+            CanvasSizePreset, LayerBlendMode, LayerInfo, LayerWetState, SupportKind,
+        };
+
+        let make_manifest = |schema_version: u32| DocumentManifest {
+            schema_version,
+            app_version: "0.2.0-beta.1".to_string(),
+            canvas_preset: CanvasSizePreset::Canvas2K,
+            width: 2048,
+            height: 2048,
+            px_per_mm: 0.0, // legacy/missing px_per_mm
+            support_kind: SupportKind::ColdPressCotton,
+            support_warmth: f32::NAN,
+            support_seed: 0x51A7_E90D,
+            pigment_set: PigmentSetKind::Classic14,
+            custom_pigments: Vec::new(),
+            active_layer_index: 0,
+            layers: vec![LayerInfo {
+                id: 1,
+                name: "Capa 1".to_string(),
+                visible: true,
+                opacity: 1.5,
+                locked: false,
+                wet_state: LayerWetState::Dry,
+                has_graphite: false,
+                has_paint: false,
+                blend_mode: LayerBlendMode::Normal,
+            }],
+        };
+
+        // schema_version == 0 is rejected as invalid/corrupt.
+        assert!(migrate_manifest(make_manifest(0)).is_err());
+
+        // schema_version > AVPP_SCHEMA_VERSION is rejected with explicit forward-version error.
+        let future_err = migrate_manifest(make_manifest(AVPP_SCHEMA_VERSION + 1))
+            .expect_err("newer schema version must fail");
+        assert!(
+            future_err.to_string().contains("newer"),
+            "unexpected error: {future_err}"
+        );
+
+        // Current schema version normalizes non-positive px_per_mm, NaN warmth, and clamped opacity.
+        let migrated = migrate_manifest(make_manifest(AVPP_SCHEMA_VERSION))
+            .expect("current schema version must migrate cleanly");
+        assert_eq!(migrated.schema_version, AVPP_SCHEMA_VERSION);
+        assert!(
+            (migrated.px_per_mm - CanvasSizePreset::Canvas2K.px_per_mm()).abs() < 1e-5,
+            "px_per_mm should be filled from canvas_preset"
+        );
+        assert!(
+            (migrated.support_warmth - SupportKind::ColdPressCotton.default_warmth()).abs() < 1e-5,
+            "NaN support_warmth should normalize to support default"
+        );
+        assert!((migrated.layers[0].opacity - 1.0).abs() < 1e-5);
+        validate_manifest(&migrated).expect("migrated manifest must pass validation");
+    }
+
+    #[test]
+    fn mixing_tray_blob_rejects_malicious_lz4_prefix() {
+        let mut forged = Vec::new();
+        forged.extend_from_slice(&(2u32 * 1024 * 1024 * 1024).to_le_bytes());
+        forged.extend_from_slice(&[0u8; 8]);
+        let tray = MixingTraySnapshot {
+            width: 672,
+            height: 672,
+            pigment_set: PigmentSetKind::Classic14,
+            active_recipe: PigmentRecipe::default(),
+            tray_lz4: forged,
+        };
+        let blob = encode_mixing_tray_blob(&tray).expect("encode envelope");
+        let err = decode_mixing_tray_blob(&blob).expect_err("2 GiB tray LZ4 prefix must fail");
+        assert!(
+            err.to_string().contains("exceeds limit"),
+            "unexpected error: {err}"
+        );
     }
 }

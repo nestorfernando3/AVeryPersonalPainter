@@ -15,7 +15,8 @@ use engine_core::{
 };
 use engine_gpu::document::{
     encode_png_rgba8_display_p3, export_linear_p3_image, gamut_map_linear_p3_to_linear_srgb_oklch,
-    load_avpp, save_avpp_atomic, AVPP_SCHEMA_VERSION, AVPP_TILE_MAGIC, AVPP_TRAY_MAGIC,
+    load_avpp, load_avpp_with_budgets, migrate_manifest, save_avpp_atomic, ArchiveBudgets,
+    AVPP_SCHEMA_VERSION, AVPP_TILE_MAGIC, AVPP_TRAY_MAGIC, MAX_ARCHIVE_ENTRIES, MAX_LAYERS,
 };
 use engine_gpu::history::{
     build_tile_undo_delta, compress_tile_delta, decompress_tile_delta,
@@ -987,4 +988,578 @@ fn avpp_layer_blend_mode_survives_engine_save_load_and_legacy_defaults_to_normal
     let parsed: LayerInfo =
         serde_json::from_str(legacy_json).expect("legacy LayerInfo without blend_mode must parse");
     assert_eq!(parsed.blend_mode, engine_core::LayerBlendMode::Normal);
+}
+
+fn write_raw_zip_entries(path: &Path, entries: &[(&str, &[u8])]) {
+    let f = File::create(path).expect("create test zip");
+    let mut z = ZipWriter::new(f);
+    let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    for &(name, data) in entries {
+        z.start_file(name, stored).expect("start zip entry");
+        z.write_all(data).expect("write zip entry");
+    }
+    z.finish().expect("finish zip");
+}
+
+fn build_valid_tray_entry_bytes(lz4_payload: &[u8]) -> Vec<u8> {
+    let header_json = serde_json::to_vec(&serde_json::json!({
+        "width": 672u32,
+        "height": 672u32,
+        "pigment_set": PigmentSetKind::Classic14,
+        "active_recipe": PigmentRecipe::default(),
+    }))
+    .unwrap();
+    let mut out = Vec::new();
+    out.extend_from_slice(&AVPP_TRAY_MAGIC);
+    out.extend_from_slice(&1u32.to_le_bytes());
+    out.extend_from_slice(&(header_json.len() as u32).to_le_bytes());
+    out.extend_from_slice(&(lz4_payload.len() as u32).to_le_bytes());
+    out.extend_from_slice(&header_json);
+    out.extend_from_slice(lz4_payload);
+    out
+}
+
+fn build_single_tile_blob(tile_idx: u32, lz4_payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&AVPP_TILE_MAGIC);
+    out.extend_from_slice(&1u32.to_le_bytes());
+    out.extend_from_slice(&tile_idx.to_le_bytes());
+    out.extend_from_slice(&(lz4_payload.len() as u32).to_le_bytes());
+    out.extend_from_slice(lz4_payload);
+    out
+}
+
+#[test]
+fn transactional_load_avpp_preserves_active_document_layers_tray_and_undo_on_any_failure() {
+    use engine_stroke::{PointerKind, StrokePhase, StrokeSample};
+
+    let dir = TempTestDir::new("transactional_load");
+
+    // 1. Create an active painted 2-layer document with a mixing tray dollop and real undo stack.
+    let mut engine =
+        engine_gpu::WatercolorEngine::new_headless(engine_gpu::EngineConfig::default())
+            .expect("headless GPU init");
+    engine.set_tool(engine_core::ToolKind::WatercolorRound);
+    engine.set_pigment(PigmentId::UltramarineBlue);
+    engine.set_brush_size(140.0);
+    engine.set_brush_water(0.76);
+    engine.set_brush_load(0.88);
+
+    let paint_line = |eng: &mut engine_gpu::WatercolorEngine, y: f32, t0: f64| {
+        let mut samples = Vec::new();
+        for i in 0..=14 {
+            let u = i as f32 / 14.0;
+            samples.push(StrokeSample {
+                x: 640.0 + 760.0 * u,
+                y,
+                pressure: 0.88,
+                altitude: 1.25,
+                azimuth: 0.0,
+                barrel_rotation: 0.0,
+                time_sec: t0 + i as f64 * 0.012,
+                phase: if i == 0 {
+                    StrokePhase::Down
+                } else if i == 14 {
+                    StrokePhase::Up
+                } else {
+                    StrokePhase::Move
+                },
+                pointer_kind: PointerKind::Pen,
+                buttons_mask: 1,
+            });
+        }
+        eng.push_stroke_samples(&samples);
+    };
+
+    paint_line(&mut engine, 820.0, 0.0);
+    engine.dry_instantly();
+
+    let l1_idx = engine.add_layer("Capa Superior");
+    assert_eq!(l1_idx, 1);
+    engine.set_pigment(PigmentId::PyrrolRed);
+    paint_line(&mut engine, 1220.0, 1.0);
+    engine.dry_instantly();
+
+    engine.deposit_pigment_on_mixing_tray(PigmentId::IndianYellow as u32, 120.0, 120.0, 0.72, 0.90);
+
+    // Save a clean valid document first so we can derive truncated/corrupted variants from it.
+    let good_path = dir.join("good_source.avpp");
+    engine.save_avpp(&good_path).expect("save baseline .avpp");
+
+    // Capture full baseline state that MUST remain completely intact across all failed loads.
+    let baseline_canvas = engine
+        .render_to_rgba8_display_p3(256, 256)
+        .expect("baseline canvas render");
+    let baseline_tray = engine
+        .render_mixing_tray_rgba8()
+        .expect("baseline tray render");
+    let baseline_layer_count = engine.layer_count();
+    let baseline_active_idx = engine.active_layer_index();
+    let baseline_l0 = engine.layer_info(0).unwrap();
+    let baseline_l1 = engine.layer_info(1).unwrap();
+    let baseline_support = engine.support_kind();
+    let baseline_warmth = engine.support_warmth();
+    let baseline_telemetry = engine.telemetry();
+    assert!(engine.can_undo() && baseline_telemetry.undo_steps >= 3);
+
+    // Failure Case A: Truncated .avpp file.
+    let full_bytes = fs::read(&good_path).unwrap();
+    let trunc_path = dir.join("truncated.avpp");
+    fs::write(&trunc_path, &full_bytes[..full_bytes.len() / 2]).unwrap();
+
+    // Failure Case B: Valid manifest with DIFFERENT preset (CanvasA4Landscape) & support (RoughCotton),
+    // valid preview, but CORRUPT mixing tray LZ4 (2 GiB forged prefix).
+    let bad_tray_path = dir.join("bad_tray_2gib.avpp");
+    {
+        let preview_png = encode_png_rgba8_display_p3(1, 1, &[255, 255, 255, 255]).unwrap();
+        let manifest = DocumentManifest {
+            schema_version: AVPP_SCHEMA_VERSION,
+            app_version: "0.2.0-beta.1".to_string(),
+            canvas_preset: CanvasSizePreset::CanvasA4Landscape,
+            width: 2880,
+            height: 2048,
+            px_per_mm: CanvasSizePreset::CanvasA4Landscape.px_per_mm(),
+            support_kind: SupportKind::RoughCotton,
+            support_warmth: 0.15,
+            support_seed: 0xABCD_1234,
+            pigment_set: PigmentSetKind::EarthBotanical,
+            custom_pigments: Vec::new(),
+            active_layer_index: 0,
+            layers: vec![LayerInfo {
+                id: 1,
+                name: "Should Not Load".to_string(),
+                visible: true,
+                opacity: 1.0,
+                locked: false,
+                wet_state: LayerWetState::Dry,
+                has_graphite: false,
+                has_paint: false,
+                blend_mode: engine_core::LayerBlendMode::Normal,
+            }],
+        };
+        let manifest_bytes = serde_json::to_vec(&manifest).unwrap();
+        let mut forged_2gib = Vec::new();
+        forged_2gib.extend_from_slice(&(2u32 * 1024 * 1024 * 1024).to_le_bytes());
+        forged_2gib.extend_from_slice(&[0u8; 16]);
+        let bad_tray_blob = build_valid_tray_entry_bytes(&forged_2gib);
+        write_raw_zip_entries(
+            &bad_tray_path,
+            &[
+                ("manifest.json", &manifest_bytes),
+                ("preview.png", &preview_png),
+                ("palette/mixing_tray.lz4", &bad_tray_blob),
+            ],
+        );
+    }
+
+    // Failure Case C: Late GPU failure — valid 2-layer manifest, valid preview, valid empty tray,
+    // valid Layer 1 tile, but CORRUPT Layer 2 tile LZ4 body (exact case that used to leave self.layers empty!).
+    let bad_layer2_tile_path = dir.join("bad_layer2_tile.avpp");
+    {
+        let preview_png = encode_png_rgba8_display_p3(1, 1, &[255, 255, 255, 255]).unwrap();
+        let manifest = DocumentManifest {
+            schema_version: AVPP_SCHEMA_VERSION,
+            app_version: "0.2.0-beta.1".to_string(),
+            canvas_preset: CanvasSizePreset::CanvasA4Portrait,
+            width: 2048,
+            height: 2880,
+            px_per_mm: CanvasSizePreset::CanvasA4Portrait.px_per_mm(),
+            support_kind: SupportKind::HotPressCotton,
+            support_warmth: 0.90,
+            support_seed: 0xDEAD_BEEF,
+            pigment_set: PigmentSetKind::Classic14,
+            custom_pigments: Vec::new(),
+            active_layer_index: 1,
+            layers: vec![
+                LayerInfo {
+                    id: 10,
+                    name: "Valid Layer 1".to_string(),
+                    visible: true,
+                    opacity: 1.0,
+                    locked: false,
+                    wet_state: LayerWetState::Dry,
+                    has_graphite: true,
+                    has_paint: false,
+                    blend_mode: engine_core::LayerBlendMode::Normal,
+                },
+                LayerInfo {
+                    id: 20,
+                    name: "Corrupt Layer 2".to_string(),
+                    visible: true,
+                    opacity: 1.0,
+                    locked: false,
+                    wet_state: LayerWetState::Dry,
+                    has_graphite: false,
+                    has_paint: true,
+                    blend_mode: engine_core::LayerBlendMode::Normal,
+                },
+            ],
+        };
+        let manifest_bytes = serde_json::to_vec(&manifest).unwrap();
+        let empty_tray_blob = build_valid_tray_entry_bytes(&[]);
+        let good_l1_tile = build_single_tile_blob(
+            0,
+            &lz4_flex::compress_prepend_size(&synth_tile(SnapshotChannel::Graphite, 7)),
+        );
+        // Valid 4-byte DryRt size prefix (131,072) followed by garbage compressed stream!
+        let mut corrupt_l2_lz4 = Vec::new();
+        corrupt_l2_lz4.extend_from_slice(
+            &(expected_raw_tile_bytes(SnapshotChannel::DryRt) as u32).to_le_bytes(),
+        );
+        corrupt_l2_lz4.extend_from_slice(&[0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
+        let bad_l2_tile = build_single_tile_blob(0, &corrupt_l2_lz4);
+
+        write_raw_zip_entries(
+            &bad_layer2_tile_path,
+            &[
+                ("manifest.json", &manifest_bytes),
+                ("preview.png", &preview_png),
+                ("palette/mixing_tray.lz4", &empty_tray_blob),
+                ("layers/10/tiles_graphite.lz4", &good_l1_tile),
+                ("layers/20/tiles_dry_rt.lz4", &bad_l2_tile),
+            ],
+        );
+    }
+
+    // Failure Case D: Forged 2 GiB LZ4 prefix inside a layer tile payload.
+    let bad_tile_2gib_path = dir.join("bad_tile_2gib.avpp");
+    {
+        let preview_png = encode_png_rgba8_display_p3(1, 1, &[255, 255, 255, 255]).unwrap();
+        let manifest = DocumentManifest {
+            schema_version: AVPP_SCHEMA_VERSION,
+            app_version: "0.2.0-beta.1".to_string(),
+            canvas_preset: CanvasSizePreset::Canvas2K,
+            width: 2048,
+            height: 2048,
+            px_per_mm: CanvasSizePreset::Canvas2K.px_per_mm(),
+            support_kind: SupportKind::ColdPressCotton,
+            support_warmth: 0.5,
+            support_seed: 1,
+            pigment_set: PigmentSetKind::Classic14,
+            custom_pigments: Vec::new(),
+            active_layer_index: 0,
+            layers: vec![LayerInfo {
+                id: 1,
+                name: "Bomb Layer".to_string(),
+                visible: true,
+                opacity: 1.0,
+                locked: false,
+                wet_state: LayerWetState::Dry,
+                has_graphite: false,
+                has_paint: true,
+                blend_mode: engine_core::LayerBlendMode::Normal,
+            }],
+        };
+        let manifest_bytes = serde_json::to_vec(&manifest).unwrap();
+        let empty_tray_blob = build_valid_tray_entry_bytes(&[]);
+        let mut forged_tile_lz4 = Vec::new();
+        forged_tile_lz4.extend_from_slice(&(2u32 * 1024 * 1024 * 1024).to_le_bytes());
+        forged_tile_lz4.extend_from_slice(&[0u8; 8]);
+        let bad_tile = build_single_tile_blob(0, &forged_tile_lz4);
+
+        write_raw_zip_entries(
+            &bad_tile_2gib_path,
+            &[
+                ("manifest.json", &manifest_bytes),
+                ("preview.png", &preview_png),
+                ("palette/mixing_tray.lz4", &empty_tray_blob),
+                ("layers/1/tiles_dry_rt.lz4", &bad_tile),
+            ],
+        );
+    }
+
+    for (tag, bad_path) in [
+        ("truncated", &trunc_path),
+        ("2gib_tray_lz4", &bad_tray_path),
+        ("corrupt_layer2_tile", &bad_layer2_tile_path),
+        ("2gib_tile_lz4", &bad_tile_2gib_path),
+    ] {
+        let res = engine.load_avpp(bad_path);
+        assert!(res.is_err(), "{tag}: corrupt .avpp load must return Err");
+
+        // Engine MUST still render without panicking, with all original state preserved bit-for-bit!
+        engine.tick_and_render(1.0 / 60.0).unwrap_or_else(|e| {
+            panic!("{tag}: tick_and_render after failed load panicked/errored: {e}")
+        });
+        assert_eq!(
+            engine.layer_count(),
+            baseline_layer_count,
+            "{tag}: layer count altered"
+        );
+        assert_eq!(
+            engine.active_layer_index(),
+            baseline_active_idx,
+            "{tag}: active layer altered"
+        );
+        assert_eq!(
+            engine.layer_info(0).unwrap().name,
+            baseline_l0.name,
+            "{tag}: layer 0 altered"
+        );
+        assert_eq!(
+            engine.layer_info(1).unwrap().name,
+            baseline_l1.name,
+            "{tag}: layer 1 altered"
+        );
+        assert_eq!(
+            engine.support_kind(),
+            baseline_support,
+            "{tag}: support kind altered"
+        );
+        assert!(
+            (engine.support_warmth() - baseline_warmth).abs() < 1e-5,
+            "{tag}: support warmth altered"
+        );
+        assert_eq!(
+            engine.telemetry().canvas_width,
+            baseline_telemetry.canvas_width,
+            "{tag}: canvas width altered"
+        );
+        assert_eq!(
+            engine.telemetry().canvas_height,
+            baseline_telemetry.canvas_height,
+            "{tag}: canvas height altered"
+        );
+        assert_eq!(
+            engine.telemetry().undo_steps,
+            baseline_telemetry.undo_steps,
+            "{tag}: undo history lost on failed load"
+        );
+        let canvas_now = engine
+            .render_to_rgba8_display_p3(256, 256)
+            .expect("canvas render after failed load");
+        assert_eq!(
+            canvas_now, baseline_canvas,
+            "{tag}: canvas pixels mutated on failed load"
+        );
+        let tray_now = engine
+            .render_mixing_tray_rgba8()
+            .expect("tray render after failed load");
+        assert_eq!(
+            tray_now, baseline_tray,
+            "{tag}: mixing tray mutated on failed load"
+        );
+    }
+
+    // Undo history MUST still be completely functional after all failed load attempts.
+    assert!(
+        engine.undo(),
+        "preserved undo history must still execute cleanly"
+    );
+}
+
+#[test]
+fn avpp_budgets_cross_validation_and_schema_rejection() {
+    let dir = TempTestDir::new("budgets_and_validation");
+    let preview_png = encode_png_rgba8_display_p3(1, 1, &[255, 255, 255, 255]).unwrap();
+    let empty_tray_blob = build_valid_tray_entry_bytes(&[]);
+
+    let base_layer = |id: u64| LayerInfo {
+        id,
+        name: format!("Capa {id}"),
+        visible: true,
+        opacity: 1.0,
+        locked: false,
+        wet_state: LayerWetState::Dry,
+        has_graphite: false,
+        has_paint: false,
+        blend_mode: engine_core::LayerBlendMode::Normal,
+    };
+
+    let base_manifest = || DocumentManifest {
+        schema_version: AVPP_SCHEMA_VERSION,
+        app_version: "0.2.0-beta.1".to_string(),
+        canvas_preset: CanvasSizePreset::Canvas2K,
+        width: 2048,
+        height: 2048,
+        px_per_mm: CanvasSizePreset::Canvas2K.px_per_mm(),
+        support_kind: SupportKind::ColdPressCotton,
+        support_warmth: 0.5,
+        support_seed: 0x51A7_E90D,
+        pigment_set: PigmentSetKind::Classic14,
+        custom_pigments: Vec::new(),
+        active_layer_index: 0,
+        layers: vec![base_layer(1)],
+    };
+
+    // 1. Empty manifest.layers must be rejected.
+    {
+        let p = dir.join("empty_layers.avpp");
+        let mut m = base_manifest();
+        m.layers.clear();
+        let mb = serde_json::to_vec(&m).unwrap();
+        write_raw_zip_entries(
+            &p,
+            &[
+                ("manifest.json", &mb),
+                ("preview.png", &preview_png),
+                ("palette/mixing_tray.lz4", &empty_tray_blob),
+            ],
+        );
+        assert!(
+            load_avpp(&p).is_err(),
+            "empty layers manifest must be rejected"
+        );
+    }
+
+    // 2. Exceeding MAX_LAYERS (MAX_LAYERS + 1) must be rejected.
+    {
+        let p = dir.join("too_many_layers.avpp");
+        let mut m = base_manifest();
+        m.layers = (1..=(MAX_LAYERS as u64 + 1)).map(base_layer).collect();
+        let mb = serde_json::to_vec(&m).unwrap();
+        write_raw_zip_entries(
+            &p,
+            &[
+                ("manifest.json", &mb),
+                ("preview.png", &preview_png),
+                ("palette/mixing_tray.lz4", &empty_tray_blob),
+            ],
+        );
+        let err = load_avpp(&p).expect_err("MAX_LAYERS + 1 must be rejected");
+        assert!(
+            err.to_string().contains("exceeds maximum"),
+            "unexpected error: {err}"
+        );
+    }
+
+    // 3. Preset/dimension mismatch must be rejected.
+    {
+        let p = dir.join("preset_dim_mismatch.avpp");
+        let mut m = base_manifest();
+        m.canvas_preset = CanvasSizePreset::Canvas2K;
+        m.width = 4096;
+        m.height = 4096;
+        let mb = serde_json::to_vec(&m).unwrap();
+        write_raw_zip_entries(
+            &p,
+            &[
+                ("manifest.json", &mb),
+                ("preview.png", &preview_png),
+                ("palette/mixing_tray.lz4", &empty_tray_blob),
+            ],
+        );
+        let err = load_avpp(&p).expect_err("preset/dimension mismatch must be rejected");
+        assert!(
+            err.to_string().contains("do not match preset"),
+            "unexpected error: {err}"
+        );
+    }
+
+    // 4. Out-of-range tile_idx (Canvas2K has 32x32 = 1024 tiles -> tile_idx 1024 is out of bounds).
+    {
+        let p = dir.join("oob_tile_idx.avpp");
+        let m = base_manifest();
+        let mb = serde_json::to_vec(&m).unwrap();
+        let oob_blob = build_single_tile_blob(
+            1024,
+            &lz4_flex::compress_prepend_size(&synth_tile(SnapshotChannel::Graphite, 3)),
+        );
+        write_raw_zip_entries(
+            &p,
+            &[
+                ("manifest.json", &mb),
+                ("preview.png", &preview_png),
+                ("palette/mixing_tray.lz4", &empty_tray_blob),
+                ("layers/1/tiles_graphite.lz4", &oob_blob),
+            ],
+        );
+        let err = load_avpp(&p).expect_err("out-of-range tile_idx must be rejected");
+        assert!(
+            err.to_string().contains("out of bounds"),
+            "unexpected error: {err}"
+        );
+    }
+
+    // 5. Invalid custom pigment slots (outside 14/15) AND duplicate slot 14 must be rejected.
+    for bad_slots in [vec![0u32], vec![13u32], vec![16u32], vec![14u32, 14u32]] {
+        let fname = format!(
+            "bad_custom_slot_{}.avpp",
+            bad_slots.len() * 100 + bad_slots[0] as usize
+        );
+        let p = dir.join(&fname);
+        let mut m = base_manifest();
+        let col = ColorP3 {
+            r: 0.8,
+            g: 0.2,
+            b: 0.3,
+        };
+        let (k, s) = upsample_p3_to_pigment_ks(col, CustomOpacityLevel::Transparent);
+        m.custom_pigments = bad_slots
+            .iter()
+            .map(|&slot| CustomPigmentEntry {
+                slot,
+                name: format!("Bad {slot}"),
+                k,
+                s,
+                opacity: CustomOpacityLevel::Transparent,
+                preview_p3: col,
+            })
+            .collect();
+        let mb = serde_json::to_vec(&m).unwrap();
+        write_raw_zip_entries(
+            &p,
+            &[
+                ("manifest.json", &mb),
+                ("preview.png", &preview_png),
+                ("palette/mixing_tray.lz4", &empty_tray_blob),
+            ],
+        );
+        assert!(
+            load_avpp(&p).is_err(),
+            "custom pigment slots {bad_slots:?} must be rejected"
+        );
+    }
+
+    // 6. Global ZIP entry count limit (> MAX_ARCHIVE_ENTRIES) must be rejected.
+    {
+        let p = dir.join("too_many_entries.avpp");
+        let f = File::create(&p).unwrap();
+        let mut z = ZipWriter::new(f);
+        let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        for i in 0..=MAX_ARCHIVE_ENTRIES {
+            z.start_file(format!("extra/{i}.bin"), stored).unwrap();
+            z.write_all(&[]).unwrap();
+        }
+        z.finish().unwrap();
+        let err = load_avpp(&p).expect_err("exceeding MAX_ARCHIVE_ENTRIES must be rejected");
+        assert!(
+            err.to_string().contains("exceeding limit"),
+            "unexpected error: {err}"
+        );
+    }
+
+    // 7. Global total byte budget enforced even when every single entry fits per-entry limits.
+    {
+        let p = dir.join("total_budget.avpp");
+        let sample = build_rich_sample_archive();
+        save_avpp_atomic(&p, &sample).expect("save sample archive");
+        // Verify default budgets succeed cleanly.
+        load_avpp(&p).expect("default budgets must load valid archive");
+        // Set tight global total byte budget smaller than sum of all entries (but large per-entry limit).
+        let tight = ArchiveBudgets {
+            max_total_bytes: 2048,
+            ..ArchiveBudgets::default()
+        };
+        let err = load_avpp_with_budgets(&p, tight)
+            .expect_err("archive exceeding global total byte budget must be rejected");
+        assert!(
+            err.to_string().contains("global budget") || err.to_string().contains("byte budget"),
+            "unexpected error: {err}"
+        );
+    }
+
+    // 8. Schema migration boundary checks via public `migrate_manifest`.
+    {
+        let mut m0 = base_manifest();
+        m0.schema_version = 0;
+        assert!(migrate_manifest(m0).is_err());
+
+        let mut m_future = base_manifest();
+        m_future.schema_version = AVPP_SCHEMA_VERSION + 1;
+        assert!(migrate_manifest(m_future).is_err());
+
+        let m_ok = base_manifest();
+        assert_eq!(migrate_manifest(m_ok.clone()).unwrap(), m_ok);
+    }
 }

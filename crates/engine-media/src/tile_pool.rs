@@ -37,6 +37,9 @@ pub const GRAPHITE_TILE_BYTES: u64 = (TILE_SIZE as u64) * (TILE_SIZE as u64) * 4
 /// Maximum tiles per `DryRt` slab (`1024 * 128 KiB = 128 MiB`).
 pub const MAX_TILES_PER_DRY_SLAB: u32 = (MAX_SLAB_BYTES / DRY_RT_TILE_BYTES) as u32;
 
+/// Total `DryRt` tile capacity across all slabs (`4 * 1024 = 4096` tiles = full 4K canvas).
+pub const MAX_DRY_RT_CAPACITY_TILES: u32 = (MAX_DRY_RT_SLABS as u32) * MAX_TILES_PER_DRY_SLAB;
+
 /// Maximum tiles per 32 KiB slab (`4096 * 32 KiB = 128 MiB`).
 pub const MAX_TILES_PER_32K_SLAB: u32 = (MAX_SLAB_BYTES / FLUID_FULL_TILE_BYTES) as u32;
 
@@ -45,6 +48,44 @@ pub const MAX_TILES_PER_16K_SLAB: u32 = 4096;
 
 /// Maximum tiles per 8 KiB slab (`4096 * 8 KiB = 32 MiB`, bounded by 4K tile count).
 pub const MAX_TILES_PER_8K_SLAB: u32 = 4096;
+
+/// Compile-time dimensions mirror for [`engine_core::CanvasSizePreset`].
+/// Exhaustive match ensures adding any larger canvas preset fails compilation unless
+/// slab capacities are updated to accommodate it.
+const fn canvas_preset_dims_const(preset: engine_core::CanvasSizePreset) -> (u32, u32) {
+    match preset {
+        engine_core::CanvasSizePreset::Canvas2K => (2048, 2048),
+        engine_core::CanvasSizePreset::Canvas4K => (4096, 4096),
+        engine_core::CanvasSizePreset::CanvasA4Portrait => (2048, 2880),
+        engine_core::CanvasSizePreset::CanvasA4Landscape => (2880, 2048),
+        engine_core::CanvasSizePreset::Canvas3x2Landscape => (3072, 2048),
+    }
+}
+
+const fn canvas_preset_tile_count_const(preset: engine_core::CanvasSizePreset) -> u32 {
+    let (w, h) = canvas_preset_dims_const(preset);
+    w.div_ceil(TILE_SIZE) * h.div_ceil(TILE_SIZE)
+}
+
+const ALL_CANVAS_PRESETS: [engine_core::CanvasSizePreset; 5] = [
+    engine_core::CanvasSizePreset::Canvas2K,
+    engine_core::CanvasSizePreset::Canvas4K,
+    engine_core::CanvasSizePreset::CanvasA4Portrait,
+    engine_core::CanvasSizePreset::CanvasA4Landscape,
+    engine_core::CanvasSizePreset::Canvas3x2Landscape,
+];
+
+const _: () = {
+    let mut i = 0;
+    while i < ALL_CANVAS_PRESETS.len() {
+        let tiles = canvas_preset_tile_count_const(ALL_CANVAS_PRESETS[i]);
+        assert!(tiles <= MAX_DRY_RT_CAPACITY_TILES);
+        assert!(tiles <= MAX_TILES_PER_32K_SLAB);
+        assert!(tiles <= MAX_TILES_PER_16K_SLAB);
+        assert!(tiles <= MAX_TILES_PER_8K_SLAB);
+        i += 1;
+    }
+};
 
 /// Channel kind for GPU<->CPU tile byte staging (mirrors `engine_gpu::snapshot::SnapshotChannel`).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -632,11 +673,12 @@ impl DryRtMultiSlabPool {
     }
 
     /// Lazily allocate a `DryRt` tile slot across slabs `0..4` without zero-clearing.
+    /// Returns `Err` instead of panicking if all slabs are exhausted.
     pub fn allocate_uninitialized(
         &mut self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
-    ) -> (u32, bool) {
+    ) -> Result<(u32, bool), String> {
         const LABELS: [&str; MAX_DRY_RT_SLABS] = [
             "dry_rt_slab_0",
             "dry_rt_slab_1",
@@ -648,7 +690,7 @@ impl DryRtMultiSlabPool {
             if let Some(pool) = slot_opt.as_mut() {
                 if !pool.free_list.is_empty() || pool.next_fresh < pool.max_tiles {
                     let (local, realloc) = pool.allocate_uninitialized(device, encoder);
-                    return (encode_slab_slot(slab_idx as u32, local), realloc);
+                    return Ok((encode_slab_slot(slab_idx as u32, local), realloc));
                 }
             } else {
                 let mut pool = SingleSlabPool::new(
@@ -660,10 +702,12 @@ impl DryRtMultiSlabPool {
                 );
                 let (local, _) = pool.allocate_uninitialized(device, encoder);
                 *slot_opt = Some(pool);
-                return (encode_slab_slot(slab_idx as u32, local), true);
+                return Ok((encode_slab_slot(slab_idx as u32, local), true));
             }
         }
-        panic!("DryRtMultiSlabPool exhausted all {MAX_DRY_RT_SLABS} slabs");
+        Err(format!(
+            "DryRtMultiSlabPool exhausted all {MAX_DRY_RT_SLABS} slabs (capacity {MAX_DRY_RT_CAPACITY_TILES} tiles)"
+        ))
     }
 
     pub fn reserve_additional(
@@ -719,13 +763,13 @@ impl DryRtMultiSlabPool {
     }
 
     /// Lazily allocate a `DryRt` tile slot across slabs `0..4`.
-    /// Returns `(encoded_handle, any_buffer_reallocated)`.
+    /// Returns `Ok((encoded_handle, any_buffer_reallocated))` or `Err` if all slabs are exhausted.
     pub fn allocate(
         &mut self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
-    ) -> (u32, bool) {
-        let (handle, realloc) = self.allocate_uninitialized(device, encoder);
+    ) -> Result<(u32, bool), String> {
+        let (handle, realloc) = self.allocate_uninitialized(device, encoder)?;
         let (slab_idx, local) = decode_slab_slot(handle);
         if let Some(Some(pool)) = self.slabs.get(slab_idx as usize) {
             encoder.clear_buffer(
@@ -734,7 +778,7 @@ impl DryRtMultiSlabPool {
                 Some(DRY_RT_TILE_BYTES),
             );
         }
-        (handle, realloc)
+        Ok((handle, realloc))
     }
 
     pub fn free(&mut self, handle: u32) {
@@ -1255,12 +1299,18 @@ impl SparseTileManager {
             }
             TileChannelFamily::DryRt => {
                 if self.entries[tile_idx as usize].dry_rt_slot == UNALLOCATED_SLOT {
-                    let (handle, r) = self.dry_rt.allocate(device, encoder);
-                    let entry = &mut self.entries[tile_idx as usize];
-                    entry.dry_rt_slot = handle;
-                    entry.flags |= TILE_FLAG_DRY_RT_NEEDS_INIT | TILE_FLAG_HAS_DRY_PAINT;
-                    realloc |= r;
-                    self.tile_table_dirty = true;
+                    match self.dry_rt.allocate(device, encoder) {
+                        Ok((handle, r)) => {
+                            let entry = &mut self.entries[tile_idx as usize];
+                            entry.dry_rt_slot = handle;
+                            entry.flags |= TILE_FLAG_DRY_RT_NEEDS_INIT | TILE_FLAG_HAS_DRY_PAINT;
+                            realloc |= r;
+                            self.tile_table_dirty = true;
+                        }
+                        Err(err) => {
+                            log::error!("failed to allocate DryRt tile {tile_idx}: {err}");
+                        }
+                    }
                 }
             }
             TileChannelFamily::Graphite
@@ -2031,9 +2081,12 @@ impl SparseTileManager {
         ch: TileChannelKind,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
-    ) {
+    ) -> Result<(), String> {
         if (tile_idx as usize) >= self.entries.len() {
-            return;
+            return Err(format!(
+                "tile_idx {tile_idx} out of bounds for layer tile grid (len {})",
+                self.entries.len()
+            ));
         }
         let mut realloc = false;
         match ch {
@@ -2148,7 +2201,7 @@ impl SparseTileManager {
             }
             TileChannelKind::DryRt => {
                 if self.entries[tile_idx as usize].dry_rt_slot == UNALLOCATED_SLOT {
-                    let (handle, r) = self.dry_rt.allocate_uninitialized(device, encoder);
+                    let (handle, r) = self.dry_rt.allocate_uninitialized(device, encoder)?;
                     let entry = &mut self.entries[tile_idx as usize];
                     entry.dry_rt_slot = handle;
                     entry.flags |= TILE_FLAG_DRY_RT_NEEDS_INIT | TILE_FLAG_HAS_DRY_PAINT;
@@ -2185,6 +2238,7 @@ impl SparseTileManager {
         if realloc {
             self.pool_generation = self.pool_generation.wrapping_add(1);
         }
+        Ok(())
     }
 
     fn copy_staged_slot_to_pool(
@@ -2385,12 +2439,14 @@ impl SparseTileManager {
             touched_tiles.push(tile_idx);
             match payload_opt {
                 Some(raw) if raw.len() == ch.raw_byte_len() => {
-                    self.ensure_channel_uninitialized_for_restore(
+                    if let Err(err) = self.ensure_channel_uninitialized_for_restore(
                         tile_idx,
                         ch,
                         device,
                         &mut encoder,
-                    );
+                    ) {
+                        log::error!("restore_tiles_bytes skipped tile ({tile_idx}, {ch:?}): {err}");
+                    }
                 }
                 Some(_) => {}
                 None => {
@@ -2453,8 +2509,8 @@ impl SparseTileManager {
         queue: &wgpu::Queue,
         tiles: &[((u32, TileChannelKind), &[u8])],
     ) -> Result<(), String> {
-        self.clear_all(device, queue);
         if tiles.is_empty() {
+            self.clear_all(device, queue);
             return Ok(());
         }
 
@@ -2476,14 +2532,20 @@ impl SparseTileManager {
                 ));
             }
             if (tile_idx as usize) >= self.entries.len() {
-                continue;
+                return Err(format!(
+                    "tile_idx {tile_idx} out of bounds for layer tile grid (len {})",
+                    self.entries.len()
+                ));
             }
             counts.add(ch);
             plan.push((tile_idx, ch, &lz4_bytes[4..], total_bytes, expected_len));
             total_bytes += expected_len as u64;
         }
-        if plan.is_empty() {
-            return Ok(());
+        if counts.dry_rt > MAX_DRY_RT_CAPACITY_TILES {
+            return Err(format!(
+                "layer archive requires {} DryRt tiles, exceeding pool capacity {MAX_DRY_RT_CAPACITY_TILES}",
+                counts.dry_rt
+            ));
         }
 
         let staging = device.create_buffer(&wgpu::BufferDescriptor {
@@ -2577,6 +2639,7 @@ impl SparseTileManager {
         }
         staging.unmap();
 
+        self.clear_all(device, queue);
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("restore_layer_tile_lz4"),
         });
@@ -2585,7 +2648,7 @@ impl SparseTileManager {
         let mut touched_tiles = Vec::with_capacity(plan.len());
         for &(tile_idx, ch, _, off, _) in &plan {
             touched_tiles.push(tile_idx);
-            self.ensure_channel_uninitialized_for_restore(tile_idx, ch, device, &mut encoder);
+            self.ensure_channel_uninitialized_for_restore(tile_idx, ch, device, &mut encoder)?;
             self.copy_staged_slot_to_pool(&mut encoder, &staging, off, tile_idx, ch);
         }
 
@@ -3027,5 +3090,88 @@ impl SparseTileManager {
             total_grid_tiles: self.total_tiles(),
             vram_bytes: bytes,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn block_on_sync<F: std::future::Future>(future: F) -> F::Output {
+        use std::pin::pin;
+        use std::task::{Context, Poll, Wake, Waker};
+        struct ThreadWaker(std::thread::Thread);
+        impl Wake for ThreadWaker {
+            fn wake(self: std::sync::Arc<Self>) {
+                self.0.unpark();
+            }
+        }
+        let waker = Waker::from(std::sync::Arc::new(ThreadWaker(std::thread::current())));
+        let mut cx = Context::from_waker(&waker);
+        let mut pinned = pin!(future);
+        loop {
+            match pinned.as_mut().poll(&mut cx) {
+                Poll::Ready(val) => return val,
+                Poll::Pending => std::thread::park(),
+            }
+        }
+    }
+
+    #[test]
+    fn canvas_preset_const_dimensions_match_runtime_and_fit_slab_capacity() {
+        for preset in ALL_CANVAS_PRESETS {
+            assert_eq!(
+                canvas_preset_dims_const(preset),
+                preset.dimensions(),
+                "const dimension mirror drifted from CanvasSizePreset::dimensions() for {preset:?}"
+            );
+            let (tx, ty) = tile_grid_dims(preset.dimensions().0, preset.dimensions().1);
+            assert_eq!(canvas_preset_tile_count_const(preset), tx * ty);
+            assert!(tx * ty <= MAX_DRY_RT_CAPACITY_TILES);
+        }
+    }
+
+    #[test]
+    fn dry_rt_multi_slab_pool_exhaustion_returns_err_instead_of_panicking() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = block_on_sync(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+            apply_limit_buckets: false,
+        }))
+        .expect("headless GPU adapter");
+        let (device, _queue) = block_on_sync(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("tile_pool_test_device"),
+            required_features: wgpu::Features::empty(),
+            required_limits: adapter.limits(),
+            experimental_features: wgpu::ExperimentalFeatures::disabled(),
+            memory_hints: wgpu::MemoryHints::Performance,
+            trace: wgpu::Trace::Off,
+            ..Default::default()
+        }))
+        .expect("headless GPU device");
+
+        let mut pool = DryRtMultiSlabPool::new(&device);
+        // Seed all 4 slabs with 1-tile max capacity (4 * 128 KiB total) to deterministically
+        // exercise the exact slab-exhaustion error path without allocating 512 MiB of VRAM.
+        for (i, slot) in pool.slabs.iter_mut().enumerate() {
+            let label = ["test_dry_0", "test_dry_1", "test_dry_2", "test_dry_3"][i];
+            *slot = Some(SingleSlabPool::new(&device, label, DRY_RT_TILE_BYTES, 1, 1));
+        }
+
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("test_dry_rt_exhaust"),
+        });
+        for expected_slab in 0..MAX_DRY_RT_SLABS as u32 {
+            let (handle, _) = pool
+                .allocate(&device, &mut encoder)
+                .expect("slab capacity still available");
+            assert_eq!(decode_slab_slot(handle), (expected_slab, 0));
+        }
+        let err = pool
+            .allocate(&device, &mut encoder)
+            .expect_err("5th allocation must return Err instead of panicking");
+        assert!(err.contains("exhausted"), "unexpected error: {err}");
     }
 }

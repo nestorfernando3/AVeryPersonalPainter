@@ -34,6 +34,10 @@ pub struct TileChannelKey {
     pub channel: SnapshotChannel,
 }
 
+/// Maximum uncompressed byte size allowed for any sparse tile snapshot payload
+/// (`DryRt` 64×64 × 16 `f16` lanes = 131,072 bytes).
+pub const MAX_SNAPSHOT_TILE_BYTES: usize = 64 * 64 * 16 * 2;
+
 /// LZ4-compressed raw byte payload for one sparse `64x64` tile (None = tile unallocated/empty).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CompressedTilePayload {
@@ -51,13 +55,68 @@ impl CompressedTilePayload {
         }
     }
 
+    /// Decompress the tile payload after validating its 4-byte little-endian uncompressed size
+    /// prefix against `MAX_SNAPSHOT_TILE_BYTES` BEFORE allocating the destination buffer.
     pub fn decompress(&self) -> Result<Option<Vec<u8>>, String> {
-        match &self.lz4_bytes {
-            None => Ok(None),
-            Some(bytes) => lz4_flex::decompress_size_prepended(bytes)
-                .map(Some)
-                .map_err(|e| format!("lz4 decompress failed: {e}")),
+        self.decompress_with_max_len(MAX_SNAPSHOT_TILE_BYTES)
+    }
+
+    /// Decompress the tile payload enforcing `declared_uncompressed_len <= max_bytes`
+    /// BEFORE allocating the output buffer (prevents attacker-controlled OOM allocations).
+    pub fn decompress_with_max_len(&self, max_bytes: usize) -> Result<Option<Vec<u8>>, String> {
+        let Some(bytes) = self.lz4_bytes.as_deref() else {
+            return Ok(None);
+        };
+        if bytes.len() < 4 {
+            return Err(format!(
+                "lz4 decompress failed: truncated size prefix ({} bytes < 4)",
+                bytes.len()
+            ));
         }
+        let declared_len = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
+        if declared_len > max_bytes {
+            return Err(format!(
+                "lz4 decompress rejected: declared uncompressed size {declared_len} exceeds limit {max_bytes}"
+            ));
+        }
+        let mut raw = vec![0u8; declared_len];
+        let written = lz4_flex::block::decompress_into(&bytes[4..], &mut raw)
+            .map_err(|e| format!("lz4 decompress failed: {e}"))?;
+        if written != declared_len {
+            return Err(format!(
+                "lz4 decompress size mismatch: declared {declared_len} bytes, decompressed {written}"
+            ));
+        }
+        Ok(Some(raw))
+    }
+
+    /// Decompress the tile payload requiring its declared and actual uncompressed length to equal
+    /// `expected_bytes` exactly BEFORE allocating.
+    pub fn decompress_exact(&self, expected_bytes: usize) -> Result<Option<Vec<u8>>, String> {
+        let Some(bytes) = self.lz4_bytes.as_deref() else {
+            return Ok(None);
+        };
+        if bytes.len() < 4 {
+            return Err(format!(
+                "lz4 decompress failed: truncated size prefix ({} bytes < 4)",
+                bytes.len()
+            ));
+        }
+        let declared_len = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
+        if declared_len != expected_bytes {
+            return Err(format!(
+                "lz4 decompress rejected: declared uncompressed size {declared_len} != expected {expected_bytes}"
+            ));
+        }
+        let mut raw = vec![0u8; declared_len];
+        let written = lz4_flex::block::decompress_into(&bytes[4..], &mut raw)
+            .map_err(|e| format!("lz4 decompress failed: {e}"))?;
+        if written != expected_bytes {
+            return Err(format!(
+                "lz4 decompress size mismatch: expected {expected_bytes} bytes, decompressed {written}"
+            ));
+        }
+        Ok(Some(raw))
     }
 
     pub fn memory_bytes(&self) -> usize {
@@ -65,7 +124,7 @@ impl CompressedTilePayload {
     }
 }
 
-/// Persisted state of the `512x512` ceramic mixing tray + active recipe.
+/// Persisted state of the sculpted porcelain mixing tray (native `672x672`, legacy `512x512`) + active recipe.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MixingTraySnapshot {
     pub width: u32,
@@ -161,5 +220,58 @@ impl StructuralStateSnapshot {
     pub fn estimated_bytes(&self) -> usize {
         let tray_b = self.tray.as_ref().map_or(0, |t| t.tray_lz4.len());
         256 + self.layers.len() * 64 + tray_b
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compressed_tile_payload_rejects_malicious_huge_size_prefix_without_allocating() {
+        // 2 GiB declared uncompressed length prefix with a tiny body must fail immediately.
+        let mut forged = Vec::new();
+        forged.extend_from_slice(&(2u32 * 1024 * 1024 * 1024).to_le_bytes());
+        forged.extend_from_slice(&[0u8; 8]);
+        let payload = CompressedTilePayload {
+            lz4_bytes: Some(forged),
+        };
+        let err = payload
+            .decompress()
+            .expect_err("2 GiB prefix must be rejected");
+        assert!(err.contains("exceeds limit"), "unexpected error: {err}");
+
+        // Declared size 1 byte over MAX_SNAPSHOT_TILE_BYTES is also rejected.
+        let mut just_over = Vec::new();
+        just_over.extend_from_slice(&((MAX_SNAPSHOT_TILE_BYTES as u32) + 1).to_le_bytes());
+        just_over.extend_from_slice(&[0u8; 4]);
+        let over_payload = CompressedTilePayload {
+            lz4_bytes: Some(just_over),
+        };
+        assert!(over_payload.decompress().is_err());
+
+        // Truncated size prefix (< 4 bytes) returns Err cleanly.
+        let trunc = CompressedTilePayload {
+            lz4_bytes: Some(vec![1, 2, 3]),
+        };
+        assert!(trunc.decompress().is_err());
+
+        // Valid max-size DryRt tile roundtrips bit-for-bit.
+        let raw = vec![0x5Au8; MAX_SNAPSHOT_TILE_BYTES];
+        let valid = CompressedTilePayload::from_raw(&raw);
+        assert_eq!(valid.decompress().unwrap().as_deref(), Some(raw.as_slice()));
+        assert_eq!(
+            valid
+                .decompress_exact(MAX_SNAPSHOT_TILE_BYTES)
+                .unwrap()
+                .as_deref(),
+            Some(raw.as_slice())
+        );
+        assert!(valid.decompress_exact(8192).is_err());
+
+        // Empty slice and None payload both work cleanly.
+        let zero = CompressedTilePayload::from_raw(&[]);
+        assert_eq!(zero.decompress().unwrap().as_deref(), Some([].as_slice()));
+        assert_eq!(CompressedTilePayload::empty().decompress().unwrap(), None);
     }
 }

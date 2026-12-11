@@ -6,13 +6,15 @@
 mod compositor;
 pub mod document;
 pub mod history;
+pub mod layer_stack;
 pub mod snapshot;
 mod viewport;
 
 use core::ffi::c_void;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use engine_core::{
@@ -39,7 +41,8 @@ use half::f16;
 use thiserror::Error;
 
 use crate::compositor::SpectralCompositor;
-use crate::history::UndoHistory;
+use crate::history::{decompress_tile_delta_checked, UndoHistory};
+use crate::layer_stack::LayerStack;
 use crate::snapshot::{
     AvppArchiveData, CompressedTilePayload, DocumentManifest, LayerTileArchive, MixingTraySnapshot,
     SnapshotChannel, StructuralStateSnapshot, TileChannelKey, UndoDelta,
@@ -164,6 +167,30 @@ pub enum EngineError {
     Readback(String),
     #[error("document or image I/O error: {0}")]
     Io(String),
+}
+
+struct GpuErrorState {
+    device_lost: AtomicBool,
+    last_error: Mutex<Option<String>>,
+}
+
+impl GpuErrorState {
+    fn new() -> Self {
+        Self {
+            device_lost: AtomicBool::new(false),
+            last_error: Mutex::new(None),
+        }
+    }
+
+    fn record_error(&self, msg: String) {
+        let mut guard = self.last_error.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = Some(msg);
+    }
+
+    fn mark_device_lost(&self, msg: String) {
+        self.device_lost.store(true, Ordering::Release);
+        self.record_error(msg);
+    }
 }
 
 struct SurfaceContext {
@@ -317,6 +344,7 @@ pub struct WatercolorEngine {
     _instance: wgpu::Instance,
     device: wgpu::Device,
     queue: wgpu::Queue,
+    gpu_errors: Arc<GpuErrorState>,
     surface_ctx: Option<SurfaceContext>,
     support_gpu: Arc<SupportGpuResources>,
     support_cache: HashMap<(SupportKind, u64), Arc<SupportGpuResources>>,
@@ -327,9 +355,8 @@ pub struct WatercolorEngine {
     cached_recipe_preview_key: RecipePreviewCacheKey,
     cached_recipe_preview_p3: ColorP3,
 
-    // Multi-layer stack (bottom = 0 .. top = len-1), single active simulation invariant (ADR-0003)
-    layers: Vec<LayerState>,
-    active_layer_index: usize,
+    // Multi-layer stack (bottom = 0 .. top = len-1), guaranteed non-empty (ADR-0003)
+    layers: LayerStack<LayerState>,
     next_layer_id: u64,
 
     // Live 512x512 GPU ceramic mixing tray & CoW LZ4 Undo/Redo
@@ -418,6 +445,30 @@ impl WatercolorEngine {
                 trace: wgpu::Trace::Off,
                 ..Default::default()
             }))?;
+
+        let gpu_errors = Arc::new(GpuErrorState::new());
+        {
+            let err_state = Arc::clone(&gpu_errors);
+            device.on_uncaptured_error(Arc::new(move |err: wgpu::Error| {
+                let msg = format!("wgpu uncaptured error: {err}");
+                log::error!("{msg}");
+                err_state.record_error(msg);
+            }));
+        }
+        {
+            let err_state = Arc::clone(&gpu_errors);
+            device.set_device_lost_callback(
+                move |reason: wgpu::DeviceLostReason, message: String| {
+                    let msg = format!("wgpu device lost ({reason:?}): {message}");
+                    if reason == wgpu::DeviceLostReason::Destroyed {
+                        log::info!("{msg}");
+                    } else {
+                        log::error!("{msg}");
+                    }
+                    err_state.mark_device_lost(msg);
+                },
+            );
+        }
 
         let surface_ctx = if let Some(surface) = surface {
             let caps = surface.get_capabilities(&adapter);
@@ -578,7 +629,7 @@ impl WatercolorEngine {
             4 * core::mem::size_of::<f16>(),
         );
 
-        let layers = vec![LayerState {
+        let layers = LayerStack::new(LayerState {
             id: 1,
             name: "Capa 1".to_string(),
             visible: true,
@@ -586,7 +637,7 @@ impl WatercolorEngine {
             locked: false,
             blend_mode: LayerBlendMode::Normal,
             medium: layer0_medium,
-        }];
+        });
 
         let active_recipe_p3 = recipe_preview_p3(
             &brush.recipe,
@@ -637,6 +688,7 @@ impl WatercolorEngine {
             _instance: instance,
             device,
             queue,
+            gpu_errors,
             surface_ctx,
             support_gpu,
             support_cache,
@@ -647,7 +699,6 @@ impl WatercolorEngine {
             cached_recipe_preview_key,
             cached_recipe_preview_p3: active_recipe_p3,
             layers,
-            active_layer_index: 0,
             next_layer_id: 2,
             mixing_tray,
             pending_tray_undo: None,
@@ -661,14 +712,33 @@ impl WatercolorEngine {
         })
     }
 
+    /// Returns `true` if the underlying wgpu GPU device has been lost or destroyed.
+    pub fn is_device_lost(&self) -> bool {
+        self.gpu_errors.device_lost.load(Ordering::Acquire)
+    }
+
+    /// Returns the most recent uncaptured wgpu GPU error or device-lost diagnostic message, if any.
+    pub fn last_gpu_error(&self) -> Option<String> {
+        self.gpu_errors
+            .last_error
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn record_gpu_error(&self, msg: String) {
+        log::error!("{msg}");
+        self.gpu_errors.record_error(msg);
+    }
+
     #[inline]
     fn active_layer(&self) -> &LayerState {
-        &self.layers[self.active_layer_index]
+        self.layers.active()
     }
 
     #[inline]
     fn active_layer_mut(&mut self) -> &mut LayerState {
-        &mut self.layers[self.active_layer_index]
+        self.layers.active_mut()
     }
 
     fn custom_gpu_slots(&self) -> [PigmentGpuData; 2] {
@@ -700,19 +770,27 @@ impl WatercolorEngine {
         }
     }
 
-    fn create_fresh_layer(&self, id: u64, name: String) -> LayerState {
-        let (cw, ch) = self.config.canvas_preset.dimensions();
+    fn create_layer_with_params(
+        &self,
+        id: u64,
+        name: String,
+        canvas_dims: (u32, u32),
+        support_gpu: Arc<SupportGpuResources>,
+        sim_params: WatercolorSimParams,
+        recipe: PigmentRecipe,
+    ) -> LayerState {
+        let (cw, ch) = canvas_dims;
         let mut medium = WatercolorMedium::new_shared(
             &self.device,
             &self.queue,
             cw,
             ch,
-            Arc::clone(&self.support_gpu),
+            support_gpu,
             Arc::clone(&self.pigment_uniform_buffer),
             Arc::clone(&self.pipelines),
-            self.current_sim_params(),
+            sim_params,
         );
-        medium.set_active_recipe(Some(self.brush.recipe));
+        medium.set_active_recipe(Some(recipe));
         medium.set_active_dynamics(self.brush.dynamics);
         medium.set_drying_mode(if self.drying_paused {
             DryingMode::Paused
@@ -730,6 +808,17 @@ impl WatercolorEngine {
         }
     }
 
+    fn create_fresh_layer(&self, id: u64, name: String) -> LayerState {
+        self.create_layer_with_params(
+            id,
+            name,
+            self.config.canvas_preset.dimensions(),
+            Arc::clone(&self.support_gpu),
+            self.current_sim_params(),
+            self.brush.recipe,
+        )
+    }
+
     fn sync_active_layer_controls(&mut self) {
         let gravity = self.gravity;
         let drying_mode = if self.drying_paused {
@@ -740,10 +829,9 @@ impl WatercolorEngine {
         let speed = self.drying_speed;
         let recipe = self.brush.recipe;
         let dynamics = self.brush.dynamics;
+        let active_idx = self.layers.active_index();
         for (i, layer) in self.layers.iter_mut().enumerate() {
-            layer
-                .medium
-                .set_paused_inactive(i != self.active_layer_index);
+            layer.medium.set_paused_inactive(i != active_idx);
             layer.medium.set_drying_speed(speed);
         }
         let active = self.active_layer_mut();
@@ -768,13 +856,16 @@ impl WatercolorEngine {
     }
 
     fn rebuild_level_caches(&mut self) {
-        let idx = self.active_layer_index;
-        let below: Vec<(&WatercolorMedium, f32, LayerBlendMode)> = self.layers[..idx]
+        let below: Vec<(&WatercolorMedium, f32, LayerBlendMode)> = self
+            .layers
+            .below_active()
             .iter()
             .filter(|l| l.visible && l.opacity > 0.001)
             .map(|l| (&l.medium, l.opacity, l.blend_mode))
             .collect();
-        let above: Vec<(&WatercolorMedium, f32, LayerBlendMode)> = self.layers[idx + 1..]
+        let above: Vec<(&WatercolorMedium, f32, LayerBlendMode)> = self
+            .layers
+            .above_active()
             .iter()
             .filter(|l| l.visible && l.opacity > 0.001)
             .map(|l| (&l.medium, l.opacity, l.blend_mode))
@@ -802,7 +893,7 @@ impl WatercolorEngine {
             &self.device,
             &self.queue,
             &mut enc,
-            &mut self.layers[self.active_layer_index].medium,
+            &mut self.layers.active_mut().medium,
             active_id,
             active_opacity,
             active_blend,
@@ -828,7 +919,7 @@ impl WatercolorEngine {
         StructuralStateSnapshot {
             support_kind: self.support_kind,
             support_warmth: self.support_warmth,
-            active_layer_index: self.active_layer_index,
+            active_layer_index: self.layers.active_index(),
             layers: self.layers.iter().map(LayerState::info).collect(),
             tray: if include_tray {
                 Some(MixingTraySnapshot {
@@ -1027,12 +1118,10 @@ impl WatercolorEngine {
                 label: Some("flush_pending_dabs"),
             });
         self.encode_before_tiles_for_active_stroke(&mut enc, &touched);
-        self.layers[self.active_layer_index].medium.apply_dabs(
-            &self.device,
-            &self.queue,
-            &mut enc,
-            &dabs,
-        );
+        self.layers
+            .active_mut()
+            .medium
+            .apply_dabs(&self.device, &self.queue, &mut enc, &dabs);
         self.queue.submit(Some(enc.finish()));
     }
 
@@ -1124,7 +1213,18 @@ impl WatercolorEngine {
         if receivers.is_empty() {
             return;
         }
-        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        if let Err(err) = self.device.poll(wgpu::PollType::wait_indefinitely()) {
+            self.record_gpu_error(format!(
+                "device.poll failed during stroke undo readback: {err}"
+            ));
+            for cap in &active_undo.pending_before_captures {
+                cap.staging.unmap();
+            }
+            if let Some(cap) = after_capture.as_ref() {
+                cap.staging.unmap();
+            }
+            return;
+        }
         let all_ok = receivers
             .into_iter()
             .all(|rx| matches!(rx.recv(), Ok(Ok(()))));
@@ -1300,7 +1400,7 @@ impl WatercolorEngine {
         );
     }
 
-    fn reset_document_headers_without_layers(
+    fn reset_document_internal(
         &mut self,
         preset: CanvasSizePreset,
         support: SupportKind,
@@ -1325,25 +1425,13 @@ impl WatercolorEngine {
         self.undo_history.clear();
         self.sim_accumulator = 0.0;
 
-        self.layers.clear();
         self.compositor.resize_canvas(&self.device, cw, ch);
         self.viewport_renderer
             .bind_composite(&self.device, self.compositor.composite_view());
-    }
-
-    fn reset_document_internal(
-        &mut self,
-        preset: CanvasSizePreset,
-        support: SupportKind,
-        warmth: f32,
-        seed: u64,
-    ) {
-        self.reset_document_headers_without_layers(preset, support, warmth, seed);
 
         self.next_layer_id = 2;
-        self.active_layer_index = 0;
         let layer0 = self.create_fresh_layer(1, "Capa 1".to_string());
-        self.layers.push(layer0);
+        self.layers.replace(LayerStack::new(layer0));
         self.sync_active_layer_controls();
 
         self.rebuild_caches_and_recomposite();
@@ -1365,7 +1453,8 @@ impl WatercolorEngine {
     pub fn set_brush_dynamics(&mut self, dynamics: BrushDynamics) {
         let sanitized = dynamics.sanitized();
         self.brush.dynamics = sanitized;
-        self.layers[self.active_layer_index]
+        self.layers
+            .active_mut()
             .medium
             .set_active_dynamics(sanitized);
     }
@@ -1439,7 +1528,8 @@ impl WatercolorEngine {
         self.brush.pigment = pigment;
         let recipe = PigmentRecipe::single(pigment, self.brush.water, self.brush.load);
         self.brush.recipe = recipe;
-        self.layers[self.active_layer_index]
+        self.layers
+            .active_mut()
             .medium
             .set_active_recipe(Some(recipe));
         self.refresh_telemetry(self.telemetry.sim_hz.max(30.0));
@@ -1454,7 +1544,8 @@ impl WatercolorEngine {
         self.brush.water = w;
         self.brush.recipe.water = w;
         let recipe = self.brush.recipe;
-        self.layers[self.active_layer_index]
+        self.layers
+            .active_mut()
             .medium
             .set_active_recipe(Some(recipe));
     }
@@ -1464,7 +1555,8 @@ impl WatercolorEngine {
         self.brush.load = l;
         self.brush.recipe.load = l;
         let recipe = self.brush.recipe;
-        self.layers[self.active_layer_index]
+        self.layers
+            .active_mut()
             .medium
             .set_active_recipe(Some(recipe));
     }
@@ -1480,9 +1572,7 @@ impl WatercolorEngine {
     pub fn set_gravity(&mut self, tilt_x: f32, tilt_y: f32) {
         let g = Vec2::new(tilt_x, tilt_y).clamp(Vec2::splat(-1.0), Vec2::splat(1.0));
         self.gravity = g;
-        self.layers[self.active_layer_index]
-            .medium
-            .set_gravity(g.x, g.y);
+        self.layers.active_mut().medium.set_gravity(g.x, g.y);
     }
 
     pub fn set_drying_paused(&mut self, paused: bool) {
@@ -1586,20 +1676,24 @@ impl WatercolorEngine {
             return;
         }
         self.flush_pending_dabs_on_active();
-        let before_tiles = self.capture_all_layer_tiles_compressed(self.active_layer_index);
+        let active_idx = self.layers.active_index();
+        let before_tiles = self.capture_all_layer_tiles_compressed(active_idx);
 
         let mut enc = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("wet_entire_support"),
             });
-        self.layers[self.active_layer_index]
-            .medium
-            .wet_entire_support(&self.device, &self.queue, &mut enc, amount);
+        self.layers.active_mut().medium.wet_entire_support(
+            &self.device,
+            &self.queue,
+            &mut enc,
+            amount,
+        );
         self.queue.submit(Some(enc.finish()));
         self.composite_active_dirty_now();
 
-        let after_tiles = self.capture_all_layer_tiles_compressed(self.active_layer_index);
+        let after_tiles = self.capture_all_layer_tiles_compressed(active_idx);
         let mut diff_before = BTreeMap::new();
         let mut diff_after = BTreeMap::new();
         for (k, a_val) in after_tiles {
@@ -1631,22 +1725,25 @@ impl WatercolorEngine {
         self.flush_pending_dabs_on_active();
         let wet_tiles: Vec<u32> = self.active_layer().medium.tiles().active_tiles().to_vec();
         if wet_tiles.is_empty() {
-            self.layers[self.active_layer_index]
+            self.layers
+                .active_mut()
                 .medium
                 .dry_instantly(&self.device, &self.queue);
             self.refresh_telemetry(60.0);
             return;
         }
 
-        let before_tiles = self.capture_layer_tiles_compressed(self.active_layer_index, &wet_tiles);
+        let active_idx = self.layers.active_index();
+        let before_tiles = self.capture_layer_tiles_compressed(active_idx, &wet_tiles);
 
-        self.layers[self.active_layer_index]
+        self.layers
+            .active_mut()
             .medium
             .dry_instantly(&self.device, &self.queue);
         self.sim_accumulator = 0.0;
         self.composite_active_dirty_now();
 
-        let after_tiles = self.capture_layer_tiles_compressed(self.active_layer_index, &wet_tiles);
+        let after_tiles = self.capture_layer_tiles_compressed(active_idx, &wet_tiles);
         let mut diff_before = BTreeMap::new();
         let mut diff_after = BTreeMap::new();
         for (k, b_val) in before_tiles {
@@ -1681,8 +1778,9 @@ impl WatercolorEngine {
         self.pending_tray_undo = None;
         self.sim_accumulator = 0.0;
 
-        let before_tiles = self.capture_all_layer_tiles_compressed(self.active_layer_index);
-        self.layers[self.active_layer_index]
+        let before_tiles = self.capture_all_layer_tiles_compressed(self.layers.active_index());
+        self.layers
+            .active_mut()
             .medium
             .clear_with_device(&self.device, &self.queue);
         self.compositor.invalidate_bind_group();
@@ -1723,7 +1821,8 @@ impl WatercolorEngine {
         };
 
         // 1. Poll async tile-stats & reservoir readback on the SINGLE active layer (ADR-0003).
-        self.layers[self.active_layer_index]
+        self.layers
+            .active_mut()
             .medium
             .poll_async_readback(&self.device, &self.queue);
 
@@ -1763,7 +1862,7 @@ impl WatercolorEngine {
         // 2. Apply queued brush dabs into sparse pools + live GPU brush reservoir.
         if !self.pending_dabs.is_empty() {
             let dabs = core::mem::take(&mut self.pending_dabs);
-            self.layers[self.active_layer_index].medium.apply_dabs(
+            self.layers.active_mut().medium.apply_dabs(
                 &self.device,
                 &self.queue,
                 &mut encoder,
@@ -1777,15 +1876,13 @@ impl WatercolorEngine {
             self.sim_accumulator = (self.sim_accumulator + dt_clamped).min(step_dt * 3.0);
             let substeps = ((self.sim_accumulator / step_dt).floor() as u32).min(3);
             if substeps > 0 {
-                self.layers[self.active_layer_index]
-                    .medium
-                    .step_simulation_batch(
-                        &self.device,
-                        &self.queue,
-                        &mut encoder,
-                        substeps,
-                        step_dt,
-                    );
+                self.layers.active_mut().medium.step_simulation_batch(
+                    &self.device,
+                    &self.queue,
+                    &mut encoder,
+                    substeps,
+                    step_dt,
+                );
                 self.sim_accumulator -= step_dt * (substeps as f32);
                 stepped = true;
             }
@@ -1794,7 +1891,8 @@ impl WatercolorEngine {
         }
 
         let readback_slot = if stepped {
-            self.layers[self.active_layer_index]
+            self.layers
+                .active_mut()
                 .medium
                 .encode_stats_readback_if_due(&mut encoder, false)
         } else {
@@ -1814,7 +1912,7 @@ impl WatercolorEngine {
             &self.device,
             &self.queue,
             &mut encoder,
-            &mut self.layers[self.active_layer_index].medium,
+            &mut self.layers.active_mut().medium,
             active_id,
             active_opacity,
             active_blend,
@@ -1856,10 +1954,7 @@ impl WatercolorEngine {
                 let view = frame
                     .texture
                     .create_view(&wgpu::TextureViewDescriptor::default());
-                let (cw, ch) = self.layers[self.active_layer_index]
-                    .medium
-                    .tiles()
-                    .canvas_dims();
+                let (cw, ch) = self.layers.active().medium.tiles().canvas_dims();
                 let is_premultiplied =
                     ctx.config.alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied;
                 self.viewport_renderer.render_to_view(
@@ -1884,9 +1979,7 @@ impl WatercolorEngine {
         self.queue.submit(Some(encoder.finish()));
 
         if let Some(slot_idx) = readback_slot {
-            self.layers[self.active_layer_index]
-                .medium
-                .arm_stats_readback(slot_idx);
+            self.layers.active_mut().medium.arm_stats_readback(slot_idx);
         }
         if let Some(frame) = acquired_frame {
             self.queue.present(frame);
@@ -1922,18 +2015,27 @@ impl WatercolorEngine {
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("headless_sim_batch"),
                 });
-            self.layers[self.active_layer_index]
-                .medium
-                .step_simulation_batch(&self.device, &self.queue, &mut enc, batch, step_dt);
+            self.layers.active_mut().medium.step_simulation_batch(
+                &self.device,
+                &self.queue,
+                &mut enc,
+                batch,
+                step_dt,
+            );
             self.queue.submit(Some(enc.finish()));
-            self.layers[self.active_layer_index]
+            self.layers
+                .active_mut()
                 .medium
                 .sync_tile_stats_blocking(&self.device, &self.queue);
             remaining -= batch;
         }
 
         self.composite_active_dirty_now();
-        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        if let Err(err) = self.device.poll(wgpu::PollType::wait_indefinitely()) {
+            self.record_gpu_error(format!(
+                "device.poll failed during step_simulation_headless: {err}"
+            ));
+        }
         self.refresh_telemetry(1.0 / step_dt);
     }
 
@@ -1989,7 +2091,7 @@ impl WatercolorEngine {
             &self.device,
             &self.queue,
             &mut encoder,
-            &mut self.layers[self.active_layer_index].medium,
+            &mut self.layers.active_mut().medium,
             active_id,
             active_opacity,
             active_blend,
@@ -2075,7 +2177,12 @@ impl WatercolorEngine {
             .map_async(wgpu::MapMode::Read, move |res| {
                 let _ = tx.send(res);
             });
-        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        if let Err(err) = self.device.poll(wgpu::PollType::wait_indefinitely()) {
+            let msg = format!("device.poll failed during offscreen readback: {err}");
+            self.record_gpu_error(msg.clone());
+            staging.unmap();
+            return Err(EngineError::Readback(msg));
+        }
 
         match rx.recv() {
             Ok(Ok(())) => {}
@@ -2157,7 +2264,7 @@ impl WatercolorEngine {
             brush_water_remaining: res.water_remaining,
             brush_pigment_remaining: res.pigment_remaining,
             layer_count: self.layers.len() as u32,
-            active_layer_index: self.active_layer_index as u32,
+            active_layer_index: self.layers.active_index() as u32,
             can_undo: self.undo_history.can_undo(),
             can_redo: self.undo_history.can_redo(),
             undo_steps: self.undo_history.undo_len() as u32,
@@ -2177,7 +2284,8 @@ impl WatercolorEngine {
         }
         self.brush.water = recipe.water.clamp(0.0, 1.0);
         self.brush.load = recipe.load.clamp(0.0, 1.0);
-        self.layers[self.active_layer_index]
+        self.layers
+            .active_mut()
             .medium
             .set_active_recipe(Some(recipe));
         self.refresh_telemetry(self.telemetry.sim_hz.max(30.0));
@@ -2235,7 +2343,7 @@ impl WatercolorEngine {
             load: 0.0,
         };
         let q = &self.queue;
-        let active = &mut self.layers[self.active_layer_index];
+        let active = self.layers.active_mut();
         active.medium.set_active_recipe(Some(self.brush.recipe));
         active.medium.reset_reservoir_for_rinse(q);
         self.refresh_telemetry(self.telemetry.sim_hz.max(30.0));
@@ -2352,7 +2460,7 @@ impl WatercolorEngine {
     }
 
     pub fn active_layer_index(&self) -> usize {
-        self.active_layer_index
+        self.layers.active_index()
     }
 
     pub fn layer_info(&self, idx: usize) -> Option<LayerInfo> {
@@ -2360,6 +2468,13 @@ impl WatercolorEngine {
     }
 
     pub fn add_layer(&mut self, name: &str) -> usize {
+        if self.layers.len() >= crate::document::MAX_LAYERS {
+            log::warn!(
+                "add_layer rejected: layer stack already at maximum limit ({})",
+                crate::document::MAX_LAYERS
+            );
+            return usize::MAX;
+        }
         self.flush_pending_dabs_on_active();
         let before_meta = self.capture_structural_snapshot(false);
 
@@ -2370,10 +2485,8 @@ impl WatercolorEngine {
         } else {
             name.trim().to_string()
         };
-        let insert_idx = (self.active_layer_index + 1).min(self.layers.len());
         let new_layer = self.create_fresh_layer(id, clean_name);
-        self.layers.insert(insert_idx, new_layer);
-        self.active_layer_index = insert_idx;
+        let insert_idx = self.layers.insert_above_active(new_layer);
         self.sync_active_layer_controls();
         self.rebuild_caches_and_recomposite();
 
@@ -2390,7 +2503,7 @@ impl WatercolorEngine {
     }
 
     pub fn duplicate_layer(&mut self, idx: usize) -> Option<usize> {
-        if idx >= self.layers.len() {
+        if idx >= self.layers.len() || self.layers.len() >= crate::document::MAX_LAYERS {
             return None;
         }
         self.flush_pending_dabs_on_active();
@@ -2421,9 +2534,7 @@ impl WatercolorEngine {
             dup.medium.refresh_wet_state();
         }
 
-        let insert_idx = idx + 1;
-        self.layers.insert(insert_idx, dup);
-        self.active_layer_index = insert_idx;
+        let insert_idx = self.layers.insert_at(idx + 1, dup, true);
         self.sync_active_layer_controls();
         self.rebuild_caches_and_recomposite();
 
@@ -2448,11 +2559,8 @@ impl WatercolorEngine {
         let before_meta = self.capture_structural_snapshot(false);
         let before_tiles = self.capture_all_layer_tiles_compressed(idx);
 
-        self.layers.remove(idx);
-        if self.active_layer_index >= self.layers.len() {
-            self.active_layer_index = self.layers.len() - 1;
-        } else if idx < self.active_layer_index {
-            self.active_layer_index -= 1;
+        if self.layers.remove(idx).is_none() {
+            return false;
         }
         self.sync_active_layer_controls();
         self.rebuild_caches_and_recomposite();
@@ -2473,12 +2581,12 @@ impl WatercolorEngine {
         if idx >= self.layers.len() {
             return false;
         }
-        if idx == self.active_layer_index {
+        if idx == self.layers.active_index() {
             return true;
         }
         self.flush_pending_dabs_on_active();
         self.finalize_active_stroke_undo();
-        self.active_layer_index = idx;
+        self.layers.select(idx);
         self.sync_active_layer_controls();
         self.rebuild_caches_and_recomposite();
         self.refresh_telemetry(self.target_sim_hz());
@@ -2491,15 +2599,10 @@ impl WatercolorEngine {
         }
         self.flush_pending_dabs_on_active();
         let before_meta = self.capture_structural_snapshot(false);
-        let active_id = self.active_layer().id;
 
-        let layer = self.layers.remove(from);
-        self.layers.insert(to, layer);
-        self.active_layer_index = self
-            .layers
-            .iter()
-            .position(|l| l.id == active_id)
-            .unwrap_or(0);
+        if !self.layers.move_item(from, to) {
+            return false;
+        }
         self.sync_active_layer_controls();
         self.rebuild_caches_and_recomposite();
 
@@ -2523,7 +2626,7 @@ impl WatercolorEngine {
             return;
         }
         layer.visible = visible;
-        if idx == self.active_layer_index {
+        if idx == self.layers.active_index() {
             self.active_layer_mut().medium.mark_all_tiles_dirty();
             self.composite_active_dirty_now();
         } else {
@@ -2544,7 +2647,7 @@ impl WatercolorEngine {
             return;
         }
         layer.opacity = op;
-        if idx == self.active_layer_index {
+        if idx == self.layers.active_index() {
             self.active_layer_mut().medium.mark_all_tiles_dirty();
             self.composite_active_dirty_now();
         } else {
@@ -2566,7 +2669,7 @@ impl WatercolorEngine {
             return true;
         }
         layer.blend_mode = blend_mode;
-        if idx == self.active_layer_index {
+        if idx == self.layers.active_index() {
             self.active_layer_mut().medium.mark_all_tiles_dirty();
             self.composite_active_dirty_now();
         } else {
@@ -2613,25 +2716,24 @@ impl WatercolorEngine {
         };
         let top_blend_mode = self.layers[idx].blend_mode;
         if top_opacity > 0.001 {
-            let (left, right) = self.layers.split_at_mut(idx);
-            let bottom = &mut left[idx - 1].medium;
-            let top = &right[0].medium;
-            self.compositor.merge_layer_down_gpu(
-                &self.device,
-                &self.queue,
-                bottom,
-                top,
-                top_opacity,
-                top_blend_mode,
-            );
+            if let Some((bottom_layer, top_layer)) = self.layers.split_adjacent_pair_mut(idx) {
+                self.compositor.merge_layer_down_gpu(
+                    &self.device,
+                    &self.queue,
+                    &mut bottom_layer.medium,
+                    &top_layer.medium,
+                    top_opacity,
+                    top_blend_mode,
+                );
+            }
         }
 
         self.layers.remove(idx);
-        self.active_layer_index = idx - 1;
+        self.layers.select(idx - 1);
         self.sync_active_layer_controls();
         self.rebuild_caches_and_recomposite();
 
-        let after_tiles = self.capture_all_layer_tiles_compressed(self.active_layer_index);
+        let after_tiles = self.capture_all_layer_tiles_compressed(self.layers.active_index());
         let after_meta = self.capture_structural_snapshot(false);
         self.undo_history.push(UndoDelta {
             label: "Fusionar hacia abajo".to_string(),
@@ -3492,7 +3594,93 @@ impl WatercolorEngine {
         &mut self,
         target_meta: Option<&StructuralStateSnapshot>,
         target_tiles: &BTreeMap<TileChannelKey, CompressedTilePayload>,
-    ) {
+    ) -> Result<(), EngineError> {
+        // Phase 1: Validate & decompress ALL tile deltas and structural metadata BEFORE mutating
+        // any engine state so a corrupted undo/redo step aborts cleanly with zero partial corruption.
+        let (gw, gh) = self.active_layer().medium.tiles().grid_dims();
+        let total_tiles = gw.saturating_mul(gh);
+
+        if let Some(meta) = target_meta {
+            if meta.layers.is_empty() {
+                return Err(EngineError::Io(
+                    "corrupted undo/redo structural snapshot: empty layer stack".to_string(),
+                ));
+            }
+        }
+
+        let decoded_tray: Option<Option<Vec<u8>>> = match target_meta.and_then(|m| m.tray.as_ref())
+        {
+            Some(tray) => Some(
+                CeramicMixingTray::decode_lz4_snapshot(&tray.tray_lz4).map_err(EngineError::Io)?,
+            ),
+            None => None,
+        };
+
+        let mut per_layer: BTreeMap<u64, Vec<engine_media::CapturedTileEntry>> = BTreeMap::new();
+        if target_tiles.len() >= 16 {
+            let work: Vec<(TileChannelKey, &CompressedTilePayload)> =
+                target_tiles.iter().map(|(&k, v)| (k, v)).collect();
+            let threads = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(4)
+                .min(8)
+                .min(work.len());
+            let chunk_size = work.len().div_ceil(threads);
+            let decoded_all: Vec<(TileChannelKey, Option<Vec<u8>>)> = std::thread::scope(
+                |scope| -> Result<Vec<_>, EngineError> {
+                    let handles: Vec<_> = work
+                        .chunks(chunk_size)
+                        .map(|chunk| {
+                            scope.spawn(move || -> Result<Vec<_>, EngineError> {
+                                let mut local = Vec::with_capacity(chunk.len());
+                                for &(k, payload) in chunk {
+                                    if k.tile_idx >= total_tiles {
+                                        return Err(EngineError::Io(format!(
+                                            "corrupted undo tile_idx {} out of bounds (max {total_tiles})",
+                                            k.tile_idx
+                                        )));
+                                    }
+                                    let decompressed =
+                                        decompress_tile_delta_checked(k.channel, payload)?;
+                                    local.push((k, decompressed));
+                                }
+                                Ok(local)
+                            })
+                        })
+                        .collect();
+                    let mut combined = Vec::with_capacity(work.len());
+                    for h in handles {
+                        let part = h.join().map_err(|_| {
+                            EngineError::Io("undo tile decompression worker panicked".to_string())
+                        })??;
+                        combined.extend(part);
+                    }
+                    Ok(combined)
+                },
+            )?;
+            for (key, decompressed) in decoded_all {
+                per_layer.entry(key.layer_id).or_default().push((
+                    (key.tile_idx, from_snapshot_channel(key.channel)),
+                    decompressed,
+                ));
+            }
+        } else {
+            for (&key, payload) in target_tiles {
+                if key.tile_idx >= total_tiles {
+                    return Err(EngineError::Io(format!(
+                        "corrupted undo tile_idx {} out of bounds (max {total_tiles})",
+                        key.tile_idx
+                    )));
+                }
+                let decompressed = decompress_tile_delta_checked(key.channel, payload)?;
+                per_layer.entry(key.layer_id).or_default().push((
+                    (key.tile_idx, from_snapshot_channel(key.channel)),
+                    decompressed,
+                ));
+            }
+        }
+
+        // Phase 2: All tile deltas and metadata validated — apply atomically.
         self.pending_dabs.clear();
         self.stroke_pipeline.reset();
         self.active_stroke_undo = None;
@@ -3506,91 +3694,81 @@ impl WatercolorEngine {
             {
                 self.apply_support_internal(meta.support_kind, meta.support_warmth);
             }
-            if let Some(tray) = meta.tray.as_ref() {
-                let _ = self.mixing_tray.restore_lz4_snapshot(
-                    &self.device,
-                    &self.queue,
-                    &tray.tray_lz4,
-                );
+            if let (Some(tray), Some(tray_opt)) = (meta.tray.as_ref(), decoded_tray) {
+                match tray_opt {
+                    Some(raw) => {
+                        if let Err(err) = self.mixing_tray.upload_raw_snapshot(&self.queue, &raw) {
+                            log::error!("unexpected tray upload mismatch during undo/redo: {err}");
+                        }
+                    }
+                    None => self.mixing_tray.clear(&self.device, &self.queue),
+                }
                 self.pigment_set = tray.pigment_set;
                 self.set_pigment_recipe(tray.active_recipe);
             }
 
-            // Reconstruct exact layer list order, metadata, and IDs while preserving GPU layers!
-            let mut existing: HashMap<u64, LayerState> =
-                self.layers.drain(..).map(|l| (l.id, l)).collect();
-            let mut rebuilt = Vec::with_capacity(meta.layers.len().max(1));
-            for info in &meta.layers {
-                let mut layer = existing
-                    .remove(&info.id)
-                    .unwrap_or_else(|| self.create_fresh_layer(info.id, info.name.clone()));
-                layer.name = info.name.clone();
-                layer.visible = info.visible;
-                layer.opacity = info.opacity;
-                layer.locked = info.locked;
-                layer.blend_mode = info.blend_mode;
-                rebuilt.push(layer);
-            }
-            if rebuilt.is_empty() {
-                rebuilt.push(self.create_fresh_layer(1, "Capa 1".to_string()));
-            }
-            self.layers = rebuilt;
-            self.active_layer_index = meta.active_layer_index.min(self.layers.len() - 1);
+            // Reconstruct exact layer list order, metadata, and IDs while preserving GPU layers
+            // and enforcing LayerStack's non-empty invariant!
+            let (cw, ch) = self.config.canvas_preset.dimensions();
+            let sim_params = self.current_sim_params();
+            let recipe = self.brush.recipe;
+            let dynamics = self.brush.dynamics;
+            let drying_paused = self.drying_paused;
+            let device = &self.device;
+            let queue = &self.queue;
+            let support_gpu = &self.support_gpu;
+            let pigment_uniform_buffer = &self.pigment_uniform_buffer;
+            let pipelines = &self.pipelines;
+
+            self.layers
+                .reconcile_by_key(
+                    &meta.layers,
+                    meta.active_layer_index,
+                    |l| l.id,
+                    |info| info.id,
+                    |layer, info| {
+                        layer.name = info.name.clone();
+                        layer.visible = info.visible;
+                        layer.opacity = info.opacity;
+                        layer.locked = info.locked;
+                        layer.blend_mode = info.blend_mode;
+                    },
+                    |info| {
+                        let mut medium = WatercolorMedium::new_shared(
+                            device,
+                            queue,
+                            cw,
+                            ch,
+                            Arc::clone(support_gpu),
+                            Arc::clone(pigment_uniform_buffer),
+                            Arc::clone(pipelines),
+                            sim_params,
+                        );
+                        medium.set_active_recipe(Some(recipe));
+                        medium.set_active_dynamics(dynamics);
+                        medium.set_drying_mode(if drying_paused {
+                            DryingMode::Paused
+                        } else {
+                            DryingMode::Normal
+                        });
+                        LayerState {
+                            id: info.id,
+                            name: info.name.clone(),
+                            visible: info.visible,
+                            opacity: info.opacity,
+                            locked: info.locked,
+                            blend_mode: info.blend_mode,
+                            medium,
+                        }
+                    },
+                )
+                .map_err(|e| EngineError::Io(format!("undo layer reconciliation failed: {e}")))?;
             rebuild_caches = true;
         }
 
-        // Group tile payloads by `layer_id` and batch-restore each affected layer (parallel LZ4 decompress)!
-        let mut per_layer: BTreeMap<u64, Vec<engine_media::CapturedTileEntry>> = BTreeMap::new();
-        if target_tiles.len() >= 16 {
-            let work: Vec<(TileChannelKey, &CompressedTilePayload)> =
-                target_tiles.iter().map(|(&k, v)| (k, v)).collect();
-            let threads = std::thread::available_parallelism()
-                .map(|n| n.get())
-                .unwrap_or(4)
-                .min(8)
-                .min(work.len());
-            let chunk_size = work.len().div_ceil(threads);
-            let mut decoded_all: Vec<(TileChannelKey, Option<Vec<u8>>)> =
-                Vec::with_capacity(work.len());
-            std::thread::scope(|scope| {
-                let handles: Vec<_> = work
-                    .chunks(chunk_size)
-                    .map(|chunk| {
-                        scope.spawn(move || {
-                            let mut local = Vec::with_capacity(chunk.len());
-                            for &(k, payload) in chunk {
-                                if let Ok(decompressed) = payload.decompress() {
-                                    local.push((k, decompressed));
-                                }
-                            }
-                            local
-                        })
-                    })
-                    .collect();
-                for h in handles {
-                    if let Ok(part) = h.join() {
-                        decoded_all.extend(part);
-                    }
-                }
-            });
-            for (key, decompressed) in decoded_all {
-                per_layer.entry(key.layer_id).or_default().push((
-                    (key.tile_idx, from_snapshot_channel(key.channel)),
-                    decompressed,
-                ));
-            }
-        } else {
-            for (key, payload) in target_tiles {
-                if let Ok(decompressed) = payload.decompress() {
-                    per_layer.entry(key.layer_id).or_default().push((
-                        (key.tile_idx, from_snapshot_channel(key.channel)),
-                        decompressed,
-                    ));
-                }
-            }
-        }
+        let active_idx = self.layers.active_index();
         for (layer_id, entries) in per_layer {
-            if let Some(idx) = self.layers.iter().position(|l| l.id == layer_id) {
+            if let Some(idx) = self.layers.position(|l| l.id == layer_id) {
                 let borrowed: Vec<engine_media::RestoreTileEntry<'_>> =
                     entries.iter().map(|(k, v)| (*k, v.as_deref())).collect();
                 self.layers[idx].medium.tiles_mut().restore_tiles_bytes(
@@ -3599,7 +3777,7 @@ impl WatercolorEngine {
                     &borrowed,
                 );
                 self.layers[idx].medium.refresh_wet_state();
-                if idx != self.active_layer_index {
+                if idx != active_idx {
                     rebuild_caches = true;
                 }
             }
@@ -3613,6 +3791,7 @@ impl WatercolorEngine {
             self.composite_active_dirty_now();
         }
         self.refresh_telemetry(self.target_sim_hz());
+        Ok(())
     }
 
     pub fn undo(&mut self) -> bool {
@@ -3622,7 +3801,15 @@ impl WatercolorEngine {
         let Some(delta) = self.undo_history.pop_undo() else {
             return false;
         };
-        self.apply_undo_state(delta.before_meta.as_ref(), &delta.before_tiles);
+        if let Err(err) = self.apply_undo_state(delta.before_meta.as_ref(), &delta.before_tiles) {
+            log::error!(
+                "undo step '{}' aborted due to corrupted delta: {err}",
+                delta.label
+            );
+            self.undo_history.push_undo_without_clearing_redo(delta);
+            self.refresh_telemetry(self.target_sim_hz());
+            return false;
+        }
         self.undo_history.push_redo(delta);
         self.refresh_telemetry(self.target_sim_hz());
         true
@@ -3635,7 +3822,15 @@ impl WatercolorEngine {
         let Some(delta) = self.undo_history.pop_redo() else {
             return false;
         };
-        self.apply_undo_state(delta.after_meta.as_ref(), &delta.after_tiles);
+        if let Err(err) = self.apply_undo_state(delta.after_meta.as_ref(), &delta.after_tiles) {
+            log::error!(
+                "redo step '{}' aborted due to corrupted delta: {err}",
+                delta.label
+            );
+            self.undo_history.push_redo(delta);
+            self.refresh_telemetry(self.target_sim_hz());
+            return false;
+        }
         self.undo_history.push_undo_without_clearing_redo(delta);
         self.refresh_telemetry(self.target_sim_hz());
         true
@@ -3668,7 +3863,7 @@ impl WatercolorEngine {
             .collect();
 
         let manifest = DocumentManifest {
-            schema_version: 1,
+            schema_version: crate::document::AVPP_SCHEMA_VERSION,
             app_version: env!("CARGO_PKG_VERSION").to_string(),
             canvas_preset: self.config.canvas_preset,
             width: cw,
@@ -3679,7 +3874,7 @@ impl WatercolorEngine {
             support_seed: self.config.paper_seed,
             pigment_set: self.pigment_set,
             custom_pigments,
-            active_layer_index: self.active_layer_index,
+            active_layer_index: self.layers.active_index(),
             layers: self.layers.iter().map(LayerState::info).collect(),
         };
 
@@ -3720,42 +3915,96 @@ impl WatercolorEngine {
         crate::document::save_avpp_atomic(path, &archive)
     }
 
+    /// Transactionally load an `.avpp` document from `path`.
+    ///
+    /// Decodes and validates the entire archive, custom pigments, mixing tray LZ4 buffer, and all
+    /// sparse layer tile pools into local temporaries FIRST, and ONLY swaps into `self` once every
+    /// fallible step succeeds. On any error, the previously open document, layers, tray, and undo
+    /// history remain completely intact and renderable.
     pub fn load_avpp(&mut self, path: &Path) -> Result<(), EngineError> {
         let archive = crate::document::load_avpp_for_engine(path)?;
         let m = &archive.manifest;
 
-        self.reset_document_headers_without_layers(
-            m.canvas_preset,
-            m.support_kind,
-            m.support_warmth,
-            m.support_seed,
-        );
-        self.pigment_set = m.pigment_set;
-
-        // Restore custom `+` pigments (slots 14..15).
-        self.custom_pigments = [None, None];
+        // 1. Strictly validate custom `+` pigments (slots 14..=15) without mutating `self`.
+        let mut new_custom_pigments: [Option<CustomPigmentEntry>; 2] = [None, None];
         for cp in &m.custom_pigments {
-            if cp.slot == 14 {
-                self.custom_pigments[0] = Some(cp.clone());
-            } else if cp.slot == 15 {
-                self.custom_pigments[1] = Some(cp.clone());
+            let idx = match cp.slot {
+                crate::document::CUSTOM_PIGMENT_SLOT_MIN => 0usize,
+                crate::document::CUSTOM_PIGMENT_SLOT_MAX => 1usize,
+                other => {
+                    return Err(EngineError::Io(format!(
+                        "invalid custom pigment slot {other} in .avpp manifest (expected 14 or 15)"
+                    )));
+                }
+            };
+            if new_custom_pigments[idx].is_some() {
+                return Err(EngineError::Io(format!(
+                    "duplicate custom pigment slot {} in .avpp manifest",
+                    cp.slot
+                )));
             }
+            new_custom_pigments[idx] = Some(cp.clone());
         }
-        self.upload_pigment_table();
 
-        // Restore 512x512 ceramic mixing tray.
-        self.mixing_tray
-            .restore_lz4_snapshot(&self.device, &self.queue, &archive.mixing_tray.tray_lz4)
+        // 2. Decode & validate ceramic mixing tray LZ4 purely on CPU without touching GPU tray buffers.
+        let decoded_tray = CeramicMixingTray::decode_lz4_snapshot(&archive.mixing_tray.tray_lz4)
             .map_err(EngineError::Io)?;
 
-        // Restore full multi-layer stack & sparse LZ4 tile payloads directly into GPU staging.
-        let mut restored_layers = Vec::with_capacity(archive.layer_archives.len().max(1));
+        // 3. Prepare local support GPU resources without mutating cached GPU uniforms yet.
+        let (cw, ch) = m.canvas_preset.dimensions();
+        let support_warmth = if m.support_warmth.is_finite() {
+            m.support_warmth.clamp(0.0, 1.0)
+        } else {
+            m.support_kind.default_warmth()
+        };
+        let support_desc = SupportDescriptor::for_kind(
+            m.support_kind,
+            m.canvas_preset.px_per_mm(),
+            support_warmth,
+            m.support_seed,
+        );
+        let support_key = (m.support_kind, m.support_seed);
+        let (new_support_gpu, support_was_cached) = if let Some(cached) =
+            self.support_cache.get(&support_key)
+        {
+            (Arc::clone(cached), true)
+        } else {
+            let support_map =
+                ProceduralColdPressSupport::generate(SUPPORT_TEXTURE_SIZE, support_desc.clone());
+            let uploaded = Arc::new(SupportGpuResources::upload(
+                &self.device,
+                &self.queue,
+                &support_map,
+            ));
+            (uploaded, false)
+        };
+
+        // 4. Build all restored layers and decompress/upload their LZ4 tiles into fresh local GPU pools.
+        let load_sim_params = WatercolorSimParams {
+            drying_rate: self.drying_speed,
+            gravity: [self.gravity.x, self.gravity.y],
+            paper_px_per_mm: m.canvas_preset.px_per_mm(),
+            paper_seed: m.support_seed as u32,
+            ..WatercolorSimParams::default()
+        };
+        let mut restored_layers = Vec::with_capacity(archive.layer_archives.len());
         let mut max_id = 0u64;
         for la in &archive.layer_archives {
             max_id = max_id.max(la.info.id);
-            let mut layer = self.create_fresh_layer(la.info.id, la.info.name.clone());
+            let mut layer = self.create_layer_with_params(
+                la.info.id,
+                la.info.name.clone(),
+                (cw, ch),
+                Arc::clone(&new_support_gpu),
+                load_sim_params,
+                archive.mixing_tray.active_recipe,
+            );
             layer.visible = la.info.visible;
-            layer.opacity = la.info.opacity.clamp(0.0, 1.0);
+            layer.opacity = if la.info.opacity.is_finite() {
+                la.info.opacity.clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
             layer.locked = la.info.locked;
             layer.blend_mode = la.info.blend_mode;
 
@@ -3773,16 +4022,55 @@ impl WatercolorEngine {
             restored_layers.push(layer);
         }
 
-        if restored_layers.is_empty() {
-            restored_layers.push(self.create_fresh_layer(1, "Capa 1".to_string()));
-            max_id = 1;
+        let new_layer_stack = LayerStack::try_from_vec(restored_layers, m.active_layer_index)
+            .map_err(|e| EngineError::Io(format!("invalid restored layer stack: {e}")))?;
+
+        // 5. Infallible transactional commit — every fallible operation has already succeeded!
+        self.config.canvas_preset = m.canvas_preset;
+        self.config.paper_seed = m.support_seed;
+        self.support_kind = m.support_kind;
+        self.support_warmth = support_warmth;
+        if support_was_cached {
+            new_support_gpu.write_descriptor_uniform(&self.queue, &support_desc);
+        } else {
+            if self.support_cache.len() >= 8 {
+                self.support_cache.clear();
+            }
+            self.support_cache
+                .insert(support_key, Arc::clone(&new_support_gpu));
         }
-        self.layers = restored_layers;
-        self.next_layer_id = max_id + 1;
-        self.active_layer_index = m.active_layer_index.min(self.layers.len() - 1);
+        self.support_gpu = new_support_gpu;
+
+        self.pending_dabs.clear();
+        self.stroke_pipeline.reset();
+        self.active_stroke_undo = None;
+        self.pending_tray_undo = None;
+        self.undo_history.clear();
+        self.sim_accumulator = 0.0;
+
+        self.compositor.resize_canvas(&self.device, cw, ch);
+        self.viewport_renderer
+            .bind_composite(&self.device, self.compositor.composite_view());
+
+        self.pigment_set = m.pigment_set;
+        self.custom_pigments = new_custom_pigments;
+        self.custom_pigment_gen = self.custom_pigment_gen.wrapping_add(1);
+        self.upload_pigment_table();
+
+        match decoded_tray {
+            Some(raw) => {
+                if let Err(err) = self.mixing_tray.upload_raw_snapshot(&self.queue, &raw) {
+                    log::error!("unexpected tray upload mismatch after decode: {err}");
+                    self.mixing_tray.clear(&self.device, &self.queue);
+                }
+            }
+            None => self.mixing_tray.clear(&self.device, &self.queue),
+        }
+
+        self.layers.replace(new_layer_stack);
+        self.next_layer_id = max_id.saturating_add(1);
         self.sync_active_layer_controls();
         self.set_pigment_recipe(archive.mixing_tray.active_recipe);
-        self.undo_history.clear();
         self.rebuild_caches_and_recomposite();
         self.refresh_telemetry(self.target_sim_hz());
         Ok(())
@@ -4957,7 +5245,9 @@ mod tests {
             slice.map_async(wgpu::MapMode::Read, move |res| {
                 let _ = tx.send(res);
             });
-            let _ = eng.device.poll(wgpu::PollType::wait_indefinitely());
+            eng.device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .expect("poll readback buffer");
             rx.recv()
                 .expect("map channel")
                 .expect("map readback buffer");
@@ -5020,5 +5310,276 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn corrupted_undo_and_redo_deltas_abort_without_partial_tile_corruption() {
+        let mut engine =
+            WatercolorEngine::new_headless(EngineConfig::default()).expect("headless GPU init");
+        engine.set_tool(ToolKind::WatercolorMop);
+        engine.set_pigment(PigmentId::UltramarineBlue);
+        engine.set_brush_size(180.0);
+        engine.set_brush_water(0.75);
+        engine.set_brush_load(0.90);
+
+        // Paint a long stroke spanning many tiles (>= 16 tile-channel entries so BOTH parallel
+        // and sequential decompression paths can be exercised).
+        let mut t = 0.0f64;
+        helper_stroke_line(
+            &mut engine,
+            [200.0, 1024.0],
+            [1800.0, 1024.0],
+            40,
+            0.90,
+            1.25,
+            &mut t,
+        );
+        engine.dry_instantly();
+        assert!(engine.can_undo());
+
+        // Paint a second smaller stroke (< 16 tile-channel entries if graphite, or wet stroke).
+        engine.set_tool(ToolKind::Graphite6B);
+        engine.set_brush_size(64.0);
+        helper_stroke_line(
+            &mut engine,
+            [400.0, 500.0],
+            [700.0, 500.0],
+            12,
+            0.85,
+            0.90,
+            &mut t,
+        );
+        assert!(engine.undo_history.undo_len() >= 2);
+
+        // 1. Corrupt ONE tile in the top (sequential <16 tiles) undo delta while keeping all other
+        //    entries valid; undo() MUST return false with ZERO partial tile changes.
+        let canvas_before_seq = engine
+            .render_to_rgba8_display_p3(256, 256)
+            .expect("snapshot before seq undo");
+        let undo_len_before = engine.undo_history.undo_len();
+        let mut seq_delta = engine.undo_history.pop_undo().expect("pop seq delta");
+        assert!(
+            seq_delta.before_tiles.len() >= 2,
+            "expected multi-tile graphite stroke delta, got {}",
+            seq_delta.before_tiles.len()
+        );
+        let (&corrupt_key, _) = seq_delta.before_tiles.iter().last().unwrap();
+        let original_payload = seq_delta.before_tiles.get(&corrupt_key).unwrap().clone();
+        // Inject a forged 2 GiB LZ4 prefix into the last tile entry.
+        let mut forged = Vec::new();
+        forged.extend_from_slice(&(2u32 * 1024 * 1024 * 1024).to_le_bytes());
+        forged.extend_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF]);
+        seq_delta.before_tiles.insert(
+            corrupt_key,
+            CompressedTilePayload {
+                lz4_bytes: Some(forged),
+            },
+        );
+        engine
+            .undo_history
+            .push_undo_without_clearing_redo(seq_delta);
+
+        assert!(
+            !engine.undo(),
+            "undo with corrupted 2 GiB LZ4 prefix must abort and return false"
+        );
+        assert!(
+            !engine.can_redo(),
+            "aborted undo must not push onto redo stack"
+        );
+        assert_eq!(
+            engine.undo_history.undo_len(),
+            undo_len_before,
+            "aborted undo must leave undo stack length unchanged"
+        );
+        let canvas_after_failed_seq = engine
+            .render_to_rgba8_display_p3(256, 256)
+            .expect("snapshot after failed seq undo");
+        assert_eq!(
+            canvas_after_failed_seq, canvas_before_seq,
+            "aborted undo must not partially corrupt ANY tile on canvas"
+        );
+        engine
+            .tick_and_render(1.0 / 60.0)
+            .expect("tick_and_render after aborted undo");
+
+        // Restore the original valid payload so we can test redo corruption cleanly.
+        let mut fixed_delta = engine.undo_history.pop_undo().expect("pop seq delta");
+        fixed_delta
+            .before_tiles
+            .insert(corrupt_key, original_payload);
+        // Corrupt ONE entry in `after_tiles` with a truncated/wrong-length LZ4 payload!
+        let (&after_corrupt_key, _) = fixed_delta.after_tiles.iter().last().unwrap();
+        fixed_delta.after_tiles.insert(
+            after_corrupt_key,
+            CompressedTilePayload::from_raw(&[0xAAu8; 64]), // valid LZ4, wrong byte length for tile!
+        );
+        engine
+            .undo_history
+            .push_undo_without_clearing_redo(fixed_delta);
+
+        assert!(engine.undo(), "valid undo must succeed");
+        let canvas_after_valid_undo = engine
+            .render_to_rgba8_display_p3(256, 256)
+            .expect("snapshot after valid undo");
+        assert_ne!(
+            canvas_after_valid_undo, canvas_before_seq,
+            "valid undo must visibly revert the graphite stroke"
+        );
+
+        // Now redo() must detect the wrong-length tile via `decompress_tile_delta_checked` and abort!
+        assert!(
+            !engine.redo(),
+            "redo with mismatched decompressed tile length must abort and return false"
+        );
+        let canvas_after_failed_redo = engine
+            .render_to_rgba8_display_p3(256, 256)
+            .expect("snapshot after failed redo");
+        assert_eq!(
+            canvas_after_failed_redo, canvas_after_valid_undo,
+            "aborted redo must leave canvas completely unchanged"
+        );
+
+        // 2. Also test the parallel decompression path (>= 16 tiles in before_tiles).
+        let canvas_before_par = engine
+            .render_to_rgba8_display_p3(256, 256)
+            .expect("snapshot before parallel undo");
+        let mut par_delta = engine.undo_history.pop_undo().expect("pop dry/wet delta");
+        // Ensure >= 16 entries exist in before_tiles so the parallel worker path executes.
+        let layer_id = engine.active_layer().id;
+        let valid_tile = CompressedTilePayload::from_raw(&vec![0u8; 8192]);
+        for ti in 0..18u32 {
+            par_delta
+                .before_tiles
+                .entry(TileChannelKey {
+                    layer_id,
+                    tile_idx: ti,
+                    channel: SnapshotChannel::FluidHalf,
+                })
+                .or_insert_with(|| valid_tile.clone());
+        }
+        assert!(par_delta.before_tiles.len() >= 16);
+        let (&par_corrupt_key, _) = par_delta.before_tiles.iter().last().unwrap();
+        par_delta.before_tiles.insert(
+            par_corrupt_key,
+            CompressedTilePayload {
+                lz4_bytes: Some(vec![0x00, 0x20, 0x00, 0x00, 0xFF, 0xFF, 0xFF]), // corrupt LZ4 stream
+            },
+        );
+        engine
+            .undo_history
+            .push_undo_without_clearing_redo(par_delta);
+
+        assert!(
+            !engine.undo(),
+            "parallel undo with one corrupt tile among >=16 entries must abort and return false"
+        );
+        let canvas_after_failed_par = engine
+            .render_to_rgba8_display_p3(256, 256)
+            .expect("snapshot after failed parallel undo");
+        assert_eq!(
+            canvas_after_failed_par, canvas_before_par,
+            "aborted parallel undo must leave canvas bit-for-bit intact"
+        );
+    }
+
+    #[test]
+    fn wgpu_uncaptured_error_and_device_lost_callbacks_record_state_without_panicking() {
+        let engine =
+            WatercolorEngine::new_headless(EngineConfig::default()).expect("headless GPU init");
+        assert!(!engine.is_device_lost());
+        assert_eq!(engine.last_gpu_error(), None);
+
+        // 1. Trigger a harmless uncaptured wgpu validation error (copy out-of-bounds) without an
+        //    error scope: must NOT panic and must populate `last_gpu_error()`.
+        let small_buf = engine.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("test_uncaptured_err_src"),
+            size: 16,
+            usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut enc = engine
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("test_uncaptured_err_enc"),
+            });
+        // Intentional invalid copy size (64 > 16) raises a wgpu validation error.
+        enc.copy_buffer_to_buffer(&small_buf, 0, &small_buf, 0, 64);
+        let _ = enc.finish();
+        let _ = engine.device.poll(wgpu::PollType::Poll);
+
+        let err_msg = engine
+            .last_gpu_error()
+            .expect("uncaptured wgpu validation error must be recorded");
+        assert!(
+            err_msg.contains("wgpu uncaptured error"),
+            "unexpected GPU error message: {err_msg}"
+        );
+        assert!(
+            !engine.is_device_lost(),
+            "validation error alone must not mark device lost"
+        );
+
+        // 2. Destroying the device and draining its queues via `wait_indefinitely` must invoke
+        //    `set_device_lost_callback` without panicking and flip `is_device_lost()` to true.
+        engine.device.destroy();
+        let _ = engine.device.poll(wgpu::PollType::wait_indefinitely());
+        assert!(
+            engine.is_device_lost(),
+            "device.destroy() must mark engine.is_device_lost() == true"
+        );
+        let lost_msg = engine
+            .last_gpu_error()
+            .expect("device lost message must be recorded");
+        assert!(
+            lost_msg.contains("wgpu device lost"),
+            "unexpected device-lost message: {lost_msg}"
+        );
+    }
+
+    #[test]
+    fn restore_layer_tile_lz4_rejects_out_of_range_tile_idx_without_wiping_layer() {
+        let mut engine =
+            WatercolorEngine::new_headless(EngineConfig::default()).expect("headless GPU init");
+        let mut t = 0.0f64;
+        engine.set_tool(ToolKind::Graphite6B);
+        engine.set_brush_size(80.0);
+        helper_stroke_line(
+            &mut engine,
+            [900.0, 1024.0],
+            [1150.0, 1024.0],
+            12,
+            0.90,
+            1.0,
+            &mut t,
+        );
+        let graphite_before = engine.active_layer_graphite_tiles();
+        assert!(graphite_before > 0);
+
+        let total_tiles = engine.active_layer().medium.tiles().total_tiles();
+        let valid_graphite_lz4 =
+            lz4_flex::compress_prepend_size(&vec![0u8; engine_media::GRAPHITE_TILE_BYTES as usize]);
+        let res = engine
+            .layers
+            .active_mut()
+            .medium
+            .tiles_mut()
+            .restore_layer_tile_lz4(
+                &engine.device,
+                &engine.queue,
+                &[(
+                    (total_tiles, TileChannelKind::Graphite),
+                    valid_graphite_lz4.as_slice(),
+                )],
+            );
+        assert!(
+            res.is_err(),
+            "out-of-range tile_idx {total_tiles} must return Err instead of silently continuing"
+        );
+        assert_eq!(
+            engine.active_layer_graphite_tiles(),
+            graphite_before,
+            "failed restore_layer_tile_lz4 must leave existing layer tiles intact"
+        );
     }
 }

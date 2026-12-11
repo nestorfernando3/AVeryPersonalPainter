@@ -142,12 +142,15 @@ pub fn snap_logical_point_into_nearest_well(x: f32, y: f32) -> ([f32; 2], u32) {
         best_id,
     )
 }
-const LEGACY_TRAY_SIZE: u32 = 512;
+/// Legacy ceramic mixing tray resolution (`512x512`, supported for `.avpp` backward compatibility).
+pub const LEGACY_TRAY_SIZE: u32 = 512;
 const TRAY_STRIDE_U32: usize = 10;
 const TRAY_PIXEL_BYTES: u64 = (TRAY_STRIDE_U32 * 4) as u64;
-const TRAY_BUFFER_BYTES: u64 =
+/// Exact uncompressed byte size of the native `MIXING_TRAY_SIZE x MIXING_TRAY_SIZE` (`672x672`) tray buffer.
+pub const TRAY_BUFFER_BYTES: u64 =
     (MIXING_TRAY_SIZE as u64) * (MIXING_TRAY_SIZE as u64) * TRAY_PIXEL_BYTES;
-const LEGACY_TRAY_BUFFER_BYTES: u64 =
+/// Exact uncompressed byte size of a legacy `LEGACY_TRAY_SIZE x LEGACY_TRAY_SIZE` (`512x512`) tray buffer.
+pub const LEGACY_TRAY_BUFFER_BYTES: u64 =
     (LEGACY_TRAY_SIZE as u64) * (LEGACY_TRAY_SIZE as u64) * TRAY_PIXEL_BYTES;
 const TRAY_RGBA8_BYTES: u64 = (MIXING_TRAY_SIZE as u64) * (MIXING_TRAY_SIZE as u64) * 4;
 const SAMPLE_TAP_COUNT: usize = 5;
@@ -179,7 +182,7 @@ struct TrayStrokeUniformGpu {
 
 const _: () = assert!(core::mem::size_of::<TrayStrokeUniformGpu>() == 208);
 
-/// Live `512x512` non-absorbent GPU sculpted porcelain mixing table.
+/// Live `672x672` (`MIXING_TRAY_SIZE`) non-absorbent GPU sculpted porcelain mixing table.
 pub struct CeramicMixingTray {
     _pigment_uniform_buffer: Arc<wgpu::Buffer>,
     uniform_buffer: wgpu::Buffer,
@@ -612,7 +615,11 @@ impl CeramicMixingTray {
             .map_async(wgpu::MapMode::Read, move |r| {
                 let _ = tx.send(r);
             });
-        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        if let Err(err) = device.poll(wgpu::PollType::wait_indefinitely()) {
+            log::warn!("mixing tray sample_total_concentration_at device.poll failed: {err}");
+            self.sample_staging.unmap();
+            return 0.0;
+        }
         if !matches!(rx.recv(), Ok(Ok(()))) {
             return 0.0;
         }
@@ -681,7 +688,11 @@ impl CeramicMixingTray {
             .map_async(wgpu::MapMode::Read, move |r| {
                 let _ = tx.send(r);
             });
-        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        if let Err(err) = device.poll(wgpu::PollType::wait_indefinitely()) {
+            log::warn!("mixing tray read_mapped_sample_staging device.poll failed: {err}");
+            self.sample_staging.unmap();
+            return *fallback;
+        }
         if !matches!(rx.recv(), Ok(Ok(()))) {
             return *fallback;
         }
@@ -736,8 +747,9 @@ impl CeramicMixingTray {
         }
     }
 
-    /// Stroke the `512x512` sculpted porcelain mixing table in pixel coordinates `[0.0, 512.0]` (Y-down),
-    /// blending `active_recipe` smoothly on porcelain and returning the bidirectionally picked-up recipe!
+    /// Stroke the `672x672` (`MIXING_TRAY_SIZE`) sculpted porcelain mixing table in logical
+    /// coordinates `[0.0, MIXING_TRAY_LOGICAL_SIZE]` (Y-down), blending `active_recipe` smoothly on
+    /// porcelain and returning the bidirectionally picked-up recipe!
     #[allow(clippy::too_many_arguments)]
     pub fn stroke(
         &mut self,
@@ -886,7 +898,8 @@ impl CeramicMixingTray {
         }
     }
 
-    /// Sample exact 16-slot pigment recipe at tray pixel coordinate `(x, y)` in `[0.0, 512.0]`.
+    /// Sample exact 16-slot pigment recipe at logical coordinate `(x, y)` in
+    /// `[0.0, MIXING_TRAY_LOGICAL_SIZE]`.
     pub fn sample(
         &self,
         device: &wgpu::Device,
@@ -913,7 +926,8 @@ impl CeramicMixingTray {
         queue.submit(Some(enc.finish()));
     }
 
-    /// Render the `512x512` sculpted porcelain mixing table directly into Display P3 RGBA8 bytes (`512*512*4`).
+    /// Render the `672x672` (`MIXING_TRAY_SIZE`) sculpted porcelain mixing table directly into
+    /// Display P3 RGBA8 bytes (`MIXING_TRAY_SIZE * MIXING_TRAY_SIZE * 4`).
     pub fn render_rgba8(
         &self,
         device: &wgpu::Device,
@@ -957,7 +971,9 @@ impl CeramicMixingTray {
             .map_async(wgpu::MapMode::Read, move |r| {
                 let _ = tx.send(r);
             });
-        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|e| format!("mixing tray device.poll failed: {e}"))?;
         match rx.recv() {
             Ok(Ok(())) => {}
             Ok(Err(e)) => return Err(format!("mixing tray map_async failed: {e}")),
@@ -975,7 +991,8 @@ impl CeramicMixingTray {
         Ok(out)
     }
 
-    /// Capture the full `512x512` 16-slot ceramic tray GPU state as LZ4-compressed bytes (for `.avpp` & undo).
+    /// Capture the full `672x672` (`MIXING_TRAY_SIZE`) 16-slot ceramic tray GPU state as
+    /// LZ4-compressed bytes (for `.avpp` & undo).
     pub fn capture_lz4_snapshot(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Vec<u8> {
         let staging = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("mixing_tray_snapshot_staging"),
@@ -999,7 +1016,11 @@ impl CeramicMixingTray {
         staging.slice(..).map_async(wgpu::MapMode::Read, move |r| {
             let _ = tx.send(r);
         });
-        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        if let Err(err) = device.poll(wgpu::PollType::wait_indefinitely()) {
+            log::warn!("mixing tray capture_lz4_snapshot device.poll failed: {err}");
+            staging.unmap();
+            return Vec::new();
+        }
         let compressed = if matches!(rx.recv(), Ok(Ok(()))) {
             if let Ok(mapped) = staging.slice(..).get_mapped_range() {
                 lz4_flex::compress_prepend_size(&mapped)
@@ -1013,6 +1034,60 @@ impl CeramicMixingTray {
         compressed
     }
 
+    /// Decode and validate a size-prepended LZ4 ceramic tray snapshot purely on CPU BEFORE
+    /// allocating or touching GPU state.
+    ///
+    /// Strictly validates the 4-byte little-endian uncompressed size prefix against
+    /// `TRAY_BUFFER_BYTES` (native `672x672`) or `LEGACY_TRAY_BUFFER_BYTES` (legacy `512x512`,
+    /// bilinearly upsampled to `672x672`) before allocating any buffer.
+    /// Returns `Ok(None)` when `lz4_bytes` is empty (representing a clean empty tray).
+    pub fn decode_lz4_snapshot(lz4_bytes: &[u8]) -> Result<Option<Vec<u8>>, String> {
+        if lz4_bytes.is_empty() {
+            return Ok(None);
+        }
+        if lz4_bytes.len() < 4 {
+            return Err(format!(
+                "mixing tray lz4 payload truncated ({} bytes < 4-byte size prefix)",
+                lz4_bytes.len()
+            ));
+        }
+        let declared_len =
+            u32::from_le_bytes([lz4_bytes[0], lz4_bytes[1], lz4_bytes[2], lz4_bytes[3]]) as u64;
+        if declared_len != TRAY_BUFFER_BYTES && declared_len != LEGACY_TRAY_BUFFER_BYTES {
+            return Err(format!(
+                "mixing tray snapshot declared size {declared_len} rejected: expected {TRAY_BUFFER_BYTES} ({MIXING_TRAY_SIZE}x{MIXING_TRAY_SIZE}) or {LEGACY_TRAY_BUFFER_BYTES} (legacy {LEGACY_TRAY_SIZE}x{LEGACY_TRAY_SIZE})"
+            ));
+        }
+        let expected = declared_len as usize;
+        let mut raw = vec![0u8; expected];
+        let written = lz4_flex::block::decompress_into(&lz4_bytes[4..], &mut raw)
+            .map_err(|e| format!("mixing tray lz4 decompress failed: {e}"))?;
+        if written != expected {
+            return Err(format!(
+                "mixing tray lz4 decompressed size mismatch: declared {expected}, got {written}"
+            ));
+        }
+        if declared_len == LEGACY_TRAY_BUFFER_BYTES {
+            Ok(Some(Self::upsample_legacy_512_to_672(&raw)))
+        } else {
+            Ok(Some(raw))
+        }
+    }
+
+    /// Upload an already-validated native `TRAY_BUFFER_BYTES` raw tray buffer into both GPU ping-pong
+    /// buffers (infallible once length matches `TRAY_BUFFER_BYTES`; used by transactional `.avpp` load).
+    pub fn upload_raw_snapshot(&mut self, queue: &wgpu::Queue, raw: &[u8]) -> Result<(), String> {
+        if raw.len() as u64 != TRAY_BUFFER_BYTES {
+            return Err(format!(
+                "mixing tray raw upload size mismatch: got {}, expected {TRAY_BUFFER_BYTES}",
+                raw.len()
+            ));
+        }
+        queue.write_buffer(&self.tray_buffers[0], 0, raw);
+        queue.write_buffer(&self.tray_buffers[1], 0, raw);
+        Ok(())
+    }
+
     /// Restore a previously captured LZ4-compressed ceramic tray snapshot back to GPU.
     /// Accepts BOTH native `672x672` snapshots AND legacy `512x512` snapshots (bilinearly upsampled
     /// to `672x672` for seamless backward compatibility with older `.avpp` files).
@@ -1022,27 +1097,13 @@ impl CeramicMixingTray {
         queue: &wgpu::Queue,
         lz4_bytes: &[u8],
     ) -> Result<(), String> {
-        if lz4_bytes.is_empty() {
-            self.clear(device, queue);
-            return Ok(());
+        match Self::decode_lz4_snapshot(lz4_bytes)? {
+            None => {
+                self.clear(device, queue);
+                Ok(())
+            }
+            Some(native_raw) => self.upload_raw_snapshot(queue, &native_raw),
         }
-        let raw = lz4_flex::decompress_size_prepended(lz4_bytes)
-            .map_err(|e| format!("mixing tray lz4 decompress failed: {e}"))?;
-        let uploaded: std::borrow::Cow<'_, [u8]> = if raw.len() as u64 == TRAY_BUFFER_BYTES {
-            std::borrow::Cow::Borrowed(&raw)
-        } else if raw.len() as u64 == LEGACY_TRAY_BUFFER_BYTES {
-            std::borrow::Cow::Owned(Self::upsample_legacy_512_to_672(&raw))
-        } else {
-            return Err(format!(
-                "mixing tray snapshot size mismatch: got {}, expected {} (672x672) or {} (legacy 512x512)",
-                raw.len(),
-                TRAY_BUFFER_BYTES,
-                LEGACY_TRAY_BUFFER_BYTES
-            ));
-        };
-        queue.write_buffer(&self.tray_buffers[0], 0, &uploaded);
-        queue.write_buffer(&self.tray_buffers[1], 0, &uploaded);
-        Ok(())
     }
 
     fn upsample_legacy_512_to_672(raw_512: &[u8]) -> Vec<u8> {
@@ -1154,7 +1215,7 @@ mod tests {
             (380.0, 128.0),
             (256.0, 250.0),
             (0.0, 0.0),
-            (512.0, 512.0),
+            (MIXING_TRAY_LOGICAL_SIZE, MIXING_TRAY_LOGICAL_SIZE),
             (f32::NAN, f32::INFINITY),
         ];
         for (x, y) in divider_points {
@@ -1183,5 +1244,47 @@ mod tests {
                 "snapped point ({sx}, {sy}) from ({x}, {y}) has insufficient interior clearance sdf={sdf}"
             );
         }
+    }
+
+    #[test]
+    fn decode_lz4_snapshot_rejects_malicious_huge_prefix_and_accepts_native_or_legacy() {
+        // 2 GiB forged uncompressed size prefix must return Err immediately without allocating.
+        let mut forged_2gib = Vec::new();
+        forged_2gib.extend_from_slice(&(2u32 * 1024 * 1024 * 1024).to_le_bytes());
+        forged_2gib.extend_from_slice(&[0u8; 16]);
+        let err = CeramicMixingTray::decode_lz4_snapshot(&forged_2gib)
+            .expect_err("2 GiB prefix must be rejected");
+        assert!(err.contains("rejected"), "unexpected error: {err}");
+
+        // Arbitrary unsupported size prefix (e.g. 4096 bytes) must be rejected before decompression.
+        let wrong_size = lz4_flex::compress_prepend_size(&vec![0u8; 4096]);
+        assert!(CeramicMixingTray::decode_lz4_snapshot(&wrong_size).is_err());
+
+        // Truncated <4 byte payload returns Err.
+        assert!(CeramicMixingTray::decode_lz4_snapshot(&[0x01, 0x02]).is_err());
+
+        // Valid size prefix with corrupt LZ4 body returns Err.
+        let mut corrupt_body = Vec::new();
+        corrupt_body.extend_from_slice(&(TRAY_BUFFER_BYTES as u32).to_le_bytes());
+        corrupt_body.extend_from_slice(&[0xFF, 0xFF, 0xFF, 0xFF]);
+        assert!(CeramicMixingTray::decode_lz4_snapshot(&corrupt_body).is_err());
+
+        // Empty slice decodes to Ok(None) (clean empty tray).
+        assert_eq!(CeramicMixingTray::decode_lz4_snapshot(&[]).unwrap(), None);
+
+        // Native 672x672 and legacy 512x512 both decode to exact TRAY_BUFFER_BYTES.
+        let native_raw = vec![0u8; TRAY_BUFFER_BYTES as usize];
+        let native_lz4 = lz4_flex::compress_prepend_size(&native_raw);
+        let decoded_native = CeramicMixingTray::decode_lz4_snapshot(&native_lz4)
+            .expect("native 672x672 must decode")
+            .expect("Some");
+        assert_eq!(decoded_native.len() as u64, TRAY_BUFFER_BYTES);
+
+        let legacy_raw = vec![0u8; LEGACY_TRAY_BUFFER_BYTES as usize];
+        let legacy_lz4 = lz4_flex::compress_prepend_size(&legacy_raw);
+        let decoded_legacy = CeramicMixingTray::decode_lz4_snapshot(&legacy_lz4)
+            .expect("legacy 512x512 must decode and upsample")
+            .expect("Some");
+        assert_eq!(decoded_legacy.len() as u64, TRAY_BUFFER_BYTES);
     }
 }
