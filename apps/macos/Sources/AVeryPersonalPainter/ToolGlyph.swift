@@ -100,6 +100,10 @@ struct ToolGlyph: View {
             drawWillowCharcoal(in: &ctx, shading: shading)
         case .kneadedEraser:
             drawKneadedEraser(in: &ctx, shading: shading)
+        case .maskingFluid:
+            drawMaskingFluid(in: &ctx, shading: shading)
+        case .maskRemover:
+            drawMaskRemover(in: &ctx, shading: shading)
         }
     }
 
@@ -971,6 +975,83 @@ struct ToolGlyph: View {
     }
 
     // MARK: - 18. Kneaded Eraser (Sculptural Pinched Putty Form)
+
+    // MARK: - Masking Fluid (liquid latex bottle with fine applicator nib)
+
+    private func drawMaskingFluid(in ctx: inout GraphicsContext, shading: GraphicsContext.Shading) {
+        // Squat latex bottle
+        let body = Path(roundedRect: CGRect(x: 5.6, y: 11.0, width: 12.8, height: 10.4), cornerRadius: 2.6)
+        ctx.fill(body, with: shading)
+        // Shoulder + neck
+        var neck = Path()
+        neck.move(to: CGPoint(x: 8.2, y: 11.4))
+        neck.addLine(to: CGPoint(x: 10.2, y: 7.6))
+        neck.addLine(to: CGPoint(x: 13.8, y: 7.6))
+        neck.addLine(to: CGPoint(x: 15.8, y: 11.4))
+        neck.closeSubpath()
+        ctx.fill(neck, with: shading)
+        // Fine applicator nib
+        var nib = Path()
+        nib.move(to: CGPoint(x: 10.8, y: 7.8))
+        nib.addLine(to: CGPoint(x: 12.0, y: 2.4))
+        nib.addLine(to: CGPoint(x: 13.2, y: 7.8))
+        nib.closeSubpath()
+        ctx.fill(nib, with: shading)
+        // Reserved-white droplet punched through the label
+        var drop = Path()
+        drop.move(to: CGPoint(x: 12.0, y: 13.0))
+        drop.addCurve(
+            to: CGPoint(x: 12.0, y: 19.4),
+            control1: CGPoint(x: 10.0, y: 15.6),
+            control2: CGPoint(x: 9.4, y: 19.4)
+        )
+        drop.addCurve(
+            to: CGPoint(x: 12.0, y: 13.0),
+            control1: CGPoint(x: 14.6, y: 19.4),
+            control2: CGPoint(x: 14.0, y: 15.6)
+        )
+        drop.closeSubpath()
+        punchOut(drop, in: &ctx)
+    }
+
+    // MARK: - Mask Remover (rubber-cement crepe pickup lifting a latex film)
+
+    private func drawMaskRemover(in ctx: inout GraphicsContext, shading: GraphicsContext.Shading) {
+        // Crepe rubber block, slightly tilted
+        var block = ctx
+        block.translateBy(x: 12, y: 13)
+        block.rotate(by: .degrees(-14))
+        let rect = CGRect(x: -7.6, y: -4.4, width: 15.2, height: 8.8)
+        block.fill(Path(roundedRect: rect, cornerRadius: 2.2), with: shading)
+        // Crepe texture ridges
+        for i in 0..<4 {
+            var ridge = Path()
+            let x = -4.8 + CGFloat(i) * 3.2
+            ridge.move(to: CGPoint(x: x, y: -2.6))
+            ridge.addLine(to: CGPoint(x: x + 0.8, y: 2.6))
+            var eraser = block
+            eraser.blendMode = .destinationOut
+            eraser.stroke(ridge, with: .color(.black), style: StrokeStyle(lineWidth: 0.9, lineCap: .round))
+        }
+        // Peeled latex curl lifting off the paper
+        var curl = Path()
+        curl.move(to: CGPoint(x: 3.2, y: 20.8))
+        curl.addCurve(
+            to: CGPoint(x: 9.6, y: 19.0),
+            control1: CGPoint(x: 5.2, y: 20.4),
+            control2: CGPoint(x: 7.6, y: 21.2)
+        )
+        curl.addCurve(
+            to: CGPoint(x: 8.2, y: 16.8),
+            control1: CGPoint(x: 10.8, y: 17.8),
+            control2: CGPoint(x: 9.6, y: 16.4)
+        )
+        ctx.stroke(curl, with: shading, style: StrokeStyle(lineWidth: 1.4, lineCap: .round))
+        var trail = Path()
+        trail.move(to: CGPoint(x: 12.6, y: 21.0))
+        trail.addLine(to: CGPoint(x: 20.4, y: 21.0))
+        ctx.stroke(trail, with: shading, style: StrokeStyle(lineWidth: 1.1, lineCap: .round, dash: [1.6, 1.6]))
+    }
 
     private func drawKneadedEraser(in ctx: inout GraphicsContext, shading: GraphicsContext.Shading) {
         // Organic pinched sculptural artist's kneaded putty silhouette

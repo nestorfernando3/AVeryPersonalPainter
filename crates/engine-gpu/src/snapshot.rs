@@ -24,6 +24,9 @@ pub enum SnapshotChannel {
     FluidFull,
     /// `64x64` active wet pigment bank `0..4` (`RGBA16F`, 32,768 bytes raw per tile).
     WetBank(u8),
+    /// `64x64` masking-fluid reserve coverage `R8` (4,096 bytes raw per tile, ADR-0009).
+    /// Appended last so the `bincode`/`serde` discriminants of older channels never shift.
+    Mask,
 }
 
 /// Key identifying one specific sparse tile and channel inside one layer.

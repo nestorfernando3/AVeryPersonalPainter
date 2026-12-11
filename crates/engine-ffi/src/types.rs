@@ -49,6 +49,10 @@ pub enum AvppToolKind {
     SumiCalligraphy = 15,
     DipPenInk = 16,
     WillowCharcoal = 17,
+    /// Masking fluid (liquid latex): reserves paper whites on the active layer.
+    MaskingFluid = 18,
+    /// Rubber-cement pickup: lifts masking fluid, revealing what lies beneath.
+    MaskRemover = 19,
 }
 
 /// Interactive tool mode for the sculpted porcelain mixing table.

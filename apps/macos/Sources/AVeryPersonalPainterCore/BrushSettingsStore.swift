@@ -2,11 +2,13 @@ import CAvppEngine
 import Foundation
 import Observation
 
-// MARK: - Curated 18-Instrument Medium, Category & Tool Catalog
+// MARK: - Curated 20-Instrument Medium, Category & Tool Catalog
 
 public enum MediumFamily: String, CaseIterable, Identifiable, Sendable {
     case watercolor
     case graphite
+    /// Masking fluid and its rubber pickup: reserve paper whites without painting (ADR-0009).
+    case masking
 
     public var id: String { rawValue }
 
@@ -14,6 +16,7 @@ public enum MediumFamily: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .watercolor: StudioL10n.string("Acuarela")
         case .graphite: StudioL10n.string("Grafito y Secos")
+        case .masking: StudioL10n.string("Reserva")
         }
     }
 }
@@ -22,6 +25,7 @@ public enum ToolCategoryChoice: UInt32, CaseIterable, Identifiable, Sendable {
     case watercolor = 0
     case gouacheInk = 1
     case dryMedia = 2
+    case masking = 3
 
     public var id: UInt32 { rawValue }
 
@@ -30,6 +34,7 @@ public enum ToolCategoryChoice: UInt32, CaseIterable, Identifiable, Sendable {
         case .watercolor: StudioL10n.string("Acuarela")
         case .gouacheInk: StudioL10n.string("Gouache y Tinta")
         case .dryMedia: StudioL10n.string("Grafito y Secos")
+        case .masking: StudioL10n.string("Reserva")
         }
     }
 
@@ -38,6 +43,7 @@ public enum ToolCategoryChoice: UInt32, CaseIterable, Identifiable, Sendable {
         case .watercolor: StudioL10n.string("Acuarela")
         case .gouacheInk: StudioL10n.string("Gouache/Tinta")
         case .dryMedia: StudioL10n.string("Secos")
+        case .masking: StudioL10n.string("Reserva")
         }
     }
 
@@ -46,6 +52,7 @@ public enum ToolCategoryChoice: UInt32, CaseIterable, Identifiable, Sendable {
         case .watercolor: "drop.fill"
         case .gouacheInk: "paintbrush.fill"
         case .dryMedia: "pencil"
+        case .masking: "drop.halffull"
         }
     }
 
@@ -54,6 +61,7 @@ public enum ToolCategoryChoice: UInt32, CaseIterable, Identifiable, Sendable {
         case .watercolor: ToolChoice.watercolorTools
         case .gouacheInk: ToolChoice.gouacheInkTools
         case .dryMedia: ToolChoice.dryMediaTools
+        case .masking: ToolChoice.maskingTools
         }
     }
 }
@@ -77,6 +85,8 @@ public enum ToolChoice: UInt32, CaseIterable, Identifiable, Sendable {
     case sumiCalligraphy = 15
     case dipPenInk = 16
     case willowCharcoal = 17
+    case maskingFluid = 18
+    case maskRemover = 19
 
     public static let watercolorTools: [ToolChoice] = [
         .watercolorRound,
@@ -105,6 +115,12 @@ public enum ToolChoice: UInt32, CaseIterable, Identifiable, Sendable {
         .kneadedEraser,
     ]
 
+    /// Masking fluid (liquid latex) and its rubber-cement pickup (ADR-0009).
+    public static let maskingTools: [ToolChoice] = [
+        .maskingFluid,
+        .maskRemover,
+    ]
+
     /// Legacy alias kept for source compatibility with existing callers/tests.
     public static let graphiteTools: [ToolChoice] = dryMediaTools
 
@@ -126,6 +142,8 @@ public enum ToolChoice: UInt32, CaseIterable, Identifiable, Sendable {
             .gouacheInk
         case .graphite2H, .graphite2B, .graphite6B, .willowCharcoal, .kneadedEraser:
             .dryMedia
+        case .maskingFluid, .maskRemover:
+            .masking
         default:
             .watercolor
         }
@@ -135,6 +153,8 @@ public enum ToolChoice: UInt32, CaseIterable, Identifiable, Sendable {
         switch self {
         case .graphite2H, .graphite2B, .graphite6B, .willowCharcoal, .kneadedEraser:
             .graphite
+        case .maskingFluid, .maskRemover:
+            .masking
         default:
             .watercolor
         }
@@ -142,13 +162,15 @@ public enum ToolChoice: UInt32, CaseIterable, Identifiable, Sendable {
 
     public var isDryMedia: Bool { medium == .graphite }
     public var isGraphite: Bool { isDryMedia }
+    /// Masking fluid or its pickup: no water, no pigment, edits only the reserve channel.
+    public var isMasking: Bool { medium == .masking }
 
     public var usesWater: Bool {
-        !isDryMedia && self != .absorbentSponge
+        !isDryMedia && !isMasking && self != .absorbentSponge
     }
 
     public var usesPigmentLoad: Bool {
-        !isDryMedia && self != .waterBrush && self != .absorbentSponge
+        !isDryMedia && !isMasking && self != .waterBrush && self != .absorbentSponge
     }
 
     public var name: String {
@@ -171,6 +193,8 @@ public enum ToolChoice: UInt32, CaseIterable, Identifiable, Sendable {
         case .graphite6B: StudioL10n.string("Lápiz 6B")
         case .willowCharcoal: StudioL10n.string("Carboncillo Natural")
         case .kneadedEraser: StudioL10n.string("Borrador Moldeable")
+        case .maskingFluid: StudioL10n.string("Fluido de Enmascarar")
+        case .maskRemover: StudioL10n.string("Goma de Enmascarar")
         }
     }
 
@@ -194,6 +218,8 @@ public enum ToolChoice: UInt32, CaseIterable, Identifiable, Sendable {
         case .graphite6B: "6B"
         case .willowCharcoal: StudioL10n.string("Carboncillo")
         case .kneadedEraser: StudioL10n.string("Borrador")
+        case .maskingFluid: StudioL10n.string("Enmascarar")
+        case .maskRemover: StudioL10n.string("Goma")
         }
     }
 
@@ -225,6 +251,8 @@ public enum ToolChoice: UInt32, CaseIterable, Identifiable, Sendable {
         case .graphite6B: StudioL10n.string("Mina blanda oscura · bruñido satinado al presionar")
         case .willowCharcoal: StudioL10n.string("Sauce carbonizado · negro mate aterciopelado y grano")
         case .kneadedEraser: StudioL10n.string("Goma maleable · levanta solo grafito y carboncillo")
+        case .maskingFluid: StudioL10n.string("Látex líquido · reserva los blancos del papel")
+        case .maskRemover: StudioL10n.string("Crepé de caucho · retira la reserva y deja ver el papel")
         }
     }
 
@@ -248,6 +276,8 @@ public enum ToolChoice: UInt32, CaseIterable, Identifiable, Sendable {
         case .graphite6B: "scribble.variable"
         case .willowCharcoal: "flame.fill"
         case .kneadedEraser: "eraser.fill"
+        case .maskingFluid: "drop.halffull"
+        case .maskRemover: "eraser.line.dashed"
         }
     }
 
@@ -271,6 +301,8 @@ public enum ToolChoice: UInt32, CaseIterable, Identifiable, Sendable {
         case .graphite6B: 18.0
         case .willowCharcoal: 26.0
         case .kneadedEraser: 36.0
+        case .maskingFluid: 22.0
+        case .maskRemover: 40.0
         }
     }
 
@@ -294,6 +326,8 @@ public enum ToolChoice: UInt32, CaseIterable, Identifiable, Sendable {
         case .graphite6B: 3.0
         case .willowCharcoal: 5.0
         case .kneadedEraser: 6.0
+        case .maskingFluid: 3.0
+        case .maskRemover: 6.0
         }
     }
 
@@ -317,6 +351,8 @@ public enum ToolChoice: UInt32, CaseIterable, Identifiable, Sendable {
         case .graphite6B: 110.0
         case .willowCharcoal: 160.0
         case .kneadedEraser: 160.0
+        case .maskingFluid: 180.0
+        case .maskRemover: 220.0
         }
     }
 
@@ -336,6 +372,7 @@ public enum ToolChoice: UInt32, CaseIterable, Identifiable, Sendable {
         case .sumiCalligraphy: 0.56
         case .dipPenInk: 0.36
         case .graphite2H, .graphite2B, .graphite6B, .willowCharcoal, .kneadedEraser: 0.0
+        case .maskingFluid, .maskRemover: 0.0
         }
     }
 
@@ -359,6 +396,7 @@ public enum ToolChoice: UInt32, CaseIterable, Identifiable, Sendable {
         case .graphite6B: 0.92
         case .willowCharcoal: 0.98
         case .kneadedEraser: 0.0
+        case .maskingFluid, .maskRemover: 0.0
         }
     }
 
@@ -401,6 +439,8 @@ public enum ToolChoice: UInt32, CaseIterable, Identifiable, Sendable {
         case .sumiCalligraphy: UInt32(AvppToolKind_SumiCalligraphy.rawValue)
         case .dipPenInk: UInt32(AvppToolKind_DipPenInk.rawValue)
         case .willowCharcoal: UInt32(AvppToolKind_WillowCharcoal.rawValue)
+        case .maskingFluid: UInt32(AvppToolKind_MaskingFluid.rawValue)
+        case .maskRemover: UInt32(AvppToolKind_MaskRemover.rawValue)
         }
     }
 }

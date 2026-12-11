@@ -193,21 +193,23 @@ struct StudioModelTests {
         #expect(!model.isRecoveryBannerVisible)
     }
 
-    @Test("All 18 curated studio instruments map cleanly across 3 categories with valid physical defaults")
-    func all18BrushCatalogInvariants() {
-        #expect(ToolChoice.allCases.count == 18)
-        #expect(ToolCategoryChoice.allCases.count == 3)
+    @Test("All 20 curated studio instruments map cleanly across 4 categories with valid physical defaults")
+    func all20BrushCatalogInvariants() {
+        #expect(ToolChoice.allCases.count == 20)
+        #expect(ToolCategoryChoice.allCases.count == 4)
         #expect(ToolChoice.watercolorTools.count == 10)
         #expect(ToolChoice.gouacheInkTools.count == 3)
         #expect(ToolChoice.dryMediaTools.count == 5)
+        #expect(ToolChoice.maskingTools.count == 2)
         #expect(ToolChoice.favoriteStudioTools.count == 6)
 
         let combined = ToolChoice.watercolorTools + ToolChoice.gouacheInkTools + ToolChoice.dryMediaTools
-        #expect(combined.count == 18)
-        #expect(Set(combined).count == 18)
+            + ToolChoice.maskingTools
+        #expect(combined.count == 20)
+        #expect(Set(combined).count == 20)
 
         let rawValues = Set(ToolChoice.allCases.map(\.rawValue))
-        #expect(rawValues == Set(0..<18))
+        #expect(rawValues == Set(0..<20))
 
         for tool in ToolChoice.allCases {
             #expect(tool.ffiValue == tool.rawValue)
@@ -228,6 +230,13 @@ struct StudioModelTests {
             } else {
                 #expect(!tool.isDryMedia)
             }
+            if tool.category == .masking {
+                #expect(tool.isMasking)
+                #expect(!tool.usesWater)
+                #expect(!tool.usesPigmentLoad)
+            } else {
+                #expect(!tool.isMasking)
+            }
         }
 
         // Verify newly added v2 atelier instruments
@@ -240,6 +249,13 @@ struct StudioModelTests {
         #expect(ToolChoice.dipPenInk.category == .gouacheInk)
         #expect(ToolChoice.willowCharcoal.category == .dryMedia)
         #expect(ToolChoice.willowCharcoal.isDryMedia)
+
+        // Masking fluid reserve tools (ADR-0009)
+        #expect(ToolChoice.maskingFluid.rawValue == 18)
+        #expect(ToolChoice.maskRemover.rawValue == 19)
+        #expect(ToolChoice.maskingFluid.category == .masking)
+        #expect(ToolChoice.maskRemover.medium == .masking)
+        #expect(ToolCategoryChoice.masking.tools == [.maskingFluid, .maskRemover])
     }
 
     @Test("All 4 mixing tray modes map cleanly to FFI and preserve dirty-state semantics")

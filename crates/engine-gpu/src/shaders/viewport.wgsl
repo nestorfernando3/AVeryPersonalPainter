@@ -17,6 +17,7 @@ struct ViewportUniforms {
     // Bit 2: is_premultiplied_alpha
     // Bit 3: output_srgb (0 = Display P3, 1 = convert Linear P3 -> Linear sRGB & clamp)
     // Bit 4: enable_tpdf_dither (apply perceptual 8-bit TPDF dither to canvas washes)
+    // Bit 5: show_mask_overlay (live viewport only: tint masking fluid, ADR-0009)
     direct_canvas_mode: u32,
     scale_factor: f32,
     studio_theme: u32,
@@ -125,6 +126,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let is_premul = (u.direct_canvas_mode & 4u) != 0u;
     let output_srgb = (u.direct_canvas_mode & 8u) != 0u;
     let enable_dither = (u.direct_canvas_mode & 16u) != 0u;
+    let show_mask_overlay = (u.direct_canvas_mode & 32u) != 0u;
 
     if (is_direct) {
         let uv = pos.xy / max(u.view_size, vec2<f32>(1.0));
@@ -228,11 +230,19 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let clamped_uv = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0));
     // Bias -0.185 guarantees `lod == 0.0` strictly whenever `eff_scale >= 0.88`, pairing with lazy mipmaps.
     let lod = max(log2(max(1.0 / eff_scale, 1.0)) - 0.185, 0.0);
-    var paper_col = clamp(
-        textureSampleLevel(composite_tex, composite_sampler, clamped_uv, lod).rgb,
-        vec3<f32>(0.0),
-        vec3<f32>(1.0),
-    );
+    let comp_sample = textureSampleLevel(composite_tex, composite_sampler, clamped_uv, lod);
+    var paper_col = clamp(comp_sample.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+
+    // Masking fluid film (ADR-0009): the compositor stores `1 + coverage` in alpha. Only the live
+    // viewport opts in, so exports, thumbnails and previews never carry the latex tint.
+    if (show_mask_overlay) {
+        let mask_cov = clamp(comp_sample.a - 1.0, 0.0, 1.0);
+        if (mask_cov > 0.002) {
+            let latex = vec3<f32>(0.96, 0.80, 0.30);
+            let film = mask_cov * 0.42;
+            paper_col = clamp(mix(paper_col, paper_col * latex, film) + latex * (0.05 * film), vec3<f32>(0.0), vec3<f32>(1.0));
+        }
+    }
 
     // Crisp 1-pixel warm cotton deckle rim highlight catching fixed screen-space NW studio light
     // regardless of canvas rotation or horizontal flip.

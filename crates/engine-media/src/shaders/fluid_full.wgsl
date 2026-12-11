@@ -20,6 +20,8 @@
 @group(0) @binding(12) var<storage, read> fluid_water_f32_src: array<vec2<f32>>;
 @group(0) @binding(13) var<storage, read_write> fluid_water_f32_dst: array<vec2<f32>>;
 @group(0) @binding(14) var paper_macro_tex: texture_2d<f32>;
+// Masking-fluid reserve (`R8x4` packed, ADR-0009): sealed pixels are zero-flux walls.
+@group(0) @binding(15) var<storage, read> mask_buf: array<u32>;
 
 var<workgroup> wg_max_water: atomic<u32>;
 var<workgroup> wg_edge_flags: atomic<u32>;
@@ -28,6 +30,23 @@ var<workgroup> sh_ff: array<vec4<f32>, 100>;
 var<workgroup> sh_h: array<f32, 100>;
 var<workgroup> sh_c2: array<f32, 100>;
 var<workgroup> sh_vel: array<vec2<f32>, 36>;
+var<workgroup> sh_seal: array<u32, 100>;
+
+// True iff full-res pixel `(px, py)` is sealed by dried masking fluid (outside canvas = open).
+fn full_px_sealed(px: i32, py: i32) -> bool {
+    if (px < 0 || py < 0 || px >= i32(sim.canvas_w) || py >= i32(sim.canvas_h)) {
+        return false;
+    }
+    let tx = u32(px) / TILE_SIZE;
+    let ty = u32(py) / TILE_SIZE;
+    let slot = tile_table[ty * sim.grid_w + tx].mask_slot;
+    if (slot == UNALLOCATED_SLOT) {
+        return false;
+    }
+    let lx = u32(px) % TILE_SIZE;
+    let ly = u32(py) % TILE_SIZE;
+    return unpack_mask_byte(mask_buf[mask_tile_word_idx(slot, lx, ly)], lx) >= MASK_SEAL_THRESHOLD;
+}
 
 // Read full-precision `(free_w, cap_w)` from `fluid_water_f32_src` + `(wet_m, evap_e)` from `fluid_full_src`.
 fn read_full_cell_f32_fast(
@@ -310,6 +329,7 @@ fn fluid_full_step(
             let sy = idx / 10u;
             let cell = read_full_cell_f32_fast(base_px + i32(sx), base_py + i32(sy), tile_px0, tile_py0, full_slot);
             sh_ff[idx] = cell;
+            sh_seal[idx] = select(0u, 1u, full_px_sealed(base_px + i32(sx), base_py + i32(sy)));
             if (cell.x > 0.0 || cell.y > 0.0 || cell.z > 0.0) {
                 atomicStore(&wg_any_wet, 1u);
             }
@@ -401,6 +421,15 @@ fn fluid_full_step(
             let wall_u = (ly == 0u) && (ty > 0u)
                 && (tile_table[tile_idx - sim.grid_w].fluid_full_slot == UNALLOCATED_SLOT);
 
+            // Masking-fluid walls (ADR-0009): a face is sealed when either side is under dried latex.
+            // They only gate fluxes; evaporation still sees the sealed neighbor as dry air, so washes
+            // keep their characteristic hard, darkened edge against the reserve.
+            let sealed_c = sh_seal[s_idx] != 0u;
+            let flow_wall_r = wall_r || sealed_c || sh_seal[s_idx + 1u] != 0u;
+            let flow_wall_l = wall_l || sealed_c || sh_seal[s_idx - 1u] != 0u;
+            let flow_wall_d = wall_d || sealed_c || sh_seal[s_idx + 10u] != 0u;
+            let flow_wall_u = wall_u || sealed_c || sh_seal[s_idx - 10u] != 0u;
+
             let out_r = px + 1 >= i32(sim.canvas_w);
             let out_l = px - 1 < 0;
             let out_d = py + 1 >= i32(sim.canvas_h);
@@ -439,10 +468,10 @@ fn fluid_full_step(
             let grav_mag = length(sim.gravity);
             let dt = clamp(sim.dt_sec, 0.0005, 0.05);
 
-            let flux_r = water_face_flux(c.x, c.z, r.x, r.z, v_r, sim.gravity.x, grav_mag, paper_h, h_r, tw_horiz_c, tw_horiz_r, sizing, dt, out_r, wall_r);
-            let flux_l = water_face_flux(c.x, c.z, l.x, l.z, v_l, -sim.gravity.x, grav_mag, paper_h, h_l, tw_horiz_c, tw_horiz_l, sizing, dt, out_l, wall_l);
-            let flux_d = water_face_flux(c.x, c.z, d.x, d.z, v_d, sim.gravity.y, grav_mag, paper_h, h_d, tw_vert_c, tw_vert_d, sizing, dt, out_d, wall_d);
-            let flux_u = water_face_flux(c.x, c.z, u.x, u.z, v_u, -sim.gravity.y, grav_mag, paper_h, h_u, tw_vert_c, tw_vert_u, sizing, dt, out_u, wall_u);
+            let flux_r = water_face_flux(c.x, c.z, r.x, r.z, v_r, sim.gravity.x, grav_mag, paper_h, h_r, tw_horiz_c, tw_horiz_r, sizing, dt, out_r, flow_wall_r);
+            let flux_l = water_face_flux(c.x, c.z, l.x, l.z, v_l, -sim.gravity.x, grav_mag, paper_h, h_l, tw_horiz_c, tw_horiz_l, sizing, dt, out_l, flow_wall_l);
+            let flux_d = water_face_flux(c.x, c.z, d.x, d.z, v_d, sim.gravity.y, grav_mag, paper_h, h_d, tw_vert_c, tw_vert_d, sizing, dt, out_d, flow_wall_d);
+            let flux_u = water_face_flux(c.x, c.z, u.x, u.z, v_u, -sim.gravity.y, grav_mag, paper_h, h_u, tw_vert_c, tw_vert_u, sizing, dt, out_u, flow_wall_u);
 
             var free_w = max(c.x - (flux_r + flux_l + flux_d + flux_u), 0.0);
 
@@ -453,10 +482,10 @@ fn fluid_full_step(
 
             // Curtis et al. (1997) §4.3 conservative capillary diffusion into dry cotton paper fibers,
             // modulated by paper height, gelatin sizing, and nematic fiber anisotropy (zero-flux on unallocated walls!).
-            let cf_r = cap_face_flux(c.y, r.y, paper_h, h_r, paper_c2, c2_r, 1.0, base_abs, sizing, dt, out_r, wall_r);
-            let cf_l = cap_face_flux(c.y, l.y, paper_h, h_l, paper_c2, c2_l, 1.0, base_abs, sizing, dt, out_l, wall_l);
-            let cf_d = cap_face_flux(c.y, d.y, paper_h, h_d, paper_c2, c2_d, -1.0, base_abs, sizing, dt, out_d, wall_d);
-            let cf_u = cap_face_flux(c.y, u.y, paper_h, h_u, paper_c2, c2_u, -1.0, base_abs, sizing, dt, out_u, wall_u);
+            let cf_r = cap_face_flux(c.y, r.y, paper_h, h_r, paper_c2, c2_r, 1.0, base_abs, sizing, dt, out_r, flow_wall_r);
+            let cf_l = cap_face_flux(c.y, l.y, paper_h, h_l, paper_c2, c2_l, 1.0, base_abs, sizing, dt, out_l, flow_wall_l);
+            let cf_d = cap_face_flux(c.y, d.y, paper_h, h_d, paper_c2, c2_d, -1.0, base_abs, sizing, dt, out_d, flow_wall_d);
+            let cf_u = cap_face_flux(c.y, u.y, paper_h, h_u, paper_c2, c2_u, -1.0, base_abs, sizing, dt, out_u, flow_wall_u);
             var cap_w = max(c.y + cap_absorb - (cf_r + cf_l + cf_d + cf_u), 0.0);
             // Overflow above max pore saturation resurfaces cleanly into `free_w` (strict mass conservation!).
             let cap_max = 0.65;

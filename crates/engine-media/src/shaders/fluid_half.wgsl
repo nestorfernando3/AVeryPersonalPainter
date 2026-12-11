@@ -17,6 +17,31 @@
 @group(0) @binding(9) var paper_sampler: sampler;
 @group(0) @binding(10) var<storage, read> fluid_water_f32_src: array<vec2<f32>>;
 @group(0) @binding(11) var paper_macro_tex: texture_2d<f32>;
+// Masking-fluid reserve (`R8x4` packed, ADR-0009): sealed half-cells are zero-flux walls.
+@group(0) @binding(12) var<storage, read> mask_buf: array<u32>;
+
+// True iff the 2x2 full-res block under half-cell `(gx, gy)` is (on average) sealed by masking fluid.
+fn half_cell_sealed(gx: i32, gy: i32) -> bool {
+    let half_w = i32(sim.grid_w * HALF_TILE_SIZE);
+    let half_h = i32(sim.grid_h * HALF_TILE_SIZE);
+    if (gx < 0 || gy < 0 || gx >= half_w || gy >= half_h) {
+        return false;
+    }
+    let tx = u32(gx) / HALF_TILE_SIZE;
+    let ty = u32(gy) / HALF_TILE_SIZE;
+    let slot = tile_table[ty * sim.grid_w + tx].mask_slot;
+    if (slot == UNALLOCATED_SLOT) {
+        return false;
+    }
+    let lx = (u32(gx) % HALF_TILE_SIZE) * 2u;
+    let ly = (u32(gy) % HALF_TILE_SIZE) * 2u;
+    // `lx` is even, so both columns of a row share one packed word.
+    let w0 = mask_buf[mask_tile_word_idx(slot, lx, ly)];
+    let w1 = mask_buf[mask_tile_word_idx(slot, lx, ly + 1u)];
+    let avg = 0.25 * (unpack_mask_byte(w0, lx) + unpack_mask_byte(w0, lx + 1u)
+        + unpack_mask_byte(w1, lx) + unpack_mask_byte(w1, lx + 1u));
+    return avg >= MASK_SEAL_THRESHOLD;
+}
 
 var<workgroup> sh_ff: array<vec4<f32>, 100>;
 var<workgroup> sh_h: array<f32, 100>;
@@ -258,18 +283,24 @@ fn fluid_half_advect_force(
     var vel = sample_half_vel_bilinear_fast(back_pos, tile_hx0, tile_hy0, half_slot);
 
     // Unallocated neighbor tile faces behave as zero-flux reflective walls.
-    let wall_r = (hx == HALF_TILE_SIZE - 1u) && (tx + 1u < sim.grid_w)
+    let tile_wall_r = (hx == HALF_TILE_SIZE - 1u) && (tx + 1u < sim.grid_w)
         && (tile_table[tile_idx + 1u].fluid_half_slot == UNALLOCATED_SLOT
             || tile_table[tile_idx + 1u].fluid_full_slot == UNALLOCATED_SLOT);
-    let wall_l = (hx == 0u) && (tx > 0u)
+    let tile_wall_l = (hx == 0u) && (tx > 0u)
         && (tile_table[tile_idx - 1u].fluid_half_slot == UNALLOCATED_SLOT
             || tile_table[tile_idx - 1u].fluid_full_slot == UNALLOCATED_SLOT);
-    let wall_d = (hy == HALF_TILE_SIZE - 1u) && (ty + 1u < sim.grid_h)
+    let tile_wall_d = (hy == HALF_TILE_SIZE - 1u) && (ty + 1u < sim.grid_h)
         && (tile_table[tile_idx + sim.grid_w].fluid_half_slot == UNALLOCATED_SLOT
             || tile_table[tile_idx + sim.grid_w].fluid_full_slot == UNALLOCATED_SLOT);
-    let wall_u = (hy == 0u) && (ty > 0u)
+    let tile_wall_u = (hy == 0u) && (ty > 0u)
         && (tile_table[tile_idx - sim.grid_w].fluid_half_slot == UNALLOCATED_SLOT
             || tile_table[tile_idx - sim.grid_w].fluid_full_slot == UNALLOCATED_SLOT);
+    // Masking fluid seals half-cells exactly like unallocated tiles (ADR-0009).
+    let sealed_c = half_cell_sealed(gx, gy);
+    let wall_r = tile_wall_r || sealed_c || half_cell_sealed(gx + 1, gy);
+    let wall_l = tile_wall_l || sealed_c || half_cell_sealed(gx - 1, gy);
+    let wall_d = tile_wall_d || sealed_c || half_cell_sealed(gx, gy + 1);
+    let wall_u = tile_wall_u || sealed_c || half_cell_sealed(gx, gy - 1);
 
     // Neighbor water heights & wet masks from workgroup cache.
     let ff_l = sh_ff[s_idx - 1u];
@@ -414,18 +445,24 @@ fn fluid_half_divergence(
         return;
     }
 
-    let wall_r = (hx == HALF_TILE_SIZE - 1u) && (tx + 1u < sim.grid_w)
+    let tile_wall_r = (hx == HALF_TILE_SIZE - 1u) && (tx + 1u < sim.grid_w)
         && (tile_table[tile_idx + 1u].fluid_half_slot == UNALLOCATED_SLOT
             || tile_table[tile_idx + 1u].fluid_full_slot == UNALLOCATED_SLOT);
-    let wall_l = (hx == 0u) && (tx > 0u)
+    let tile_wall_l = (hx == 0u) && (tx > 0u)
         && (tile_table[tile_idx - 1u].fluid_half_slot == UNALLOCATED_SLOT
             || tile_table[tile_idx - 1u].fluid_full_slot == UNALLOCATED_SLOT);
-    let wall_d = (hy == HALF_TILE_SIZE - 1u) && (ty + 1u < sim.grid_h)
+    let tile_wall_d = (hy == HALF_TILE_SIZE - 1u) && (ty + 1u < sim.grid_h)
         && (tile_table[tile_idx + sim.grid_w].fluid_half_slot == UNALLOCATED_SLOT
             || tile_table[tile_idx + sim.grid_w].fluid_full_slot == UNALLOCATED_SLOT);
-    let wall_u = (hy == 0u) && (ty > 0u)
+    let tile_wall_u = (hy == 0u) && (ty > 0u)
         && (tile_table[tile_idx - sim.grid_w].fluid_half_slot == UNALLOCATED_SLOT
             || tile_table[tile_idx - sim.grid_w].fluid_full_slot == UNALLOCATED_SLOT);
+    // Masking fluid seals half-cells exactly like unallocated tiles (ADR-0009).
+    let sealed_c = half_cell_sealed(gx, gy);
+    let wall_r = tile_wall_r || sealed_c || half_cell_sealed(gx + 1, gy);
+    let wall_l = tile_wall_l || sealed_c || half_cell_sealed(gx - 1, gy);
+    let wall_d = tile_wall_d || sealed_c || half_cell_sealed(gx, gy + 1);
+    let wall_u = tile_wall_u || sealed_c || half_cell_sealed(gx, gy - 1);
 
     // Reflective zero-flux normal velocity across unallocated neighbor walls (`u_face = 0`).
     let c_l_x = select(sh_vel[s_idx - 1u].x, -cur.x, wall_l);
@@ -505,18 +542,24 @@ fn fluid_half_project(
         return;
     }
 
-    let wall_r = (hx == HALF_TILE_SIZE - 1u) && (tx + 1u < sim.grid_w)
+    let tile_wall_r = (hx == HALF_TILE_SIZE - 1u) && (tx + 1u < sim.grid_w)
         && (tile_table[tile_idx + 1u].fluid_half_slot == UNALLOCATED_SLOT
             || tile_table[tile_idx + 1u].fluid_full_slot == UNALLOCATED_SLOT);
-    let wall_l = (hx == 0u) && (tx > 0u)
+    let tile_wall_l = (hx == 0u) && (tx > 0u)
         && (tile_table[tile_idx - 1u].fluid_half_slot == UNALLOCATED_SLOT
             || tile_table[tile_idx - 1u].fluid_full_slot == UNALLOCATED_SLOT);
-    let wall_d = (hy == HALF_TILE_SIZE - 1u) && (ty + 1u < sim.grid_h)
+    let tile_wall_d = (hy == HALF_TILE_SIZE - 1u) && (ty + 1u < sim.grid_h)
         && (tile_table[tile_idx + sim.grid_w].fluid_half_slot == UNALLOCATED_SLOT
             || tile_table[tile_idx + sim.grid_w].fluid_full_slot == UNALLOCATED_SLOT);
-    let wall_u = (hy == 0u) && (ty > 0u)
+    let tile_wall_u = (hy == 0u) && (ty > 0u)
         && (tile_table[tile_idx - sim.grid_w].fluid_half_slot == UNALLOCATED_SLOT
             || tile_table[tile_idx - sim.grid_w].fluid_full_slot == UNALLOCATED_SLOT);
+    // Masking fluid seals half-cells exactly like unallocated tiles (ADR-0009).
+    let sealed_c = half_cell_sealed(gx, gy);
+    let wall_r = tile_wall_r || sealed_c || half_cell_sealed(gx + 1, gy);
+    let wall_l = tile_wall_l || sealed_c || half_cell_sealed(gx - 1, gy);
+    let wall_d = tile_wall_d || sealed_c || half_cell_sealed(gx, gy + 1);
+    let wall_u = tile_wall_u || sealed_c || half_cell_sealed(gx, gy - 1);
 
     // Neumann zero-gradient pressure across unallocated walls (`p_nb = cur.z`).
     let p_l = select(sh_p[s_idx - 1u], cur.z, wall_l);
@@ -585,6 +628,9 @@ fn classify_half_cell_fast(
         hy = u32(gy) % HALF_TILE_SIZE;
     }
     if (slot == UNALLOCATED_SLOT) {
+        return 2u;
+    }
+    if (half_cell_sealed(gx, gy)) {
         return 2u;
     }
     let ff = read_full_block_avg_slot(slot, hx, hy);

@@ -211,13 +211,15 @@ fn enum_conversions_roundtrip_all_variants_and_reject_invalid() {
         (AvppToolKind::SumiCalligraphy, ToolKind::SumiCalligraphy),
         (AvppToolKind::DipPenInk, ToolKind::DipPenInk),
         (AvppToolKind::WillowCharcoal, ToolKind::WillowCharcoal),
+        (AvppToolKind::MaskingFluid, ToolKind::MaskingFluid),
+        (AvppToolKind::MaskRemover, ToolKind::MaskRemover),
     ] {
         assert_eq!(AvppToolKind::try_from(c_val as u32), Ok(c_val));
         assert_eq!(ToolKind::from(c_val), r_val);
         assert_eq!(AvppToolKind::from(r_val), c_val);
         assert_eq!(ToolKind::from_u32(c_val as u32), r_val);
     }
-    assert!(AvppToolKind::try_from(18).is_err());
+    assert!(AvppToolKind::try_from(20).is_err());
     assert!(AvppToolKind::try_from(999).is_err());
     assert!(AvppToolKind::try_from(u32::MAX).is_err());
 

@@ -2,6 +2,7 @@
 // following Sousa & Buchanan (1999/2000) over the shared R16Unorm cotton heightfield.
 // Writes EXCLUSIVELY to sparse `graphite RG16F` (`[density, burnish]`), leaving all
 // watercolor channels (`fluid_full`, `wet_conc`, `settled_conc`, `dry_RT`) 100% untouched.
+// `apply_mask_dab` (ADR-0009) likewise writes ONLY the sparse masking-fluid `R8` channel.
 
 struct GraphiteDabUniform {
     pos: vec2<f32>,
@@ -47,6 +48,8 @@ struct GraphiteDabUniform {
 @group(0) @binding(7) var paper_aux_tex: texture_2d<f32>;
 @group(0) @binding(8) var paper_sampler: sampler;
 @group(0) @binding(9) var paper_macro_tex: texture_2d<f32>;
+// Masking-fluid reserve (`R8x4` packed, ADR-0009), written only by `apply_mask_dab`.
+@group(0) @binding(10) var<storage, read_write> mask_buf: array<u32>;
 
 @compute @workgroup_size(8, 8, 1)
 fn apply_graphite_dab(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -221,4 +224,64 @@ fn apply_graphite_dab(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     graphite[g_idx] = pack_rg16f(vec2<f32>(density, burnish));
+}
+
+// Masking fluid (`MaskingFluid`) & rubber pickup (`MaskRemover`) dab, ADR-0009.
+// Each invocation owns ONE packed `u32` word (4 horizontally adjacent pixels of the same tile), so
+// neighboring invocations never race on a shared word. `gid.x` walks 4-pixel groups starting at the
+// 4-aligned left edge of the dab bbox.
+@compute @workgroup_size(8, 8, 1)
+fn apply_mask_dab(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let px0 = (dab_u.bbox.x & ~3u) + gid.x * 4u;
+    let py_u = dab_u.bbox.y + gid.y;
+    if (px0 > dab_u.bbox.z || py_u > dab_u.bbox.w || px0 >= sim.canvas_w || py_u >= sim.canvas_h) {
+        return;
+    }
+    let tx = px0 / TILE_SIZE;
+    let ty = py_u / TILE_SIZE;
+    let lx0 = px0 % TILE_SIZE;
+    let ly = py_u % TILE_SIZE;
+    let entry = tile_table[ty * sim.grid_w + tx];
+    if (entry.mask_slot == UNALLOCATED_SLOT) {
+        return;
+    }
+
+    let is_remove = (dab_u.flags & DAB_FLAG_MASK_REMOVE) != 0u || dab_u.tool_kind == TOOL_MASK_REMOVER;
+    let r_maj = max(dab_u.radius_major, 1.0);
+    let r_min = max(dab_u.radius_minor, 1.0);
+    let ca = cos(dab_u.angle_rad);
+    let sa = sin(dab_u.angle_rad);
+    let pressure = clamp(dab_u.pressure, 0.02, 1.0);
+    let dyn_flow = clamp(dab_u.dynamics.y, 0.10, 1.0);
+
+    let w_idx = mask_tile_word_idx(entry.mask_slot, lx0, ly);
+    let word = mask_buf[w_idx];
+    var out_word = 0u;
+    for (var i = 0u; i < 4u; i += 1u) {
+        let px_u = px0 + i;
+        let cur = f32((word >> (i * 8u)) & 0xFFu) * (1.0 / 255.0);
+        var next = cur;
+        if (px_u < sim.canvas_w) {
+            let px = vec2<f32>(f32(px_u) + 0.5, f32(py_u) + 0.5);
+            let delta = px - dab_u.pos;
+            let local_x = (delta.x * ca + delta.y * sa) / r_maj;
+            let local_y = (-delta.x * sa + delta.y * ca) / r_min;
+            let dist = length(vec2<f32>(local_x, local_y));
+            if (is_remove) {
+                // Rubbing lifts the dried latex film in a few passes; a firm press clears it at once.
+                let rub = smoothstep(1.08, 0.55, dist) * mix(0.55, 1.0, pressure) * dyn_flow;
+                next = cur * (1.0 - clamp(rub, 0.0, 1.0));
+                if (next < 0.03) {
+                    next = 0.0;
+                }
+            } else {
+                // Liquid latex dries into a continuous film with a crisp, slightly soft rim.
+                let film = smoothstep(1.0, 0.80, dist);
+                next = max(cur, film);
+            }
+        }
+        let q = u32(clamp(round(next * 255.0), 0.0, 255.0));
+        out_word |= q << (i * 8u);
+    }
+    mask_buf[w_idx] = out_word;
 }
