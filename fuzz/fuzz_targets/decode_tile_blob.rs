@@ -83,7 +83,7 @@ fn static_shell() -> &'static StaticShell {
     })
 }
 
-const CHANNEL_SLUGS: [(&str, SnapshotChannel); 6] = [
+const CHANNEL_SLUGS: [(&str, SnapshotChannel); 7] = [
     ("layers/1/tiles_dry_rt.lz4", SnapshotChannel::DryRt),
     ("layers/1/tiles_graphite.lz4", SnapshotChannel::Graphite),
     ("layers/1/tiles_fluid_half.lz4", SnapshotChannel::FluidHalf),
@@ -93,11 +93,13 @@ const CHANNEL_SLUGS: [(&str, SnapshotChannel); 6] = [
         "layers/1/tiles_settled_bank_0.lz4",
         SnapshotChannel::SettledBank(0),
     ),
+    ("layers/1/tiles_mask.lz4", SnapshotChannel::Mask),
 ];
 
 fuzz_target!(|data: &[u8]| {
     // 1. Direct LZ4 tile payload decoder (`CompressedTilePayload` + checked channel validation).
-    let (entry_name, channel) = CHANNEL_SLUGS[data.first().copied().unwrap_or(0) as usize % 6];
+    let (entry_name, channel) =
+        CHANNEL_SLUGS[data.first().copied().unwrap_or(0) as usize % CHANNEL_SLUGS.len()];
     let payload = CompressedTilePayload {
         lz4_bytes: Some(data.to_vec()),
     };

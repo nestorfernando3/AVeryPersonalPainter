@@ -29,6 +29,24 @@ struct BankUniform {
 @group(0) @binding(14) var paper_sampler: sampler;
 @group(0) @binding(15) var<storage, read> fluid_water_f32_src: array<vec2<f32>>;
 @group(0) @binding(16) var paper_macro_tex: texture_2d<f32>;
+// Masking-fluid reserve (`R8x4` packed, ADR-0009): sealed pixels are zero-flux walls.
+@group(0) @binding(17) var<storage, read> mask_buf: array<u32>;
+
+// True iff full-res pixel `(px, py)` is sealed by dried masking fluid (outside canvas = open).
+fn px_mask_sealed(px: i32, py: i32) -> bool {
+    if (px < 0 || py < 0 || px >= i32(sim.canvas_w) || py >= i32(sim.canvas_h)) {
+        return false;
+    }
+    let tx = u32(px) / TILE_SIZE;
+    let ty = u32(py) / TILE_SIZE;
+    let slot = tile_table[ty * sim.grid_w + tx].mask_slot;
+    if (slot == UNALLOCATED_SLOT) {
+        return false;
+    }
+    let lx = u32(px) % TILE_SIZE;
+    let ly = u32(py) % TILE_SIZE;
+    return unpack_mask_byte(mask_buf[mask_tile_word_idx(slot, lx, ly)], lx) >= MASK_SEAL_THRESHOLD;
+}
 
 var<workgroup> wg_has_pigment: atomic<u32>;
 var<workgroup> wg_any_work: atomic<u32>;
@@ -420,6 +438,12 @@ fn pigment_transport_step(
                 wall_u = (nb.fluid_full_slot == UNALLOCATED_SLOT) || (nb.wet_conc_slots[bank] == UNALLOCATED_SLOT);
             }
 
+            // Masking fluid seals faces exactly like unallocated tiles (ADR-0009).
+            let sealed_c = px_mask_sealed(px, py);
+            wall_r = wall_r || sealed_c || px_mask_sealed(px + 1, py);
+            wall_l = wall_l || sealed_c || px_mask_sealed(px - 1, py);
+            wall_d = wall_d || sealed_c || px_mask_sealed(px, py + 1);
+            wall_u = wall_u || sealed_c || px_mask_sealed(px, py - 1);
             let f_r = pigment_face_flux(c_c, ff_c, h_c, c_r, ff_r, h_r, v_r, sim.gravity.x, grav_mag, diff_rates, gran_drift_rates, dt, px + 1 >= i32(sim.canvas_w), wall_r);
             let f_l = pigment_face_flux(c_c, ff_c, h_c, c_l, ff_l, h_l, v_l, -sim.gravity.x, grav_mag, diff_rates, gran_drift_rates, dt, px - 1 < 0, wall_l);
             let f_d = pigment_face_flux(c_c, ff_c, h_c, c_d, ff_d, h_d, v_d, sim.gravity.y, grav_mag, diff_rates, gran_drift_rates, dt, py + 1 >= i32(sim.canvas_h), wall_d);

@@ -79,6 +79,10 @@ struct CompositorUniforms {
 @group(0) @binding(28) var<storage, read> above_aux_buf: array<u32>;
 
 @group(0) @binding(29) var out_composite: texture_storage_2d<rgba16float, write>;
+// Masking fluid of the active layer (R8 packed 4 px/u32). Encoded into the composite alpha
+// as `1 + coverage` (ADR-0009): every export path clamps alpha to [0, 1], so the film can only
+// ever appear in the live viewport, which opts in through `VIEWPORT_FLAG_MASK_OVERLAY`.
+@group(0) @binding(30) var<storage, read> mask_buf: array<u32>;
 
 // Physical period of the pre-baked tileable 256x256 paper macro-noise texture (in millimeters).
 const PAPER_MACRO_NOISE_PERIOD_MM: f32 = 256.0;
@@ -643,5 +647,9 @@ fn composite_dirty_tiles(
         color_p3 = clamp(base, vec3<f32>(0.0), vec3<f32>(1.0));
     }
 
-    textureStore(out_composite, pix_i, vec4<f32>(color_p3, 1.0));
+    var mask_cov = 0.0;
+    if (entry.mask_slot != UNALLOCATED_SLOT) {
+        mask_cov = unpack_mask_byte(mask_buf[mask_tile_word_idx(entry.mask_slot, lx, ly)], lx);
+    }
+    textureStore(out_composite, pix_i, vec4<f32>(color_p3, 1.0 + mask_cov));
 }

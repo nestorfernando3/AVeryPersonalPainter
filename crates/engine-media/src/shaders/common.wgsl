@@ -11,6 +11,7 @@ const TILE_FLAG_DIRTY_COMPOSITE: u32 = 1u << 1u;
 const TILE_FLAG_HAS_DRY_PAINT: u32 = 1u << 2u;
 const TILE_FLAG_DRY_RT_NEEDS_INIT: u32 = 1u << 3u;
 const TILE_FLAG_HAS_GRAPHITE: u32 = 1u << 4u;
+const TILE_FLAG_HAS_MASK: u32 = 1u << 5u;
 
 const DAB_FLAG_STROKE_START: u32 = 1u << 0u;
 const DAB_FLAG_STROKE_END: u32 = 1u << 1u;
@@ -26,6 +27,8 @@ const DAB_FLAG_GOUACHE_BODY: u32 = 1u << 10u;
 const DAB_FLAG_SUMI_INK: u32 = 1u << 11u;
 const DAB_FLAG_DIP_PEN: u32 = 1u << 12u;
 const DAB_FLAG_CHARCOAL: u32 = 1u << 13u;
+const DAB_FLAG_MASK_APPLY: u32 = 1u << 14u;
+const DAB_FLAG_MASK_REMOVE: u32 = 1u << 15u;
 
 const TOOL_WATERCOLOR_ROUND: u32 = 0u;
 const TOOL_WATER_BRUSH: u32 = 1u;
@@ -45,6 +48,13 @@ const TOOL_GOUACHE_OPAQUE: u32 = 14u;
 const TOOL_SUMI_CALLIGRAPHY: u32 = 15u;
 const TOOL_DIP_PEN_INK: u32 = 16u;
 const TOOL_WILLOW_CHARCOAL: u32 = 17u;
+const TOOL_MASKING_FLUID: u32 = 18u;
+const TOOL_MASK_REMOVER: u32 = 19u;
+
+// Masking-fluid reserve (ADR-0009): a pixel whose dried latex coverage reaches this threshold is
+// sealed. Brush dabs neither deposit nor lift there, and every water/pigment face touching it is
+// a zero-flux reflective wall, exactly like the walls toward unallocated tiles.
+const MASK_SEAL_THRESHOLD: f32 = 0.5;
 
 const DRYING_NORMAL: u32 = 0u;
 const DRYING_PAUSED: u32 = 1u;
@@ -78,7 +88,8 @@ struct TileEntry {
     wet_conc_slots: vec4<u32>,
     settled_slots: vec4<u32>,
     flags: u32,
-    _pad0: u32,
+    // Masking-fluid `R8` slot (4 pixels packed per `u32`, 1024 words per tile), ADR-0009.
+    mask_slot: u32,
     _pad1: u32,
     _pad2: u32,
 };
@@ -439,6 +450,16 @@ fn half_tile_u32_idx(slot: u32, hx: u32, hy: u32) -> u32 {
 // Compute packed `u32` base offset for a DryRt 64x64 tile pixel (8 u32s per pixel = 32768 u32s/tile).
 fn dry_rt_u32_idx(local_slot: u32, lx: u32, ly: u32) -> u32 {
     return (local_slot * 4096u + ly * TILE_SIZE + lx) * 8u;
+}
+
+// Compute the packed `u32` word holding a masking-fluid `R8` 64x64 tile pixel (1024 u32s/tile).
+fn mask_tile_word_idx(slot: u32, lx: u32, ly: u32) -> u32 {
+    return slot * 1024u + (ly * TILE_SIZE + lx) / 4u;
+}
+
+// Extract one pixel's masking-fluid coverage in `[0, 1]` from its packed `R8x4` word.
+fn unpack_mask_byte(word: u32, lx: u32) -> f32 {
+    return f32((word >> ((lx & 3u) * 8u)) & 0xFFu) * (1.0 / 255.0);
 }
 
 // Compute packed `u32` offset for a Graphite RG16F 64x64 tile pixel (1 u32 per pixel = 4096 u32s/tile).

@@ -58,6 +58,8 @@ pub enum MediumKind {
     #[default]
     Watercolor = 0,
     Graphite = 1,
+    /// Masking fluid (liquid latex frisket) reserving paper whites (ADR-0009).
+    Masking = 2,
 }
 
 /// High-level studio brush category for the visual Atelier Brush Gallery.
@@ -68,6 +70,8 @@ pub enum ToolCategory {
     Watercolor = 0,
     GouacheInk = 1,
     DryMedia = 2,
+    /// Masking fluid applicator and rubber pickup (ADR-0009).
+    Masking = 3,
 }
 
 impl ToolCategory {
@@ -75,6 +79,7 @@ impl ToolCategory {
         match v {
             1 => Self::GouacheInk,
             2 => Self::DryMedia,
+            3 => Self::Masking,
             _ => Self::Watercolor,
         }
     }
@@ -106,9 +111,9 @@ impl MixingTrayToolMode {
     }
 }
 
-/// All 18 curated physical studio instruments in AVeryPersonalPainter:
+/// All 20 curated physical studio instruments in AVeryPersonalPainter:
 /// 10 watercolor brushes (`0..=5`, `10..=13`), 3 gouache/ink brushes (`14..=16`),
-/// and 5 dry graphite/charcoal tools (`6..=9`, `17`).
+/// 5 dry graphite/charcoal tools (`6..=9`, `17`), and 2 masking-fluid tools (`18..=19`).
 /// IDs `0..=9` are preserved verbatim for `.avpp` compatibility.
 #[repr(u32)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -150,10 +155,16 @@ pub enum ToolKind {
     DipPenInk = 16,
     /// Natural willow charcoal stick with deep matte velvety carbon bite into cotton paper tooth.
     WillowCharcoal = 17,
+    /// Liquid latex masking fluid reserving paper whites: blocks pigment deposit and water flow
+    /// on the active layer until rubbed off (ADR-0009).
+    MaskingFluid = 18,
+    /// Rubber cement pickup that removes dried masking fluid, revealing the paper or the paint
+    /// beneath it without touching any watercolor or graphite (ADR-0009).
+    MaskRemover = 19,
 }
 
 impl ToolKind {
-    pub const ALL: [ToolKind; 18] = [
+    pub const ALL: [ToolKind; 20] = [
         ToolKind::WatercolorRound,
         ToolKind::WatercolorMop,
         ToolKind::WatercolorFlat,
@@ -172,6 +183,8 @@ impl ToolKind {
         ToolKind::Graphite6B,
         ToolKind::WillowCharcoal,
         ToolKind::KneadedEraser,
+        ToolKind::MaskingFluid,
+        ToolKind::MaskRemover,
     ];
 
     pub fn from_u32(v: u32) -> Self {
@@ -193,6 +206,8 @@ impl ToolKind {
             15 => Self::SumiCalligraphy,
             16 => Self::DipPenInk,
             17 => Self::WillowCharcoal,
+            18 => Self::MaskingFluid,
+            19 => Self::MaskRemover,
             _ => Self::WatercolorRound,
         }
     }
@@ -204,6 +219,7 @@ impl ToolKind {
             | Self::Graphite6B
             | Self::WillowCharcoal
             | Self::KneadedEraser => MediumKind::Graphite,
+            Self::MaskingFluid | Self::MaskRemover => MediumKind::Masking,
             _ => MediumKind::Watercolor,
         }
     }
@@ -218,12 +234,18 @@ impl ToolKind {
             | Self::Graphite6B
             | Self::WillowCharcoal
             | Self::KneadedEraser => ToolCategory::DryMedia,
+            Self::MaskingFluid | Self::MaskRemover => ToolCategory::Masking,
             _ => ToolCategory::Watercolor,
         }
     }
 
     pub const fn is_dry_media(self) -> bool {
         matches!(self.medium(), MediumKind::Graphite)
+    }
+
+    /// `true` for the two masking-fluid instruments (apply or remove the reserve, ADR-0009).
+    pub const fn is_masking(self) -> bool {
+        matches!(self.medium(), MediumKind::Masking)
     }
 
     pub const fn is_clean_water_or_sponge(self) -> bool {
@@ -589,6 +611,42 @@ impl ToolProfile {
                 burnish_rate: 0.0,
                 hardness: 0.35,
             },
+            ToolKind::MaskingFluid => Self {
+                kind,
+                name: "Fluido de Enmascarar",
+                subtitle: "Látex líquido · reserva los blancos del papel",
+                medium: MediumKind::Masking,
+                category: ToolCategory::Masking,
+                default_size_px: 22.0,
+                min_size_px: 3.0,
+                max_size_px: 180.0,
+                default_water: 0.0,
+                default_load: 0.0,
+                base_aspect: 1.0,
+                reservoir_capacity: 1.0,
+                spacing_ratio: 0.12,
+                graphite_mix: [0.0, 0.0, 0.0],
+                burnish_rate: 0.0,
+                hardness: 0.82,
+            },
+            ToolKind::MaskRemover => Self {
+                kind,
+                name: "Goma de Enmascarar",
+                subtitle: "Crepé de caucho · retira la reserva y deja ver el papel",
+                medium: MediumKind::Masking,
+                category: ToolCategory::Masking,
+                default_size_px: 40.0,
+                min_size_px: 6.0,
+                max_size_px: 220.0,
+                default_water: 0.0,
+                default_load: 0.0,
+                base_aspect: 1.0,
+                reservoir_capacity: 1.0,
+                spacing_ratio: 0.18,
+                graphite_mix: [0.0, 0.0, 0.0],
+                burnish_rate: 0.0,
+                hardness: 0.70,
+            },
         }
     }
 }
@@ -890,15 +948,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_18_tools_roundtrip_discriminants_and_fallback_cleanly() {
-        assert_eq!(ToolKind::ALL.len(), 18);
+    fn all_20_tools_roundtrip_discriminants_and_fallback_cleanly() {
+        assert_eq!(ToolKind::ALL.len(), 20);
 
         let mut seen_ids = HashSet::new();
         for tool in ToolKind::ALL {
             let raw = tool as u32;
             assert!(
-                raw < 18,
-                "ToolKind::{tool:?} discriminant {raw} out of expected 0..=17 range"
+                raw < 20,
+                "ToolKind::{tool:?} discriminant {raw} out of expected 0..=19 range"
             );
             assert!(
                 seen_ids.insert(raw),
@@ -938,7 +996,9 @@ mod tests {
         }
 
         // Out-of-range discriminants safely fall back to default WatercolorRound.
-        assert_eq!(ToolKind::from_u32(18), ToolKind::WatercolorRound);
+        assert_eq!(ToolKind::from_u32(18), ToolKind::MaskingFluid);
+        assert_eq!(ToolKind::from_u32(19), ToolKind::MaskRemover);
+        assert_eq!(ToolKind::from_u32(20), ToolKind::WatercolorRound);
         assert_eq!(ToolKind::from_u32(999), ToolKind::WatercolorRound);
         assert_eq!(ToolKind::from_u32(u32::MAX), ToolKind::WatercolorRound);
     }
@@ -948,6 +1008,8 @@ mod tests {
         let mut watercolor_cat = 0usize;
         let mut gouache_ink_cat = 0usize;
         let mut dry_media_cat = 0usize;
+        let mut masking_cat = 0usize;
+        let mut masking_medium = 0usize;
         let mut dry_medium = 0usize;
         let mut wet_medium = 0usize;
         let mut clean_water_or_sponge = 0usize;
@@ -957,6 +1019,7 @@ mod tests {
                 ToolCategory::Watercolor => watercolor_cat += 1,
                 ToolCategory::GouacheInk => gouache_ink_cat += 1,
                 ToolCategory::DryMedia => dry_media_cat += 1,
+                ToolCategory::Masking => masking_cat += 1,
             }
             match tool.medium() {
                 MediumKind::Graphite => {
@@ -967,6 +1030,11 @@ mod tests {
                     assert!(!tool.is_dry_media());
                     wet_medium += 1;
                 }
+                MediumKind::Masking => {
+                    assert!(tool.is_masking());
+                    assert!(!tool.is_dry_media());
+                    masking_medium += 1;
+                }
             }
             if tool.is_clean_water_or_sponge() {
                 clean_water_or_sponge += 1;
@@ -976,6 +1044,8 @@ mod tests {
         assert_eq!(watercolor_cat, 10, "expected 10 Watercolor tools");
         assert_eq!(gouache_ink_cat, 3, "expected 3 GouacheInk tools");
         assert_eq!(dry_media_cat, 5, "expected 5 DryMedia tools");
+        assert_eq!(masking_cat, 2, "expected 2 Masking tools");
+        assert_eq!(masking_medium, 2, "expected 2 masking-fluid instruments");
         assert_eq!(dry_medium, 5, "expected 5 dry-media instruments");
         assert_eq!(wet_medium, 13, "expected 13 wet-media instruments");
         assert_eq!(clean_water_or_sponge, 2);
@@ -984,12 +1054,13 @@ mod tests {
         assert_eq!(ToolCategory::from_u32(0), ToolCategory::Watercolor);
         assert_eq!(ToolCategory::from_u32(1), ToolCategory::GouacheInk);
         assert_eq!(ToolCategory::from_u32(2), ToolCategory::DryMedia);
-        assert_eq!(ToolCategory::from_u32(3), ToolCategory::Watercolor);
+        assert_eq!(ToolCategory::from_u32(3), ToolCategory::Masking);
+        assert_eq!(ToolCategory::from_u32(4), ToolCategory::Watercolor);
         assert_eq!(ToolCategory::from_u32(u32::MAX), ToolCategory::Watercolor);
     }
 
     #[test]
-    fn all_18_tool_profiles_have_valid_bounds_metadata_and_physical_invariants() {
+    fn all_20_tool_profiles_have_valid_bounds_metadata_and_physical_invariants() {
         let mut seen_names = HashSet::new();
 
         for tool in ToolKind::ALL {

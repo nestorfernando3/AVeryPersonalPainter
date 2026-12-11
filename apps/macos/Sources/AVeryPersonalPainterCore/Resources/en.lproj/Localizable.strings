@@ -158,6 +158,7 @@
 "Crear pliego nuevo" = "Create New Sheet";
 "Crema" = "Cream";
 "Crema Cálido" = "Warm Cream";
+"Crepé de caucho · retira la reserva y deja ver el papel" = "Rubber crepe pickup · lifts the mask and reveals the paper";
 "Cuatro gestos para empezar. Todos los atajos están en la guía (⌘/)." = "Four gestures to get started. Every shortcut is in the guide (⌘/).";
 "Cubriente" = "Opaque";
 "Cuentagotas físico" = "Physical Eyedropper";
@@ -233,6 +234,7 @@
 "Enjuagar el útil pictórico en el vaso de agua (W)" = "Rinse painting tool in water jar (W)";
 "Enjuagar pincel, secar capa, pausar secado, humedecer soporte o mapa de humedad" = "Rinse brush, dry layer, pause drying, wet support, or wetness map";
 "Enjuagar útil en vaso (W)" = "Rinse brush in water jar (W)";
+"Enmascarar" = "Mask";
 "Entrada %@, salida %@" = "Input %@, output %@";
 "Equilibrada" = "Balanced";
 "Error de entrada/salida de archivo" = "File I/O error";
@@ -282,6 +284,7 @@
 "Fino" = "Cold Press";
 "Firme" = "Firm";
 "Floración de pigmento" = "Pigment Bloom";
+"Fluido de Enmascarar" = "Masking Fluid";
 "Flujo" = "Flow";
 "Flujo de agua" = "Water Flow";
 "Flujo húmedo sobre húmedo" = "Wet-on-Wet Flow";
@@ -300,6 +303,8 @@
 "Galería de útiles (B)" = "Tool Gallery (B)";
 "Gama amplia con perfil ICC Display P3 embebido" = "Wide gamut with embedded Display P3 ICC profile";
 "Gestos bimanuales, porcelana de mezcla y control fluido del soporte." = "Two-handed gestures, porcelain mixing, and fluid paper control.";
+"Goma" = "Pickup";
+"Goma de Enmascarar" = "Mask Remover";
 "Goma maleable · levanta solo grafito y carboncillo" = "Kneaded rubber · lifts only graphite and charcoal";
 "Gota de agua" = "Water Drop";
 "Gotas y rocío húmedo · textura orgánica libre" = "Drops and wet mist · organic free texture";
@@ -391,6 +396,7 @@
 "Lápiz 2B" = "2B Pencil";
 "Lápiz 2H" = "2H Pencil";
 "Lápiz 6B" = "6B Pencil";
+"Látex líquido · reserva los blancos del papel" = "Liquid latex · reserves the paper whites";
 "MEZCLAS GUARDADAS" = "SAVED MIXTURES";
 "Mantener la paleta abierta al tocar el soporte" = "Keep palette open when touching the canvas";
 "Mantiene el agua activa sin evaporarse para mezclas húmedo sobre húmedo" = "Keeps water active without evaporating for wet-on-wet blending";
@@ -576,6 +582,7 @@
 "Renombrar capa %@" = "Rename layer %@";
 "Renombrar mezcla" = "Rename mixture";
 "Renombrar…" = "Rename…";
+"Reserva" = "Masking";
 "Restablece tamaño, agua, carga y dinámica de %@ a sus valores de taller" = "Resets size, water, load, and dynamics of %@ to studio defaults";
 "Restablecer a 0° plano" = "Reset to 0° flat";
 "Restablecer inclinación 0°" = "Reset tilt to 0°";

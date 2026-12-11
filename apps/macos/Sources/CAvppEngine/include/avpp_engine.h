@@ -103,6 +103,14 @@ enum AvppToolKind
     AvppToolKind_SumiCalligraphy = 15,
     AvppToolKind_DipPenInk = 16,
     AvppToolKind_WillowCharcoal = 17,
+    /**
+     * Masking fluid (liquid latex): reserves paper whites on the active layer.
+     */
+    AvppToolKind_MaskingFluid = 18,
+    /**
+     * Rubber-cement pickup: lifts masking fluid, revealing what lies beneath.
+     */
+    AvppToolKind_MaskRemover = 19,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L

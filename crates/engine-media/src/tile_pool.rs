@@ -26,6 +26,8 @@ pub const TILE_FLAG_DIRTY_COMPOSITE: u32 = 1 << 1;
 pub const TILE_FLAG_HAS_DRY_PAINT: u32 = 1 << 2;
 pub const TILE_FLAG_DRY_RT_NEEDS_INIT: u32 = 1 << 3;
 pub const TILE_FLAG_HAS_GRAPHITE: u32 = 1 << 4;
+/// Tile holds a live masking-fluid (`R8`) reserve channel (ADR-0009).
+pub const TILE_FLAG_HAS_MASK: u32 = 1 << 5;
 
 /// Packed bytes per tile for each channel family.
 pub const FLUID_HALF_TILE_BYTES: u64 = (HALF_TILE_SIZE as u64) * (HALF_TILE_SIZE as u64) * 8; // 8 KiB
@@ -35,6 +37,8 @@ pub const FLUID_WATER_F32_TILE_BYTES: u64 = (TILE_SIZE as u64) * (TILE_SIZE as u
 pub const CONC_BANK_TILE_BYTES: u64 = (TILE_SIZE as u64) * (TILE_SIZE as u64) * 8; // 32 KiB
 pub const DRY_RT_TILE_BYTES: u64 = (TILE_SIZE as u64) * (TILE_SIZE as u64) * 32; // 128 KiB
 pub const GRAPHITE_TILE_BYTES: u64 = (TILE_SIZE as u64) * (TILE_SIZE as u64) * 4; // 16 KiB
+/// Masking-fluid reserve: one `u8` coverage per pixel, packed 4 per `u32` (ADR-0009).
+pub const MASK_TILE_BYTES: u64 = (TILE_SIZE as u64) * (TILE_SIZE as u64); // 4 KiB
 
 /// Maximum tiles per `DryRt` slab (`1024 * 128 KiB = 128 MiB`).
 pub const MAX_TILES_PER_DRY_SLAB: u32 = (MAX_SLAB_BYTES / DRY_RT_TILE_BYTES) as u32;
@@ -50,6 +54,9 @@ pub const MAX_TILES_PER_16K_SLAB: u32 = 4096;
 
 /// Maximum tiles per 8 KiB slab (`4096 * 8 KiB = 32 MiB`, bounded by 4K tile count).
 pub const MAX_TILES_PER_8K_SLAB: u32 = 4096;
+
+/// Maximum tiles per 4 KiB mask slab (`4096 * 4 KiB = 16 MiB`, covers every canvas preset).
+pub const MAX_TILES_PER_MASK_SLAB: u32 = 4096;
 
 /// Compile-time dimensions mirror for [`engine_core::CanvasSizePreset`].
 /// Exhaustive match ensures adding any larger canvas preset fails compilation unless
@@ -89,6 +96,7 @@ const _: () = {
         assert!(tiles <= MAX_TILES_PER_32K_SLAB);
         assert!(tiles <= MAX_TILES_PER_16K_SLAB);
         assert!(tiles <= MAX_TILES_PER_8K_SLAB);
+        assert!(tiles <= MAX_TILES_PER_MASK_SLAB);
         i += 1;
     }
 };
@@ -102,6 +110,8 @@ pub enum TileChannelKind {
     FluidHalf,
     FluidFull,
     WetBank(u8),
+    /// Masking-fluid reserve coverage (`R8`, 4 KiB per tile).
+    Mask,
 }
 
 impl TileChannelKind {
@@ -112,6 +122,7 @@ impl TileChannelKind {
             Self::Graphite => GRAPHITE_TILE_BYTES as usize,
             Self::FluidHalf => FLUID_HALF_TILE_BYTES as usize,
             Self::FluidFull => FLUID_FULL_TILE_BYTES as usize,
+            Self::Mask => MASK_TILE_BYTES as usize,
         }
     }
 }
@@ -120,6 +131,7 @@ impl TileChannelKind {
 struct ChannelRestoreCounts {
     dry_rt: u32,
     graphite: u32,
+    mask: u32,
     fluid_half: u32,
     fluid_full: u32,
     wet: [u32; MAX_SLOT_BANKS],
@@ -131,6 +143,7 @@ impl ChannelRestoreCounts {
         match ch {
             TileChannelKind::DryRt => self.dry_rt += 1,
             TileChannelKind::Graphite => self.graphite += 1,
+            TileChannelKind::Mask => self.mask += 1,
             TileChannelKind::FluidHalf => self.fluid_half += 1,
             TileChannelKind::FluidFull => self.fluid_full += 1,
             TileChannelKind::WetBank(b) if (b as usize) < MAX_SLOT_BANKS => {
@@ -158,7 +171,8 @@ pub struct GpuTileEntry {
     /// Lazy settled liftable pigment slots across banks `0..4` (`16` active pigment slots).
     pub settled_slots: [u32; MAX_SLOT_BANKS],
     pub flags: u32,
-    pub _pad0: u32,
+    /// Masking-fluid reserve slot (`R8` packed, ADR-0009), or [`UNALLOCATED_SLOT`].
+    pub mask_slot: u32,
     pub _pad1: u32,
     pub _pad2: u32,
 }
@@ -175,7 +189,7 @@ impl Default for GpuTileEntry {
             wet_conc_slots: [UNALLOCATED_SLOT; MAX_SLOT_BANKS],
             settled_slots: [UNALLOCATED_SLOT; MAX_SLOT_BANKS],
             flags: 0,
-            _pad0: 0,
+            mask_slot: UNALLOCATED_SLOT,
             _pad1: 0,
             _pad2: 0,
         }
@@ -194,6 +208,8 @@ pub struct PixelPhysicalReadback {
     pub has_dry_rt: bool,
     pub graphite_density: f32,
     pub graphite_burnish: f32,
+    /// Masking-fluid reserve coverage in `[0, 1]` (0 when the tile holds no mask).
+    pub mask_coverage: f32,
 }
 
 /// `(tile_idx, TileChannelKind)` identifier for sparse GPU tile capture & restore.
@@ -885,6 +901,7 @@ pub struct TilePoolStats {
     pub settled_tiles: u32,
     pub dry_rt_tiles: u32,
     pub graphite_tiles: u32,
+    pub mask_tiles: u32,
     pub total_grid_tiles: u32,
     pub vram_bytes: u64,
 }
@@ -909,6 +926,8 @@ pub struct SparseTileManager {
     pub settled_conc_banks: [Option<SingleSlabPool>; MAX_SLOT_BANKS],
     pub dry_rt: DryRtMultiSlabPool,
     pub graphite: Option<SingleSlabPool>,
+    /// Sparse masking-fluid reserve pool (`R8` packed, 4 KiB/tile, ADR-0009).
+    pub mask: Option<SingleSlabPool>,
 
     // Distinct 64-byte dummy buffers guarantee zero wgpu storage-binding aliasing.
     dummy_fluid_half: [wgpu::Buffer; 2],
@@ -918,6 +937,7 @@ pub struct SparseTileManager {
     dummy_wet_b: [wgpu::Buffer; MAX_SLOT_BANKS],
     dummy_settled: [wgpu::Buffer; MAX_SLOT_BANKS],
     dummy_graphite: wgpu::Buffer,
+    dummy_mask: wgpu::Buffer,
 
     active_tiles: Vec<u32>,
     active_set: HashSet<u32>,
@@ -992,6 +1012,7 @@ impl SparseTileManager {
             create_dummy_storage_buffer(device, "dummy_settled_3"),
         ];
         let dummy_graphite = create_dummy_storage_buffer(device, "dummy_graphite");
+        let dummy_mask = create_dummy_storage_buffer(device, "dummy_mask");
 
         let mut dirty_tiles = HashSet::with_capacity(total);
         for idx in 0..total as u32 {
@@ -1013,6 +1034,7 @@ impl SparseTileManager {
             settled_conc_banks: [None, None, None, None],
             dry_rt,
             graphite: None,
+            mask: None,
             dummy_fluid_half,
             dummy_fluid_full,
             dummy_fluid_water_f32,
@@ -1020,6 +1042,7 @@ impl SparseTileManager {
             dummy_wet_b,
             dummy_settled,
             dummy_graphite,
+            dummy_mask,
             active_tiles: Vec::new(),
             active_set: HashSet::new(),
             active_tiles_buffer,
@@ -1242,6 +1265,19 @@ impl SparseTileManager {
         self.graphite.as_ref().is_some_and(|g| g.live_tiles() > 0)
     }
 
+    /// Masking-fluid reserve buffer (or a distinct dummy when no tile holds a mask).
+    pub fn mask_buffer(&self) -> &wgpu::Buffer {
+        self.mask
+            .as_ref()
+            .map(SingleSlabPool::buffer)
+            .unwrap_or(&self.dummy_mask)
+    }
+
+    /// `true` when any tile on this layer holds a masking-fluid reserve (ADR-0009).
+    pub fn has_any_mask(&self) -> bool {
+        self.mask.as_ref().is_some_and(|m| m.live_tiles() > 0)
+    }
+
     pub fn has_any_paint(&self) -> bool {
         !self.active_tiles.is_empty()
             || self.dry_rt.live_tiles() > 0
@@ -1415,6 +1451,26 @@ impl SparseTileManager {
                 realloc |= r;
                 self.tile_table_dirty = true;
             }
+            TileChannelFamily::Mask
+                if self.entries[tile_idx as usize].mask_slot == UNALLOCATED_SLOT =>
+            {
+                if self.mask.is_none() {
+                    self.mask = Some(SingleSlabPool::new(
+                        device,
+                        "masking_fluid_r8",
+                        MASK_TILE_BYTES,
+                        32,
+                        MAX_TILES_PER_MASK_SLAB,
+                    ));
+                    realloc = true;
+                }
+                let (slot, r) = self.mask.as_mut().unwrap().allocate(device, encoder);
+                let entry = &mut self.entries[tile_idx as usize];
+                entry.mask_slot = slot;
+                entry.flags |= TILE_FLAG_HAS_MASK | TILE_FLAG_DIRTY_COMPOSITE;
+                realloc |= r;
+                self.tile_table_dirty = true;
+            }
             _ => {}
         }
         if realloc {
@@ -1502,6 +1558,31 @@ impl SparseTileManager {
         }
         self.ensure_channel_family(tile_idx, TileChannelFamily::Graphite, device, encoder);
         self.dirty_tiles.insert(tile_idx);
+    }
+
+    /// Lazily allocate ONLY the sparse `64x64` `R8` masking-fluid channel (4 KiB/tile) on
+    /// `tile_idx` (zero-initialised: no reserve until a masking-fluid dab writes coverage).
+    pub fn ensure_mask_tile(
+        &mut self,
+        tile_idx: u32,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+    ) {
+        if (tile_idx as usize) >= self.entries.len() {
+            return;
+        }
+        self.ensure_channel_family(tile_idx, TileChannelFamily::Mask, device, encoder);
+        self.dirty_tiles.insert(tile_idx);
+    }
+
+    /// Tile indices that currently hold a masking-fluid slot.
+    pub fn mask_tile_indices(&self) -> Vec<u32> {
+        self.entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.mask_slot != UNALLOCATED_SLOT)
+            .map(|(i, _)| i as u32)
+            .collect()
     }
 
     /// Clear `TILE_FLAG_DRY_RT_NEEDS_INIT` after `bake_dry.wgsl` has written valid `(R, T)` pairs.
@@ -1772,7 +1853,8 @@ impl SparseTileManager {
             let has_w = e.fluid_full_slot != UNALLOCATED_SLOT
                 || e.wet_conc_slots.iter().any(|&s| s != UNALLOCATED_SLOT);
             let has_s = e.settled_slots.iter().any(|&s| s != UNALLOCATED_SLOT);
-            if has_dry || has_g || has_w || has_s {
+            let has_m = e.mask_slot != UNALLOCATED_SLOT;
+            if has_dry || has_g || has_w || has_s || has_m {
                 out.push(idx as u32);
             }
         }
@@ -1794,6 +1876,9 @@ impl SparseTileManager {
             }
             if e.graphite_slot != UNALLOCATED_SLOT {
                 out.push((ti, TileChannelKind::Graphite));
+            }
+            if e.mask_slot != UNALLOCATED_SLOT {
+                out.push((ti, TileChannelKind::Mask));
             }
             if e.fluid_half_slot != UNALLOCATED_SLOT {
                 out.push((ti, TileChannelKind::FluidHalf));
@@ -1852,6 +1937,17 @@ impl SparseTileManager {
                     pool.buffer(),
                     e.graphite_slot as u64 * GRAPHITE_TILE_BYTES,
                     GRAPHITE_TILE_BYTES,
+                ))
+            }
+            TileChannelKind::Mask => {
+                if e.mask_slot == UNALLOCATED_SLOT {
+                    return None;
+                }
+                let pool = self.mask.as_ref()?;
+                Some((
+                    pool.buffer(),
+                    e.mask_slot as u64 * MASK_TILE_BYTES,
+                    MASK_TILE_BYTES,
                 ))
             }
             TileChannelKind::FluidHalf => {
@@ -2221,6 +2317,26 @@ impl SparseTileManager {
                 realloc = true;
             }
         }
+        if counts.mask > 0 {
+            if let Some(pool) = self.mask.as_mut() {
+                realloc |= pool.reserve_additional(counts.mask, device, encoder);
+            } else {
+                let cap = counts
+                    .mask
+                    .max(32)
+                    .next_power_of_two()
+                    .min(MAX_TILES_PER_MASK_SLAB)
+                    .max(counts.mask.min(MAX_TILES_PER_MASK_SLAB));
+                self.mask = Some(SingleSlabPool::new(
+                    device,
+                    "masking_fluid_r8",
+                    MASK_TILE_BYTES,
+                    cap,
+                    MAX_TILES_PER_MASK_SLAB,
+                ));
+                realloc = true;
+            }
+        }
         if realloc {
             self.pool_generation = self.pool_generation.wrapping_add(1);
         }
@@ -2397,6 +2513,30 @@ impl SparseTileManager {
                 realloc |= r;
                 self.tile_table_dirty = true;
             }
+            TileChannelKind::Mask
+                if self.entries[tile_idx as usize].mask_slot == UNALLOCATED_SLOT =>
+            {
+                if self.mask.is_none() {
+                    self.mask = Some(SingleSlabPool::new(
+                        device,
+                        "masking_fluid_r8",
+                        MASK_TILE_BYTES,
+                        32,
+                        MAX_TILES_PER_MASK_SLAB,
+                    ));
+                    realloc = true;
+                }
+                let (slot, r) = self
+                    .mask
+                    .as_mut()
+                    .unwrap()
+                    .allocate_uninitialized(device, encoder);
+                let entry = &mut self.entries[tile_idx as usize];
+                entry.mask_slot = slot;
+                entry.flags |= TILE_FLAG_HAS_MASK | TILE_FLAG_DIRTY_COMPOSITE;
+                realloc |= r;
+                self.tile_table_dirty = true;
+            }
             _ => {}
         }
         if realloc {
@@ -2458,6 +2598,21 @@ impl SparseTileManager {
                             len,
                         );
                         e.flags |= TILE_FLAG_HAS_GRAPHITE;
+                        self.tile_table_dirty = true;
+                    }
+                }
+            }
+            TileChannelKind::Mask => {
+                if e.mask_slot != UNALLOCATED_SLOT {
+                    if let Some(pool) = self.mask.as_ref() {
+                        encoder.copy_buffer_to_buffer(
+                            staging,
+                            src_off,
+                            pool.buffer(),
+                            e.mask_slot as u64 * MASK_TILE_BYTES,
+                            len,
+                        );
+                        e.flags |= TILE_FLAG_HAS_MASK;
                         self.tile_table_dirty = true;
                     }
                 }
@@ -2685,6 +2840,7 @@ impl SparseTileManager {
                 (b as usize) < MAX_SLOT_BANKS && e.settled_slots[b as usize] != UNALLOCATED_SLOT
             }
             TileChannelKind::Graphite => e.graphite_slot != UNALLOCATED_SLOT,
+            TileChannelKind::Mask => e.mask_slot != UNALLOCATED_SLOT,
             TileChannelKind::FluidHalf => e.fluid_half_slot != UNALLOCATED_SLOT,
             TileChannelKind::FluidFull => e.fluid_full_slot != UNALLOCATED_SLOT,
             TileChannelKind::WetBank(b) => {
@@ -2920,6 +3076,16 @@ impl SparseTileManager {
                     self.tile_table_dirty = true;
                 }
             }
+            TileChannelKind::Mask => {
+                if e.mask_slot != UNALLOCATED_SLOT {
+                    if let Some(pool) = self.mask.as_mut() {
+                        pool.free(e.mask_slot);
+                    }
+                    e.mask_slot = UNALLOCATED_SLOT;
+                    e.flags &= !TILE_FLAG_HAS_MASK;
+                    self.tile_table_dirty = true;
+                }
+            }
             TileChannelKind::FluidHalf => {
                 if e.fluid_half_slot != UNALLOCATED_SLOT {
                     if let Some(pool) = self.fluid_half.as_mut() {
@@ -2998,6 +3164,13 @@ impl SparseTileManager {
                 let dst_slot = dst.entries[idx].graphite_slot;
                 if let (Some(sp), Some(dp)) = (self.graphite.as_ref(), dst.graphite.as_ref()) {
                     sp.copy_slot_to(encoder, src_e.graphite_slot, dp, dst_slot);
+                }
+            }
+            if src_e.mask_slot != UNALLOCATED_SLOT {
+                dst.ensure_channel_family(ti, TileChannelFamily::Mask, device, encoder);
+                let dst_slot = dst.entries[idx].mask_slot;
+                if let (Some(sp), Some(dp)) = (self.mask.as_ref(), dst.mask.as_ref()) {
+                    sp.copy_slot_to(encoder, src_e.mask_slot, dp, dst_slot);
                 }
             }
             if src_e.fluid_half_slot != UNALLOCATED_SLOT {
@@ -3095,6 +3268,7 @@ impl SparseTileManager {
         //  40..72:  settled[0..4] (4 * 8 B = 32 B)
         //  72..104: dry_rt (32 B)
         // 104..108: graphite (4 B)
+        // 108..112: masking-fluid packed `R8x4` word holding this pixel (4 B)
         const STAGING_SIZE: u64 = 112;
         let mut has_any = false;
         let staging = device.create_buffer(&wgpu::BufferDescriptor {
@@ -3164,6 +3338,13 @@ impl SparseTileManager {
                 has_any = true;
             }
         }
+        if e.mask_slot != UNALLOCATED_SLOT {
+            if let Some(pool) = self.mask.as_ref() {
+                let off = e.mask_slot as u64 * MASK_TILE_BYTES + (pix_off_in_tile / 4) * 4;
+                enc.copy_buffer_to_buffer(pool.buffer(), off, &staging, 108, 4);
+                has_any = true;
+            }
+        }
 
         if !has_any {
             return out;
@@ -3230,6 +3411,10 @@ impl SparseTileManager {
                 out.graphite_density = dens.max(0.0);
                 out.graphite_burnish = burn.max(0.0);
             }
+            if e.mask_slot != UNALLOCATED_SLOT {
+                let shift = (pix_off_in_tile % 4) * 8;
+                out.mask_coverage = ((u32s[27] >> shift) & 0xFF) as f32 / 255.0;
+            }
         }
         staging.unmap();
         out
@@ -3260,6 +3445,9 @@ impl SparseTileManager {
         }
         self.dry_rt.clear_preserving_capacity(encoder);
         if let Some(p) = self.graphite.as_mut() {
+            p.clear_preserving_capacity(encoder);
+        }
+        if let Some(p) = self.mask.as_mut() {
             p.clear_preserving_capacity(encoder);
         }
 
@@ -3298,6 +3486,9 @@ impl SparseTileManager {
         }
         realloc |= self.dry_rt.reset();
         if self.graphite.take().is_some() {
+            realloc = true;
+        }
+        if self.mask.take().is_some() {
             realloc = true;
         }
         if realloc {
@@ -3342,11 +3533,18 @@ impl SparseTileManager {
         } else {
             0
         };
+        let mask_tiles = if let Some(m) = self.mask.as_ref() {
+            bytes += m.allocated_bytes();
+            m.live_tiles()
+        } else {
+            0
+        };
         TilePoolStats {
             active_wet_tiles: self.active_tiles.len() as u32,
             settled_tiles,
             dry_rt_tiles: self.dry_rt.live_tiles(),
             graphite_tiles,
+            mask_tiles,
             total_grid_tiles: self.total_tiles(),
             vram_bytes: bytes,
         }

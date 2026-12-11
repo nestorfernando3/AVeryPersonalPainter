@@ -25,7 +25,10 @@ use crate::snapshot::{
 use crate::EngineError;
 
 /// Current `.avpp` document schema version (ADR-0006).
-pub const AVPP_SCHEMA_VERSION: u32 = 1;
+///
+/// - `1`: initial format.
+/// - `2`: adds the per-layer masking-fluid reserve channel `tiles_mask.lz4` (ADR-0009).
+pub const AVPP_SCHEMA_VERSION: u32 = 2;
 /// Minimum `.avpp` schema version supported for migration.
 pub const MIN_SUPPORTED_AVPP_SCHEMA_VERSION: u32 = 1;
 /// Maximum number of layers permitted in a single `.avpp` document / studio stack.
@@ -232,6 +235,7 @@ fn channel_slug(channel: SnapshotChannel) -> Result<String, EngineError> {
             Ok(format!("settled_bank_{bank}"))
         }
         SnapshotChannel::Graphite => Ok("graphite".to_string()),
+        SnapshotChannel::Mask => Ok("mask".to_string()),
         SnapshotChannel::FluidHalf => Ok("fluid_half".to_string()),
         SnapshotChannel::FluidFull => Ok("fluid_full".to_string()),
         SnapshotChannel::WetBank(bank) => {
@@ -249,6 +253,7 @@ fn parse_channel_slug(slug: &str) -> Result<SnapshotChannel, EngineError> {
     match slug {
         "dry_rt" => Ok(SnapshotChannel::DryRt),
         "graphite" => Ok(SnapshotChannel::Graphite),
+        "mask" => Ok(SnapshotChannel::Mask),
         "fluid_half" => Ok(SnapshotChannel::FluidHalf),
         "fluid_full" => Ok(SnapshotChannel::FluidFull),
         _ => {
@@ -631,11 +636,24 @@ fn decode_png_rgba8(png_bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), EngineError
 /// Apply a single sequential schema upgrade step `v -> v + 1`.
 fn migrate_manifest_step(manifest: &mut DocumentManifest) -> Result<(), EngineError> {
     let from = manifest.schema_version;
-    // Future schema migrations (e.g. `1 => migrate_v1_to_v2(manifest)`) plug in here sequentially
-    // so multi-hop upgrades remain deterministic and auditable.
-    Err(EngineError::Io(format!(
-        "missing .avpp schema migration step from version {from} to {AVPP_SCHEMA_VERSION}"
-    )))
+    // Schema migrations plug in here sequentially so multi-hop upgrades remain deterministic and
+    // auditable.
+    match from {
+        1 => {
+            migrate_v1_to_v2(manifest);
+            Ok(())
+        }
+        _ => Err(EngineError::Io(format!(
+            "missing .avpp schema migration step from version {from} to {AVPP_SCHEMA_VERSION}"
+        ))),
+    }
+}
+
+/// `v1 -> v2` (ADR-0009): v2 only adds the optional per-layer `tiles_mask.lz4` channel. A v1
+/// document has no masking fluid anywhere, which is exactly what an absent mask channel means,
+/// so no layer or tile data changes.
+fn migrate_v1_to_v2(manifest: &mut DocumentManifest) {
+    manifest.schema_version = 2;
 }
 
 /// Migrate a deserialized `.avpp` [`DocumentManifest`] to [`AVPP_SCHEMA_VERSION`].
@@ -1190,6 +1208,13 @@ mod tests {
         );
         assert!((migrated.layers[0].opacity - 1.0).abs() < 1e-5);
         validate_manifest(&migrated).expect("migrated manifest must pass validation");
+
+        // v1 documents (pre masking fluid, ADR-0009) step up to the current schema unchanged.
+        let from_v1 = migrate_manifest(make_manifest(1)).expect("v1 must migrate to current");
+        assert_eq!(from_v1.schema_version, AVPP_SCHEMA_VERSION);
+        assert_eq!(from_v1.layers.len(), 1);
+        assert_eq!(from_v1.layers[0].id, 1);
+        validate_manifest(&from_v1).expect("v1-migrated manifest must pass validation");
     }
 
     #[test]

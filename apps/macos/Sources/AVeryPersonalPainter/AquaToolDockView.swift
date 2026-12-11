@@ -28,7 +28,7 @@ struct AquaToolDockView: View {
     /// Brush Dynamics popover is simultaneously open.
     private var activeDockToolID: String? {
         if model.stylusEraserActive {
-            return model.selectedTool.isDryMedia ? nil : "absorbentSponge"
+            return (model.selectedTool.isDryMedia || model.selectedTool.isMasking) ? nil : "absorbentSponge"
         }
         switch model.selectedTool {
         case .waterBrush: return "waterBrush"
@@ -117,7 +117,7 @@ struct AquaToolDockView: View {
             // 6. Esponja Porosa
             dockButton(
                 id: "absorbentSponge",
-                isActive: isToolActive(.absorbentSponge) || (model.stylusEraserActive && !model.selectedTool.isDryMedia),
+                isActive: isToolActive(.absorbentSponge) || (model.stylusEraserActive && !model.selectedTool.isDryMedia && !model.selectedTool.isMasking),
                 help: StudioL10n.string("Esponja Porosa · levanta charcos, nubes y luces"),
                 accessibilityLabel: StudioL10n.string("Esponja Porosa")
             ) {
