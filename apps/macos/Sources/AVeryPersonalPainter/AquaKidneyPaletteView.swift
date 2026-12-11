@@ -397,7 +397,7 @@ struct AquaKidneyPaletteView: View {
         .shadow(
             color: colorScheme == .dark
                 ? Color.black.opacity(0.46)
-                : Color(.displayP3, red: 0.14, green: 0.24, blue: 0.34, opacity: 0.15),
+                : LiquidGlassTokens.Ramp.slate240.opacity(0.15),
             radius: colorScheme == .dark ? 14 : 11,
             x: 1.5,
             y: 6.5
@@ -420,14 +420,14 @@ struct AquaKidneyPaletteView: View {
         let crystalGlaze = LinearGradient(
             colors: dark
                 ? [
-                    Color(.displayP3, red: 0.18, green: 0.23, blue: 0.30, opacity: reduceTransparency ? 0.88 : 0.14),
-                    Color(.displayP3, red: 0.08, green: 0.10, blue: 0.14, opacity: reduceTransparency ? 0.92 : 0.10),
-                    Color(.displayP3, red: 0.14, green: 0.20, blue: 0.28, opacity: reduceTransparency ? 0.88 : 0.15),
+                    LiquidGlassTokens.Ramp.slate240a.opacity(reduceTransparency ? 0.88 : 0.14),
+                    LiquidGlassTokens.Ramp.slate110.opacity(reduceTransparency ? 0.92 : 0.10),
+                    LiquidGlassTokens.Ramp.slate210.opacity(reduceTransparency ? 0.88 : 0.15),
                 ]
                 : [
                     Color.white.opacity(reduceTransparency ? 0.88 : 0.05),
                     Color.clear,
-                    Color(.displayP3, red: 0.78, green: 0.89, blue: 0.97, opacity: reduceTransparency ? 0.84 : 0.045),
+                    LiquidGlassTokens.Ramp.slate875.opacity(reduceTransparency ? 0.84 : 0.045),
                 ],
             startPoint: .topLeading,
             endPoint: .bottomTrailing
@@ -435,7 +435,7 @@ struct AquaKidneyPaletteView: View {
 
         #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
-            let smokedDarkTint = Color(.displayP3, red: 0.07, green: 0.10, blue: 0.14, opacity: 0.20)
+            let smokedDarkTint = LiquidGlassTokens.Ramp.slate105.opacity(0.20)
             let resolvedGlass: Glass = dark ? Glass.clear.tint(smokedDarkTint) : .clear
 
             shape
@@ -765,15 +765,15 @@ struct AquaKidneyPaletteView: View {
                         colors: dark
                             ? [
                                 Color.white.opacity(0.28),
-                                Color(.displayP3, red: 0.56, green: 0.82, blue: 0.99, opacity: 0.24),
-                                Color(.displayP3, red: 0.22, green: 0.34, blue: 0.46, opacity: 0.18),
-                                Color(.displayP3, red: 0.64, green: 0.88, blue: 1.0, opacity: 0.30),
+                                LiquidGlassTokens.Ramp.cerulean775b.opacity(0.24),
+                                LiquidGlassTokens.Ramp.slate340.opacity(0.18),
+                                LiquidGlassTokens.Ramp.cerulean820a.opacity(0.30),
                             ]
                             : [
                                 Color.white.opacity(0.72),
-                                Color(.displayP3, red: 0.64, green: 0.79, blue: 0.90, opacity: 0.36),
-                                Color(.displayP3, red: 0.38, green: 0.52, blue: 0.64, opacity: 0.24),
-                                Color(.displayP3, red: 0.72, green: 0.86, blue: 0.96, opacity: 0.50),
+                                LiquidGlassTokens.Ramp.slate770.opacity(0.36),
+                                LiquidGlassTokens.Ramp.slate510.opacity(0.24),
+                                LiquidGlassTokens.Ramp.slate840.opacity(0.50),
                             ],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
@@ -790,12 +790,12 @@ struct AquaKidneyPaletteView: View {
                                 Color.white.opacity(0.38),
                                 Color.white.opacity(0.09),
                                 Color.black.opacity(0.30),
-                                Color(.displayP3, red: 0.68, green: 0.90, blue: 1.0, opacity: 0.42),
+                                LiquidGlassTokens.Ramp.cerulean840.opacity(0.42),
                             ]
                             : [
-                                Color(.displayP3, red: 0.32, green: 0.45, blue: 0.58, opacity: 0.32),
+                                LiquidGlassTokens.Ramp.slate450.opacity(0.32),
                                 Color.white.opacity(0.56),
-                                Color(.displayP3, red: 0.30, green: 0.44, blue: 0.56, opacity: 0.22),
+                                LiquidGlassTokens.Ramp.slate430.opacity(0.22),
                                 Color.white.opacity(0.92),
                             ],
                         startPoint: .topLeading,
@@ -811,14 +811,14 @@ struct AquaKidneyPaletteView: View {
                         colors: dark
                             ? [
                                 Color.white.opacity(0.62),
-                                Color(.displayP3, red: 0.54, green: 0.82, blue: 1.0, opacity: 0.42),
+                                LiquidGlassTokens.Ramp.cerulean770a.opacity(0.42),
                                 Color.white.opacity(0.12),
-                                Color(.displayP3, red: 0.66, green: 0.90, blue: 1.0, opacity: 0.48),
+                                LiquidGlassTokens.Ramp.cerulean830.opacity(0.48),
                             ]
                             : [
                                 Color.white.opacity(0.98),
-                                Color(.displayP3, red: 0.62, green: 0.82, blue: 0.96, opacity: 0.52),
-                                Color(.displayP3, red: 0.34, green: 0.48, blue: 0.62, opacity: 0.28),
+                                LiquidGlassTokens.Ramp.cerulean790a.opacity(0.52),
+                                LiquidGlassTokens.Ramp.slate480.opacity(0.28),
                                 Color.white.opacity(0.95),
                             ],
                         startPoint: .topLeading,
@@ -834,15 +834,15 @@ struct AquaKidneyPaletteView: View {
                         colors: dark
                             ? [
                                 Color.white.opacity(increaseContrast ? 0.82 : 0.66),
-                                Color(.displayP3, red: 0.66, green: 0.86, blue: 1.0, opacity: 0.42),
+                                LiquidGlassTokens.Ramp.cerulean830a.opacity(0.42),
                                 Color.white.opacity(0.22),
-                                Color(.displayP3, red: 0.72, green: 0.90, blue: 1.0, opacity: 0.52),
+                                LiquidGlassTokens.Ramp.slate860b.opacity(0.52),
                             ]
                             : [
-                                Color(.displayP3, red: 0.46, green: 0.58, blue: 0.70, opacity: increaseContrast ? 0.64 : 0.42),
-                                Color(.displayP3, red: 0.28, green: 0.40, blue: 0.52, opacity: increaseContrast ? 0.68 : 0.46),
-                                Color(.displayP3, red: 0.30, green: 0.44, blue: 0.56, opacity: increaseContrast ? 0.62 : 0.42),
-                                Color(.displayP3, red: 0.52, green: 0.66, blue: 0.78, opacity: increaseContrast ? 0.64 : 0.44),
+                                LiquidGlassTokens.Ramp.slate580.opacity(increaseContrast ? 0.64 : 0.42),
+                                LiquidGlassTokens.Ramp.slate400.opacity(increaseContrast ? 0.68 : 0.46),
+                                LiquidGlassTokens.Ramp.slate430.opacity(increaseContrast ? 0.62 : 0.42),
+                                LiquidGlassTokens.Ramp.slate650.opacity(increaseContrast ? 0.64 : 0.44),
                             ],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
@@ -1034,11 +1034,11 @@ struct AquaKidneyPaletteView: View {
                             colors: dark
                                 ? [
                                     Color.black.opacity(0.38),
-                                    Color(.displayP3, red: 0.72, green: 0.88, blue: 1.0, opacity: 0.08),
+                                    LiquidGlassTokens.Ramp.slate860c.opacity(0.08),
                                     Color.white.opacity(0.28),
                                 ]
                                 : [
-                                    Color(.displayP3, red: 0.28, green: 0.40, blue: 0.52, opacity: 0.16),
+                                    LiquidGlassTokens.Ramp.slate400.opacity(0.16),
                                     Color.clear,
                                     Color.white.opacity(0.68),
                                 ],
@@ -1151,12 +1151,12 @@ struct AquaKidneyPaletteView: View {
                             Gradient(colors: dark
                                 ? [
                                     Color.black.opacity(0.54),
-                                    Color(.displayP3, red: 0.68, green: 0.88, blue: 1.0, opacity: 0.46),
+                                    LiquidGlassTokens.Ramp.cerulean840a.opacity(0.46),
                                     Color.white.opacity(0.82),
                                 ]
                                 : [
-                                    Color(.displayP3, red: 0.24, green: 0.35, blue: 0.47, opacity: 0.44),
-                                    Color(.displayP3, red: 0.56, green: 0.69, blue: 0.80, opacity: 0.28),
+                                    LiquidGlassTokens.Ramp.slate355.opacity(0.44),
+                                    LiquidGlassTokens.Ramp.slate680.opacity(0.28),
                                     Color.white.opacity(0.98),
                                 ]
                             ),
@@ -1174,7 +1174,7 @@ struct AquaKidneyPaletteView: View {
                                 ? [
                                     Color.white.opacity(0.52),
                                     Color.white.opacity(0.10),
-                                    Color(.displayP3, red: 0.78, green: 0.93, blue: 1.0, opacity: 0.58),
+                                    LiquidGlassTokens.Ramp.slate890.opacity(0.58),
                                 ]
                                 : [
                                     Color.white.opacity(0.76),
@@ -1291,7 +1291,7 @@ struct AquaKidneyPaletteView: View {
 
     private var floatingHoverCapsule: some View {
         let visible = isShowingHoverCapsule
-        let accent = LiquidGlassTokens.accentForeground(for: colorScheme)
+        let accent = LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast)
         let isOpen = model.isPaletteOpen
         let dark = colorScheme == .dark
 
@@ -1333,7 +1333,7 @@ struct AquaKidneyPaletteView: View {
                 Capsule(style: .continuous)
                     .fill(
                         dark
-                            ? Color(.displayP3, red: 0.12, green: 0.15, blue: 0.19, opacity: reduceTransparency ? 0.94 : 0.78)
+                            ? LiquidGlassTokens.Ramp.slate155.opacity(reduceTransparency ? 0.94 : 0.78)
                             : Color.white.opacity(reduceTransparency ? 0.94 : 0.80)
                     )
             )

@@ -15,6 +15,7 @@ struct AquaToolDockView: View {
     var popoverEdge: Edge = .trailing
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var dockNamespace
     @StateObject private var hoverState = AquaDockHoverState()
@@ -204,7 +205,7 @@ struct AquaToolDockView: View {
 
     private var dynamicsDockButton: some View {
         let isPopoverOpen = model.isBrushDynamicsPopoverOpen
-        let accentFg = LiquidGlassTokens.accentForeground(for: colorScheme)
+        let accentFg = LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast)
 
         return dockButton(
             id: "dynamicsSliders",
@@ -349,13 +350,13 @@ struct AquaToolDockView: View {
                                 Color.white.opacity(0.38),
                                 Color.white.opacity(0.16),
                                 Color.white.opacity(0.06),
-                                Color(.displayP3, red: 0.58, green: 0.86, blue: 1.0, opacity: 0.26),
+                                LiquidGlassTokens.Ramp.cerulean790b.opacity(0.26),
                             ]
                             : [
                                 Color.white.opacity(0.99),
                                 Color.white.opacity(0.70),
                                 Color.white.opacity(0.24),
-                                Color(.displayP3, red: 0.68, green: 0.90, blue: 1.0, opacity: 0.44),
+                                LiquidGlassTokens.Ramp.cerulean840.opacity(0.44),
                             ],
                         startPoint: dockOnRight ? .topTrailing : .topLeading,
                         endPoint: dockOnRight ? .bottomLeading : .bottomTrailing

@@ -87,52 +87,28 @@ enum LiquidGlassTokens {
     // MARK: - Semantic Display P3 Color Tokens
 
     enum Palette {
-        static func wetActive(for scheme: ColorScheme) -> Color {
-            scheme == .dark
-                ? Color(.displayP3, red: 0.36, green: 0.78, blue: 1.0, opacity: 1.0)
-                : Color(.displayP3, red: 0.08, green: 0.50, blue: 0.88, opacity: 1.0)
+        static func wetActive(for scheme: ColorScheme, contrast: ColorSchemeContrast = .standard) -> Color {
+            LiquidGlassTokens.color(.wet, for: scheme, contrast: contrast)
         }
 
-        static func warningAmber(for scheme: ColorScheme) -> Color {
-            scheme == .dark
-                ? Color(.displayP3, red: 0.98, green: 0.76, blue: 0.34, opacity: 1.0)
-                : Color(.displayP3, red: 0.82, green: 0.50, blue: 0.06, opacity: 1.0)
+        static func warningAmber(for scheme: ColorScheme, contrast: ColorSchemeContrast = .standard) -> Color {
+            LiquidGlassTokens.color(.warning, for: scheme, contrast: contrast)
         }
 
-        static func dryNeutral(for scheme: ColorScheme) -> Color {
-            scheme == .dark
-                ? Color(.displayP3, red: 0.62, green: 0.63, blue: 0.65, opacity: 0.78)
-                : Color(.displayP3, red: 0.48, green: 0.47, blue: 0.45, opacity: 0.72)
+        static func dryNeutral(for scheme: ColorScheme, contrast: ColorSchemeContrast = .standard) -> Color {
+            LiquidGlassTokens.color(.dry, for: scheme, contrast: contrast)
         }
 
-        static func studioGold(for scheme: ColorScheme) -> Color {
-            scheme == .dark
-                ? Color(.displayP3, red: 0.98, green: 0.80, blue: 0.34, opacity: 1.0)
-                : Color(.displayP3, red: 0.80, green: 0.56, blue: 0.08, opacity: 1.0)
+        static func studioGold(for scheme: ColorScheme, contrast: ColorSchemeContrast = .standard) -> Color {
+            LiquidGlassTokens.color(.highlight, for: scheme, contrast: contrast)
         }
 
-        static func destructive(for scheme: ColorScheme) -> Color {
-            scheme == .dark
-                ? Color(.displayP3, red: 1.0, green: 0.44, blue: 0.42, opacity: 1.0)
-                : Color(.displayP3, red: 0.80, green: 0.16, blue: 0.16, opacity: 1.0)
+        static func destructive(for scheme: ColorScheme, contrast: ColorSchemeContrast = .standard) -> Color {
+            LiquidGlassTokens.color(.destructive, for: scheme, contrast: contrast)
         }
 
-        static func healthyGreen(for scheme: ColorScheme) -> Color {
-            scheme == .dark
-                ? Color(.displayP3, red: 0.36, green: 0.86, blue: 0.54, opacity: 1.0)
-                : Color(.displayP3, red: 0.12, green: 0.62, blue: 0.34, opacity: 1.0)
-        }
-
-        static func atelierOchre(for scheme: ColorScheme) -> Color {
-            scheme == .dark
-                ? Color(.displayP3, red: 0.92, green: 0.72, blue: 0.44, opacity: 1.0)
-                : Color(.displayP3, red: 0.72, green: 0.44, blue: 0.16, opacity: 1.0)
-        }
-
-        static func graphiteSlate(for scheme: ColorScheme) -> Color {
-            scheme == .dark
-                ? Color(.displayP3, red: 0.72, green: 0.74, blue: 0.78, opacity: 1.0)
-                : Color(.displayP3, red: 0.30, green: 0.31, blue: 0.34, opacity: 1.0)
+        static func healthyGreen(for scheme: ColorScheme, contrast: ColorSchemeContrast = .standard) -> Color {
+            LiquidGlassTokens.color(.success, for: scheme, contrast: contrast)
         }
 
         static func neutralBadgeFill(for scheme: ColorScheme) -> Color {
@@ -164,10 +140,8 @@ enum LiquidGlassTokens {
 
     /// High-contrast optical accent foreground for active pills, badges, and links in both themes.
     /// Prevents deep system-blue-on-dark-glass muddiness in Dark Mode while staying crisp in Light Mode.
-    static func accentForeground(for scheme: ColorScheme) -> Color {
-        scheme == .dark
-            ? Color(.displayP3, red: 0.44, green: 0.77, blue: 1.0, opacity: 1.0)
-            : Color(.displayP3, red: 0.04, green: 0.42, blue: 0.88, opacity: 1.0)
+    static func accentForeground(for scheme: ColorScheme, contrast: ColorSchemeContrast = .standard) -> Color {
+        color(.accentText, for: scheme, contrast: contrast)
     }
 
     /// Smoked dark-mode adaptive obsidian tint so Liquid Glass panels overlapping bright white
@@ -1971,7 +1945,7 @@ struct AquaGlassToggle: View {
                             .font(LiquidGlassTokens.Typography.labelMedium)
                             .foregroundStyle(
                                 isOn
-                                    ? AnyShapeStyle(LiquidGlassTokens.accentForeground(for: colorScheme))
+                                    ? AnyShapeStyle(LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast))
                                     : AnyShapeStyle(.secondary)
                             )
                             .frame(width: 16, alignment: .center)
@@ -2164,4 +2138,355 @@ extension View {
         frame(minWidth: 24, minHeight: 24)
             .contentShape(Rectangle())
     }
+}
+
+// MARK: - Tonal ramps (primitive tier)
+
+extension LiquidGlassTokens {
+    /// Primitive tonal ramps of the studio chrome, in Display P3.
+    ///
+    /// Each name is `<family><lightness × 1000>`: `cerulean` (saturated optical
+    /// blues: caustics, water, active rims), `slate` (desaturated blue-greys:
+    /// rims, strokes, cool text), `graphite`/`stone` (cool/warm neutrals:
+    /// glass surfaces and porcelain), `amber`/`gold`/`coral`/`violet`/`verdigris`
+    /// (status hues). Views should prefer the semantic `Role` tier; ramps are for
+    /// decorative material stops (gradients, caustics, bevels) whose exact value
+    /// is part of the glass rendering. Always opaque: apply `.opacity(_:)` at use.
+    enum Ramp {
+        // — cerulean
+        static let cerulean320 = Color(.displayP3, red: 0.1, green: 0.3, blue: 0.54, opacity: 1.0)
+        static let cerulean330 = Color(.displayP3, red: 0.12, green: 0.32, blue: 0.54, opacity: 1.0)
+        static let cerulean420 = Color(.displayP3, red: 0.08, green: 0.4, blue: 0.76, opacity: 1.0)
+        static let cerulean420a = Color(.displayP3, red: 0.22, green: 0.43, blue: 0.62, opacity: 1.0)
+        static let cerulean430 = Color(.displayP3, red: 0.18, green: 0.44, blue: 0.68, opacity: 1.0)
+        static let cerulean480 = Color(.displayP3, red: 0.22, green: 0.48, blue: 0.74, opacity: 1.0)
+        static let cerulean480a = Color(.displayP3, red: 0.26, green: 0.5, blue: 0.7, opacity: 1.0)
+        static let cerulean495 = Color(.displayP3, red: 0.11, green: 0.52, blue: 0.88, opacity: 1.0)
+        static let cerulean510 = Color(.displayP3, red: 0.16, green: 0.52, blue: 0.86, opacity: 1.0)
+        static let cerulean515 = Color(.displayP3, red: 0.14, green: 0.56, blue: 0.89, opacity: 1.0)
+        static let cerulean530 = Color(.displayP3, red: 0.18, green: 0.57, blue: 0.88, opacity: 1.0)
+        static let cerulean530a = Color(.displayP3, red: 0.22, green: 0.56, blue: 0.84, opacity: 1.0)
+        static let cerulean530b = Color(.displayP3, red: 0.14, green: 0.58, blue: 0.92, opacity: 1.0)
+        static let cerulean535 = Color(.displayP3, red: 0.34, green: 0.55, blue: 0.73, opacity: 1.0)
+        static let cerulean560 = Color(.displayP3, red: 0.24, green: 0.58, blue: 0.88, opacity: 1.0)
+        static let cerulean570 = Color(.displayP3, red: 0.18, green: 0.6, blue: 0.96, opacity: 1.0)
+        static let cerulean570a = Color(.displayP3, red: 0.22, green: 0.6, blue: 0.92, opacity: 1.0)
+        static let cerulean570b = Color(.displayP3, red: 0.2, green: 0.62, blue: 0.94, opacity: 1.0)
+        static let cerulean570c = Color(.displayP3, red: 0.26, green: 0.62, blue: 0.88, opacity: 1.0)
+        static let cerulean590 = Color(.displayP3, red: 0.22, green: 0.66, blue: 0.96, opacity: 1.0)
+        static let cerulean590a = Color(.displayP3, red: 0.2, green: 0.64, blue: 0.98, opacity: 1.0)
+        static let cerulean590b = Color(.displayP3, red: 0.22, green: 0.64, blue: 0.96, opacity: 1.0)
+        static let cerulean600 = Color(.displayP3, red: 0.34, green: 0.62, blue: 0.86, opacity: 1.0)
+        static let cerulean610 = Color(.displayP3, red: 0.26, green: 0.7, blue: 0.96, opacity: 1.0)
+        static let cerulean630 = Color(.displayP3, red: 0.34, green: 0.68, blue: 0.92, opacity: 1.0)
+        static let cerulean630a = Color(.displayP3, red: 0.28, green: 0.72, blue: 0.98, opacity: 1.0)
+        static let cerulean650 = Color(.displayP3, red: 0.46, green: 0.68, blue: 0.84, opacity: 1.0)
+        static let cerulean650a = Color(.displayP3, red: 0.34, green: 0.74, blue: 0.96, opacity: 1.0)
+        static let cerulean670 = Color(.displayP3, red: 0.36, green: 0.76, blue: 0.98, opacity: 1.0)
+        static let cerulean690 = Color(.displayP3, red: 0.38, green: 0.8, blue: 1.0, opacity: 1.0)
+        static let cerulean695 = Color(.displayP3, red: 0.44, green: 0.74, blue: 0.95, opacity: 1.0)
+        static let cerulean705 = Color(.displayP3, red: 0.44, green: 0.79, blue: 0.97, opacity: 1.0)
+        static let cerulean710 = Color(.displayP3, red: 0.42, green: 0.84, blue: 1.0, opacity: 1.0)
+        static let cerulean715 = Color(.displayP3, red: 0.44, green: 0.82, blue: 0.99, opacity: 1.0)
+        static let cerulean720 = Color(.displayP3, red: 0.44, green: 0.84, blue: 1.0, opacity: 1.0)
+        static let cerulean725 = Color(.displayP3, red: 0.46, green: 0.8, blue: 0.99, opacity: 1.0)
+        static let cerulean735 = Color(.displayP3, red: 0.48, green: 0.8, blue: 0.99, opacity: 1.0)
+        static let cerulean740 = Color(.displayP3, red: 0.56, green: 0.76, blue: 0.92, opacity: 1.0)
+        static let cerulean750 = Color(.displayP3, red: 0.5, green: 0.84, blue: 1.0, opacity: 1.0)
+        static let cerulean755 = Color(.displayP3, red: 0.52, green: 0.86, blue: 0.99, opacity: 1.0)
+        static let cerulean770 = Color(.displayP3, red: 0.54, green: 0.88, blue: 1.0, opacity: 1.0)
+        static let cerulean770a = Color(.displayP3, red: 0.54, green: 0.82, blue: 1.0, opacity: 1.0)
+        static let cerulean775 = Color(.displayP3, red: 0.56, green: 0.84, blue: 0.99, opacity: 1.0)
+        static let cerulean775a = Color(.displayP3, red: 0.56, green: 0.87, blue: 0.99, opacity: 1.0)
+        static let cerulean775b = Color(.displayP3, red: 0.56, green: 0.82, blue: 0.99, opacity: 1.0)
+        static let cerulean780 = Color(.displayP3, red: 0.56, green: 0.88, blue: 1.0, opacity: 1.0)
+        static let cerulean785 = Color(.displayP3, red: 0.58, green: 0.86, blue: 0.99, opacity: 1.0)
+        static let cerulean790 = Color(.displayP3, red: 0.58, green: 0.88, blue: 1.0, opacity: 1.0)
+        static let cerulean790a = Color(.displayP3, red: 0.62, green: 0.82, blue: 0.96, opacity: 1.0)
+        static let cerulean790b = Color(.displayP3, red: 0.58, green: 0.86, blue: 1.0, opacity: 1.0)
+        static let cerulean810 = Color(.displayP3, red: 0.62, green: 0.9, blue: 1.0, opacity: 1.0)
+        static let cerulean810a = Color(.displayP3, red: 0.62, green: 0.88, blue: 1.0, opacity: 1.0)
+        static let cerulean810b = Color(.displayP3, red: 0.62, green: 0.89, blue: 1.0, opacity: 1.0)
+        static let cerulean810c = Color(.displayP3, red: 0.64, green: 0.84, blue: 0.98, opacity: 1.0)
+        static let cerulean815 = Color(.displayP3, red: 0.64, green: 0.89, blue: 0.99, opacity: 1.0)
+        static let cerulean820 = Color(.displayP3, red: 0.64, green: 0.92, blue: 1.0, opacity: 1.0)
+        static let cerulean820a = Color(.displayP3, red: 0.64, green: 0.88, blue: 1.0, opacity: 1.0)
+        static let cerulean820b = Color(.displayP3, red: 0.66, green: 0.86, blue: 0.98, opacity: 1.0)
+        static let cerulean830 = Color(.displayP3, red: 0.66, green: 0.9, blue: 1.0, opacity: 1.0)
+        static let cerulean830a = Color(.displayP3, red: 0.66, green: 0.86, blue: 1.0, opacity: 1.0)
+        static let cerulean835 = Color(.displayP3, red: 0.68, green: 0.88, blue: 0.99, opacity: 1.0)
+        static let cerulean840 = Color(.displayP3, red: 0.68, green: 0.9, blue: 1.0, opacity: 1.0)
+        static let cerulean840a = Color(.displayP3, red: 0.68, green: 0.88, blue: 1.0, opacity: 1.0)
+        static let cerulean850 = Color(.displayP3, red: 0.7, green: 0.91, blue: 1.0, opacity: 1.0)
+        // — slate
+        static let slate105 = Color(.displayP3, red: 0.07, green: 0.1, blue: 0.14, opacity: 1.0)
+        static let slate110 = Color(.displayP3, red: 0.08, green: 0.1, blue: 0.14, opacity: 1.0)
+        static let slate155 = Color(.displayP3, red: 0.12, green: 0.15, blue: 0.19, opacity: 1.0)
+        static let slate170 = Color(.displayP3, red: 0.14, green: 0.16, blue: 0.2, opacity: 1.0)
+        static let slate200 = Color(.displayP3, red: 0.16, green: 0.19, blue: 0.24, opacity: 1.0)
+        static let slate210 = Color(.displayP3, red: 0.14, green: 0.2, blue: 0.28, opacity: 1.0)
+        static let slate240 = Color(.displayP3, red: 0.14, green: 0.24, blue: 0.34, opacity: 1.0)
+        static let slate240a = Color(.displayP3, red: 0.18, green: 0.23, blue: 0.3, opacity: 1.0)
+        static let slate255 = Color(.displayP3, red: 0.18, green: 0.24, blue: 0.33, opacity: 1.0)
+        static let slate260 = Color(.displayP3, red: 0.22, green: 0.25, blue: 0.3, opacity: 1.0)
+        static let slate270 = Color(.displayP3, red: 0.22, green: 0.26, blue: 0.32, opacity: 1.0)
+        static let slate280 = Color(.displayP3, red: 0.16, green: 0.28, blue: 0.4, opacity: 1.0)
+        static let slate295 = Color(.displayP3, red: 0.24, green: 0.29, blue: 0.35, opacity: 1.0)
+        static let slate340 = Color(.displayP3, red: 0.22, green: 0.34, blue: 0.46, opacity: 1.0)
+        static let slate340a = Color(.displayP3, red: 0.3, green: 0.34, blue: 0.38, opacity: 1.0)
+        static let slate355 = Color(.displayP3, red: 0.24, green: 0.35, blue: 0.47, opacity: 1.0)
+        static let slate370 = Color(.displayP3, red: 0.28, green: 0.36, blue: 0.46, opacity: 1.0)
+        static let slate400 = Color(.displayP3, red: 0.28, green: 0.4, blue: 0.52, opacity: 1.0)
+        static let slate410 = Color(.displayP3, red: 0.32, green: 0.4, blue: 0.5, opacity: 1.0)
+        static let slate430 = Color(.displayP3, red: 0.3, green: 0.44, blue: 0.56, opacity: 1.0)
+        static let slate450 = Color(.displayP3, red: 0.32, green: 0.45, blue: 0.58, opacity: 1.0)
+        static let slate450a = Color(.displayP3, red: 0.36, green: 0.44, blue: 0.54, opacity: 1.0)
+        static let slate480 = Color(.displayP3, red: 0.34, green: 0.48, blue: 0.62, opacity: 1.0)
+        static let slate490 = Color(.displayP3, red: 0.35, green: 0.49, blue: 0.63, opacity: 1.0)
+        static let slate510 = Color(.displayP3, red: 0.38, green: 0.52, blue: 0.64, opacity: 1.0)
+        static let slate540 = Color(.displayP3, red: 0.4, green: 0.54, blue: 0.68, opacity: 1.0)
+        static let slate555 = Color(.displayP3, red: 0.46, green: 0.55, blue: 0.65, opacity: 1.0)
+        static let slate560 = Color(.displayP3, red: 0.52, green: 0.56, blue: 0.6, opacity: 1.0)
+        static let slate560a = Color(.displayP3, red: 0.44, green: 0.56, blue: 0.68, opacity: 1.0)
+        static let slate580 = Color(.displayP3, red: 0.46, green: 0.58, blue: 0.7, opacity: 1.0)
+        static let slate590 = Color(.displayP3, red: 0.56, green: 0.58, blue: 0.62, opacity: 1.0)
+        static let slate605 = Color(.displayP3, red: 0.54, green: 0.6, blue: 0.67, opacity: 1.0)
+        static let slate650 = Color(.displayP3, red: 0.52, green: 0.66, blue: 0.78, opacity: 1.0)
+        static let slate680 = Color(.displayP3, red: 0.56, green: 0.69, blue: 0.8, opacity: 1.0)
+        static let slate680a = Color(.displayP3, red: 0.56, green: 0.68, blue: 0.8, opacity: 1.0)
+        static let slate690 = Color(.displayP3, red: 0.58, green: 0.7, blue: 0.8, opacity: 1.0)
+        static let slate770 = Color(.displayP3, red: 0.64, green: 0.79, blue: 0.9, opacity: 1.0)
+        static let slate780 = Color(.displayP3, red: 0.7, green: 0.78, blue: 0.86, opacity: 1.0)
+        static let slate780a = Color(.displayP3, red: 0.72, green: 0.78, blue: 0.84, opacity: 1.0)
+        static let slate815 = Color(.displayP3, red: 0.78, green: 0.81, blue: 0.85, opacity: 1.0)
+        static let slate840 = Color(.displayP3, red: 0.72, green: 0.86, blue: 0.96, opacity: 1.0)
+        static let slate850 = Color(.displayP3, red: 0.82, green: 0.84, blue: 0.88, opacity: 1.0)
+        static let slate855 = Color(.displayP3, red: 0.72, green: 0.91, blue: 0.99, opacity: 1.0)
+        static let slate860 = Color(.displayP3, red: 0.72, green: 0.92, blue: 1.0, opacity: 1.0)
+        static let slate860a = Color(.displayP3, red: 0.74, green: 0.88, blue: 0.98, opacity: 1.0)
+        static let slate860b = Color(.displayP3, red: 0.72, green: 0.9, blue: 1.0, opacity: 1.0)
+        static let slate860c = Color(.displayP3, red: 0.72, green: 0.88, blue: 1.0, opacity: 1.0)
+        static let slate870 = Color(.displayP3, red: 0.82, green: 0.87, blue: 0.92, opacity: 1.0)
+        static let slate870a = Color(.displayP3, red: 0.74, green: 0.94, blue: 1.0, opacity: 1.0)
+        static let slate875 = Color(.displayP3, red: 0.78, green: 0.89, blue: 0.97, opacity: 1.0)
+        static let slate885 = Color(.displayP3, red: 0.84, green: 0.88, blue: 0.93, opacity: 1.0)
+        static let slate890 = Color(.displayP3, red: 0.78, green: 0.93, blue: 1.0, opacity: 1.0)
+        static let slate895 = Color(.displayP3, red: 0.82, green: 0.9, blue: 0.97, opacity: 1.0)
+        static let slate910 = Color(.displayP3, red: 0.84, green: 0.91, blue: 0.98, opacity: 1.0)
+        static let slate920 = Color(.displayP3, red: 0.84, green: 0.94, blue: 1.0, opacity: 1.0)
+        static let slate925 = Color(.displayP3, red: 0.88, green: 0.93, blue: 0.97, opacity: 1.0)
+        static let slate930 = Color(.displayP3, red: 0.86, green: 0.94, blue: 1.0, opacity: 1.0)
+        static let slate930a = Color(.displayP3, red: 0.9, green: 0.93, blue: 0.96, opacity: 1.0)
+        static let slate930b = Color(.displayP3, red: 0.86, green: 0.96, blue: 1.0, opacity: 1.0)
+        static let slate940 = Color(.displayP3, red: 0.88, green: 0.95, blue: 1.0, opacity: 1.0)
+        static let slate960 = Color(.displayP3, red: 0.92, green: 0.97, blue: 1.0, opacity: 1.0)
+        static let slate970 = Color(.displayP3, red: 0.94, green: 0.99, blue: 1.0, opacity: 1.0)
+        static let slate975 = Color(.displayP3, red: 0.95, green: 0.98, blue: 1.0, opacity: 1.0)
+        // — graphite
+        static let graphite094 = Color(.displayP3, red: 0.085, green: 0.09, blue: 0.102, opacity: 1.0)
+        static let graphite126 = Color(.displayP3, red: 0.115, green: 0.122, blue: 0.136, opacity: 1.0)
+        static let graphite965 = Color(.displayP3, red: 0.958, green: 0.964, blue: 0.972, opacity: 1.0)
+        static let graphite993 = Color(.displayP3, red: 0.99, green: 0.992, blue: 0.996, opacity: 1.0)
+        // — stone
+        static let stone885 = Color(.displayP3, red: 0.9, green: 0.89, blue: 0.87, opacity: 1.0)
+        // — amber
+        static let amber630 = Color(.displayP3, red: 0.96, green: 0.72, blue: 0.3, opacity: 1.0)
+        static let amber650 = Color(.displayP3, red: 0.96, green: 0.74, blue: 0.34, opacity: 1.0)
+        static let amber670 = Color(.displayP3, red: 1.0, green: 0.8, blue: 0.34, opacity: 1.0)
+        static let amber740 = Color(.displayP3, red: 0.94, green: 0.78, blue: 0.54, opacity: 1.0)
+        static let amber855 = Color(.displayP3, red: 0.88, green: 0.86, blue: 0.83, opacity: 1.0)
+        static let amber880 = Color(.displayP3, red: 0.9, green: 0.89, blue: 0.86, opacity: 1.0)
+    }
+}
+
+// MARK: - Semantic colour roles (semantic tier)
+
+extension LiquidGlassTokens {
+    /// Semantic colour roles of the studio chrome.
+    ///
+    /// Every role resolves for the two studio themes (*Claro piedra* = `.light`,
+    /// *Oscuro neutro* = `.dark`) and for macOS *Aumentar contraste*
+    /// (`ColorSchemeContrast.increased`). Text-bearing roles (`onSurface`,
+    /// `onSurfaceMuted`, `accentText`, status roles) meet WCAG AA (≥ 4.5:1)
+    /// against the opaque `surface` and a flat approximation of the glass
+    /// (P3 grey 0.93 light, 0.20 dark). With *Aumentar contraste* they reach 7:1
+    /// on light; on dark, `dry` and `destructive` stay between 4.5 and 7.
+    /// `accent` is for glyphs (≥ 3:1), not text; `stroke` is decorative.
+    ///
+    /// Pigment, paper and medium colours never come from here: they are physical
+    /// values owned by the engine (`EngineBridge` / recipe swatches).
+    enum Role: CaseIterable, Sendable {
+        /// Opaque studio chrome surface (fallback wash when transparency is reduced).
+        case surface
+        /// Raised porcelain-like surface: cards, wells' caps, palette rims.
+        case surfaceRaised
+        /// Sunken neutral backing behind content (reference images, galleries).
+        case surfaceSunken
+        /// Primary text and glyphs on chrome.
+        case onSurface
+        /// Secondary text and resting tool glyphs.
+        case onSurfaceMuted
+        /// Disabled text and glyphs (exempt from WCAG contrast).
+        case onSurfaceDisabled
+        /// Brand cerulean for active glyphs (3:1, not for text).
+        case accent
+        /// Cerulean for text, links and active pills (AA text contrast).
+        case accentText
+        /// Hairline separators and resting rims.
+        case stroke
+        /// Wet medium / live water state.
+        case wet
+        /// Dry medium / idle state.
+        case dry
+        case destructive
+        case warning
+        case success
+        /// Pins, favourites and studio highlights.
+        case highlight
+        /// Warm atelier accent (headers of the porcelain palette).
+        case terracotta
+        /// Multiply-glaze blend mode badge.
+        case glaze
+    }
+
+    static func color(
+        _ role: Role,
+        for scheme: ColorScheme,
+        contrast: ColorSchemeContrast = .standard
+    ) -> Color {
+        let dark = scheme == .dark
+        let high = contrast == .increased
+        switch role {
+        case .surface:
+            return dark ? Ramp.surfaceDark : Ramp.surfaceLight
+        case .surfaceRaised:
+            return dark ? Ramp.surfaceRaisedDark : Ramp.surfaceRaisedLight
+        case .surfaceSunken:
+            return dark ? Ramp.surfaceSunkenDark : Ramp.surfaceSunkenLight
+        case .onSurface:
+            return dark ? Color.white.opacity(high ? 1.0 : 0.92) : Ramp.inkLight.opacity(high ? 1.0 : 0.92)
+        case .onSurfaceMuted:
+            if dark { return high ? Ramp.mutedDarkHigh : Ramp.mutedDark.opacity(0.92) }
+            return high ? Ramp.mutedLightHigh : Ramp.mutedLight.opacity(0.92)
+        case .onSurfaceDisabled:
+            return dark ? Color.white.opacity(high ? 0.46 : 0.34) : Ramp.inkDisabledLight.opacity(high ? 0.50 : 0.36)
+        case .accent:
+            if dark { return Ramp.accentDark }
+            return high ? Ramp.accentTextLightHigh : Ramp.accentGlyphLight
+        case .accentText:
+            if dark { return high ? Ramp.accentTextDarkHigh : Ramp.accentTextDark }
+            return high ? Ramp.accentTextLightHigh : Ramp.accentTextLight
+        case .stroke:
+            return dark
+                ? Color.white.opacity(high ? 0.24 : 0.12)
+                : Ramp.strokeLight.opacity(high ? 0.20 : 0.10)
+        case .wet:
+            if dark { return Ramp.wetDark }
+            return high ? Ramp.wetLightHigh : Ramp.wetLight
+        case .dry:
+            if dark { return Ramp.dryDark }
+            return high ? Ramp.dryLightHigh : Ramp.dryLight
+        case .destructive:
+            if dark { return high ? Ramp.destructiveDarkHigh : Ramp.destructiveDark }
+            return high ? Ramp.destructiveLightHigh : Ramp.destructiveLight
+        case .warning:
+            if dark { return Ramp.warningDark }
+            return high ? Ramp.warningLightHigh : Ramp.warningLight
+        case .success:
+            if dark { return Ramp.successDark }
+            return high ? Ramp.successLightHigh : Ramp.successLight
+        case .highlight:
+            if dark { return Ramp.highlightDark }
+            return high ? Ramp.highlightLightHigh : Ramp.highlightLight
+        case .terracotta:
+            if dark { return Ramp.terracottaDark }
+            return high ? Ramp.terracottaLightHigh : Ramp.terracottaLight
+        case .glaze:
+            return dark ? Ramp.glazeDark : Ramp.glazeLight
+        }
+    }
+}
+
+extension LiquidGlassTokens.Ramp {
+    // Role anchors. Values marked "AA" were darkened from the pre-token literal
+    // to reach WCAG AA on *Claro piedra*; every other anchor is the exact
+    // previous literal (zero visual change).
+    static let surfaceLight = Color(.displayP3, red: 0.965, green: 0.960, blue: 0.950, opacity: 1.0)
+    static let surfaceDark = Color(.displayP3, red: 0.165, green: 0.160, blue: 0.154, opacity: 1.0)
+    static let surfaceRaisedLight = Color(.displayP3, red: 0.985, green: 0.980, blue: 0.968, opacity: 1.0)
+    static let surfaceRaisedDark = Color(.displayP3, red: 0.24, green: 0.29, blue: 0.35, opacity: 1.0)
+    static let surfaceSunkenLight = Color(.displayP3, red: 0.91, green: 0.90, blue: 0.88, opacity: 1.0)
+    static let surfaceSunkenDark = Color(.displayP3, red: 0.13, green: 0.126, blue: 0.120, opacity: 1.0)
+    static let inkLight = Color(.displayP3, red: 0.11, green: 0.17, blue: 0.24, opacity: 1.0)
+    static let inkDisabledLight = Color(.displayP3, red: 0.14, green: 0.20, blue: 0.28, opacity: 1.0)
+    static let mutedLight = Color(.displayP3, red: 0.22, green: 0.35, blue: 0.48, opacity: 1.0)
+    static let mutedLightHigh = Color(.displayP3, red: 0.16, green: 0.26, blue: 0.37, opacity: 1.0)
+    static let mutedDark = Color(.displayP3, red: 0.82, green: 0.89, blue: 0.96, opacity: 1.0)
+    static let mutedDarkHigh = Color(.displayP3, red: 0.90, green: 0.94, blue: 0.98, opacity: 1.0)
+    static let accentLight = Color(.displayP3, red: 0.16, green: 0.58, blue: 0.89, opacity: 1.0)
+    /// `accentLight` darkened just enough for 3:1 glyphs over glass.
+    static let accentGlyphLight = Color(.displayP3, red: 0.14, green: 0.53, blue: 0.81, opacity: 1.0)
+    static let accentDark = Color(.displayP3, red: 0.50, green: 0.84, blue: 1.0, opacity: 1.0)
+    static let accentTextLight = Color(.displayP3, red: 0.04, green: 0.39, blue: 0.83, opacity: 1.0) // AA
+    static let accentTextLightHigh = Color(.displayP3, red: 0.03, green: 0.29, blue: 0.62, opacity: 1.0)
+    static let accentTextDark = Color(.displayP3, red: 0.44, green: 0.77, blue: 1.0, opacity: 1.0)
+    static let accentTextDarkHigh = Color(.displayP3, red: 0.66, green: 0.87, blue: 1.0, opacity: 1.0)
+    static let strokeLight = Color(.displayP3, red: 0.22, green: 0.34, blue: 0.46, opacity: 1.0)
+    static let wetLight = Color(.displayP3, red: 0.07, green: 0.42, blue: 0.75, opacity: 1.0) // AA
+    static let wetLightHigh = Color(.displayP3, red: 0.05, green: 0.31, blue: 0.55, opacity: 1.0)
+    static let wetDark = Color(.displayP3, red: 0.36, green: 0.78, blue: 1.0, opacity: 1.0)
+    static let dryLight = Color(.displayP3, red: 0.42, green: 0.41, blue: 0.40, opacity: 1.0) // AA
+    static let dryLightHigh = Color(.displayP3, red: 0.31, green: 0.31, blue: 0.29, opacity: 1.0)
+    static let dryDark = Color(.displayP3, red: 0.62, green: 0.63, blue: 0.65, opacity: 1.0)
+    static let destructiveLight = Color(.displayP3, red: 0.77, green: 0.15, blue: 0.15, opacity: 1.0) // AA
+    static let destructiveLightHigh = Color(.displayP3, red: 0.58, green: 0.12, blue: 0.12, opacity: 1.0)
+    static let destructiveDark = Color(.displayP3, red: 1.0, green: 0.44, blue: 0.42, opacity: 1.0)
+    static let destructiveDarkHigh = Color(.displayP3, red: 1.0, green: 0.62, blue: 0.60, opacity: 1.0)
+    static let warningLight = Color(.displayP3, red: 0.59, green: 0.36, blue: 0.04, opacity: 1.0) // AA
+    static let warningLightHigh = Color(.displayP3, red: 0.43, green: 0.26, blue: 0.03, opacity: 1.0)
+    static let warningDark = Color(.displayP3, red: 0.98, green: 0.76, blue: 0.34, opacity: 1.0)
+    static let successLight = Color(.displayP3, red: 0.09, green: 0.48, blue: 0.27, opacity: 1.0) // AA
+    static let successLightHigh = Color(.displayP3, red: 0.07, green: 0.36, blue: 0.20, opacity: 1.0)
+    static let successDark = Color(.displayP3, red: 0.36, green: 0.86, blue: 0.54, opacity: 1.0)
+    static let highlightLight = Color(.displayP3, red: 0.54, green: 0.38, blue: 0.05, opacity: 1.0) // AA
+    static let highlightLightHigh = Color(.displayP3, red: 0.40, green: 0.28, blue: 0.04, opacity: 1.0)
+    static let highlightDark = Color(.displayP3, red: 0.98, green: 0.80, blue: 0.34, opacity: 1.0)
+    static let terracottaLight = Color(.displayP3, red: 0.65, green: 0.31, blue: 0.20, opacity: 1.0) // AA
+    static let terracottaLightHigh = Color(.displayP3, red: 0.48, green: 0.23, blue: 0.15, opacity: 1.0)
+    static let terracottaDark = Color(.displayP3, red: 1.0, green: 0.64, blue: 0.48, opacity: 1.0)
+    static let glazeLight = Color(.displayP3, red: 0.42, green: 0.24, blue: 0.74, opacity: 1.0)
+    static let glazeDark = Color(.displayP3, red: 0.72, green: 0.58, blue: 0.98, opacity: 1.0)
+}
+
+// MARK: - Physical media previews (non-themeable)
+
+extension LiquidGlassTokens {
+    /// Approximations of physical media and paper used only in UI *previews*
+    /// (brush-gallery thumbnails, paper-warmth glaze). They are not chrome and do
+    /// not change with theme or contrast: they mimic the material on paper. The
+    /// rendered pigments and paper on the canvas always come from the engine.
+    enum MediaPreview {
+        static let sumiInk = Color(.displayP3, red: 0.11, green: 0.11, blue: 0.12, opacity: 0.92)
+        static let dipPenInk = Color(.displayP3, red: 0.10, green: 0.10, blue: 0.13, opacity: 0.94)
+        static let graphite2H = Color(.displayP3, red: 0.48, green: 0.47, blue: 0.46, opacity: 0.68)
+        static let graphite2B = Color(.displayP3, red: 0.30, green: 0.30, blue: 0.31, opacity: 0.84)
+        static let graphite6B = Color(.displayP3, red: 0.18, green: 0.18, blue: 0.19, opacity: 0.92)
+        static let willowCharcoal = Color(.displayP3, red: 0.10, green: 0.10, blue: 0.10, opacity: 0.90)
+        static let kneadedEraserShade = Color(.displayP3, red: 0.36, green: 0.36, blue: 0.37, opacity: 0.25)
+        /// Card accent for dry media (graphite, charcoal) in the brush gallery.
+        static let dryMediaStroke = Color(.displayP3, red: 0.22, green: 0.22, blue: 0.24, opacity: 1.0)
+        /// Natural-latex masking fluid (always tinted with an explicit opacity).
+        static let maskingLatex = Color(.displayP3, red: 0.93, green: 0.80, blue: 0.36, opacity: 1.0)
+        /// Card accent for masking tools in the brush gallery.
+        static let maskingFluidStroke = Color(.displayP3, red: 0.86, green: 0.70, blue: 0.24, opacity: 1.0)
+        static let cottonPaper = Color(.displayP3, red: 0.962, green: 0.954, blue: 0.934, opacity: 1.0)
+        static let paperWarmGlaze = Color(.displayP3, red: 0.94, green: 0.80, blue: 0.56, opacity: 1.0)
+        static let paperCoolGlaze = Color(.displayP3, red: 0.90, green: 0.95, blue: 1.0, opacity: 1.0)
+    }
+}
+
+extension LiquidGlassTokens.Ramp {
+    static let stone835 = Color(.displayP3, red: 0.86, green: 0.84, blue: 0.81, opacity: 1.0)
+    static let ceruleanLight = Color(.displayP3, red: 0.52, green: 0.82, blue: 0.98, opacity: 1.0)
+    static let amberUnsaved = Color(.displayP3, red: 0.86, green: 0.54, blue: 0.16, opacity: 1.0)
 }

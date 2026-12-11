@@ -5,12 +5,13 @@ import SwiftUI
 // MARK: - Atelier Material & Palette Tokens
 
 enum AtelierPalette {
-    static let ceruleanWet = Color(.displayP3, red: 0.16, green: 0.58, blue: 0.89, opacity: 1.0)
-    static let ceruleanLight = Color(.displayP3, red: 0.52, green: 0.82, blue: 0.98, opacity: 1.0)
-    static let amberUnsaved = Color(.displayP3, red: 0.86, green: 0.54, blue: 0.16, opacity: 1.0)
-    static let warmTerracotta = Color(.displayP3, red: 0.72, green: 0.34, blue: 0.22, opacity: 1.0)
-    static let porcelainLight = Color(.displayP3, red: 0.985, green: 0.980, blue: 0.968, opacity: 1.0)
-    static let cottonPaperFrame = Color(.displayP3, red: 0.962, green: 0.954, blue: 0.934, opacity: 1.0)
+    // Aliases kept for call-site stability; values live in `LiquidGlassTokens`.
+    static let ceruleanWet = LiquidGlassTokens.Ramp.accentLight
+    static let ceruleanLight = LiquidGlassTokens.Ramp.ceruleanLight
+    static let amberUnsaved = LiquidGlassTokens.Ramp.amberUnsaved
+    static let warmTerracotta = LiquidGlassTokens.Ramp.terracottaLight
+    static let porcelainLight = LiquidGlassTokens.Ramp.surfaceRaisedLight
+    static let cottonPaperFrame = LiquidGlassTokens.MediaPreview.cottonPaper
 
     static func glassTint(for scheme: ColorScheme) -> Color {
         LiquidGlassTokens.fallbackSurfaceWash(for: scheme, reduceTransparency: false)
@@ -96,9 +97,9 @@ struct CottonPaperSwatchView: View {
             .overlay {
                 // Subtle warmth tint glaze so live warmth adjustments reflect tactually
                 if resolvedWarmth > 0.35 {
-                    Color(.displayP3, red: 0.94, green: 0.80, blue: 0.56, opacity: Double((resolvedWarmth - 0.35) * 0.24))
+                    LiquidGlassTokens.MediaPreview.paperWarmGlaze.opacity(Double((resolvedWarmth - 0.35) * 0.24))
                 } else if resolvedWarmth < 0.25 {
-                    Color(.displayP3, red: 0.90, green: 0.95, blue: 1.0, opacity: Double((0.25 - resolvedWarmth) * 0.22))
+                    LiquidGlassTokens.MediaPreview.paperCoolGlaze.opacity(Double((0.25 - resolvedWarmth) * 0.22))
                 }
             }
             .clipped()
@@ -220,12 +221,12 @@ private struct WaterDropletThumbView: View {
                     Gradient(colors: dark
                         ? [
                             Color.white.opacity(dragging ? 0.46 : 0.52),
-                            Color(.displayP3, red: 0.72, green: 0.90, blue: 1.0, opacity: 0.24),
+                            LiquidGlassTokens.Ramp.slate860b.opacity(0.24),
                             causticColor.opacity(dragging ? 0.56 : 0.42),
                         ]
                         : [
                             Color.white.opacity(dragging ? 0.82 : 0.90),
-                            Color(.displayP3, red: 0.84, green: 0.94, blue: 1.0, opacity: 0.42),
+                            LiquidGlassTokens.Ramp.slate920.opacity(0.42),
                             causticColor.opacity(dragging ? 0.48 : 0.38),
                         ]
                     ),
@@ -292,13 +293,13 @@ private struct WaterDropletThumbView: View {
                 ? [
                     Color.white.opacity(highContrast ? 0.92 : (dragging ? 0.88 : 0.76)),
                     causticColor.opacity(0.68),
-                    Color(.displayP3, red: 0.44, green: 0.74, blue: 0.95, opacity: 0.56),
+                    LiquidGlassTokens.Ramp.cerulean695.opacity(0.56),
                     Color.white.opacity(0.54),
                 ]
                 : [
                     Color.white.opacity(0.99),
-                    Color(.displayP3, red: 0.46, green: 0.68, blue: 0.84, opacity: highContrast ? 0.72 : 0.52),
-                    Color(.displayP3, red: 0.26, green: 0.50, blue: 0.70, opacity: highContrast ? 0.78 : 0.56),
+                    LiquidGlassTokens.Ramp.cerulean650.opacity(highContrast ? 0.72 : 0.52),
+                    LiquidGlassTokens.Ramp.cerulean480a.opacity(highContrast ? 0.78 : 0.56),
                     Color.white.opacity(0.86),
                 ],
             startPoint: .topLeading,
@@ -350,8 +351,8 @@ private struct WaterDropletThumbView: View {
                     if reduceTransparency {
                         shape.fill(
                             dark
-                                ? Color(.displayP3, red: 0.24, green: 0.29, blue: 0.35, opacity: 0.95)
-                                : Color(.displayP3, red: 0.95, green: 0.98, blue: 1.0, opacity: 0.96)
+                                ? LiquidGlassTokens.Ramp.slate295.opacity(0.95)
+                                : LiquidGlassTokens.Ramp.slate975.opacity(0.96)
                         )
                     } else {
                         shape.fill(.ultraThinMaterial)
@@ -388,7 +389,7 @@ private struct CompactSliderReadoutPill: View {
                 Capsule(style: .continuous)
                     .fill(
                         colorScheme == .dark
-                            ? Color(.displayP3, red: 0.14, green: 0.16, blue: 0.20, opacity: 0.88)
+                            ? LiquidGlassTokens.Ramp.slate170.opacity(0.88)
                             : Color.white.opacity(0.88)
                     )
             )
@@ -397,7 +398,7 @@ private struct CompactSliderReadoutPill: View {
                     .strokeBorder(
                         colorScheme == .dark
                             ? Color.white.opacity(0.28)
-                            : Color(.displayP3, red: 0.56, green: 0.68, blue: 0.80, opacity: 0.38),
+                            : LiquidGlassTokens.Ramp.slate680a.opacity(0.38),
                         lineWidth: 0.75
                     )
             )
@@ -450,6 +451,7 @@ struct AtelierSlider: View {
     var onEditingChanged: ((Bool) -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @GestureState private var isDragging: Bool = false
@@ -638,7 +640,7 @@ struct AtelierSlider: View {
         .overlay(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .strokeBorder(
-                    LiquidGlassTokens.accentForeground(for: colorScheme).opacity(isFocused ? 0.82 : 0.0),
+                    LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast).opacity(isFocused ? 0.82 : 0.0),
                     lineWidth: 1.5
                 )
                 .padding(-3)
@@ -691,7 +693,7 @@ struct AtelierSlider: View {
         .overlay(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .strokeBorder(
-                    LiquidGlassTokens.accentForeground(for: colorScheme).opacity(isFocused ? 0.82 : 0.0),
+                    LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast).opacity(isFocused ? 0.82 : 0.0),
                     lineWidth: 1.5
                 )
                 .padding(-3)
@@ -758,8 +760,8 @@ struct AtelierSlider: View {
                                             Color.white.opacity(0.28),
                                         ]
                                         : [
-                                            Color(.displayP3, red: 0.54, green: 0.60, blue: 0.67, opacity: 0.38),
-                                            Color(.displayP3, red: 0.72, green: 0.78, blue: 0.84, opacity: 0.24),
+                                            LiquidGlassTokens.Ramp.slate605.opacity(0.38),
+                                            LiquidGlassTokens.Ramp.slate780a.opacity(0.24),
                                             Color.white.opacity(0.95),
                                         ],
                                     startPoint: .top,
@@ -841,7 +843,7 @@ struct AtelierSlider: View {
                                             Color.white.opacity(0.18),
                                         ]
                                         : [
-                                            Color(.displayP3, red: 0.36, green: 0.44, blue: 0.54, opacity: 0.36),
+                                            LiquidGlassTokens.Ramp.slate450a.opacity(0.36),
                                             Color.white.opacity(0.75),
                                         ],
                                     startPoint: .top,
@@ -943,8 +945,8 @@ struct AtelierSlider: View {
         if colorScheme == .dark {
             return LinearGradient(
                 colors: [
-                    Color(.displayP3, red: 0.14, green: 0.16, blue: 0.20, opacity: reduceTransparency ? 0.78 : 0.44),
-                    Color(.displayP3, red: 0.22, green: 0.25, blue: 0.30, opacity: reduceTransparency ? 0.78 : 0.36),
+                    LiquidGlassTokens.Ramp.slate170.opacity(reduceTransparency ? 0.78 : 0.44),
+                    LiquidGlassTokens.Ramp.slate260.opacity(reduceTransparency ? 0.78 : 0.36),
                 ],
                 startPoint: .top,
                 endPoint: .bottom
@@ -952,8 +954,8 @@ struct AtelierSlider: View {
         } else {
             return LinearGradient(
                 colors: [
-                    Color(.displayP3, red: 0.78, green: 0.81, blue: 0.85, opacity: reduceTransparency ? 0.55 : 0.34),
-                    Color(.displayP3, red: 0.90, green: 0.93, blue: 0.96, opacity: reduceTransparency ? 0.65 : 0.48),
+                    LiquidGlassTokens.Ramp.slate815.opacity(reduceTransparency ? 0.55 : 0.34),
+                    LiquidGlassTokens.Ramp.slate930a.opacity(reduceTransparency ? 0.65 : 0.48),
                 ],
                 startPoint: .top,
                 endPoint: .bottom
@@ -1013,8 +1015,8 @@ struct AtelierSlider: View {
             if colorScheme == .dark {
                 return LinearGradient(
                     colors: [
-                        Color(.displayP3, red: 0.56, green: 0.58, blue: 0.62, opacity: 0.66),
-                        Color(.displayP3, red: 0.82, green: 0.84, blue: 0.88, opacity: 0.88),
+                        LiquidGlassTokens.Ramp.slate590.opacity(0.66),
+                        LiquidGlassTokens.Ramp.slate850.opacity(0.88),
                     ],
                     startPoint: .leading,
                     endPoint: .trailing
@@ -1022,8 +1024,8 @@ struct AtelierSlider: View {
             } else {
                 return LinearGradient(
                     colors: [
-                        Color(.displayP3, red: 0.52, green: 0.56, blue: 0.60, opacity: 0.54),
-                        Color(.displayP3, red: 0.30, green: 0.34, blue: 0.38, opacity: 0.76),
+                        LiquidGlassTokens.Ramp.slate560.opacity(0.54),
+                        LiquidGlassTokens.Ramp.slate340a.opacity(0.76),
                     ],
                     startPoint: .leading,
                     endPoint: .trailing
@@ -1034,8 +1036,8 @@ struct AtelierSlider: View {
             if colorScheme == .dark {
                 return LinearGradient(
                     colors: [
-                        Color(.displayP3, red: 0.34, green: 0.74, blue: 0.96, opacity: 0.72),
-                        Color(.displayP3, red: 0.56, green: 0.88, blue: 1.0, opacity: 0.88),
+                        LiquidGlassTokens.Ramp.cerulean650a.opacity(0.72),
+                        LiquidGlassTokens.Ramp.cerulean780.opacity(0.88),
                     ],
                     startPoint: .leading,
                     endPoint: .trailing
@@ -1043,8 +1045,8 @@ struct AtelierSlider: View {
             } else {
                 return LinearGradient(
                     colors: [
-                        Color(.displayP3, red: 0.72, green: 0.91, blue: 0.99, opacity: 0.76),
-                        Color(.displayP3, red: 0.44, green: 0.79, blue: 0.97, opacity: 0.88),
+                        LiquidGlassTokens.Ramp.slate855.opacity(0.76),
+                        LiquidGlassTokens.Ramp.cerulean705.opacity(0.88),
                     ],
                     startPoint: .leading,
                     endPoint: .trailing
@@ -1064,8 +1066,8 @@ struct AtelierSlider: View {
         case .warmth:
             return LinearGradient(
                 colors: [
-                    Color(.displayP3, red: 0.84, green: 0.91, blue: 0.98, opacity: 0.82),
-                    Color(.displayP3, red: 0.94, green: 0.78, blue: 0.54, opacity: 0.88),
+                    LiquidGlassTokens.Ramp.slate910.opacity(0.82),
+                    LiquidGlassTokens.Ramp.amber740.opacity(0.88),
                 ],
                 startPoint: .leading,
                 endPoint: .trailing
@@ -1076,20 +1078,20 @@ struct AtelierSlider: View {
     private var dropletCausticColor: Color {
         switch style {
         case .water:
-            return Color(.displayP3, red: 0.58, green: 0.86, blue: 0.99, opacity: 1.0)
+            return LiquidGlassTokens.Ramp.cerulean785
         case .pigment(let swatch):
             return swatch
         case .warmth:
             return AtelierPalette.amberUnsaved
         case .ink:
-            return Color(.displayP3, red: 0.66, green: 0.86, blue: 0.98, opacity: 0.85)
+            return LiquidGlassTokens.Ramp.cerulean820b.opacity(0.85)
         }
     }
 
     private var thumbTintColor: Color? {
         switch style {
         case .water:
-            return Color(.displayP3, red: 0.44, green: 0.79, blue: 0.97, opacity: 0.28)
+            return LiquidGlassTokens.Ramp.cerulean705.opacity(0.28)
         case .pigment(let swatch):
             return swatch.opacity(0.24)
         case .ink, .warmth:
@@ -1100,7 +1102,7 @@ struct AtelierSlider: View {
     private var glowAccentColor: Color {
         switch style {
         case .water:
-            return Color(.displayP3, red: 0.44, green: 0.79, blue: 0.97, opacity: 1.0)
+            return LiquidGlassTokens.Ramp.cerulean705
         case .pigment(let swatch):
             return swatch
         case .warmth:
@@ -1314,7 +1316,7 @@ struct AtelierRampSlider: View {
 
     @ViewBuilder
     private func titleLabel(fontSize: CGFloat) -> some View {
-        let accent = LiquidGlassTokens.accentForeground(for: colorScheme)
+        let accent = LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast)
 
         if let onTitleTap {
             Button {
@@ -1371,7 +1373,7 @@ struct AtelierRampSlider: View {
         .overlay(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .strokeBorder(
-                    LiquidGlassTokens.accentForeground(for: colorScheme).opacity(isFocused ? 0.82 : 0.0),
+                    LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast).opacity(isFocused ? 0.82 : 0.0),
                     lineWidth: 1.5
                 )
                 .padding(-3)
@@ -1416,7 +1418,7 @@ struct AtelierRampSlider: View {
         .overlay(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .strokeBorder(
-                    LiquidGlassTokens.accentForeground(for: colorScheme).opacity(isFocused ? 0.82 : 0.0),
+                    LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast).opacity(isFocused ? 0.82 : 0.0),
                     lineWidth: 1.5
                 )
                 .padding(-3)
@@ -1463,8 +1465,8 @@ struct AtelierRampSlider: View {
                             colorScheme == .dark
                                 ? LinearGradient(
                                     colors: [
-                                        Color(.displayP3, red: 0.16, green: 0.19, blue: 0.24, opacity: reduceTransparency ? 0.78 : 0.42),
-                                        Color(.displayP3, red: 0.22, green: 0.26, blue: 0.32, opacity: reduceTransparency ? 0.78 : 0.34),
+                                        LiquidGlassTokens.Ramp.slate200.opacity(reduceTransparency ? 0.78 : 0.42),
+                                        LiquidGlassTokens.Ramp.slate270.opacity(reduceTransparency ? 0.78 : 0.34),
                                     ],
                                     startPoint: .topTrailing,
                                     endPoint: .bottomLeading
@@ -1472,7 +1474,7 @@ struct AtelierRampSlider: View {
                                 : LinearGradient(
                                     colors: [
                                         Color.white.opacity(reduceTransparency ? 0.74 : 0.52),
-                                        Color(.displayP3, red: 0.84, green: 0.88, blue: 0.93, opacity: reduceTransparency ? 0.65 : 0.34),
+                                        LiquidGlassTokens.Ramp.slate885.opacity(reduceTransparency ? 0.65 : 0.34),
                                     ],
                                     startPoint: .topTrailing,
                                     endPoint: .bottomLeading
@@ -1488,12 +1490,12 @@ struct AtelierRampSlider: View {
                                         LinearGradient(
                                             colors: colorScheme == .dark
                                                 ? [
-                                                    Color(.displayP3, red: 0.34, green: 0.74, blue: 0.96, opacity: 0.68),
-                                                    Color(.displayP3, red: 0.56, green: 0.88, blue: 1.0, opacity: 0.84),
+                                                    LiquidGlassTokens.Ramp.cerulean650a.opacity(0.68),
+                                                    LiquidGlassTokens.Ramp.cerulean780.opacity(0.84),
                                                 ]
                                                 : [
-                                                    Color(.displayP3, red: 0.72, green: 0.91, blue: 0.99, opacity: 0.74),
-                                                    Color(.displayP3, red: 0.44, green: 0.79, blue: 0.97, opacity: 0.86),
+                                                    LiquidGlassTokens.Ramp.slate855.opacity(0.74),
+                                                    LiquidGlassTokens.Ramp.cerulean705.opacity(0.86),
                                                 ],
                                             startPoint: .leading,
                                             endPoint: .trailing
@@ -1520,7 +1522,7 @@ struct AtelierRampSlider: View {
                                 LinearGradient(
                                     colors: [
                                         Color.white.opacity(colorScheme == .dark ? 0.92 : 0.98),
-                                        Color(.displayP3, red: 0.64, green: 0.89, blue: 0.99, opacity: 0.65),
+                                        LiquidGlassTokens.Ramp.cerulean815.opacity(0.65),
                                     ],
                                     startPoint: .top,
                                     endPoint: .bottom
@@ -1537,13 +1539,13 @@ struct AtelierRampSlider: View {
                                 colors: colorScheme == .dark
                                     ? [
                                         Color.white.opacity(colorSchemeContrast == .increased ? 0.64 : 0.48),
-                                        Color(.displayP3, red: 0.64, green: 0.84, blue: 0.98, opacity: 0.28),
+                                        LiquidGlassTokens.Ramp.cerulean810c.opacity(0.28),
                                         Color.white.opacity(0.32),
                                     ]
                                     : [
-                                        Color(.displayP3, red: 0.44, green: 0.56, blue: 0.68, opacity: colorSchemeContrast == .increased ? 0.62 : 0.42),
+                                        LiquidGlassTokens.Ramp.slate560a.opacity(colorSchemeContrast == .increased ? 0.62 : 0.42),
                                         Color.white.opacity(0.96),
-                                        Color(.displayP3, red: 0.58, green: 0.70, blue: 0.80, opacity: 0.44),
+                                        LiquidGlassTokens.Ramp.slate690.opacity(0.44),
                                     ],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
@@ -1559,8 +1561,8 @@ struct AtelierRampSlider: View {
                     width: dropletW,
                     height: dropletH,
                     isDragging: isDragging,
-                    causticColor: Color(.displayP3, red: 0.58, green: 0.86, blue: 0.99, opacity: 1.0),
-                    tintColor: isDragging ? Color(.displayP3, red: 0.44, green: 0.79, blue: 0.97, opacity: 0.28) : nil
+                    causticColor: LiquidGlassTokens.Ramp.cerulean785,
+                    tintColor: isDragging ? LiquidGlassTokens.Ramp.cerulean705.opacity(0.28) : nil
                 )
                 .position(x: visualX, y: dropletCenterY)
                 .animation(

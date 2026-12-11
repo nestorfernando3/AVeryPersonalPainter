@@ -14,6 +14,7 @@ import SwiftUI
 struct StudioView: View {
     @Bindable var model: StudioModel
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var chromeNamespace
     @Namespace private var bannerNamespace
@@ -515,7 +516,7 @@ struct StudioView: View {
     // MARK: - Transient On-Canvas Liquid Glass HUDs & Progress Banner
 
     private func fileOperationBanner(_ operation: FileOperationProgress) -> some View {
-        let accent = LiquidGlassTokens.accentForeground(for: colorScheme)
+        let accent = LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast)
         return HStack(spacing: 8.5) {
             if reduceMotion {
                 Image(systemName: operation.kind.symbolName)
@@ -610,7 +611,7 @@ struct StudioView: View {
         HStack(spacing: 10) {
             Image(systemName: "clock.arrow.circlepath")
                 .font(LiquidGlassTokens.Typography.iconStandard)
-                .foregroundStyle(LiquidGlassTokens.accentForeground(for: colorScheme))
+                .foregroundStyle(LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast))
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(StudioL10n.string("Se encontró una recuperación automática"))
@@ -629,7 +630,7 @@ struct StudioView: View {
                     _ = await model.restoreAutosaveRecoveryAsync()
                 }
             } label: {
-                let accentFg = LiquidGlassTokens.accentForeground(for: colorScheme)
+                let accentFg = LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast)
                 Text(StudioL10n.string("Restaurar recuperación automática"))
                     .font(LiquidGlassTokens.Typography.compactSemibold)
                     .padding(.horizontal, 10)
