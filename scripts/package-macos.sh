@@ -222,6 +222,24 @@ if [[ -f "$ROOT_DIR/NOTICE" ]]; then
     cp -X "$ROOT_DIR/NOTICE" "$RESOURCES_DIR/NOTICE"
 fi
 
+# Copy SwiftPM resource bundles (e.g. AVeryPersonalPainter_AVeryPersonalPainterCore.bundle)
+# into Contents/Resources so Bundle.module resolves inside the standalone .app bundle.
+shopt -s nullglob
+for res_bundle in "$BIN_DIR"/*.bundle; do
+    if [[ -d "$res_bundle" ]]; then
+        bundle_name="$(basename "$res_bundle")"
+        ditto --norsrc --noextattr "$res_bundle" "$RESOURCES_DIR/$bundle_name"
+        # Strip SwiftPM's build-time ad-hoc _CodeSignature so outer bundle signing/sealing is clean.
+        rm -rf "$RESOURCES_DIR/$bundle_name/Contents/_CodeSignature" "$RESOURCES_DIR/$bundle_name/_CodeSignature"
+    fi
+done
+shopt -u nullglob
+
+if [[ ! -d "$RESOURCES_DIR/AVeryPersonalPainter_AVeryPersonalPainterCore.bundle" ]]; then
+    echo "Error: expected SwiftPM resource bundle AVeryPersonalPainter_AVeryPersonalPainterCore.bundle in $RESOURCES_DIR (built in $BIN_DIR)" >&2
+    exit 1
+fi
+
 xattr -cr "$STAGED_APP" 2>/dev/null || true
 
 sign_code_item() {
