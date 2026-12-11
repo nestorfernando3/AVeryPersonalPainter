@@ -13,6 +13,7 @@ import SwiftUI
 struct PreferencesPopoverView: View {
     @Bindable var model: StudioModel
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var accentForeground: Color {
         LiquidGlassTokens.accentForeground(for: colorScheme)
@@ -97,8 +98,12 @@ struct PreferencesPopoverView: View {
                         let isSelected = model.pressurePreset == preset
                         Button {
                             NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
-                            withAnimation(LiquidGlassMotion.lensSpring) {
+                            if reduceMotion {
                                 model.applyPressurePreset(preset)
+                            } else {
+                                withAnimation(LiquidGlassMotion.lensSpring) {
+                                    model.applyPressurePreset(preset)
+                                }
                             }
                         } label: {
                             Text(preset.label)
@@ -109,6 +114,8 @@ struct PreferencesPopoverView: View {
                                 .foregroundStyle(isSelected ? accentForeground : .primary)
                         }
                         .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.95))
+                        .accessibilityLabel("Preajuste de curva de presión \(preset.label)")
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
                     }
                 }
 
@@ -123,7 +130,7 @@ struct PreferencesPopoverView: View {
                 // Live deadzone refractive Liquid Glass slider (0.00..0.10)
                 AtelierSlider(
                     title: "Zona muerta inicial",
-                    valueText: String(format: "%.2f", model.pressureSpline.deadzone),
+                    valueText: model.pressureSpline.deadzone.formatted(.number.precision(.fractionLength(2))),
                     value: Binding(
                         get: { Double(model.pressureSpline.deadzone) },
                         set: { newValue in
@@ -161,7 +168,7 @@ struct PreferencesPopoverView: View {
             // Drying speed (0.4x .. 2.5x) via refractive Liquid Glass slider with 1.0x haptic detent
             AtelierSlider(
                 title: "Ritmo de secado",
-                valueText: String(format: "%.1f×", model.dryingSpeed),
+                valueText: "\(model.dryingSpeed.formatted(.number.precision(.fractionLength(1))))×",
                 value: Binding(
                     get: { Double(model.dryingSpeed) },
                     set: { model.dryingSpeed = Float($0) }
@@ -209,6 +216,7 @@ struct PreferencesPopoverView: View {
 private struct PressureCurveEditorView: View {
     @Binding var spline: PressureSplineState
     @Environment(\.colorScheme) private var colorScheme
+    @FocusState private var focusedHandle: Int?
 
     private let inset: CGFloat = 12
 
@@ -312,36 +320,62 @@ private struct PressureCurveEditorView: View {
                         style: StrokeStyle(lineWidth: 2.0, lineCap: .round, lineJoin: .round)
                     )
                 }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
 
-                // Draggable handle P1
-                controlHandle(position: p1)
-                    .gesture(
-                        DragGesture(minimumDistance: 0)
-                            .onChanged { value in
-                                let nx = Float((value.location.x - inset) / w)
-                                let ny = Float(1.0 - (value.location.y - inset) / h)
-                                var next = spline
-                                next.p1x = min(max(nx, 0.04), max(spline.p2x - 0.04, 0.06))
-                                next.p1y = min(max(ny, 0.0), 1.0)
-                                spline = next
-                            }
-                    )
+                // Draggable & keyboard/VoiceOver-accessible handle P1
+                accessibleControlHandle(
+                    index: 1,
+                    position: p1,
+                    normX: spline.p1x,
+                    normY: spline.p1y
+                )
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            let nx = Float((value.location.x - inset) / w)
+                            let ny = Float(1.0 - (value.location.y - inset) / h)
+                            updateHandle(index: 1, x: nx, y: ny)
+                        }
+                )
 
-                // Draggable handle P2
-                controlHandle(position: p2)
-                    .gesture(
-                        DragGesture(minimumDistance: 0)
-                            .onChanged { value in
-                                let nx = Float((value.location.x - inset) / w)
-                                let ny = Float(1.0 - (value.location.y - inset) / h)
-                                var next = spline
-                                next.p2x = min(max(nx, min(spline.p1x + 0.04, 0.94)), 0.96)
-                                next.p2y = min(max(ny, 0.0), 1.0)
-                                spline = next
-                            }
-                    )
+                // Draggable & keyboard/VoiceOver-accessible handle P2
+                accessibleControlHandle(
+                    index: 2,
+                    position: p2,
+                    normX: spline.p2x,
+                    normY: spline.p2y
+                )
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            let nx = Float((value.location.x - inset) / w)
+                            let ny = Float(1.0 - (value.location.y - inset) / h)
+                            updateHandle(index: 2, x: nx, y: ny)
+                        }
+                )
             }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Editor de curva de presión del lápiz")
         }
+    }
+
+    private func updateHandle(index: Int, x: Float, y: Float) {
+        var next = spline
+        if index == 1 {
+            next.p1x = min(max(x, 0.04), max(spline.p2x - 0.04, 0.06))
+            next.p1y = min(max(y, 0.0), 1.0)
+        } else {
+            next.p2x = min(max(x, min(spline.p1x + 0.04, 0.94)), 0.96)
+            next.p2y = min(max(y, 0.0), 1.0)
+        }
+        spline = next
+    }
+
+    private func nudgeHandle(index: Int, dx: Float, dy: Float) {
+        let curX = index == 1 ? spline.p1x : spline.p2x
+        let curY = index == 1 ? spline.p1y : spline.p2y
+        updateHandle(index: index, x: curX + dx, y: curY + dy)
     }
 
     private func viewPoint(normX: CGFloat, normY: CGFloat, w: CGFloat, h: CGFloat) -> CGPoint {
@@ -351,24 +385,82 @@ private struct PressureCurveEditorView: View {
         )
     }
 
-    private func controlHandle(position: CGPoint) -> some View {
-        ZStack {
+    private func accessibleControlHandle(
+        index: Int,
+        position: CGPoint,
+        normX: Float,
+        normY: Float
+    ) -> some View {
+        let isFocused = focusedHandle == index
+        let xText = normX.formatted(.number.precision(.fractionLength(2)))
+        let yText = normY.formatted(.number.precision(.fractionLength(2)))
+
+        return ZStack {
+            if isFocused {
+                Circle()
+                    .fill(curveAccent.opacity(0.20))
+                    .frame(width: 22, height: 22)
+            }
             Circle()
                 .fill(Color.white.opacity(colorScheme == .dark ? 0.92 : 0.98))
                 .frame(width: 13, height: 13)
                 .liquidGlassLens(
                     in: Circle(),
-                    tint: curveAccent.opacity(0.20),
+                    tint: curveAccent.opacity(isFocused ? 0.34 : 0.20),
                     interactive: false,
-                    isProminent: false
+                    isProminent: isFocused
                 )
                 .overlay(
                     Circle()
-                        .strokeBorder(curveAccent, lineWidth: 1.8)
+                        .strokeBorder(curveAccent, lineWidth: isFocused ? 2.2 : 1.8)
                 )
         }
         .frame(width: 24, height: 24)
         .contentShape(Circle())
+        .focusable()
+        .focused($focusedHandle, equals: index)
+        .onKeyPress(
+            keys: [.leftArrow, .rightArrow, .upArrow, .downArrow],
+            phases: [.down, .repeat]
+        ) { press in
+            let step: Float = press.modifiers.contains(.shift) ? 0.01 : 0.05
+            switch press.key {
+            case .leftArrow:
+                nudgeHandle(index: index, dx: -step, dy: 0)
+                return .handled
+            case .rightArrow:
+                nudgeHandle(index: index, dx: step, dy: 0)
+                return .handled
+            case .upArrow:
+                nudgeHandle(index: index, dx: 0, dy: step)
+                return .handled
+            case .downArrow:
+                nudgeHandle(index: index, dx: 0, dy: -step)
+                return .handled
+            default:
+                return .ignored
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Punto de control P\(index) de curva de presión")
+        .accessibilityValue("Entrada \(xText), salida \(yText)")
+        .accessibilityHint("Usa las flechas para mover el punto en entrada y salida, o ajusta la salida con VoiceOver")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment:
+                nudgeHandle(index: index, dx: 0, dy: 0.05)
+            case .decrement:
+                nudgeHandle(index: index, dx: 0, dy: -0.05)
+            @unknown default:
+                break
+            }
+        }
+        .accessibilityAction(named: Text("Aumentar entrada")) {
+            nudgeHandle(index: index, dx: 0.05, dy: 0)
+        }
+        .accessibilityAction(named: Text("Reducir entrada")) {
+            nudgeHandle(index: index, dx: -0.05, dy: 0)
+        }
         .position(position)
     }
 }

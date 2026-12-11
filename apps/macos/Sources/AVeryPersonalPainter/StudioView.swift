@@ -10,13 +10,24 @@ import SwiftUI
 /// - Bottom: Sculptural molten organic water-glass `AquaBottomRibbonView` (`60 pt`) with outer micro-droplets
 /// - Right (or Left when left-handed): Full-height frosted `AquaRightSidebarView` (`274 pt`) with sliding
 ///   `BrushGalleryView` (`B`) and `PhysicalPaletteView` (`P`) inside a coalescing `LiquidGlassContainer`
-/// - Focus Mode (`Tab`) hides all 4 chrome zones and drops safe insets to `.zero`
+/// - Focus Mode (`⌃⌘F`) hides all 4 chrome zones and drops safe insets to `.zero`
 struct StudioView: View {
     @Bindable var model: StudioModel
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var chromeNamespace
     @Namespace private var bannerNamespace
+
+    private var isCanvasPresetConfirmationPresented: Binding<Bool> {
+        Binding(
+            get: { model.pendingCanvasPresetChange != nil },
+            set: { presented in
+                if !presented {
+                    model.cancelPendingCanvasPresetChange()
+                }
+            }
+        )
+    }
 
     /// Default `.rightHanded` (`handedness.isRailOnRight == false`) pins the full-height AQUA studio
     /// sidebar on the RIGHT and floats the slender crystal tool dock on the LEFT.
@@ -73,7 +84,7 @@ struct StudioView: View {
                         Spacer(minLength: 0)
                     }
                     .ignoresSafeArea(.container, edges: .top)
-                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
 
                     // Zone 2 (Bottom): Organic Horizontal Liquid Glass Ribbon centered beneath canvas safe area
                     VStack(spacing: 0) {
@@ -87,13 +98,15 @@ struct StudioView: View {
                         .padding(.trailing, safeRight)
                         .padding(.bottom, 14)
                     }
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
 
                     // Zone 3 (Slim Tool Dock): Slender Vertical Crystal Glass Capsule
                     slimToolDockLayer(dockHeight: dockHeight)
                         .transition(
-                            .move(edge: sidebarOnRight ? .leading : .trailing)
-                                .combined(with: .opacity)
+                            reduceMotion
+                                ? .opacity
+                                : .move(edge: sidebarOnRight ? .leading : .trailing)
+                                    .combined(with: .opacity)
                         )
 
                     // Zone 4 (Full-Height Studio Sidebar + Sliding Brush Gallery / Physical Palette)
@@ -102,8 +115,10 @@ struct StudioView: View {
                         secondaryMaxHeight: secondaryMaxHeight
                     )
                     .transition(
-                        .move(edge: sidebarOnRight ? .trailing : .leading)
-                            .combined(with: .opacity)
+                        reduceMotion
+                            ? .opacity
+                            : .move(edge: sidebarOnRight ? .trailing : .leading)
+                                .combined(with: .opacity)
                     )
 
                     // Floating Brush Dynamics Liquid Glass Panel anchored beside Dock Slot 10
@@ -111,11 +126,13 @@ struct StudioView: View {
                     if model.isBrushDynamicsPopoverOpen {
                         dockBrushDynamicsPanelLayer
                             .transition(
-                                .scale(
-                                    scale: 0.94,
-                                    anchor: sidebarOnRight ? .bottomLeading : .bottomTrailing
-                                )
-                                .combined(with: .opacity)
+                                reduceMotion
+                                    ? .opacity
+                                    : .scale(
+                                        scale: 0.94,
+                                        anchor: sidebarOnRight ? .bottomLeading : .bottomTrailing
+                                    )
+                                    .combined(with: .opacity)
                             )
                     }
                 } else {
@@ -141,7 +158,7 @@ struct StudioView: View {
                     .ignoresSafeArea(.container, edges: .top)
                     .opacity(model.isActivelyPainting ? 0.28 : 1.0)
                     .allowsHitTesting(!model.isActivelyPainting)
-                    .animation(LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
+                    .animation(reduceMotion ? nil : LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
                 }
 
                 // Recovery banner & quiet studio toast (centered cleanly in canvas safe area; glides above bottom ribbon when Palette/Gallery is open)
@@ -156,14 +173,14 @@ struct StudioView: View {
                                     .liquidGlassID("recoveryBanner", in: bannerNamespace, transition: .materialize)
                                     .opacity(model.isActivelyPainting ? 0.28 : 1.0)
                                     .allowsHitTesting(!model.isActivelyPainting)
-                                    .transition(.move(edge: secondaryPanelOpen ? .bottom : .top).combined(with: .opacity))
+                                    .transition(reduceMotion ? .opacity : .move(edge: secondaryPanelOpen ? .bottom : .top).combined(with: .opacity))
                             }
 
                             if let toast = model.toast {
                                 toastPill(toast)
                                     .liquidGlassID("studioToast", in: bannerNamespace, transition: .materialize)
                                     .allowsHitTesting(false)
-                                    .transition(.move(edge: secondaryPanelOpen ? .bottom : .top).combined(with: .opacity))
+                                    .transition(reduceMotion ? .opacity : .move(edge: secondaryPanelOpen ? .bottom : .top).combined(with: .opacity))
                             }
 
                             if !secondaryPanelOpen { Spacer() }
@@ -174,9 +191,9 @@ struct StudioView: View {
                     .padding(.top, secondaryPanelOpen ? 0 : (model.isFocusMode ? 14 : 78))
                     .padding(.bottom, secondaryPanelOpen ? 86 : 0)
                     .ignoresSafeArea(.container, edges: .top)
-                    .animation(.easeOut(duration: 0.18), value: model.isRecoveryBannerVisible)
-                    .animation(LiquidGlassMotion.morphSpring, value: secondaryPanelOpen)
-                    .animation(LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: model.isRecoveryBannerVisible)
+                    .animation(reduceMotion ? nil : LiquidGlassMotion.morphSpring, value: secondaryPanelOpen)
+                    .animation(reduceMotion ? nil : LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
                 }
 
                 // Spring-loaded Option+drag live Size & Water Liquid Glass HUD pill
@@ -196,7 +213,7 @@ struct StudioView: View {
                     }
                     .opacity(model.isActivelyPainting ? 0.26 : 0.96)
                     .allowsHitTesting(false)
-                    .animation(LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
+                    .animation(reduceMotion ? nil : LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
                 }
 
                 // Sculpted AQUA • Atelier Crystal Compass Radial Quick Menu (stylus barrel / secondary button)
@@ -215,11 +232,14 @@ struct StudioView: View {
                     .ignoresSafeArea()
                     .allowsHitTesting(false)
             }
-            .animation(reduceMotion ? .easeOut(duration: 0.14) : LiquidGlassMotion.morphSpring, value: model.isFocusMode)
-            .animation(reduceMotion ? .easeOut(duration: 0.14) : LiquidGlassMotion.morphSpring, value: model.isBrushDynamicsPopoverOpen)
+            .animation(reduceMotion ? nil : LiquidGlassMotion.morphSpring, value: model.isFocusMode)
+            .animation(reduceMotion ? nil : LiquidGlassMotion.morphSpring, value: model.isBrushDynamicsPopoverOpen)
         }
         .frame(minWidth: 1020, minHeight: 680)
         .preferredColorScheme(model.studioTheme.colorScheme)
+        .onExitCommand {
+            _ = model.dismissActiveOverlayOnEscape()
+        }
         .onAppear {
             model.updateViewportSafeInsets(computedSafeInsets)
         }
@@ -234,6 +254,36 @@ struct StudioView: View {
         }
         .sheet(isPresented: $model.isShortcutsGuideOpen) {
             ShortcutsGuideView(isPresented: $model.isShortcutsGuideOpen)
+        }
+        .alert(
+            "¿Cambiar el formato del pliego?",
+            isPresented: isCanvasPresetConfirmationPresented,
+            presenting: model.pendingCanvasPresetChange
+        ) { _ in
+            if model.hasUnsavedChanges {
+                Button("Guardar y crear pliego nuevo") {
+                    let saved = StudioFilePanels.saveAvppDocument(model: model, forceSaveAs: false)
+                    if saved {
+                        model.confirmPendingCanvasPresetChange()
+                    } else {
+                        model.cancelPendingCanvasPresetChange()
+                    }
+                }
+            }
+
+            Button("Crear pliego nuevo", role: .destructive) {
+                model.confirmPendingCanvasPresetChange()
+            }
+
+            Button("Cancelar", role: .cancel) {
+                model.cancelPendingCanvasPresetChange()
+            }
+        } message: { requested in
+            if model.hasUnsavedChanges {
+                Text("Cambiar el formato a \(requested.label) (\(requested.detailLabel)) crea un pliego nuevo y reemplaza el lienzo actual, sus capas y el historial de deshacer. Tienes cambios sin guardar en «\(model.documentDisplayTitle)».")
+            } else {
+                Text("Cambiar el formato a \(requested.label) (\(requested.detailLabel)) crea un pliego nuevo y reemplaza el lienzo actual, sus capas y el historial de deshacer. Esta acción no se puede deshacer.")
+            }
         }
     }
 
@@ -304,9 +354,9 @@ struct StudioView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: sidebarOnRight ? .topTrailing : .topLeading)
         .ignoresSafeArea(.container, edges: .top)
-        .animation(LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
-        .animation(reduceMotion ? .easeOut(duration: 0.14) : LiquidGlassMotion.morphSpring, value: model.isPaletteOpen)
-        .animation(reduceMotion ? .easeOut(duration: 0.14) : LiquidGlassMotion.morphSpring, value: model.isBrushGalleryOpen)
+        .animation(reduceMotion ? nil : LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
+        .animation(reduceMotion ? nil : LiquidGlassMotion.morphSpring, value: model.isPaletteOpen)
+        .animation(reduceMotion ? nil : LiquidGlassMotion.morphSpring, value: model.isBrushGalleryOpen)
     }
 
     @ViewBuilder
@@ -318,7 +368,7 @@ struct StudioView: View {
                 .padding(.bottom, 86)
                 .opacity(model.isActivelyPainting ? 0.26 : 1.0)
                 .allowsHitTesting(!model.isActivelyPainting)
-                .transition(.move(edge: transitionEdge).combined(with: .opacity))
+                .transition(reduceMotion ? .opacity : .move(edge: transitionEdge).combined(with: .opacity))
         } else if model.isPaletteOpen {
             PhysicalPaletteView(model: model, maxAvailableHeight: maxHeight)
                 .liquidGlassID("studioSecondaryPanel", in: chromeNamespace, transition: .materialize)
@@ -326,7 +376,7 @@ struct StudioView: View {
                 .padding(.bottom, 86)
                 .opacity(model.isActivelyPainting ? 0.26 : 1.0)
                 .allowsHitTesting(!model.isActivelyPainting)
-                .transition(.move(edge: transitionEdge).combined(with: .opacity))
+                .transition(reduceMotion ? .opacity : .move(edge: transitionEdge).combined(with: .opacity))
         }
     }
 
@@ -345,9 +395,7 @@ struct StudioView: View {
                     .overlay(alignment: .topTrailing) {
                         Button {
                             NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
-                            withAnimation(reduceMotion ? .easeOut(duration: 0.14) : LiquidGlassMotion.morphSpring) {
-                                model.isBrushDynamicsPopoverOpen = false
-                            }
+                            model.closeBrushDynamicsPopover()
                         } label: {
                             Image(systemName: "xmark")
                                 .font(.system(size: 9, weight: .semibold))
@@ -388,7 +436,10 @@ struct StudioView: View {
         .ignoresSafeArea(.container, edges: .top)
         .opacity(model.isActivelyPainting ? 0.22 : 1.0)
         .allowsHitTesting(!model.isActivelyPainting)
-        .animation(LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
+        .animation(reduceMotion ? nil : LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
+        .onExitCommand {
+            model.closeBrushDynamicsPopover()
+        }
     }
 
     // MARK: - Bottom Corner Helper & Focus Mode Exit Pill
@@ -410,19 +461,21 @@ struct StudioView: View {
     }
 
     private var focusModeExitHint: some View {
-        VStack {
+        let focusKeys = ShortcutsCatalog.entry(for: .toggleFocusMode).displayKeys
+        return VStack {
             HStack {
                 if sidebarOnRight { Spacer() }
                 Button {
                     model.toggleFocusMode()
                 } label: {
-                    Label("Tab · Estudio", systemImage: sidebarOnRight ? "sidebar.right" : "sidebar.left")
+                    Label("\(focusKeys) · Estudio", systemImage: sidebarOnRight ? "sidebar.right" : "sidebar.left")
                         .font(.system(size: 10.5, weight: .medium))
                         .padding(.horizontal, 11)
                         .padding(.vertical, 6)
                 }
                 .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.96))
                 .liquidGlassCapsule(tone: .regular, interactive: true, shadowRadius: 12, shadowY: 4)
+                .accessibilityLabel("Salir del modo enfoque (\(focusKeys))")
                 .padding(sidebarOnRight ? .trailing : .leading, 14)
                 .padding(.top, sidebarOnRight ? 14 : 44)
                 if !sidebarOnRight { Spacer() }
@@ -432,7 +485,7 @@ struct StudioView: View {
         .ignoresSafeArea(.container, edges: .top)
         .opacity(model.isActivelyPainting ? 0.14 : 0.84)
         .allowsHitTesting(!model.isActivelyPainting)
-        .animation(LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
+        .animation(reduceMotion ? nil : LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
     }
 
     // MARK: - Transient On-Canvas Liquid Glass HUDs

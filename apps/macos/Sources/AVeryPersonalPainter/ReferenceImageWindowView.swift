@@ -244,6 +244,7 @@ private struct ReferencePanelConfigurator: NSViewRepresentable {
 struct ReferenceImageWindowView: View {
     @Bindable var model: StudioModel
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static let supportedImageTypes: [UTType] = [
         .png,
@@ -511,7 +512,7 @@ struct ReferenceImageWindowView: View {
                             TapGesture(count: 2)
                                 .onEnded {
                                     guard !model.isReferenceEyedropperActive else { return }
-                                    withAnimation(.snappy(duration: 0.18)) {
+                                    let toggleZoom = {
                                         if abs(model.referenceZoom - 1.0) < 0.08 {
                                             model.referenceZoom = 2.0
                                             model.referencePanOffset = StudioModel.clampedReferencePanOffset(
@@ -523,6 +524,11 @@ struct ReferenceImageWindowView: View {
                                         } else {
                                             model.resetReferenceView()
                                         }
+                                    }
+                                    if reduceMotion {
+                                        toggleZoom()
+                                    } else {
+                                        withAnimation(.snappy(duration: 0.18), toggleZoom)
                                     }
                                 }
                         )
@@ -709,7 +715,8 @@ struct ReferenceImageWindowView: View {
                         }
                     ),
                     range: 1.0...4.0,
-                    style: .water
+                    style: .water,
+                    accessibilityValueText: "\(Int((model.referenceZoom * 100.0).rounded()))%"
                 )
 
                 Button {
@@ -789,7 +796,7 @@ struct ReferenceImageWindowView: View {
 
             Spacer(minLength: 4)
 
-            Text(String(format: "ΔE %.1f", deltaE))
+            Text("ΔE \(deltaE.formatted(.number.precision(.fractionLength(1))))")
                 .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
                 .monospacedDigit()
                 .foregroundStyle(badgeTint)

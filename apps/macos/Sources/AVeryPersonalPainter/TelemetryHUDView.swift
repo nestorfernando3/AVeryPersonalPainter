@@ -51,11 +51,11 @@ struct TelemetryHUDView: View {
 
             // Numeric performance & memory stats
             HStack(spacing: 9) {
-                metricCell(String(format: "%.0f", t.fps), unit: "FPS")
-                metricCell(String(format: "%.1f", t.gpuFrameMs), unit: "ms")
-                metricCell(String(format: "%.0f", t.simHz), unit: "Hz")
+                metricCell(t.fps.formatted(.number.precision(.fractionLength(0))), unit: "FPS")
+                metricCell(t.gpuFrameMs.formatted(.number.precision(.fractionLength(1))), unit: "ms")
+                metricCell(t.simHz.formatted(.number.precision(.fractionLength(0))), unit: "Hz")
                 metricCell("\(t.activeTiles)/\(t.totalTiles)", unit: "tiles")
-                metricCell(String(format: "%.1f", t.vramMiB), unit: "MiB")
+                metricCell(t.vramMiB.formatted(.number.precision(.fractionLength(1))), unit: "MiB")
             }
         }
         .padding(.horizontal, 13)
@@ -120,7 +120,7 @@ struct ViewportStatusPill: View {
                 .monospacedDigit()
 
             if abs(model.camera.rotationDegrees) >= 0.5 {
-                Text(String(format: "%.0f°", model.camera.rotationDegrees))
+                Text("\(model.camera.rotationDegrees.formatted(.number.precision(.fractionLength(0))))°")
                     .font(.system(size: 10.5, weight: .medium, design: .monospaced))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)

@@ -544,23 +544,23 @@ struct AVeryPersonalPainterApp: App {
             }
 
             CommandGroup(replacing: .appSettings) {
-                Button("Preferencias del estudio…") {
+                Button(ShortcutsCatalog.entry(for: .preferences).menuTitle) {
                     model.openPreferences()
                 }
-                .keyboardShortcut(",", modifiers: [.command])
+                .studioKeyboardShortcut(.preferences)
             }
 
             // MARK: Archivo
             CommandGroup(replacing: .newItem) {
-                Button("Nuevo pliego…") {
+                Button(ShortcutsCatalog.entry(for: .newDocument).menuTitle) {
                     model.isNewDocumentSheetOpen = true
                 }
-                .keyboardShortcut("n", modifiers: [.command])
+                .studioKeyboardShortcut(.newDocument)
 
-                Button("Abrir .avpp…") {
+                Button(ShortcutsCatalog.entry(for: .openDocument).menuTitle) {
                     StudioFilePanels.openAvppDocument(model: model)
                 }
-                .keyboardShortcut("o", modifiers: [.command])
+                .studioKeyboardShortcut(.openDocument)
 
                 Menu("Abrir reciente") {
                     if model.recentDocumentURLs.isEmpty {
@@ -581,15 +581,15 @@ struct AVeryPersonalPainterApp: App {
             }
 
             CommandGroup(replacing: .saveItem) {
-                Button("Guardar .avpp") {
+                Button(ShortcutsCatalog.entry(for: .saveDocument).menuTitle) {
                     StudioFilePanels.saveAvppDocument(model: model, forceSaveAs: false)
                 }
-                .keyboardShortcut("s", modifiers: [.command])
+                .studioKeyboardShortcut(.saveDocument)
 
-                Button("Guardar como…") {
+                Button(ShortcutsCatalog.entry(for: .saveDocumentAs).menuTitle) {
                     StudioFilePanels.saveAvppDocument(model: model, forceSaveAs: true)
                 }
-                .keyboardShortcut("s", modifiers: [.command, .shift])
+                .studioKeyboardShortcut(.saveDocumentAs)
 
                 Button("Volver a lo guardado") {
                     StudioFilePanels.revertToSavedDocument(model: model)
@@ -598,24 +598,24 @@ struct AVeryPersonalPainterApp: App {
 
                 Divider()
 
-                Button("Exportar imagen…") {
+                Button(ShortcutsCatalog.entry(for: .exportImage).menuTitle) {
                     model.isExportImageSheetOpen = true
                 }
-                .keyboardShortcut("e", modifiers: [.command, .shift])
+                .studioKeyboardShortcut(.exportImage)
 
                 Divider()
 
-                Button("Cerrar ventana") {
+                Button(ShortcutsCatalog.entry(for: .closeWindow).menuTitle) {
                     appDelegate.performCloseActiveWindow()
                 }
-                .keyboardShortcut("w", modifiers: [.command])
+                .studioKeyboardShortcut(.closeWindow)
             }
 
             CommandGroup(replacing: .printItem) {}
 
             // MARK: Edición
             CommandGroup(replacing: .undoRedo) {
-                Button("Deshacer") {
+                Button(ShortcutsCatalog.entry(for: .undo).menuTitle) {
                     if let textView = NSApplication.shared.keyWindow?.firstResponder as? NSText {
                         if let um = textView.undoManager, um.canUndo {
                             um.undo()
@@ -626,10 +626,10 @@ struct AVeryPersonalPainterApp: App {
                         model.undo()
                     }
                 }
-                .keyboardShortcut("z", modifiers: [.command])
+                .studioKeyboardShortcut(.undo)
                 .disabled(!model.canUndo && !model.isEditingTextField)
 
-                Button("Rehacer") {
+                Button(ShortcutsCatalog.entry(for: .redo).menuTitle) {
                     if let textView = NSApplication.shared.keyWindow?.firstResponder as? NSText {
                         if let um = textView.undoManager, um.canRedo {
                             um.redo()
@@ -640,7 +640,7 @@ struct AVeryPersonalPainterApp: App {
                         model.redo()
                     }
                 }
-                .keyboardShortcut("z", modifiers: [.command, .shift])
+                .studioKeyboardShortcut(.redo)
                 .disabled(!model.canRedo && !model.isEditingTextField)
             }
 
@@ -654,47 +654,47 @@ struct AVeryPersonalPainterApp: App {
 
             // MARK: Visualización (Native macOS View Menu — Zero Duplicate "Vista")
             CommandGroup(after: .toolbar) {
-                Button("Acercar") {
+                Button(ShortcutsCatalog.entry(for: .zoomIn).menuTitle) {
                     model.zoomIn()
                 }
-                .keyboardShortcut("=", modifiers: [.command])
+                .studioKeyboardShortcut(.zoomIn)
 
-                Button("Alejar") {
+                Button(ShortcutsCatalog.entry(for: .zoomOut).menuTitle) {
                     model.zoomOut()
                 }
-                .keyboardShortcut("-", modifiers: [.command])
+                .studioKeyboardShortcut(.zoomOut)
 
-                Button("Ajustar a ventana") {
+                Button(ShortcutsCatalog.entry(for: .fitToWindow).menuTitle) {
                     model.resetCamera()
                 }
-                .keyboardShortcut("0", modifiers: [.command])
+                .studioKeyboardShortcut(.fitToWindow)
 
-                Button("Tamaño real 100 %") {
+                Button(ShortcutsCatalog.entry(for: .actualSize).menuTitle) {
                     model.zoomToActualSize()
                 }
-                .keyboardShortcut("1", modifiers: [.command])
+                .studioKeyboardShortcut(.actualSize)
 
                 Divider()
 
-                Button("Rotar −15°") {
+                Button(ShortcutsCatalog.entry(for: .rotateLeft15).menuTitle) {
                     model.rotateBy(degrees: -15.0)
                 }
-                .keyboardShortcut("[", modifiers: [.command, .option])
+                .studioKeyboardShortcut(.rotateLeft15)
 
-                Button("Rotar +15°") {
+                Button(ShortcutsCatalog.entry(for: .rotateRight15).menuTitle) {
                     model.rotateBy(degrees: 15.0)
                 }
-                .keyboardShortcut("]", modifiers: [.command, .option])
+                .studioKeyboardShortcut(.rotateRight15)
 
-                Button("Restablecer rotación 0°") {
+                Button(ShortcutsCatalog.entry(for: .resetRotation).menuTitle) {
                     model.resetRotation()
                 }
-                .keyboardShortcut("0", modifiers: [.command, .option])
+                .studioKeyboardShortcut(.resetRotation)
 
-                Button("Volteo espejo horizontal") {
+                Button(ShortcutsCatalog.entry(for: .toggleFlipX).menuTitle) {
                     model.toggleFlipX()
                 }
-                .keyboardShortcut("f", modifiers: [.command, .shift])
+                .studioKeyboardShortcut(.toggleFlipX)
 
                 Divider()
 
@@ -725,15 +725,16 @@ struct AVeryPersonalPainterApp: App {
 
                 Divider()
 
-                Button("Imagen de referencia…") {
+                Button(ShortcutsCatalog.entry(for: .referenceImagePanel).menuTitle) {
                     model.openReferencePanel()
                 }
-                .keyboardShortcut("r", modifiers: [.command, .shift])
+                .studioKeyboardShortcut(.referenceImagePanel)
 
-                Toggle("Modo enfoque", isOn: Binding(
+                Toggle(ShortcutsCatalog.entry(for: .toggleFocusMode).menuTitle, isOn: Binding(
                     get: { model.isFocusMode },
                     set: { _ in model.toggleFocusMode() }
                 ))
+                .studioKeyboardShortcut(.toggleFocusMode)
 
                 Toggle("HUD de telemetría", isOn: Binding(
                     get: { model.showTelemetryHUD },
@@ -743,15 +744,15 @@ struct AVeryPersonalPainterApp: App {
 
             // MARK: Capas
             CommandMenu("Capas") {
-                Button("Nueva capa") {
+                Button(ShortcutsCatalog.entry(for: .newLayer).menuTitle) {
                     model.addLayer()
                 }
-                .keyboardShortcut("n", modifiers: [.command, .shift])
+                .studioKeyboardShortcut(.newLayer)
 
-                Button("Duplicar capa activa") {
+                Button(ShortcutsCatalog.entry(for: .duplicateLayer).menuTitle) {
                     model.duplicateActiveLayer()
                 }
-                .keyboardShortcut("j", modifiers: [.command])
+                .studioKeyboardShortcut(.duplicateLayer)
                 .disabled(model.layers.isEmpty)
 
                 Button("Eliminar capa activa") {
@@ -759,10 +760,10 @@ struct AVeryPersonalPainterApp: App {
                 }
                 .disabled(model.layers.count <= 1)
 
-                Button("Fusionar hacia abajo") {
+                Button(ShortcutsCatalog.entry(for: .mergeLayerDown).menuTitle) {
                     model.mergeActiveLayerDown()
                 }
-                .keyboardShortcut("e", modifiers: [.command])
+                .studioKeyboardShortcut(.mergeLayerDown)
                 .disabled(model.activeLayerIndex <= 0)
 
                 Divider()
@@ -791,10 +792,10 @@ struct AVeryPersonalPainterApp: App {
 
                 Divider()
 
-                Button("Secar capa al instante") {
+                Button(ShortcutsCatalog.entry(for: .dryInstantly).menuTitle) {
                     model.dryInstantly()
                 }
-                .keyboardShortcut("d", modifiers: [.command])
+                .studioKeyboardShortcut(.dryInstantly)
 
                 Button("Humedecer toda la capa") {
                     model.wetEntireSupport()
@@ -803,7 +804,7 @@ struct AVeryPersonalPainterApp: App {
 
             // MARK: Útiles (18 Curated Physical Studio Instruments)
             CommandMenu("Útiles") {
-                Button("Galería de útiles") {
+                Button(ShortcutsCatalog.entry(for: .toggleBrushGallery).menuTitle) {
                     model.toggleBrushGallery()
                 }
 
@@ -845,18 +846,18 @@ struct AVeryPersonalPainterApp: App {
 
                 Divider()
 
-                Button("Aumentar tamaño") {
+                Button(ShortcutsCatalog.entry(for: .increaseBrushSize).menuTitle) {
                     model.adjustBrushSize(byMultiplier: 1.15)
                 }
 
-                Button("Reducir tamaño") {
+                Button(ShortcutsCatalog.entry(for: .decreaseBrushSize).menuTitle) {
                     model.adjustBrushSize(byMultiplier: 1.0 / 1.15)
                 }
 
-                Button("Muestreo físico del lienzo") {
+                Button(ShortcutsCatalog.entry(for: .sampleCanvasPhysical).menuTitle) {
                     model.requestPhysicalCanvasSample()
                 }
-                .keyboardShortcut("i", modifiers: [.command, .option])
+                .studioKeyboardShortcut(.sampleCanvasPhysical)
 
                 Divider()
 
@@ -874,7 +875,7 @@ struct AVeryPersonalPainterApp: App {
 
             // MARK: Paleta
             CommandMenu("Paleta") {
-                Button(model.isPaletteOpen ? "Ocultar Paleta física" : "Mostrar Paleta física") {
+                Button(model.isPaletteOpen ? "Ocultar Paleta física (P)" : "Mostrar Paleta física (P)") {
                     model.togglePalette()
                 }
 
@@ -889,7 +890,7 @@ struct AVeryPersonalPainterApp: App {
 
                 Divider()
 
-                Button("Vaso de agua · Enjuagar útil") {
+                Button(ShortcutsCatalog.entry(for: .rinseBrush).menuTitle) {
                     model.rinseBrush()
                 }
 
@@ -934,10 +935,10 @@ struct AVeryPersonalPainterApp: App {
 
             // MARK: Ayuda
             CommandGroup(replacing: .help) {
-                Button("Guía del estudio y atajos…") {
+                Button(ShortcutsCatalog.entry(for: .shortcutsGuide).menuTitle) {
                     model.isShortcutsGuideOpen = true
                 }
-                .keyboardShortcut("/", modifiers: [.command])
+                .studioKeyboardShortcut(.shortcutsGuide)
             }
         }
     }

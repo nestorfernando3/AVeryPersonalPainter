@@ -9,6 +9,7 @@ import SwiftUI
 struct BrushDynamicsPopoverView: View {
     @Bindable var model: StudioModel
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var activeMatchingPreset: PressurePresetChoice? {
         for preset in PressurePresetChoice.allCases {
@@ -44,6 +45,9 @@ struct BrushDynamicsPopoverView: View {
         .frame(width: 300)
         .frame(maxHeight: 420)
         .liquidGlassPopoverSurface()
+        .onExitCommand {
+            model.closeBrushDynamicsPopover()
+        }
     }
 
     private var popoverContent: some View {
@@ -89,7 +93,7 @@ struct BrushDynamicsPopoverView: View {
                 HStack(spacing: 12) {
                     AtelierSlider(
                         title: "Espaciado",
-                        valueText: String(format: "%.2f×", model.brushDynamics.spacingScale),
+                        valueText: "\(model.brushDynamics.spacingScale.formatted(.number.precision(.fractionLength(2))))×",
                         value: Binding(
                             get: { Double(model.brushDynamics.spacingScale) },
                             set: { model.brushDynamics.spacingScale = Float($0) }
@@ -131,6 +135,7 @@ struct BrushDynamicsPopoverView: View {
             .disabled(!isToolModified)
             .opacity(isToolModified ? 1.0 : 0.48)
             .help("Restablece tamaño, agua, carga y dinámica de \(model.selectedTool.name) a sus valores de taller")
+            .accessibilityLabel("Restablecer útil \(model.selectedTool.name)")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
@@ -202,8 +207,12 @@ struct BrushDynamicsPopoverView: View {
                     let isSelected = activeMatchingPreset == preset
                     Button {
                         NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
-                        withAnimation(LiquidGlassMotion.lensSpring) {
+                        if reduceMotion {
                             model.applyPressurePreset(preset)
+                        } else {
+                            withAnimation(LiquidGlassMotion.lensSpring) {
+                                model.applyPressurePreset(preset)
+                            }
                         }
                     } label: {
                         Text(preset.label)
@@ -214,6 +223,8 @@ struct BrushDynamicsPopoverView: View {
                             .foregroundStyle(isSelected ? accentForeground : .primary)
                     }
                     .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.95))
+                    .accessibilityLabel("Preajuste de curva de presión \(preset.label)")
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
             }
 
@@ -238,6 +249,7 @@ private struct DynamicsPressureCurveEditorView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @GestureState private var activeDragHandle: Int? = nil
+    @FocusState private var focusedHandle: Int?
 
     private let inset: CGFloat = 12
 
@@ -383,6 +395,7 @@ private struct DynamicsPressureCurveEditorView: View {
                     }
                 }
                 .allowsHitTesting(false)
+                .accessibilityHidden(true)
 
                 // Subtle telemetry or axis labels overlay
                 VStack {
@@ -398,10 +411,10 @@ private struct DynamicsPressureCurveEditorView: View {
                                     Capsule()
                                         .fill(liveDotP3.opacity(colorScheme == .dark ? 0.22 : 0.14))
                                 )
-                        } else if let handleIdx = activeDragHandle {
+                        } else if let handleIdx = activeDragHandle ?? focusedHandle {
                             let hx = handleIdx == 1 ? spline.p1x : spline.p2x
                             let hy = handleIdx == 1 ? spline.p1y : spline.p2y
-                            Text(String(format: "P%d  %.2f · %.2f", handleIdx, hx, hy))
+                            Text("P\(handleIdx)  \(hx.formatted(.number.precision(.fractionLength(2)))) · \(hy.formatted(.number.precision(.fractionLength(2))))")
                                 .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
                                 .monospacedDigit()
                                 .foregroundStyle(curveAccentP3)
@@ -429,44 +442,71 @@ private struct DynamicsPressureCurveEditorView: View {
                 .padding(.horizontal, 8)
                 .padding(.vertical, 5)
                 .allowsHitTesting(false)
+                .accessibilityHidden(true)
 
-                // Draggable Handle P1 (`0.05 <= x <= p2.x - 0.06`, `0.0 <= y <= 1.0`)
-                controlHandle(position: p1, isDragging: activeDragHandle == 1)
-                    .gesture(
-                        DragGesture(minimumDistance: 0)
-                            .updating($activeDragHandle) { _, state, _ in
-                                state = 1
-                            }
-                            .onChanged { value in
-                                let nx = Float((value.location.x - inset) / w)
-                                let ny = Float(1.0 - (value.location.y - inset) / h)
-                                var next = spline
-                                let maxP1X = min(max(spline.p2x - 0.06, 0.05), 0.89)
-                                next.p1x = min(max(nx, 0.05), maxP1X)
-                                next.p1y = min(max(ny, 0.0), 1.0)
-                                spline = next
-                            }
-                    )
+                // Draggable & keyboard/VoiceOver-accessible Handle P1 (`0.05 <= x <= p2.x - 0.06`, `0.0 <= y <= 1.0`)
+                accessibleControlHandle(
+                    index: 1,
+                    position: p1,
+                    normX: spline.p1x,
+                    normY: spline.p1y,
+                    isDragging: activeDragHandle == 1
+                )
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .updating($activeDragHandle) { _, state, _ in
+                            state = 1
+                        }
+                        .onChanged { value in
+                            let nx = Float((value.location.x - inset) / w)
+                            let ny = Float(1.0 - (value.location.y - inset) / h)
+                            updateHandle(index: 1, x: nx, y: ny)
+                        }
+                )
 
-                // Draggable Handle P2 (`p1.x + 0.06 <= x <= 0.95`, `0.0 <= y <= 1.0`)
-                controlHandle(position: p2, isDragging: activeDragHandle == 2)
-                    .gesture(
-                        DragGesture(minimumDistance: 0)
-                            .updating($activeDragHandle) { _, state, _ in
-                                state = 2
-                            }
-                            .onChanged { value in
-                                let nx = Float((value.location.x - inset) / w)
-                                let ny = Float(1.0 - (value.location.y - inset) / h)
-                                var next = spline
-                                let minP2X = max(min(spline.p1x + 0.06, 0.95), 0.11)
-                                next.p2x = min(max(nx, minP2X), 0.95)
-                                next.p2y = min(max(ny, 0.0), 1.0)
-                                spline = next
-                            }
-                    )
+                // Draggable & keyboard/VoiceOver-accessible Handle P2 (`p1.x + 0.06 <= x <= 0.95`, `0.0 <= y <= 1.0`)
+                accessibleControlHandle(
+                    index: 2,
+                    position: p2,
+                    normX: spline.p2x,
+                    normY: spline.p2y,
+                    isDragging: activeDragHandle == 2
+                )
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .updating($activeDragHandle) { _, state, _ in
+                            state = 2
+                        }
+                        .onChanged { value in
+                            let nx = Float((value.location.x - inset) / w)
+                            let ny = Float(1.0 - (value.location.y - inset) / h)
+                            updateHandle(index: 2, x: nx, y: ny)
+                        }
+                )
             }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Editor de curva de presión")
         }
+    }
+
+    private func updateHandle(index: Int, x: Float, y: Float) {
+        var next = spline
+        if index == 1 {
+            let maxP1X = min(max(spline.p2x - 0.06, 0.05), 0.89)
+            next.p1x = min(max(x, 0.05), maxP1X)
+            next.p1y = min(max(y, 0.0), 1.0)
+        } else {
+            let minP2X = max(min(spline.p1x + 0.06, 0.95), 0.11)
+            next.p2x = min(max(x, minP2X), 0.95)
+            next.p2y = min(max(y, 0.0), 1.0)
+        }
+        spline = next
+    }
+
+    private func nudgeHandle(index: Int, dx: Float, dy: Float) {
+        let curX = index == 1 ? spline.p1x : spline.p2x
+        let curY = index == 1 ? spline.p1y : spline.p2y
+        updateHandle(index: index, x: curX + dx, y: curY + dy)
     }
 
     private func viewPoint(normX: CGFloat, normY: CGFloat, w: CGFloat, h: CGFloat) -> CGPoint {
@@ -476,12 +516,23 @@ private struct DynamicsPressureCurveEditorView: View {
         )
     }
 
-    private func controlHandle(position: CGPoint, isDragging: Bool) -> some View {
+    private func accessibleControlHandle(
+        index: Int,
+        position: CGPoint,
+        normX: Float,
+        normY: Float,
+        isDragging: Bool
+    ) -> some View {
+        let isFocused = focusedHandle == index
+        let isActive = isDragging || isFocused
         let size: CGFloat = isDragging && !reduceMotion ? 16.0 : 13.0
+        let xText = normX.formatted(.number.precision(.fractionLength(2)))
+        let yText = normY.formatted(.number.precision(.fractionLength(2)))
+
         return ZStack {
-            if isDragging {
+            if isActive {
                 Circle()
-                    .fill(curveAccentP3.opacity(0.24))
+                    .fill(curveAccentP3.opacity(isDragging ? 0.24 : 0.18))
                     .frame(width: 24, height: 24)
             }
             Circle()
@@ -489,18 +540,62 @@ private struct DynamicsPressureCurveEditorView: View {
                 .frame(width: size, height: size)
                 .liquidGlassLens(
                     in: Circle(),
-                    tint: curveAccentP3.opacity(isDragging ? 0.35 : 0.16),
+                    tint: curveAccentP3.opacity(isActive ? 0.35 : 0.16),
                     interactive: false,
-                    isProminent: isDragging
+                    isProminent: isActive
                 )
                 .overlay(
                     Circle()
-                        .strokeBorder(curveAccentP3, lineWidth: isDragging ? 2.2 : 1.8)
+                        .strokeBorder(curveAccentP3, lineWidth: isActive ? 2.2 : 1.8)
                 )
         }
         .frame(width: 28, height: 28)
         .contentShape(Circle())
+        .focusable()
+        .focused($focusedHandle, equals: index)
+        .onKeyPress(
+            keys: [.leftArrow, .rightArrow, .upArrow, .downArrow],
+            phases: [.down, .repeat]
+        ) { press in
+            let step: Float = press.modifiers.contains(.shift) ? 0.01 : 0.05
+            switch press.key {
+            case .leftArrow:
+                nudgeHandle(index: index, dx: -step, dy: 0)
+                return .handled
+            case .rightArrow:
+                nudgeHandle(index: index, dx: step, dy: 0)
+                return .handled
+            case .upArrow:
+                nudgeHandle(index: index, dx: 0, dy: step)
+                return .handled
+            case .downArrow:
+                nudgeHandle(index: index, dx: 0, dy: -step)
+                return .handled
+            default:
+                return .ignored
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Punto de control P\(index) de curva de presión")
+        .accessibilityValue("Entrada \(xText), salida \(yText)")
+        .accessibilityHint("Usa las flechas para mover el punto en entrada y salida, o ajusta la salida con VoiceOver")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment:
+                nudgeHandle(index: index, dx: 0, dy: 0.05)
+            case .decrement:
+                nudgeHandle(index: index, dx: 0, dy: -0.05)
+            @unknown default:
+                break
+            }
+        }
+        .accessibilityAction(named: Text("Aumentar entrada")) {
+            nudgeHandle(index: index, dx: 0.05, dy: 0)
+        }
+        .accessibilityAction(named: Text("Reducir entrada")) {
+            nudgeHandle(index: index, dx: -0.05, dy: 0)
+        }
         .position(position)
-        .animation(reduceMotion ? .easeOut(duration: 0.10) : LiquidGlassMotion.pressSpring, value: isDragging)
+        .animation(reduceMotion ? nil : LiquidGlassMotion.pressSpring, value: isDragging)
     }
 }

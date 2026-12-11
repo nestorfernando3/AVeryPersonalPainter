@@ -238,8 +238,11 @@ struct BrushGalleryView: View {
                     .strokeBorder(LiquidGlassTokens.bezelRim(for: colorScheme), lineWidth: 0.7)
             )
             .help("Haz clic en la estrella de cualquier útil para fijarlo en los 6 favoritos")
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Útiles favoritos: \(model.favoriteTools.count) de \(StudioModel.maxFavoriteTools)")
 
-            LiquidGlassKeycap(text: "B")
+            LiquidGlassKeycap(text: ShortcutsCatalog.entry(for: .toggleBrushGallery).displayKeys)
+                .accessibilityHidden(true)
 
             Button {
                 model.toggleBrushGallery()
@@ -259,6 +262,7 @@ struct BrushGalleryView: View {
             }
             .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.92))
             .help("Cerrar galería de útiles (B / Esc)")
+            .accessibilityLabel("Cerrar galería de útiles")
         }
     }
 
@@ -415,6 +419,12 @@ struct BrushGalleryView: View {
             }
             .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.975))
             .help("\(tool.name) — \(tool.subtitle)")
+            .accessibilityLabel("\(tool.name), \(tool.subtitle)")
+            .accessibilityValue(isSelected ? "Seleccionado" : (favoriteSlot.map { "Favorito tecla \($0)" } ?? ""))
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
+            .accessibilityAction(named: Text(isPinned ? "Quitar de favoritos" : "Fijar en favoritos")) {
+                model.toggleFavoriteTool(tool)
+            }
 
             // Tactile Favorite Pin / Unpin Star Pill with crisp high-contrast Light & Dark Mode legibility
             let pinnedForeground: Color = colorScheme == .dark
@@ -472,6 +482,12 @@ struct BrushGalleryView: View {
                     ? "Quitar \(tool.name) de favoritos"
                     : "Fijar \(tool.name) en los 6 favoritos"
             )
+            .accessibilityLabel(
+                isPinned
+                    ? "Quitar \(tool.name) de favoritos, tecla \(favoriteSlot ?? 0)"
+                    : "Fijar \(tool.name) en favoritos"
+            )
+            .accessibilityAddTraits(isPinned ? .isSelected : [])
         }
     }
 }

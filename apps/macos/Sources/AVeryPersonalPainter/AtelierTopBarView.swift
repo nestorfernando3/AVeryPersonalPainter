@@ -43,14 +43,14 @@ struct AtelierTopBarView: View {
                 if isRotated {
                     rotationBadgePill
                         .liquidGlassID("topBarRotation", in: topBarNamespace, transition: .materialize)
-                        .transition(.scale(scale: 0.86).combined(with: .opacity))
+                        .transition(reduceMotion ? .opacity : .scale(scale: 0.86).combined(with: .opacity))
                 }
             }
         }
-        .animation(reduceMotion ? .easeOut(duration: 0.14) : LiquidGlassMotion.morphSpring, value: isRotated)
+        .animation(reduceMotion ? nil : LiquidGlassMotion.morphSpring, value: isRotated)
         .opacity(model.isActivelyPainting ? 0.22 : 1.0)
         .allowsHitTesting(!model.isActivelyPainting)
-        .animation(LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
+        .animation(reduceMotion ? nil : LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
         .onChange(of: model.isActivelyPainting) { _, isPainting in
             if isPainting {
                 model.dismissTransientPopoversForStroke()
@@ -204,33 +204,37 @@ struct AtelierTopBarView: View {
 
             Divider()
 
-            Button("Rotar −15°") {
+            Button("Rotar −15° (\(ShortcutsCatalog.entry(for: .rotateLeft15).displayKeys))") {
                 model.rotateBy(degrees: -15.0)
             }
-            Button("Rotar +15°") {
+            Button("Rotar +15° (\(ShortcutsCatalog.entry(for: .rotateRight15).displayKeys))") {
                 model.rotateBy(degrees: 15.0)
             }
-            Button("Restablecer rotación 0°") {
+            Button("Restablecer rotación 0° (\(ShortcutsCatalog.entry(for: .resetRotation).displayKeys))") {
                 model.resetRotation()
             }
             .disabled(!isRotated)
 
-            Toggle("Reflejar horizontalmente (F)", isOn: Binding(
+            Toggle("Reflejar horizontalmente (\(ShortcutsCatalog.entry(for: .toggleFlipX).displayKeys))", isOn: Binding(
                 get: { model.camera.flipX },
                 set: { _ in model.toggleFlipX() }
             ))
 
             Divider()
 
-            Button("Imagen de referencia (⇧⌘R)") {
+            Button("Imagen de referencia (\(ShortcutsCatalog.entry(for: .referenceImagePanel).displayKeys))") {
                 model.openReferencePanel()
             }
             Button(isLight ? "Cambiar a tema Oscuro neutro" : "Cambiar a tema Claro piedra") {
-                withAnimation(.easeInOut(duration: 0.22)) {
+                if reduceMotion {
                     model.studioTheme = isLight ? .darkNeutral : .lightStone
+                } else {
+                    withAnimation(.easeInOut(duration: 0.22)) {
+                        model.studioTheme = isLight ? .darkNeutral : .lightStone
+                    }
                 }
             }
-            Toggle("Modo Foco (Tab)", isOn: Binding(
+            Toggle("Modo enfoque (\(ShortcutsCatalog.entry(for: .toggleFocusMode).displayKeys))", isOn: Binding(
                 get: { model.isFocusMode },
                 set: { _ in model.toggleFocusMode() }
             ))
@@ -390,14 +394,19 @@ struct AtelierTopBarView: View {
     // MARK: - Coalescing Rotation Droplet Pill
 
     private var rotationBadgePill: some View {
-        Button {
+        let formattedDeg = "\(model.camera.rotationDegrees.formatted(.number.precision(.fractionLength(0))))°"
+        return Button {
             NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
-            withAnimation(reduceMotion ? .easeOut(duration: 0.12) : LiquidGlassMotion.lensSpring) {
+            if reduceMotion {
                 model.resetRotation()
+            } else {
+                withAnimation(LiquidGlassMotion.lensSpring) {
+                    model.resetRotation()
+                }
             }
         } label: {
             HStack(spacing: 4) {
-                Text(String(format: "%.0f°", model.camera.rotationDegrees))
+                Text(formattedDeg)
                     .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                     .monospacedDigit()
                 Image(systemName: "arrow.counterclockwise")
@@ -416,7 +425,8 @@ struct AtelierTopBarView: View {
             shadowRadius: 14,
             shadowY: 5
         )
-        .help("Restablecer rotación del pliego a 0°")
+        .help("Restablecer rotación del pliego a 0° (\(ShortcutsCatalog.entry(for: .resetRotation).displayKeys))")
+        .accessibilityLabel("Rotación del pliego \(formattedDeg), pulsar para restablecer a 0°")
     }
 
     // MARK: - Optical Styling Helpers

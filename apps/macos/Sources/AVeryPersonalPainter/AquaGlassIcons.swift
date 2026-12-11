@@ -1948,7 +1948,7 @@ struct AquaGlassSizeSphere: View {
         }
         .frame(width: diameter, height: diameter)
         .scaleEffect(isActive && !reduceMotion ? 1.06 : 1.0)
-        .animation(reduceMotion ? .easeOut(duration: 0.10) : LiquidGlassMotion.lensSpring, value: isActive)
+        .animation(reduceMotion ? nil : LiquidGlassMotion.lensSpring, value: isActive)
         .allowsHitTesting(false)
     }
 }

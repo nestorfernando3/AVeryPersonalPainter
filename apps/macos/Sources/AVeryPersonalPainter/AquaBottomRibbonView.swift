@@ -93,7 +93,7 @@ struct AquaBottomRibbonView: View {
         .overlay(OrganicRibbonMicroDroplets())
         .opacity(model.isActivelyPainting ? 0.22 : 1.0)
         .allowsHitTesting(!model.isActivelyPainting)
-        .animation(LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
+        .animation(reduceMotion ? nil : LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
     }
 
     // MARK: - Left Cluster: 3 Graduated 3D Mercury-Crystal Size Spheres
@@ -115,7 +115,7 @@ struct AquaBottomRibbonView: View {
                 .scaleEffect(isScrubbingSize || reduceMotion ? 1.0 : 0.88)
                 .offset(y: isScrubbingSize || reduceMotion ? -42 : -36)
                 .animation(
-                    reduceMotion ? .easeOut(duration: 0.12) : LiquidGlassMotion.sliderSwell,
+                    reduceMotion ? nil : LiquidGlassMotion.sliderSwell,
                     value: isScrubbingSize
                 )
                 .allowsHitTesting(false)
@@ -350,7 +350,7 @@ struct AquaBottomRibbonView: View {
             }
         }
         .animation(
-            reduceMotion ? .easeOut(duration: 0.12) : LiquidGlassMotion.lensSpring,
+            reduceMotion ? nil : LiquidGlassMotion.lensSpring,
             value: activeID
         )
     }
@@ -389,7 +389,7 @@ struct AquaBottomRibbonView: View {
                             .matchedGeometryEffect(id: "aquaStrokeActiveCushion", in: strokeNamespace)
                     } else {
                         softAquaCrystalCushion(width: width, dark: dark)
-                            .transition(.opacity.combined(with: .scale(scale: 0.88)))
+                            .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.88)))
                     }
                 }
 
@@ -415,11 +415,11 @@ struct AquaBottomRibbonView: View {
             .frame(width: width, height: 42)
             .contentShape(Capsule(style: .continuous))
             .animation(
-                reduceMotion ? .easeOut(duration: 0.12) : LiquidGlassMotion.lensSpring,
+                reduceMotion ? nil : LiquidGlassMotion.lensSpring,
                 value: isActive
             )
             .animation(
-                reduceMotion ? .none : LiquidGlassMotion.hoverEase,
+                reduceMotion ? nil : LiquidGlassMotion.hoverEase,
                 value: isHovered
             )
         }
@@ -487,6 +487,12 @@ struct AquaBottomRibbonView: View {
     /// Triggers an expanding crystalline cyan meniscus ripple + gentle buoyant tumbler bounce
     /// on Water Tumbler rinse (`W`), cleanly respecting `accessibilityReduceMotion`.
     private func triggerWaterRinsePulse() {
+        guard !reduceMotion else {
+            rinseRippleVisible = false
+            rinseRippleExpanded = false
+            rinseGlassBouncing = false
+            return
+        }
         let generation = rinsePulseCount &+ 1
         rinsePulseCount = generation
 
@@ -498,33 +504,23 @@ struct AquaBottomRibbonView: View {
             try? await Task.sleep(for: .milliseconds(16))
             guard !Task.isCancelled, rinsePulseCount == generation else { return }
 
-            if reduceMotion {
-                withAnimation(.easeOut(duration: 0.26)) {
-                    rinseRippleExpanded = true
-                }
-                try? await Task.sleep(for: .milliseconds(280))
-                guard !Task.isCancelled, rinsePulseCount == generation else { return }
-                rinseRippleVisible = false
-                rinseRippleExpanded = false
-            } else {
-                withAnimation(.easeOut(duration: 0.44)) {
-                    rinseRippleExpanded = true
-                }
-                withAnimation(.spring(response: 0.22, dampingFraction: 0.56)) {
-                    rinseGlassBouncing = true
-                }
-
-                try? await Task.sleep(for: .milliseconds(140))
-                guard !Task.isCancelled, rinsePulseCount == generation else { return }
-                withAnimation(LiquidGlassMotion.pressSpring) {
-                    rinseGlassBouncing = false
-                }
-
-                try? await Task.sleep(for: .milliseconds(320))
-                guard !Task.isCancelled, rinsePulseCount == generation else { return }
-                rinseRippleVisible = false
-                rinseRippleExpanded = false
+            withAnimation(.easeOut(duration: 0.44)) {
+                rinseRippleExpanded = true
             }
+            withAnimation(.spring(response: 0.22, dampingFraction: 0.56)) {
+                rinseGlassBouncing = true
+            }
+
+            try? await Task.sleep(for: .milliseconds(140))
+            guard !Task.isCancelled, rinsePulseCount == generation else { return }
+            withAnimation(LiquidGlassMotion.pressSpring) {
+                rinseGlassBouncing = false
+            }
+
+            try? await Task.sleep(for: .milliseconds(320))
+            guard !Task.isCancelled, rinsePulseCount == generation else { return }
+            rinseRippleVisible = false
+            rinseRippleExpanded = false
         }
     }
 }

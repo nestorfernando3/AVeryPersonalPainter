@@ -183,7 +183,7 @@ struct AquaRightSidebarView: View {
 
             AtelierSlider(
                 title: "Velocidad de secado",
-                valueText: String(format: "%.1f×", model.dryingSpeed),
+                valueText: "\(model.dryingSpeed.formatted(.number.precision(.fractionLength(1))))×",
                 value: Binding(
                     get: { Double(model.dryingSpeed) },
                     set: { model.dryingSpeed = Float($0) }

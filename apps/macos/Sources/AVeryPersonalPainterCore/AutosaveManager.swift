@@ -1,3 +1,5 @@
+import CryptoKit
+import Darwin
 import Foundation
 import os
 
@@ -6,22 +8,36 @@ private let autosaveLogger = Logger(
     category: "AutosaveManager"
 )
 
-/// Manages crash-safe atomic periodic autosave at:
-/// `~/Library/Application Support/AVeryPersonalPainter/Autosave/recovery.avpp`.
+/// Manages crash-safe atomic periodic autosave snapshots keyed per document/session at:
+/// `~/Library/Application Support/AVeryPersonalPainter/Autosave/recovery-<documentKey>.avpp`,
+/// while maintaining backward detection of legacy single-file `recovery.avpp`.
 public final class AutosaveManager {
     public static let recoveryFilename: String = "recovery.avpp"
     public static let tempRecoveryFilename: String = "recovery.avpp.tmp"
+    public static let perDocumentPrefix: String = "recovery-"
+    public static let recoveryExtension: String = ".avpp"
 
     public let recoveryDirectory: URL
+    public private(set) var documentKey: String
+
+    /// Per-document/session crash-recovery snapshot path.
     public var recoveryFileURL: URL {
+        recoveryFileURL(forKey: documentKey)
+    }
+
+    /// Legacy single global recovery path from older builds, kept for backward detection.
+    public var legacyRecoveryFileURL: URL {
         recoveryDirectory.appendingPathComponent(Self.recoveryFilename, isDirectory: false)
     }
 
     private var tempRecoveryFileURL: URL {
-        recoveryDirectory.appendingPathComponent(Self.tempRecoveryFilename, isDirectory: false)
+        recoveryDirectory.appendingPathComponent(
+            "\(Self.perDocumentPrefix)\(documentKey)\(Self.recoveryExtension).tmp",
+            isDirectory: false
+        )
     }
 
-    public init(recoveryDirectory: URL? = nil) {
+    public init(recoveryDirectory: URL? = nil, documentKey: String? = nil) {
         if let customDir = recoveryDirectory {
             self.recoveryDirectory = customDir
         } else {
@@ -33,30 +49,126 @@ public final class AutosaveManager {
                 .appendingPathComponent("AVeryPersonalPainter", isDirectory: true)
                 .appendingPathComponent("Autosave", isDirectory: true)
         }
-    }
-
-    /// Returns `true` when a non-empty crash-recovery `.avpp` snapshot is present on disk.
-    public var hasRecoverySnapshot: Bool {
-        let path = recoveryFileURL.path
-        guard FileManager.default.fileExists(atPath: path),
-              let attrs = try? FileManager.default.attributesOfItem(atPath: path),
-              let size = attrs[.size] as? NSNumber else {
-            return false
+        if let documentKey {
+            self.documentKey = Self.sanitizedDocumentKey(documentKey)
+        } else {
+            self.documentKey = Self.makeSessionDocumentKey()
         }
-        return size.int64Value > 0
     }
 
-    /// Modification timestamp of the existing crash-recovery snapshot, if any.
+    /// Generates a unique per-session key for unsaved/untitled documents.
+    public static func makeSessionDocumentKey() -> String {
+        "session-\(UUID().uuidString.lowercased())"
+    }
+
+    /// Derives a deterministic, filename-safe key for a saved `.avpp` URL, or a fresh session key if `nil`.
+    public static func documentKey(for documentURL: URL?) -> String {
+        guard let url = documentURL else {
+            return makeSessionDocumentKey()
+        }
+        let path = url.standardizedFileURL.path
+        let digest = SHA256.hash(data: Data(path.utf8))
+        let hex = digest.prefix(8).map { String(format: "%02x", $0) }.joined()
+        return "doc-\(hex)"
+    }
+
+    public static func sanitizedDocumentKey(_ raw: String) -> String {
+        let allowed = raw.unicodeScalars.filter { scalar in
+            CharacterSet.alphanumerics.contains(scalar) || scalar == "-" || scalar == "_"
+        }
+        let cleaned = String(String.UnicodeScalarView(allowed))
+        return cleaned.isEmpty ? makeSessionDocumentKey() : cleaned
+    }
+
+    public func recoveryFileURL(forKey key: String) -> URL {
+        let safeKey = Self.sanitizedDocumentKey(key)
+        return recoveryDirectory.appendingPathComponent(
+            "\(Self.perDocumentPrefix)\(safeKey)\(Self.recoveryExtension)",
+            isDirectory: false
+        )
+    }
+
+    /// Re-keys autosave storage for a newly opened, saved, or created document.
+    public func bindToDocument(url: URL?) {
+        documentKey = Self.documentKey(for: url)
+    }
+
+    /// Explicitly assigns a sanitized document/session key.
+    public func setDocumentKey(_ key: String) {
+        documentKey = Self.sanitizedDocumentKey(key)
+    }
+
+    /// Returns all non-empty recoverable `.avpp` snapshots (both per-document `recovery-*.avpp`
+    /// and legacy `recovery.avpp`), sorted most-recently-modified first.
+    public func allRecoverableSnapshotURLs() -> [URL] {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(
+            at: recoveryDirectory,
+            includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return []
+        }
+
+        var candidates: [(url: URL, modified: Date)] = []
+        for url in entries {
+            let name = url.lastPathComponent
+            let isLegacy = name == Self.recoveryFilename
+            let isPerDocument = name.hasPrefix(Self.perDocumentPrefix)
+                && name.hasSuffix(Self.recoveryExtension)
+                && name.count > (Self.perDocumentPrefix.count + Self.recoveryExtension.count)
+            guard isLegacy || isPerDocument else { continue }
+
+            guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]),
+                  values.isRegularFile == true,
+                  let size = values.fileSize,
+                  size > 0 else {
+                continue
+            }
+            candidates.append((url: url, modified: values.contentModificationDate ?? .distantPast))
+        }
+
+        candidates.sort { lhs, rhs in
+            if lhs.modified != rhs.modified {
+                return lhs.modified > rhs.modified
+            }
+            return lhs.url.lastPathComponent < rhs.url.lastPathComponent
+        }
+        return candidates.map(\.url)
+    }
+
+    /// Most recent recoverable snapshot URL on disk (per-document or legacy `recovery.avpp`), if any.
+    public var activeRecoverySnapshotURL: URL? {
+        allRecoverableSnapshotURLs().first
+    }
+
+    /// Returns `true` when any non-empty crash-recovery `.avpp` snapshot (per-document or legacy) exists.
+    public var hasRecoverySnapshot: Bool {
+        activeRecoverySnapshotURL != nil
+    }
+
+    /// Returns `true` when the active document/session itself has a non-empty recovery snapshot on disk.
+    public var hasCurrentDocumentRecoverySnapshot: Bool {
+        isNonEmptyFile(at: recoveryFileURL)
+    }
+
+    /// Modification timestamp of the newest existing crash-recovery snapshot, if any.
     public var recoveryTimestamp: Date? {
-        guard hasRecoverySnapshot,
-              let attrs = try? FileManager.default.attributesOfItem(atPath: recoveryFileURL.path) else {
+        guard let url = activeRecoverySnapshotURL else { return nil }
+        return recoveryTimestamp(for: url)
+    }
+
+    public func recoveryTimestamp(for url: URL) -> Date? {
+        guard isNonEmptyFile(at: url),
+              let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) else {
             return nil
         }
         return attrs[.modificationDate] as? Date
     }
 
-    /// Atomically writes a crash-recovery `.avpp` snapshot using the provided writer closure
-    /// (typically `{ path in engineBridge.saveAvpp(path: path) }`).
+    /// Atomically writes a crash-recovery `.avpp` snapshot for the active document/session using
+    /// the provided writer closure (typically `{ path in engineBridge.saveAvpp(path: path) }`),
+    /// then `fsync`s the parent autosave directory so the rename is durable across power loss.
     @discardableResult
     public func writeRecoveryAtomically(using writer: (String) -> Bool) -> Bool {
         let fm = FileManager.default
@@ -67,6 +179,7 @@ public final class AutosaveManager {
             return false
         }
 
+        let targetURL = recoveryFileURL
         let tempURL = tempRecoveryFileURL
         try? fm.removeItem(at: tempURL)
 
@@ -78,12 +191,13 @@ public final class AutosaveManager {
         }
 
         do {
-            if fm.fileExists(atPath: recoveryFileURL.path) {
-                _ = try fm.replaceItemAt(recoveryFileURL, withItemAt: tempURL)
+            if fm.fileExists(atPath: targetURL.path) {
+                _ = try fm.replaceItemAt(targetURL, withItemAt: tempURL)
             } else {
-                try fm.moveItem(at: tempURL, to: recoveryFileURL)
+                try fm.moveItem(at: tempURL, to: targetURL)
             }
-            autosaveLogger.debug("Crash-safe autosave updated at \(self.recoveryFileURL.path, privacy: .public)")
+            Self.syncDirectory(recoveryDirectory)
+            autosaveLogger.debug("Crash-safe autosave updated at \(targetURL.path, privacy: .public)")
             return true
         } catch {
             try? fm.removeItem(at: tempURL)
@@ -92,14 +206,52 @@ public final class AutosaveManager {
         }
     }
 
-    /// Removes any existing crash-recovery snapshot (and stale temporary file) cleanly.
+    /// Removes the crash-recovery snapshot (and stale temporary file) for the current document/session
+    /// without disturbing snapshots belonging to other documents.
     public func clearRecovery() {
+        clearSnapshot(at: recoveryFileURL)
+        removeIfExists(tempRecoveryFileURL)
+    }
+
+    /// Removes a specific recovery snapshot (and its sibling `.tmp` file if present).
+    public func clearSnapshot(at url: URL) {
+        let standardizedDir = recoveryDirectory.standardizedFileURL.path
+        let standardizedTarget = url.standardizedFileURL
+        guard standardizedTarget.deletingLastPathComponent().path == standardizedDir else {
+            return
+        }
+        removeIfExists(standardizedTarget)
+        let siblingTemp = standardizedTarget.appendingPathExtension("tmp")
+        removeIfExists(siblingTemp)
+    }
+
+    /// Removes a legacy single-file `recovery.avpp` (and `recovery.avpp.tmp`) if present.
+    public func clearLegacyRecovery() {
+        removeIfExists(legacyRecoveryFileURL)
+        removeIfExists(recoveryDirectory.appendingPathComponent(Self.tempRecoveryFilename, isDirectory: false))
+    }
+
+    private func isNonEmptyFile(at url: URL) -> Bool {
+        let path = url.path
+        guard FileManager.default.fileExists(atPath: path),
+              let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+              let size = attrs[.size] as? NSNumber else {
+            return false
+        }
+        return size.int64Value > 0
+    }
+
+    private func removeIfExists(_ url: URL) {
         let fm = FileManager.default
-        if fm.fileExists(atPath: recoveryFileURL.path) {
-            try? fm.removeItem(at: recoveryFileURL)
+        if fm.fileExists(atPath: url.path) {
+            try? fm.removeItem(at: url)
         }
-        if fm.fileExists(atPath: tempRecoveryFileURL.path) {
-            try? fm.removeItem(at: tempRecoveryFileURL)
-        }
+    }
+
+    private static func syncDirectory(_ directoryURL: URL) {
+        let fd = open(directoryURL.path, O_RDONLY)
+        guard fd >= 0 else { return }
+        defer { close(fd) }
+        _ = fsync(fd)
     }
 }

@@ -192,12 +192,12 @@ struct AquaToolDockView: View {
         .liquidGlassCapsule(tone: .regular, interactive: false, shadowRadius: 22, shadowY: 9)
         .overlay(leadingSkylightCatchlight)
         .animation(
-            reduceMotion ? .easeOut(duration: 0.12) : LiquidGlassMotion.lensSpring,
+            reduceMotion ? nil : LiquidGlassMotion.lensSpring,
             value: activeDockToolID
         )
         .opacity(model.isActivelyPainting ? 0.22 : 1.0)
         .allowsHitTesting(!model.isActivelyPainting)
-        .animation(LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
+        .animation(reduceMotion ? nil : LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
     }
 
     // MARK: - Subviews
@@ -215,8 +215,12 @@ struct AquaToolDockView: View {
                 : "Dinámica del útil y curva de presión",
             accessibilityLabel: "Dinámica del útil"
         ) {
-            withAnimation(reduceMotion ? .easeOut(duration: 0.14) : LiquidGlassMotion.morphSpring) {
+            if reduceMotion {
                 model.isBrushDynamicsPopoverOpen.toggle()
+            } else {
+                withAnimation(LiquidGlassMotion.morphSpring) {
+                    model.isBrushDynamicsPopoverOpen.toggle()
+                }
             }
         } icon: { isHighlighted in
             ZStack(alignment: .topTrailing) {
@@ -266,10 +270,10 @@ struct AquaToolDockView: View {
                 if shouldShowMatchedLens {
                     activeCrystalDropletLens
                         .matchedGeometryEffect(id: "aquaActiveDockLens", in: dockNamespace)
-                        .transition(.scale(scale: 0.84).combined(with: .opacity))
+                        .transition(reduceMotion ? .opacity : .scale(scale: 0.84).combined(with: .opacity))
                 } else if shouldShowIndependentLens {
                     activeCrystalDropletLens
-                        .transition(.scale(scale: 0.84).combined(with: .opacity))
+                        .transition(reduceMotion ? .opacity : .scale(scale: 0.84).combined(with: .opacity))
                 } else if isHovered {
                     Circle()
                         .fill(
@@ -299,11 +303,11 @@ struct AquaToolDockView: View {
             .frame(width: 42, height: 42)
             .contentShape(Circle())
             .animation(
-                reduceMotion ? .easeOut(duration: 0.12) : LiquidGlassMotion.lensSpring,
+                reduceMotion ? nil : LiquidGlassMotion.lensSpring,
                 value: shouldShowIndependentLens
             )
             .animation(
-                reduceMotion ? .none : LiquidGlassMotion.hoverEase,
+                reduceMotion ? nil : LiquidGlassMotion.hoverEase,
                 value: isHovered
             )
         }

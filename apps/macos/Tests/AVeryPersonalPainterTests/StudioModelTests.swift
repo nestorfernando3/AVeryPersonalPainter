@@ -5,7 +5,10 @@ import Testing
 @Suite("StudioModel Memory, Dirty State, Pressure Spline & Autosave")
 @MainActor
 struct StudioModelTests {
-    private func makeIsolatedModel() -> (StudioModel, UserDefaults, String, URL) {
+    private func makeIsolatedModel(
+        toolMemoryDebounceInterval: Duration = .milliseconds(275),
+        systemRecentDocumentRecorder: (@MainActor (URL) -> Void)? = { _ in }
+    ) -> (StudioModel, UserDefaults, String, URL) {
         let suiteName = "org.averypersonalpainter.tests.model.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defaults.removePersistentDomain(forName: suiteName)
@@ -21,7 +24,9 @@ struct StudioModelTests {
         let model = StudioModel(
             userDefaults: defaults,
             recentDocumentsStore: recents,
-            autosaveManager: autosave
+            autosaveManager: autosave,
+            toolMemoryDebounceInterval: toolMemoryDebounceInterval,
+            systemRecentDocumentRecorder: systemRecentDocumentRecorder
         )
         return (model, defaults, suiteName, tempDir)
     }
@@ -342,7 +347,8 @@ struct StudioModelTests {
         let reloaded = StudioModel(
             userDefaults: defaults,
             recentDocumentsStore: RecentDocumentsStore(defaults: defaults, storageKey: "test.model.recents2", requireExistingFiles: false),
-            autosaveManager: AutosaveManager(recoveryDirectory: tempDir)
+            autosaveManager: AutosaveManager(recoveryDirectory: tempDir),
+            systemRecentDocumentRecorder: { _ in }
         )
         #expect(reloaded.showTelemetryHUD == true)
     }
@@ -379,7 +385,8 @@ struct StudioModelTests {
         let reloaded = StudioModel(
             userDefaults: defaults,
             recentDocumentsStore: RecentDocumentsStore(defaults: defaults, storageKey: "test.model.recents3", requireExistingFiles: false),
-            autosaveManager: AutosaveManager(recoveryDirectory: tempDir)
+            autosaveManager: AutosaveManager(recoveryDirectory: tempDir),
+            systemRecentDocumentRecorder: { _ in }
         )
         #expect(reloaded.favoriteTools == model.favoriteTools)
         #expect(reloaded.isFavoriteTool(.sumiCalligraphy))
@@ -430,7 +437,8 @@ struct StudioModelTests {
         let reloaded = StudioModel(
             userDefaults: defaults,
             recentDocumentsStore: RecentDocumentsStore(defaults: defaults, storageKey: "test.model.recents4", requireExistingFiles: false),
-            autosaveManager: AutosaveManager(recoveryDirectory: tempDir)
+            autosaveManager: AutosaveManager(recoveryDirectory: tempDir),
+            systemRecentDocumentRecorder: { _ in }
         )
         #expect(reloaded.savedMixtures.count == 8)
         #expect(reloaded.savedMixtures[0]?.recipe == model.savedMixtures[0]?.recipe)
@@ -667,11 +675,13 @@ struct StudioModelTests {
         model.brushSize = 18.0
         model.brushLoad = 0.64
         model.setLimitedHarmonyEnabled(true)
+        model.flushPendingToolMemoryPersistence()
 
         let relaunched = StudioModel(
             userDefaults: defaults,
             recentDocumentsStore: RecentDocumentsStore(defaults: defaults, storageKey: "test.model.recents.w2", requireExistingFiles: false),
-            autosaveManager: AutosaveManager(recoveryDirectory: tempDir)
+            autosaveManager: AutosaveManager(recoveryDirectory: tempDir),
+            systemRecentDocumentRecorder: { _ in }
         )
         #expect(relaunched.isLimitedHarmonyEnabled == true)
         #expect(abs(relaunched.brushSize - 84.0) < 1e-4)
@@ -687,7 +697,8 @@ struct StudioModelTests {
         let relaunched2 = StudioModel(
             userDefaults: defaults,
             recentDocumentsStore: RecentDocumentsStore(defaults: defaults, storageKey: "test.model.recents.w2b", requireExistingFiles: false),
-            autosaveManager: AutosaveManager(recoveryDirectory: tempDir)
+            autosaveManager: AutosaveManager(recoveryDirectory: tempDir),
+            systemRecentDocumentRecorder: { _ in }
         )
         relaunched2.selectTool(.graphite2B)
         #expect(abs(relaunched2.brushSize - ToolChoice.graphite2B.defaultSize) < 1e-4)
@@ -1213,5 +1224,279 @@ struct StudioModelTests {
         #expect(model.isBrushGalleryOpen)
         model.selectQuickStrokeStyle(2)
         #expect(!model.isBrushGalleryOpen)
+    }
+
+    @Test("Canvas preset change stages confirmation non-destructively and only resets after explicit confirmation")
+    func nonDestructiveCanvasPresetConfirmationFlow() {
+        let (model, defaults, suiteName, tempDir) = makeIsolatedModel()
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        #expect(model.canvasPreset == .preset2K)
+        #expect(model.pendingCanvasPresetChange == nil)
+
+        model.markDocumentDirty()
+        #expect(model.hasUnsavedChanges)
+
+        // Requesting the already-active preset is a safe no-op
+        model.requestCanvasPresetChange(.preset2K)
+        #expect(model.pendingCanvasPresetChange == nil)
+        #expect(model.hasUnsavedChanges)
+
+        // Requesting a different preset stages it without mutating active canvas or clearing dirty state
+        model.requestCanvasPresetChange(.preset4K)
+        #expect(model.pendingCanvasPresetChange == .preset4K)
+        #expect(model.canvasPreset == .preset2K)
+        #expect(model.hasUnsavedChanges)
+
+        // Cancelling keeps active preset and unsaved state untouched
+        model.cancelPendingCanvasPresetChange()
+        #expect(model.pendingCanvasPresetChange == nil)
+        #expect(model.canvasPreset == .preset2K)
+        #expect(model.hasUnsavedChanges)
+
+        // Confirming with nothing staged returns false and leaves state untouched
+        #expect(!model.confirmPendingCanvasPresetChange())
+        #expect(model.canvasPreset == .preset2K)
+        #expect(model.hasUnsavedChanges)
+
+        // Staging and confirming routes cleanly through createNewDocument
+        model.requestCanvasPresetChange(.a4Landscape)
+        #expect(model.pendingCanvasPresetChange == .a4Landscape)
+        #expect(model.confirmPendingCanvasPresetChange())
+        #expect(model.pendingCanvasPresetChange == nil)
+        #expect(model.canvasPreset == .a4Landscape)
+        #expect(!model.hasUnsavedChanges)
+        #expect(model.currentDocumentURL == nil)
+    }
+
+    @Test("Brush slider updates debounce UserDefaults writes and flush cleanly on termination")
+    func debouncedToolMemoryPersistenceAndCleanTerminationFlush() async throws {
+        let (model, defaults, suiteName, tempDir) = makeIsolatedModel(
+            toolMemoryDebounceInterval: .milliseconds(45)
+        )
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        // Rapid slider drag ticks must NOT synchronously write JSON to UserDefaults
+        model.selectTool(.watercolorRound)
+        for tick in 0..<15 {
+            model.brushSize = 40.0 + Float(tick) * 4.0
+            model.brushWater = 0.40 + Float(tick) * 0.02
+            model.brushLoad = 0.50 + Float(tick) * 0.015
+        }
+        #expect(defaults.data(forKey: StudioModel.toolMemoriesDefaultsKey) == nil)
+
+        // After the debounce interval elapses, a single coalesced snapshot is persisted
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(defaults.data(forKey: StudioModel.toolMemoriesDefaultsKey) != nil)
+
+        let reloadedAfterDebounce = StudioModel(
+            userDefaults: defaults,
+            recentDocumentsStore: RecentDocumentsStore(defaults: defaults, storageKey: "test.debounce.r1", requireExistingFiles: false),
+            autosaveManager: AutosaveManager(recoveryDirectory: tempDir),
+            systemRecentDocumentRecorder: { _ in }
+        )
+        #expect(abs(reloadedAfterDebounce.brushSize - 96.0) < 1e-4)
+        #expect(abs(reloadedAfterDebounce.brushWater - 0.68) < 1e-4)
+        #expect(abs(reloadedAfterDebounce.brushLoad - 0.71) < 1e-4)
+
+        // With a long debounce interval, prepareForCleanTermination() flushes synchronously
+        let (longDebounceModel, defaults2, suite2, tempDir2) = makeIsolatedModel(
+            toolMemoryDebounceInterval: .seconds(10)
+        )
+        defer {
+            defaults2.removePersistentDomain(forName: suite2)
+            try? FileManager.default.removeItem(at: tempDir2)
+        }
+
+        longDebounceModel.selectTool(.watercolorRound)
+        longDebounceModel.brushSize = 114.0
+        longDebounceModel.brushDynamics = BrushDynamicsModel(opacity: 0.62, flow: 0.58, granulationBoost: 0.35, spacingScale: 1.15, jitter: 0.12)
+        #expect(defaults2.data(forKey: StudioModel.toolMemoriesDefaultsKey) == nil)
+
+        longDebounceModel.prepareForCleanTermination()
+        #expect(defaults2.data(forKey: StudioModel.toolMemoriesDefaultsKey) != nil)
+
+        let reloadedAfterTermination = StudioModel(
+            userDefaults: defaults2,
+            recentDocumentsStore: RecentDocumentsStore(defaults: defaults2, storageKey: "test.debounce.r2", requireExistingFiles: false),
+            autosaveManager: AutosaveManager(recoveryDirectory: tempDir2),
+            systemRecentDocumentRecorder: { _ in }
+        )
+        #expect(abs(reloadedAfterTermination.brushSize - 114.0) < 1e-4)
+        #expect(abs(reloadedAfterTermination.brushDynamics.opacity - 0.62) < 1e-4)
+    }
+
+    @Test("AutosaveManager keys recovery snapshots per document and still detects legacy recovery.avpp")
+    func autosavePerDocumentKeyingAndLegacyDetection() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("avpp-autosave-perdoc-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let docA = URL(fileURLWithPath: "/tmp/studio-obra-a.avpp")
+        let docB = URL(fileURLWithPath: "/tmp/studio-obra-b.avpp")
+
+        let keyA1 = AutosaveManager.documentKey(for: docA)
+        let keyA2 = AutosaveManager.documentKey(for: docA)
+        let keyB = AutosaveManager.documentKey(for: docB)
+        #expect(keyA1 == keyA2)
+        #expect(keyA1 != keyB)
+        #expect(keyA1.hasPrefix("doc-"))
+
+        let autosave = AutosaveManager(recoveryDirectory: tempDir)
+        autosave.bindToDocument(url: docA)
+        let urlA = autosave.recoveryFileURL
+        #expect(urlA.lastPathComponent == "recovery-\(keyA1).avpp")
+        #expect(autosave.writeRecoveryAtomically { path in
+            FileManager.default.createFile(atPath: path, contents: Data("payload-a".utf8))
+        })
+
+        autosave.bindToDocument(url: docB)
+        let urlB = autosave.recoveryFileURL
+        #expect(urlB.lastPathComponent == "recovery-\(keyB).avpp")
+        #expect(urlA != urlB)
+        #expect(autosave.writeRecoveryAtomically { path in
+            FileManager.default.createFile(atPath: path, contents: Data("payload-b".utf8))
+        })
+
+        // Both per-document recovery snapshots coexist without overwriting each other
+        let snapshots = autosave.allRecoverableSnapshotURLs()
+        #expect(snapshots.count == 2)
+        #expect(Set(snapshots.map(\.lastPathComponent)) == Set([urlA.lastPathComponent, urlB.lastPathComponent]))
+
+        // Clearing active recovery removes only doc B, leaving doc A intact
+        autosave.clearRecovery()
+        #expect(!autosave.hasCurrentDocumentRecoverySnapshot)
+        #expect(autosave.hasRecoverySnapshot)
+        #expect(autosave.allRecoverableSnapshotURLs().map(\.lastPathComponent) == [urlA.lastPathComponent])
+
+        // Legacy single-file recovery.avpp in a clean directory is still detected and removable
+        let legacyDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("avpp-autosave-legacy-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: legacyDir) }
+        try FileManager.default.createDirectory(at: legacyDir, withIntermediateDirectories: true)
+
+        let legacyAutosave = AutosaveManager(recoveryDirectory: legacyDir)
+        let legacyURL = legacyAutosave.legacyRecoveryFileURL
+        #expect(FileManager.default.createFile(atPath: legacyURL.path, contents: Data("legacy-v1".utf8)))
+        #expect(legacyAutosave.hasRecoverySnapshot)
+        #expect(legacyAutosave.activeRecoverySnapshotURL?.lastPathComponent == AutosaveManager.recoveryFilename)
+        #expect(legacyAutosave.recoveryTimestamp != nil)
+
+        legacyAutosave.clearSnapshot(at: legacyURL)
+        #expect(!legacyAutosave.hasRecoverySnapshot)
+    }
+
+    @Test("Custom pigment display name uses explicit hasUserAssignedName flag instead of Spanish literal checks")
+    func customPigmentExplicitFlagWithoutSpanishLiterals() {
+        let (model, defaults, suiteName, tempDir) = makeIsolatedModel()
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        // Draft name starts empty rather than pre-filled with a Spanish sentinel
+        #expect(model.customPigmentNameDraft.isEmpty)
+
+        // Unnamed custom pigment uses short fallback regardless of display text language
+        let unnamedSlot14 = PigmentMetadata(
+            id: 14,
+            name: "Custom Tone 1",
+            code: "P1",
+            previewR: 0.4,
+            previewG: 0.2,
+            previewB: 0.6,
+            granulation: 0.2,
+            staining: 0.5,
+            transparency: 0.85,
+            isCustom: true,
+            customOpacity: .transparent,
+            hasUserAssignedName: false
+        )
+        let unnamedSlot15 = PigmentMetadata(
+            id: 15,
+            name: "Tono personal 2",
+            code: "P2",
+            previewR: 0.7,
+            previewG: 0.3,
+            previewB: 0.2,
+            granulation: 0.2,
+            staining: 0.5,
+            transparency: 0.5,
+            isCustom: true,
+            customOpacity: .semiOpaque,
+            hasUserAssignedName: false
+        )
+        #expect(unnamedSlot14.shortDisplayName == "Mío 1")
+        #expect(unnamedSlot15.shortDisplayName == "Mío 2")
+
+        // User-assigned name literally named "Tono personal" is respected instead of being rejected by a magic literal check
+        let explicitlyNamedSpanish = PigmentMetadata(
+            id: 14,
+            name: "Tono personal",
+            code: "P1",
+            previewR: 0.2,
+            previewG: 0.5,
+            previewB: 0.4,
+            granulation: 0.2,
+            staining: 0.5,
+            transparency: 0.8,
+            isCustom: true,
+            customOpacity: .transparent,
+            hasUserAssignedName: true
+        )
+        #expect(explicitlyNamedSpanish.shortDisplayName == "Tono pers…")
+
+        let shortExplicit = PigmentMetadata(
+            id: 15,
+            name: "Índigo",
+            code: "P2",
+            previewR: 0.1,
+            previewG: 0.2,
+            previewB: 0.4,
+            granulation: 0.2,
+            staining: 0.5,
+            transparency: 0.8,
+            isCustom: true,
+            customOpacity: .transparent,
+            hasUserAssignedName: true
+        )
+        #expect(shortExplicit.shortDisplayName == "Índigo")
+    }
+
+    @Test("Escape dismisses active floating studio overlays in priority order including Brush Dynamics")
+    func escapeDismissesOverlaysInPriorityOrder() {
+        let (model, defaults, suiteName, tempDir) = makeIsolatedModel()
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        model.isPaletteOpen = true
+        model.isBrushGalleryOpen = true
+        model.isBrushDynamicsPopoverOpen = true
+        model.openRadialMenu(at: CGPoint(x: 400, y: 300), in: CGSize(width: 1200, height: 800))
+
+        #expect(model.dismissActiveOverlayOnEscape())
+        #expect(!model.radialMenu.isOpen)
+        #expect(model.isBrushDynamicsPopoverOpen)
+
+        #expect(model.dismissActiveOverlayOnEscape())
+        #expect(!model.isBrushDynamicsPopoverOpen)
+        #expect(model.isBrushGalleryOpen)
+
+        #expect(model.dismissActiveOverlayOnEscape())
+        #expect(!model.isBrushGalleryOpen)
+        #expect(model.isPaletteOpen)
+
+        #expect(model.dismissActiveOverlayOnEscape())
+        #expect(!model.isPaletteOpen)
+
+        #expect(!model.dismissActiveOverlayOnEscape())
     }
 }

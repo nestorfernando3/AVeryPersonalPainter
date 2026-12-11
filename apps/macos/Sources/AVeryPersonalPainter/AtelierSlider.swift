@@ -446,12 +446,14 @@ struct AtelierSlider: View {
     var compactInline: Bool
     var showValueReadoutOnHoverOnly: Bool
     var detentValue: Double?
+    var accessibilityValueText: String?
     var onEditingChanged: ((Bool) -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @GestureState private var isDragging: Bool = false
+    @FocusState private var isFocused: Bool
 
     private var _isHovering = SwiftUI.State<Bool>(initialValue: false)
     private var _detentTracker = SwiftUI.State<SliderDetentTracker>(initialValue: SliderDetentTracker())
@@ -472,6 +474,7 @@ struct AtelierSlider: View {
         compactInline: Bool = false,
         showValueReadoutOnHoverOnly: Bool = false,
         detentValue: Double? = nil,
+        accessibilityValueText: String? = nil,
         onEditingChanged: ((Bool) -> Void)? = nil
     ) {
         self.title = title
@@ -484,7 +487,36 @@ struct AtelierSlider: View {
         self.compactInline = compactInline
         self.showValueReadoutOnHoverOnly = showValueReadoutOnHoverOnly
         self.detentValue = detentValue
+        self.accessibilityValueText = accessibilityValueText
         self.onEditingChanged = onEditingChanged
+    }
+
+    private var resolvedAccessibilityValue: String {
+        if let accessibilityValueText, !accessibilityValueText.isEmpty {
+            return accessibilityValueText
+        }
+        if !valueText.isEmpty {
+            return valueText
+        }
+        return value.formatted(.number.precision(.fractionLength(0...2)))
+    }
+
+    private func adjustBySteps(_ steps: Double, fine: Bool = false) {
+        guard !isDisabled else { return }
+        let span = max(range.upperBound - range.lowerBound, 1e-6)
+        let increment = span / (fine ? 100.0 : 20.0)
+        let target = min(max(value + steps * increment, range.lowerBound), range.upperBound)
+        onEditingChanged?(true)
+        value = target
+        onEditingChanged?(false)
+    }
+
+    private func setBoundaryValue(_ target: Double) {
+        guard !isDisabled else { return }
+        let clamped = min(max(target, range.lowerBound), range.upperBound)
+        onEditingChanged?(true)
+        value = clamped
+        onEditingChanged?(false)
     }
 
     private var normalizedFraction: Double {
@@ -509,6 +541,49 @@ struct AtelierSlider: View {
         }
         .opacity(isDisabled ? 0.42 : 1.0)
         .allowsHitTesting(!isDisabled)
+        .focusable(!isDisabled)
+        .focused($isFocused)
+        .onKeyPress(
+            keys: [.leftArrow, .rightArrow, .upArrow, .downArrow, .home, .end],
+            phases: [.down, .repeat]
+        ) { press in
+            guard !isDisabled else { return .ignored }
+            let fine = press.modifiers.contains(.shift)
+            switch press.key {
+            case .leftArrow, .downArrow:
+                adjustBySteps(-1, fine: fine)
+                return .handled
+            case .rightArrow, .upArrow:
+                adjustBySteps(1, fine: fine)
+                return .handled
+            case .home:
+                setBoundaryValue(range.lowerBound)
+                return .handled
+            case .end:
+                setBoundaryValue(range.upperBound)
+                return .handled
+            default:
+                return .ignored
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityValue(resolvedAccessibilityValue)
+        .accessibilityHint(
+            isDisabled
+                ? "Desactivado para el útil actual"
+                : "Usa las flechas del teclado o VoiceOver para ajustar el valor"
+        )
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment:
+                adjustBySteps(1)
+            case .decrement:
+                adjustBySteps(-1)
+            @unknown default:
+                break
+            }
+        }
         .onHover { hovering in
             if reduceMotion {
                 isHovering = hovering
@@ -529,7 +604,7 @@ struct AtelierSlider: View {
     // MARK: - Layouts
 
     private var stackedBody: some View {
-        let readoutVisible = !showValueReadoutOnHoverOnly || isHovering || isDragging
+        let readoutVisible = !showValueReadoutOnHoverOnly || isHovering || isDragging || isFocused
 
         return VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .firstTextBaseline) {
@@ -544,7 +619,7 @@ struct AtelierSlider: View {
                     .monospacedDigit()
                     .foregroundStyle(isDisabled ? .tertiary : .secondary)
                     .opacity(showValueReadoutOnHoverOnly ? (readoutVisible ? 0.85 : 0.0) : 1.0)
-                    .animation(reduceMotion ? .none : LiquidGlassMotion.hoverEase, value: readoutVisible)
+                    .animation(reduceMotion ? nil : LiquidGlassMotion.hoverEase, value: readoutVisible)
             }
 
             sliderTrackControl(
@@ -560,10 +635,19 @@ struct AtelierSlider: View {
             )
             .frame(height: thumbStyle == .waterDroplet ? 26 : 20)
         }
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(
+                    LiquidGlassTokens.accentForeground(for: colorScheme).opacity(isFocused ? 0.82 : 0.0),
+                    lineWidth: 1.5
+                )
+                .padding(-3)
+                .allowsHitTesting(false)
+        )
     }
 
     private var compactInlineBody: some View {
-        let showFloatingPill = showValueReadoutOnHoverOnly && (isHovering || isDragging)
+        let showFloatingPill = showValueReadoutOnHoverOnly && (isHovering || isDragging || isFocused)
 
         return HStack(alignment: .center, spacing: 6) {
             Text(title)
@@ -597,13 +681,22 @@ struct AtelierSlider: View {
                 if showFloatingPill {
                     CompactSliderReadoutPill(text: valueText, colorScheme: colorScheme)
                         .offset(y: -18)
-                        .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.92)))
                 }
             }
-            .animation(reduceMotion ? .none : LiquidGlassMotion.hoverEase, value: showFloatingPill)
+            .animation(reduceMotion ? nil : LiquidGlassMotion.hoverEase, value: showFloatingPill)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(
+                    LiquidGlassTokens.accentForeground(for: colorScheme).opacity(isFocused ? 0.82 : 0.0),
+                    lineWidth: 1.5
+                )
+                .padding(-3)
+                .allowsHitTesting(false)
+        )
     }
 
     // MARK: - Sculpted Frosted Crystal Channel & Droplet Track
@@ -780,7 +873,7 @@ struct AtelierSlider: View {
                     y: proxy.size.height * 0.5 - (thumbStyle == .waterDroplet ? 0.8 : 0)
                 )
                 .animation(
-                    reduceMotion ? .easeOut(duration: 0.10) : LiquidGlassMotion.sliderSwell,
+                    reduceMotion ? nil : LiquidGlassMotion.sliderSwell,
                     value: isDragging
                 )
             }
@@ -1066,6 +1159,7 @@ struct AtelierRampSlider: View {
     var isDisabled: Bool
     var compactInline: Bool
     var showValueReadoutOnHoverOnly: Bool
+    var accessibilityValueText: String?
     var onTitleTap: (() -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
@@ -1073,6 +1167,7 @@ struct AtelierRampSlider: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @GestureState private var isDragging: Bool = false
+    @FocusState private var isFocused: Bool
 
     private var _isHovering = SwiftUI.State<Bool>(initialValue: false)
     private var _isTitleHovering = SwiftUI.State<Bool>(initialValue: false)
@@ -1096,6 +1191,7 @@ struct AtelierRampSlider: View {
         isDisabled: Bool = false,
         compactInline: Bool = false,
         showValueReadoutOnHoverOnly: Bool = false,
+        accessibilityValueText: String? = nil,
         onTitleTap: (() -> Void)? = nil
     ) {
         self.title = title
@@ -1105,7 +1201,30 @@ struct AtelierRampSlider: View {
         self.isDisabled = isDisabled
         self.compactInline = compactInline
         self.showValueReadoutOnHoverOnly = showValueReadoutOnHoverOnly
+        self.accessibilityValueText = accessibilityValueText
         self.onTitleTap = onTitleTap
+    }
+
+    private var resolvedAccessibilityValue: String {
+        if let accessibilityValueText, !accessibilityValueText.isEmpty {
+            return accessibilityValueText
+        }
+        if !valueText.isEmpty {
+            return valueText
+        }
+        return value.formatted(.number.precision(.fractionLength(0...2)))
+    }
+
+    private func adjustBySteps(_ steps: Double, fine: Bool = false) {
+        guard !isDisabled else { return }
+        let span = max(range.upperBound - range.lowerBound, 1e-6)
+        let increment = span / (fine ? 100.0 : 20.0)
+        let candidate = min(max(value + steps * increment, range.lowerBound), range.upperBound)
+        if candidate < range.lowerBound + span * 0.005 {
+            value = range.lowerBound
+        } else {
+            value = candidate
+        }
     }
 
     private var normalizedFraction: Double {
@@ -1123,6 +1242,58 @@ struct AtelierRampSlider: View {
         }
         .opacity(isDisabled ? 0.42 : 1.0)
         .allowsHitTesting(!isDisabled)
+        .focusable(!isDisabled)
+        .focused($isFocused)
+        .onKeyPress(
+            keys: [.leftArrow, .rightArrow, .upArrow, .downArrow, .home, .end, .return],
+            phases: [.down, .repeat]
+        ) { press in
+            guard !isDisabled else { return .ignored }
+            let fine = press.modifiers.contains(.shift)
+            switch press.key {
+            case .leftArrow, .downArrow:
+                adjustBySteps(-1, fine: fine)
+                return .handled
+            case .rightArrow, .upArrow:
+                adjustBySteps(1, fine: fine)
+                return .handled
+            case .home:
+                value = range.lowerBound
+                return .handled
+            case .end:
+                value = range.upperBound
+                return .handled
+            case .return:
+                if press.phase == .down, let onTitleTap {
+                    onTitleTap()
+                    return .handled
+                }
+                return .ignored
+            default:
+                return .ignored
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityValue(resolvedAccessibilityValue)
+        .accessibilityHint(
+            onTitleTap != nil
+                ? "Usa las flechas para inclinar o pulsa Intro para abrir el nivel de gravedad 360 grados"
+                : "Usa las flechas del teclado o VoiceOver para ajustar el valor"
+        )
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment:
+                adjustBySteps(1)
+            case .decrement:
+                adjustBySteps(-1)
+            @unknown default:
+                break
+            }
+        }
+        .accessibilityAction(named: Text("Abrir nivel de gravedad 360°")) {
+            onTitleTap?()
+        }
         .onHover { hovering in
             if reduceMotion {
                 isHovering = hovering
@@ -1174,7 +1345,7 @@ struct AtelierRampSlider: View {
     // MARK: - Layouts
 
     private var stackedBody: some View {
-        let readoutVisible = !showValueReadoutOnHoverOnly || isHovering || isDragging
+        let readoutVisible = !showValueReadoutOnHoverOnly || isHovering || isDragging || isFocused
 
         return VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .firstTextBaseline) {
@@ -1185,7 +1356,7 @@ struct AtelierRampSlider: View {
                     .monospacedDigit()
                     .foregroundStyle(isDisabled ? .tertiary : .secondary)
                     .opacity(showValueReadoutOnHoverOnly ? (readoutVisible ? 0.85 : 0.0) : 1.0)
-                    .animation(reduceMotion ? .none : LiquidGlassMotion.hoverEase, value: readoutVisible)
+                    .animation(reduceMotion ? nil : LiquidGlassMotion.hoverEase, value: readoutVisible)
             }
 
             rampWedgeControl(
@@ -1197,10 +1368,19 @@ struct AtelierRampSlider: View {
             )
             .frame(height: 25)
         }
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(
+                    LiquidGlassTokens.accentForeground(for: colorScheme).opacity(isFocused ? 0.82 : 0.0),
+                    lineWidth: 1.5
+                )
+                .padding(-3)
+                .allowsHitTesting(false)
+        )
     }
 
     private var compactInlineBody: some View {
-        let showFloatingPill = showValueReadoutOnHoverOnly && (isHovering || isDragging)
+        let showFloatingPill = showValueReadoutOnHoverOnly && (isHovering || isDragging || isFocused)
 
         return HStack(alignment: .center, spacing: 6) {
             titleLabel(fontSize: 10.5)
@@ -1226,13 +1406,22 @@ struct AtelierRampSlider: View {
                 if showFloatingPill {
                     CompactSliderReadoutPill(text: valueText, colorScheme: colorScheme)
                         .offset(y: -18)
-                        .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.92)))
                 }
             }
-            .animation(reduceMotion ? .none : LiquidGlassMotion.hoverEase, value: showFloatingPill)
+            .animation(reduceMotion ? nil : LiquidGlassMotion.hoverEase, value: showFloatingPill)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(
+                    LiquidGlassTokens.accentForeground(for: colorScheme).opacity(isFocused ? 0.82 : 0.0),
+                    lineWidth: 1.5
+                )
+                .padding(-3)
+                .allowsHitTesting(false)
+        )
     }
 
     // MARK: - Rising Crystal Triangle Ramp Control
@@ -1375,7 +1564,7 @@ struct AtelierRampSlider: View {
                 )
                 .position(x: visualX, y: dropletCenterY)
                 .animation(
-                    reduceMotion ? .easeOut(duration: 0.10) : LiquidGlassMotion.sliderSwell,
+                    reduceMotion ? nil : LiquidGlassMotion.sliderSwell,
                     value: isDragging
                 )
             }

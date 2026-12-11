@@ -108,6 +108,32 @@ final class MixingTrayNSView: NSView {
 
     override var isFlipped: Bool { true }
 
+    // MARK: - VoiceOver Accessibility
+
+    override func isAccessibilityElement() -> Bool {
+        true
+    }
+
+    override func accessibilityRole() -> NSAccessibility.Role? {
+        .image
+    }
+
+    override func accessibilityRoleDescription() -> String? {
+        "Mesa de mezcla de porcelana"
+    }
+
+    override func accessibilityLabel() -> String? {
+        "Mesa de mezcla de porcelana"
+    }
+
+    override func accessibilityValue() -> Any? {
+        "Modo \(activeMode.label). Receta activa: \(model.activeRecipeTitle)"
+    }
+
+    override func accessibilityHelp() -> String? {
+        activeMode.hintText
+    }
+
     private func setupCompositedLayers() {
         guard let root = layer else { return }
         root.backgroundColor = NSColor(displayP3Red: 0.976, green: 0.972, blue: 0.960, alpha: 1.0).cgColor

@@ -383,7 +383,7 @@ struct RadialMenuView: View {
                 }
             }
         }
-        .transition(.scale(scale: 0.92).combined(with: .opacity))
+        .transition(reduceMotion ? .opacity : .scale(scale: 0.92).combined(with: .opacity))
     }
 
     // MARK: - Unified Crystal Compass Wheel
@@ -628,7 +628,7 @@ struct RadialMenuView: View {
             .frame(width: Self.wheelDiameter, height: Self.wheelDiameter)
             .contentShape(hitShape)
             .animation(
-                reduceMotion ? .easeOut(duration: 0.07) : .easeOut(duration: 0.09),
+                reduceMotion ? nil : .easeOut(duration: 0.09),
                 value: isHovered
             )
         }
@@ -777,10 +777,10 @@ struct RadialMenuView: View {
             .accessibilityLabel("Cerrar menú rápido")
         }
         .animation(
-            reduceMotion ? .easeOut(duration: 0.08) : .easeOut(duration: 0.11),
+            reduceMotion ? nil : .easeOut(duration: 0.11),
             value: hoveredItem?.id
         )
-        .animation(.easeOut(duration: 0.10), value: isCenterHubHovered)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.10), value: isCenterHubHovered)
     }
 
     // MARK: - Single Unified Continuous Hover Resolver
@@ -863,8 +863,12 @@ struct RadialMenuView: View {
     // MARK: - Actions & Dismiss
 
     private func dismiss() {
-        withAnimation(.easeOut(duration: 0.11)) {
+        if reduceMotion {
             model.closeRadialMenu()
+        } else {
+            withAnimation(.easeOut(duration: 0.11)) {
+                model.closeRadialMenu()
+            }
         }
     }
 

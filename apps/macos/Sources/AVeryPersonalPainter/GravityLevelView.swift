@@ -21,6 +21,7 @@ struct GravityLevelView: View {
     let model: StudioModel
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @FocusState private var isDialFocused: Bool
 
     private var _deadzoneTracker = SwiftUI.State<GravityDeadzoneTracker>(initialValue: GravityDeadzoneTracker())
 
@@ -184,10 +185,42 @@ struct GravityLevelView: View {
 
                     // Outer Fresnel specular rim
                     Circle()
-                        .strokeBorder(LiquidGlassTokens.bezelRim(for: colorScheme), lineWidth: 1.0)
+                        .strokeBorder(
+                            isDialFocused
+                                ? AnyShapeStyle(flowAccent)
+                                : AnyShapeStyle(LiquidGlassTokens.bezelRim(for: colorScheme)),
+                            lineWidth: isDialFocused ? 1.8 : 1.0
+                        )
                 }
                 .frame(width: dialDiameter, height: dialDiameter)
                 .contentShape(Circle())
+                .focusable()
+                .focused($isDialFocused)
+                .onKeyPress(
+                    keys: [.leftArrow, .rightArrow, .upArrow, .downArrow, .home],
+                    phases: [.down, .repeat]
+                ) { press in
+                    let step: Float = press.modifiers.contains(.shift) ? 0.05 : 0.15
+                    switch press.key {
+                    case .leftArrow:
+                        model.setGravity(x: model.gravityX - step, y: model.gravityY)
+                        return .handled
+                    case .rightArrow:
+                        model.setGravity(x: model.gravityX + step, y: model.gravityY)
+                        return .handled
+                    case .upArrow:
+                        model.setGravity(x: model.gravityX, y: model.gravityY - step)
+                        return .handled
+                    case .downArrow:
+                        model.setGravity(x: model.gravityX, y: model.gravityY + step)
+                        return .handled
+                    case .home:
+                        model.resetGravity()
+                        return .handled
+                    default:
+                        return .ignored
+                    }
+                }
                 .gesture(
                     DragGesture(minimumDistance: 0)
                         .onChanged { value in
@@ -197,7 +230,23 @@ struct GravityLevelView: View {
                             _deadzoneTracker.wrappedValue.reset()
                         }
                 )
+                .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Nivel de inclinación del soporte")
+                .accessibilityValue("\(angleLabel), \(directionLabel)")
+                .accessibilityHint("Usa las flechas para inclinar el soporte en 360 grados o Inicio para nivelar a 0 grados")
+                .accessibilityAdjustableAction { direction in
+                    switch direction {
+                    case .increment:
+                        model.setGravityTiltFraction(model.gravityTiltFraction + 0.1)
+                    case .decrement:
+                        model.setGravityTiltFraction(model.gravityTiltFraction - 0.1)
+                    @unknown default:
+                        break
+                    }
+                }
+                .accessibilityAction(named: Text("Restablecer a 0° plano")) {
+                    model.resetGravity()
+                }
 
                 VStack(alignment: .leading, spacing: 6) {
                     Text(angleLabel)

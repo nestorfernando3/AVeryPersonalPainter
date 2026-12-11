@@ -1,60 +1,16 @@
+import AVeryPersonalPainterCore
 import SwiftUI
 
-private struct ShortcutRow: Identifiable {
-    let id = UUID()
-    let keys: String
-    let label: String
-}
-
-/// Calm, museum-grade 2-column Liquid Glass Atelier Shortcuts & Gestures reference sheet (`⌘/`).
+/// Calm, museum-grade 2-column Liquid Glass Atelier Shortcuts & Gestures reference sheet (`⌘/`),
+/// driven directly from `ShortcutsCatalog` so menus, canvas shortcuts, and this guide never drift.
 struct ShortcutsGuideView: View {
     @Binding var isPresented: Bool
     @Environment(\.colorScheme) private var colorScheme
 
-    private let brushShortcuts: [ShortcutRow] = [
-        ShortcutRow(keys: "B", label: "Abrir o cerrar la Galería de 18 útiles"),
-        ShortcutRow(keys: "1 – 6", label: "Cambiar entre los 6 útiles favoritos"),
-        ShortcutRow(keys: "[  /  ]", label: "Reducir o aumentar tamaño del útil"),
-        ShortcutRow(keys: "Arrastrar S–L", label: "Deslizar tamaño en la cinta"),
-        ShortcutRow(keys: "⌥ + Arrastrar", label: "Tamaño y Agua / Humedad en vivo"),
-        ShortcutRow(keys: "Clic derecho", label: "Menú radial brújula de cristal"),
-        ShortcutRow(keys: "Doble toque Pencil", label: "Alternar con Pincel de Agua"),
-    ]
-
-    private let paletteShortcuts: [ShortcutRow] = [
-        ShortcutRow(keys: "P", label: "Mostrar u ocultar la Paleta física y porcelana"),
-        ShortcutRow(keys: "W", label: "Vaso de agua · enjuagar el útil (carga 0 %)"),
-        ShortcutRow(keys: "D / ⌥+Vaso", label: "Secar al instante"),
-        ShortcutRow(keys: "Clic en Inclinación", label: "Nivel de gravedad 360°"),
-        ShortcutRow(keys: "I  /  ⌥⌘I", label: "Muestrear receta del soporte"),
-        ShortcutRow(keys: "Arrastrar pastilla", label: "Depositar pigmento en porcelana"),
-        ShortcutRow(keys: "⌥ + Clic / Clic der.", label: "Muestrear sin alterar charcos"),
-    ]
-
-    private let navigationShortcuts: [ShortcutRow] = [
-        ShortcutRow(keys: "Espacio + Arrastrar", label: "Desplazar el soporte"),
-        ShortcutRow(keys: "R + Arrastrar", label: "Rotar pliego con imán 0°"),
-        ShortcutRow(keys: "⌥⌘[  /  ⌥⌘]  /  ⌥⌘0", label: "Rotar ±15° / 0°"),
-        ShortcutRow(keys: "⌘=  /  ⌘−", label: "Acercar o alejar el pliego"),
-        ShortcutRow(keys: "0  /  ⌘0  /  ⌘1", label: "Ajustar a ventana o 100 %"),
-        ShortcutRow(keys: "F  /  ⇧⌘F", label: "Volteo espejo horizontal"),
-        ShortcutRow(keys: "⇧⌘R  /  Tab", label: "Referencia / Modo enfoque"),
-    ]
-
-    private let layerAndFileShortcuts: [ShortcutRow] = [
-        ShortcutRow(keys: "⌘Z  /  ⇧⌘Z", label: "Deshacer / Rehacer"),
-        ShortcutRow(keys: "⇧⌘N", label: "Nueva capa sobre el soporte compartido"),
-        ShortcutRow(keys: "⌘J", label: "Duplicar capa activa"),
-        ShortcutRow(keys: "⌘E", label: "Fusionar capa activa hacia abajo"),
-        ShortcutRow(keys: "⌘N  /  ⌘O", label: "Nuevo pliego… / Abrir obra .avpp…"),
-        ShortcutRow(keys: "⌘S  /  ⇧⌘E", label: "Guardar .avpp / Exportar imagen…"),
-        ShortcutRow(keys: "⌘,  /  ⌘/", label: "Preferencias del estudio / Esta guía"),
-    ]
-
     var body: some View {
         let accentForeground = LiquidGlassTokens.accentForeground(for: colorScheme)
 
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .center, spacing: 11) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 11, style: .continuous)
@@ -65,6 +21,7 @@ struct ShortcutsGuideView: View {
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(accentForeground)
                 }
+                .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Guía del estudio y atajos")
@@ -86,68 +43,57 @@ struct ShortcutsGuideView: View {
 
             LiquidGlassDivider(.horizontal)
 
-            HStack(alignment: .top, spacing: 16) {
-                VStack(alignment: .leading, spacing: 14) {
-                    shortcutSection(
-                        title: "PINCELES Y TRAZO",
-                        symbol: "paintbrush.fill",
-                        rows: brushShortcuts
-                    )
-                    shortcutSection(
-                        title: "PALETA, AGUA Y FÍSICA",
-                        symbol: "paintpalette.fill",
-                        rows: paletteShortcuts
-                    )
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+            ScrollView(.vertical, showsIndicators: true) {
+                HStack(alignment: .top, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        shortcutSection(for: .brushesAndStroke)
+                        shortcutSection(for: .paletteAndPhysics)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
-                VStack(alignment: .leading, spacing: 14) {
-                    shortcutSection(
-                        title: "NAVEGACIÓN Y LIENZO",
-                        symbol: "hand.draw.fill",
-                        rows: navigationShortcuts
-                    )
-                    shortcutSection(
-                        title: "CAPAS Y ARCHIVO",
-                        symbol: "square.3.layers.3d",
-                        rows: layerAndFileShortcuts
-                    )
+                    VStack(alignment: .leading, spacing: 14) {
+                        shortcutSection(for: .navigationAndCanvas)
+                        shortcutSection(for: .layersAndFile)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 2)
             }
+            .frame(maxHeight: 540)
         }
         .padding(20)
-        .frame(width: 696)
+        .frame(width: 720)
         .liquidGlassPopoverSurface()
     }
 
-    private func shortcutSection(
-        title: String,
-        symbol: String,
-        rows: [ShortcutRow]
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+    private func shortcutSection(for category: StudioShortcutCategory) -> some View {
+        let entries = ShortcutsCatalog.entries(in: category)
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 5.5) {
-                Image(systemName: symbol)
+                Image(systemName: category.symbolName)
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(.secondary)
-                Text(title)
+                    .accessibilityHidden(true)
+                Text(category.sectionTitle)
                     .font(.system(size: 10, weight: .semibold))
                     .tracking(0.8)
                     .foregroundStyle(.secondary)
             }
+            .accessibilityAddTraits(.isHeader)
 
             VStack(spacing: 6) {
-                ForEach(rows) { row in
+                ForEach(entries) { entry in
                     HStack(alignment: .center, spacing: 10) {
-                        Text(row.label)
+                        Text(entry.guideLabel)
                             .font(.system(size: 11))
                             .foregroundStyle(.primary)
                             .lineLimit(2)
                         Spacer(minLength: 6)
-                        LiquidGlassKeycap(text: row.keys)
+                        LiquidGlassKeycap(text: entry.displayKeys)
                             .fixedSize()
                     }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("\(entry.guideLabel): \(entry.displayKeys)")
                 }
             }
             .padding(10.5)

@@ -241,6 +241,7 @@ struct LayersPopoverView: View {
             }
             .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.90))
             .help(layer.visible ? "Ocultar capa" : "Mostrar capa")
+            .accessibilityLabel(layer.visible ? "Ocultar capa \(layer.name)" : "Mostrar capa \(layer.name)")
 
             // Layer name + badges
             VStack(alignment: .leading, spacing: 2.5) {
@@ -286,6 +287,24 @@ struct LayersPopoverView: View {
                         .foregroundStyle(rowSecondary)
                 }
             }
+            .accessibilityElement(children: model.renamingLayerID == layer.id ? .contain : .combine)
+            .accessibilityLabel(
+                "Capa \(layer.name), \(layer.wetStatus.layerBadgeLabel), opacidad \(Int((layer.opacity * 100).rounded()))%\(layer.blendMode != .normal ? ", modo \(layer.blendMode.label)" : "")\(layer.visible ? "" : ", oculta")\(layer.locked ? ", bloqueada" : "")"
+            )
+            .accessibilityAddTraits(
+                model.renamingLayerID == layer.id
+                    ? []
+                    : (isActive ? [.isButton, .isSelected] : .isButton)
+            )
+            .accessibilityAction {
+                if model.renamingLayerID != layer.id {
+                    model.selectLayer(at: layer.index)
+                }
+            }
+            .accessibilityAction(named: Text("Renombrar capa")) {
+                model.layerRenameDraft = layer.name
+                model.renamingLayerID = layer.id
+            }
 
             Spacer(minLength: 4)
 
@@ -306,6 +325,11 @@ struct LayersPopoverView: View {
             }
             .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.90))
             .help("Renombrar capa")
+            .accessibilityLabel(
+                model.renamingLayerID == layer.id
+                    ? "Confirmar nuevo nombre de capa \(layer.name)"
+                    : "Renombrar capa \(layer.name)"
+            )
 
             // Lock toggle
             Button {
@@ -318,6 +342,7 @@ struct LayersPopoverView: View {
             }
             .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.90))
             .help(layer.locked ? "Desbloquear capa" : "Bloquear capa")
+            .accessibilityLabel(layer.locked ? "Desbloquear capa \(layer.name)" : "Bloquear capa \(layer.name)")
         }
         .padding(.horizontal, 8.5)
         .padding(.vertical, 6.5)
@@ -595,6 +620,7 @@ private struct LayerNewPillButton: View {
                 )
         }
         .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.94))
+        .accessibilityLabel("Añadir nueva capa")
         .onHover { hovering in
             if reduceMotion {
                 isHovered = hovering
@@ -670,6 +696,7 @@ private struct LayerCompactIconButton: View {
             }
         }
         .help(helpText)
+        .accessibilityLabel(helpText)
     }
 }
 

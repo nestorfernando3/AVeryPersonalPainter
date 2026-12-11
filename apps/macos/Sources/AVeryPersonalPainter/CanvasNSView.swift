@@ -96,7 +96,6 @@ final class CanvasNSView: NSView {
     private var windowResignObserver: NSObjectProtocol?
     private var windowBecomeKeyObserver: NSObjectProtocol?
     private var windowOcclusionObserver: NSObjectProtocol?
-    private var localKeyMonitor: Any?
 
     init(model: StudioModel) {
         self.model = model
@@ -105,7 +104,10 @@ final class CanvasNSView: NSView {
         layerContentsRedrawPolicy = .duringViewResize
         allowedTouchTypes = [.indirect]
         wantsRestingTouches = false
+        wireModelCallbacks()
+    }
 
+    private func wireModelCallbacks() {
         model.engineBridge.onCanvasNeedsRedraw = { [weak self] in
             self?.requestCanvasRedraw()
         }
@@ -123,6 +125,58 @@ final class CanvasNSView: NSView {
                 )
             }
         }
+    }
+
+    private func performCanvasAnimation(_ animation: Animation?, _ body: () -> Void) {
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            body()
+        } else {
+            withAnimation(animation, body)
+        }
+    }
+
+    private func resetHeldKeyboardModifiers() {
+        let wasHolding = isSpaceHeld || isRHeld || isIHeld
+        isSpaceHeld = false
+        isRHeld = false
+        isIHeld = false
+        if wasHolding, case .idle = interactionMode {
+            NSCursor.arrow.set()
+            updateHoverCursorGeometry()
+        }
+    }
+
+    override func resignFirstResponder() -> Bool {
+        resetHeldKeyboardModifiers()
+        return super.resignFirstResponder()
+    }
+
+    // MARK: - VoiceOver Accessibility
+
+    override func isAccessibilityElement() -> Bool {
+        true
+    }
+
+    override func accessibilityRole() -> NSAccessibility.Role? {
+        .image
+    }
+
+    override func accessibilityRoleDescription() -> String? {
+        "Lienzo de pintura"
+    }
+
+    override func accessibilityLabel() -> String? {
+        "Lienzo de acuarela y grafito, \(model.documentDisplayTitle)"
+    }
+
+    override func accessibilityValue() -> Any? {
+        let zoomPct = Int((Double(model.camera.zoom) * 100.0).rounded())
+        let layerName = model.activeLayer?.name ?? "Capa 1"
+        return "Formato \(model.canvasPreset.label), soporte \(model.supportKind.label), útil \(model.selectedTool.name), pigmento \(model.activeRecipeTitle), capa \(layerName), estado \(model.wetStatus.label), zoom \(zoomPct)%"
+    }
+
+    override func accessibilityHelp() -> String? {
+        "Superficie interactiva de pintura física. Con el lienzo enfocado, usa B para útiles, P para paleta, W para enjuagar, D para secar y Espacio más arrastrar para desplazar."
     }
 
     @available(*, unavailable)
@@ -244,6 +298,8 @@ final class CanvasNSView: NSView {
         guard let win = window else { return }
         win.acceptsMouseMovedEvents = true
         win.makeFirstResponder(self)
+        // Re-wire model callbacks so re-hosting this view after teardown cleanly restores redraws.
+        wireModelCallbacks()
 
         windowResignObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.didResignKeyNotification,
@@ -278,7 +334,6 @@ final class CanvasNSView: NSView {
             }
         }
 
-        installLocalKeyMonitorIfNeeded()
         syncDrawableSizeAndEnsureEngine()
         requestCanvasRedraw()
     }
@@ -348,11 +403,10 @@ final class CanvasNSView: NSView {
             NotificationCenter.default.removeObserver(observer)
             windowOcclusionObserver = nil
         }
-        if let monitor = localKeyMonitor {
-            NSEvent.removeMonitor(monitor)
-            localKeyMonitor = nil
-        }
+        resetHeldKeyboardModifiers()
         model.engineBridge.onCanvasNeedsRedraw = nil
+        model.onBrushVisualChanged = nil
+        model.onRequestCanvasSample = nil
         cancelActiveInteractionIfNeeded()
         setMouseCoalescingDisabled(false)
         stopDisplayLink()
@@ -360,25 +414,6 @@ final class CanvasNSView: NSView {
         lastSurfaceWidth = 0
         lastSurfaceHeight = 0
         lastScaleFactor = 0
-    }
-
-    private func installLocalKeyMonitorIfNeeded() {
-        guard localKeyMonitor == nil else { return }
-        localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
-            guard let self,
-                  let win = self.window,
-                  event.window === win,
-                  win.isKeyWindow,
-                  win.attachedSheet == nil,
-                  !(win.firstResponder is NSText) else {
-                return event
-            }
-            if event.type == .keyDown {
-                return self.handleStudioKeyDown(event) ? nil : event
-            } else {
-                return self.handleStudioKeyUp(event) ? nil : event
-            }
-        }
     }
 
     private func updateOverlayLayerFrames() {
@@ -1240,7 +1275,7 @@ final class CanvasNSView: NSView {
 
     private func openRadialMenu(at screenYDown: CGPoint) {
         window?.makeFirstResponder(self)
-        withAnimation(.spring(response: 0.18, dampingFraction: 0.84)) {
+        performCanvasAnimation(.spring(response: 0.18, dampingFraction: 0.84)) {
             model.openRadialMenu(at: screenYDown, in: bounds.size, isDragActive: true)
         }
         // Store the exact same clamped center for drag/flick hit-testing.
@@ -1272,13 +1307,13 @@ final class CanvasNSView: NSView {
         switch RadialMenuState.resolveReleaseOutcome(from: origin, pointer: screenYDown) {
         case .selectSector(let picked):
             RadialMenuView.executeItem(at: picked, model: model)
-            withAnimation(.easeOut(duration: 0.11)) {
+            performCanvasAnimation(.easeOut(duration: 0.11)) {
                 model.closeRadialMenu()
             }
             updateHoverCursorGeometry()
 
         case .cancelOutside:
-            withAnimation(.easeOut(duration: 0.11)) {
+            performCanvasAnimation(.easeOut(duration: 0.11)) {
                 model.closeRadialMenu()
             }
             updateHoverCursorGeometry()
@@ -1438,7 +1473,26 @@ final class CanvasNSView: NSView {
         NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
     }
 
-    // MARK: - Bimanual Keyboard Shortcuts
+    // MARK: - Canvas-Focused Keyboard Shortcuts (Driven by ShortcutsCatalog; Zero Tab/Space Hijacking)
+
+    private var isCanvasFirstResponderReady: Bool {
+        guard let win = window,
+              win.isKeyWindow,
+              win.attachedSheet == nil,
+              win.firstResponder === self,
+              !(win.firstResponder is NSText),
+              !model.isEditingTextField else {
+            return false
+        }
+        return true
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        if handleEscapeDismissal() {
+            return
+        }
+        super.cancelOperation(sender)
+    }
 
     override func keyDown(with event: NSEvent) {
         if !handleStudioKeyDown(event) {
@@ -1452,34 +1506,44 @@ final class CanvasNSView: NSView {
         }
     }
 
-    private func handleStudioKeyDown(_ event: NSEvent) -> Bool {
-        let modifiers = event.modifierFlags.intersection([.command, .control, .option])
+    private func handleEscapeDismissal() -> Bool {
+        if case .radialGesture = interactionMode {
+            interactionMode = .idle
+        }
+        let dismissed = model.dismissActiveOverlayOnEscape()
+        if dismissed {
+            updateHoverCursorGeometry()
+        }
+        return dismissed
+    }
 
-        // Escape dismisses radial menu, brush gallery, or open palette
-        if event.keyCode == 53 && modifiers.isEmpty {
-            if model.radialMenu.isOpen {
-                if case .radialGesture = interactionMode {
-                    interactionMode = .idle
-                }
-                withAnimation(.easeOut(duration: 0.11)) {
-                    model.closeRadialMenu()
-                }
-                updateHoverCursorGeometry()
-                return true
-            }
-            if model.isBrushGalleryOpen {
-                model.toggleBrushGallery()
-                return true
-            }
-            if model.isPaletteOpen {
-                model.togglePalette()
-                return true
-            }
+    private func handleStudioKeyDown(_ event: NSEvent) -> Bool {
+        guard isCanvasFirstResponderReady else { return false }
+
+        let modifiers = event.modifierFlags.intersection([.command, .control, .option])
+        guard let action = ShortcutsCatalog.canvasDispatch(
+            forKeyCode: event.keyCode,
+            charactersIgnoringModifiers: event.charactersIgnoringModifiers,
+            hasModifierKeys: !modifiers.isEmpty
+        ) else {
             return false
         }
 
-        // Space hold for canvas pan
-        if event.keyCode == 49 && modifiers.isEmpty {
+        // Escape dismisses open overlays even if Brush Dynamics / popovers are open.
+        if case .dismissOverlay = action {
+            return handleEscapeDismissal()
+        }
+
+        // Never intercept Space or single-letter keys while any transient popover/control panel is active.
+        guard !model.hasOpenTransientPopover else {
+            return false
+        }
+
+        switch action {
+        case .dismissOverlay:
+            return handleEscapeDismissal()
+
+        case .panCanvasHold:
             if !isSpaceHeld {
                 isSpaceHeld = true
                 if case .idle = interactionMode {
@@ -1488,22 +1552,8 @@ final class CanvasNSView: NSView {
                 }
             }
             return true
-        }
 
-        // Tab -> Focus mode (hide/show studio rail & HUD)
-        if event.keyCode == 48 && modifiers.isEmpty {
-            if !event.isARepeat {
-                model.toggleFocusMode()
-            }
-            return true
-        }
-
-        guard modifiers.isEmpty, let chars = event.charactersIgnoringModifiers?.lowercased() else {
-            return false
-        }
-
-        switch chars {
-        case "r":
+        case .rotateCanvasHold:
             if !isRHeld {
                 isRHeld = true
                 if case .idle = interactionMode {
@@ -1512,7 +1562,8 @@ final class CanvasNSView: NSView {
                 }
             }
             return true
-        case "i":
+
+        case .sampleCanvasPhysical:
             if !event.isARepeat {
                 isIHeld = true
                 if isPointerInside {
@@ -1520,18 +1571,21 @@ final class CanvasNSView: NSView {
                 }
             }
             return true
-        case "b":
+
+        case .toggleBrushGallery:
             if !event.isARepeat {
                 model.toggleBrushGallery()
             }
             return true
-        case "p":
+
+        case .togglePalette:
             if !event.isARepeat {
                 model.togglePalette()
             }
             return true
-        case "1", "2", "3", "4", "5", "6":
-            if !event.isARepeat, let digit = Int(chars) {
+
+        case .selectFavoriteTool(let digit):
+            if !event.isARepeat {
                 let favorites = model.favoriteTools
                 let index = digit - 1
                 if index >= 0 && index < favorites.count {
@@ -1540,64 +1594,77 @@ final class CanvasNSView: NSView {
                 }
             }
             return true
-        case "d":
+
+        case .dryInstantly:
             if !event.isARepeat {
                 model.dryInstantly()
             }
             return true
-        case "w":
+
+        case .rinseBrush:
             if !event.isARepeat {
                 model.rinseBrush()
                 updateHoverCursorGeometry()
             }
             return true
-        case "f":
+
+        case .toggleFlipX:
             if !event.isARepeat {
                 model.toggleFlipX()
             }
             return true
-        case "0":
+
+        case .fitToWindow:
             if !event.isARepeat {
                 model.resetCamera()
             }
             return true
-        case "[":
+
+        case .decreaseBrushSize:
             model.adjustBrushSize(byMultiplier: 1.0 / 1.15)
             return true
-        case "]":
+
+        case .increaseBrushSize:
             model.adjustBrushSize(byMultiplier: 1.15)
             return true
-        default:
-            return false
         }
     }
 
     private func handleStudioKeyUp(_ event: NSEvent) -> Bool {
-        if event.keyCode == 49 {
+        guard let release = ShortcutsCatalog.canvasReleaseDispatch(
+            forKeyCode: event.keyCode,
+            charactersIgnoringModifiers: event.charactersIgnoringModifiers
+        ) else {
+            return false
+        }
+
+        switch release {
+        case .panCanvasHold:
+            guard isSpaceHeld else { return false }
             isSpaceHeld = false
             if case .idle = interactionMode {
                 NSCursor.arrow.set()
                 updateHoverCursorGeometry()
             }
             return true
-        }
 
-        if let chars = event.charactersIgnoringModifiers?.lowercased() {
-            if chars == "r" {
-                isRHeld = false
-                if case .idle = interactionMode {
-                    NSCursor.arrow.set()
-                    updateHoverCursorGeometry()
-                }
-                return true
+        case .rotateCanvasHold:
+            guard isRHeld else { return false }
+            isRHeld = false
+            if case .idle = interactionMode {
+                NSCursor.arrow.set()
+                updateHoverCursorGeometry()
             }
-            if chars == "i" {
-                isIHeld = false
-                return true
-            }
-        }
+            return true
 
-        return false
+        case .sampleCanvasPhysical:
+            guard isIHeld else { return false }
+            isIHeld = false
+            return true
+
+        default:
+            return false
+        }
     }
 }
 

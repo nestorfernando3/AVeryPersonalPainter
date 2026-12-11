@@ -1247,6 +1247,21 @@ struct AquaKidneyPaletteView: View {
                         .frame(width: bowlSize + 2.2, height: bowlSize + 2.2)
                         .allowsHitTesting(false)
                 }
+
+                // 6. Colorblind-friendly CI pigment code micro-tag anchored cleanly on the lower rim
+                Text(pigment.code)
+                    .font(.system(size: 6.8, weight: .bold, design: .monospaced))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .padding(.horizontal, 3.5)
+                    .padding(.vertical, 0.8)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(Color.black.opacity(dark ? 0.72 : 0.62))
+                    )
+                    .offset(y: bowlSize * 0.44)
+                    .allowsHitTesting(false)
             }
             .frame(width: bowlSize + 6, height: bowlSize + 6)
             .contentShape(Circle())
@@ -1267,7 +1282,8 @@ struct AquaKidneyPaletteView: View {
             hoveredPigmentID = hovering ? pigment.id : (hoveredPigmentID == pigment.id ? nil : hoveredPigmentID)
         }
         .help("\(pigment.name) (\(pigment.code)) — \(pigment.traitCaption)")
-        .accessibilityLabel(pigment.name)
+        .accessibilityLabel("\(pigment.name), código \(pigment.code)")
+        .accessibilityValue(pigment.traitCaption)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
@@ -1357,6 +1373,11 @@ struct AquaKidneyPaletteView: View {
     /// Fires a subtle inward translucent pigment shimmer flowing from the tapped concave dish
     /// into the central watercolor mixing terrace (`reduceMotion`-safe).
     private func triggerSelectionRipple(for well: PositionedWell) {
+        guard !reduceMotion else {
+            rippleVisible = false
+            rippleProgress = 0
+            return
+        }
         let generation = rippleGeneration &+ 1
         rippleGeneration = generation
 
@@ -1371,17 +1392,10 @@ struct AquaKidneyPaletteView: View {
             try? await Task.sleep(for: .milliseconds(16))
             guard !Task.isCancelled, rippleGeneration == generation else { return }
 
-            if reduceMotion {
-                withAnimation(.easeOut(duration: 0.34)) {
-                    rippleProgress = 1.0
-                }
-                try? await Task.sleep(for: .milliseconds(360))
-            } else {
-                withAnimation(.timingCurve(0.22, 0.86, 0.36, 1.0, duration: 0.56)) {
-                    rippleProgress = 1.0
-                }
-                try? await Task.sleep(for: .milliseconds(580))
+            withAnimation(.timingCurve(0.22, 0.86, 0.36, 1.0, duration: 0.56)) {
+                rippleProgress = 1.0
             }
+            try? await Task.sleep(for: .milliseconds(580))
 
             guard !Task.isCancelled, rippleGeneration == generation else { return }
             rippleVisible = false

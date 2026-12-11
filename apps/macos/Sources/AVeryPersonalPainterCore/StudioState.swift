@@ -828,6 +828,7 @@ public struct PigmentMetadata: Identifiable, Equatable, Sendable {
     public let transparency: Float
     public let isCustom: Bool
     public let customOpacity: CustomOpacityChoice?
+    public let hasUserAssignedName: Bool
 
     public init(
         id: Int,
@@ -840,7 +841,8 @@ public struct PigmentMetadata: Identifiable, Equatable, Sendable {
         staining: Float,
         transparency: Float,
         isCustom: Bool,
-        customOpacity: CustomOpacityChoice?
+        customOpacity: CustomOpacityChoice?,
+        hasUserAssignedName: Bool = true
     ) {
         self.id = id
         self.name = name
@@ -853,6 +855,7 @@ public struct PigmentMetadata: Identifiable, Equatable, Sendable {
         self.transparency = transparency
         self.isCustom = isCustom
         self.customOpacity = customOpacity
+        self.hasUserAssignedName = hasUserAssignedName
     }
 
     public var isGranulating: Bool { granulation >= 0.50 }
@@ -884,8 +887,11 @@ public struct PigmentMetadata: Identifiable, Equatable, Sendable {
     /// Clean human-readable short pan name (never ambiguous duplicate CI codes like double `PBr7`).
     public var shortDisplayName: String {
         if isCustom {
+            guard hasUserAssignedName else {
+                return id == 14 ? "Mío 1" : "Mío 2"
+            }
             let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty || trimmed == "Tono personal" {
+            if trimmed.isEmpty {
                 return id == 14 ? "Mío 1" : "Mío 2"
             }
             if trimmed.count <= 10 {
@@ -2087,7 +2093,7 @@ public final class StudioModel {
 
     private static let favoriteToolsDefaultsKey = "avpp.favoriteTools"
     private static let savedMixturesDefaultsKey = "avpp.savedMixtures"
-    private static let toolMemoriesDefaultsKey = "avpp.toolMemoriesV2"
+    static let toolMemoriesDefaultsKey = "avpp.toolMemoriesV2"
     private static let limitedHarmonyDefaultsKey = "avpp.limitedHarmony"
     private static let referenceBookmarkDefaultsKey = "avpp.referenceImageBookmark"
 
@@ -2108,10 +2114,25 @@ public final class StudioModel {
     private let userDefaults: UserDefaults
 
     @ObservationIgnored
-    private var suppressCanvasPresetSideEffects: Bool = false
+    private let toolMemoryDebounceInterval: Duration
+
+    @ObservationIgnored
+    private let systemRecentDocumentRecorder: @MainActor (URL) -> Void
+
+    @ObservationIgnored
+    private var toolMemoryPersistTask: Task<Void, Never>?
+
+    @ObservationIgnored
+    private var hasPendingToolMemoryPersistence: Bool = false
 
     @ObservationIgnored
     private var suppressToolMemoryPersistence: Bool = false
+
+    @ObservationIgnored
+    private var pendingRecoveryURL: URL? = nil
+
+    @ObservationIgnored
+    private var restoredRecoveryURL: URL? = nil
 
     @ObservationIgnored
     private var nextTrayWellIndex: Int = 0
@@ -2165,7 +2186,7 @@ public final class StudioModel {
             }
             toolMemories[selectedTool]?.dynamics = clean
             if !suppressToolMemoryPersistence {
-                persistToolMemories()
+                scheduleToolMemoryPersistence()
             }
             engineBridge.setBrushDynamics(clean)
         }
@@ -2182,7 +2203,7 @@ public final class StudioModel {
             }
             toolMemories[selectedTool]?.size = clamped
             if !suppressToolMemoryPersistence {
-                persistToolMemories()
+                scheduleToolMemoryPersistence()
             }
             engineBridge.setBrushSize(clamped)
             onBrushVisualChanged?()
@@ -2198,7 +2219,7 @@ public final class StudioModel {
             }
             toolMemories[selectedTool]?.water = clamped
             if !suppressToolMemoryPersistence {
-                persistToolMemories()
+                scheduleToolMemoryPersistence()
             }
             activeRecipe.water = clamped
             engineBridge.setBrushWater(clamped)
@@ -2214,23 +2235,20 @@ public final class StudioModel {
             }
             toolMemories[selectedTool]?.load = clamped
             if !suppressToolMemoryPersistence {
-                persistToolMemories()
+                scheduleToolMemoryPersistence()
             }
             activeRecipe.load = clamped
             engineBridge.setBrushLoad(clamped)
         }
     }
 
-    public var canvasPreset: CanvasPresetChoice = .preset2K {
-        didSet {
-            guard oldValue != canvasPreset, !suppressCanvasPresetSideEffects else { return }
-            engineBridge.setCanvasPreset(canvasPreset)
-            resetCamera()
-            refreshLayersFromEngine()
-            markDocumentDirty()
-            onBrushVisualChanged?()
-        }
-    }
+    /// Active canvas format preset. Mutated strictly through clean document creation or loading —
+    /// never via a destructive property setter.
+    public private(set) var canvasPreset: CanvasPresetChoice = .preset2K
+
+    /// Staged format requested by the user in «Formato del pliego», awaiting explicit confirmation
+    /// before replacing the current canvas via `createNewDocument(...)`.
+    public var pendingCanvasPresetChange: CanvasPresetChoice? = nil
 
     public var supportKind: SupportKindChoice = .coldPress
     public var supportWarmth: Float = 0.35
@@ -2390,7 +2408,7 @@ public final class StudioModel {
     public var renamingSavedMixtureIndex: Int? = nil
     public var savedMixtureRenameDraft: String = ""
 
-    public var customPigmentNameDraft: String = "Tono personal"
+    public var customPigmentNameDraft: String = ""
     public var customPigmentColorDraft: Color = Color(.displayP3, red: 0.24, green: 0.56, blue: 0.52, opacity: 1.0)
     public var customPigmentOpacityDraft: CustomOpacityChoice = .transparent
     public var customPigmentSlotDraft: Int = 14
@@ -2472,9 +2490,15 @@ public final class StudioModel {
     public init(
         userDefaults: UserDefaults = .standard,
         recentDocumentsStore: RecentDocumentsStore? = nil,
-        autosaveManager: AutosaveManager? = nil
+        autosaveManager: AutosaveManager? = nil,
+        toolMemoryDebounceInterval: Duration = .milliseconds(275),
+        systemRecentDocumentRecorder: (@MainActor (URL) -> Void)? = nil
     ) {
         self.userDefaults = userDefaults
+        self.toolMemoryDebounceInterval = toolMemoryDebounceInterval
+        self.systemRecentDocumentRecorder = systemRecentDocumentRecorder ?? { url in
+            NSDocumentController.shared.noteNewRecentDocumentURL(url)
+        }
         let resolvedRecents = recentDocumentsStore ?? RecentDocumentsStore(defaults: userDefaults)
         self.recentDocumentsStore = resolvedRecents
         self.autosaveManager = autosaveManager ?? AutosaveManager()
@@ -2562,7 +2586,32 @@ public final class StudioModel {
         return memories
     }
 
-    private func persistToolMemories() {
+    /// Schedules a debounced JSON write of per-tool memories so high-frequency slider drags
+    /// coalesce cleanly into a single `UserDefaults` write.
+    private func scheduleToolMemoryPersistence() {
+        hasPendingToolMemoryPersistence = true
+        toolMemoryPersistTask?.cancel()
+        let delay = toolMemoryDebounceInterval
+        toolMemoryPersistTask = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self else { return }
+            self.flushPendingToolMemoryPersistence()
+        }
+    }
+
+    /// Immediately writes any pending debounced tool-memory changes to `UserDefaults`.
+    public func flushPendingToolMemoryPersistence() {
+        toolMemoryPersistTask?.cancel()
+        toolMemoryPersistTask = nil
+        guard hasPendingToolMemoryPersistence else { return }
+        hasPendingToolMemoryPersistence = false
+        persistToolMemoriesNow()
+    }
+
+    private func persistToolMemoriesNow() {
+        toolMemoryPersistTask?.cancel()
+        toolMemoryPersistTask = nil
+        hasPendingToolMemoryPersistence = false
         var encoded: [String: ToolMemory] = [:]
         encoded.reserveCapacity(toolMemories.count)
         for (tool, memory) in toolMemories {
@@ -2571,6 +2620,23 @@ public final class StudioModel {
         if let data = try? JSONEncoder().encode(encoded) {
             userDefaults.set(data, forKey: Self.toolMemoriesDefaultsKey)
         }
+    }
+
+    private func performStudioAnimation(_ animation: Animation?, _ body: () -> Void) {
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            body()
+        } else {
+            withAnimation(animation, body)
+        }
+    }
+
+    /// True while any transient popover or floating parameter panel is open over the studio.
+    public var hasOpenTransientPopover: Bool {
+        isLayersPopoverOpen
+            || isSupportPopoverOpen
+            || isPreferencesPopoverOpen
+            || isCustomPigmentPopoverOpen
+            || isBrushDynamicsPopoverOpen
     }
 
     private static func loadFavoriteTools(from defaults: UserDefaults) -> [ToolChoice] {
@@ -2905,8 +2971,9 @@ public final class StudioModel {
             for url in queued where url.pathExtension.lowercased() == "avpp" {
                 _ = loadDocument(from: url)
             }
-        } else if autosaveManager.hasRecoverySnapshot {
-            recoveryTimestamp = autosaveManager.recoveryTimestamp
+        } else if let candidateURL = autosaveManager.activeRecoverySnapshotURL {
+            pendingRecoveryURL = candidateURL
+            recoveryTimestamp = autosaveManager.recoveryTimestamp(for: candidateURL)
             isRecoveryBannerVisible = true
         }
 
@@ -2951,15 +3018,19 @@ public final class StudioModel {
 
     @discardableResult
     public func restoreAutosaveRecovery() -> Bool {
-        guard autosaveManager.hasRecoverySnapshot else {
+        guard let recoveryURL = pendingRecoveryURL ?? autosaveManager.activeRecoverySnapshotURL else {
             isRecoveryBannerVisible = false
             recoveryTimestamp = nil
+            pendingRecoveryURL = nil
             return false
         }
 
-        let ok = engineBridge.loadAvpp(path: autosaveManager.recoveryFileURL.path)
+        let ok = engineBridge.loadAvpp(path: recoveryURL.path)
         if ok {
             currentDocumentURL = nil
+            autosaveManager.bindToDocument(url: nil)
+            restoredRecoveryURL = recoveryURL
+            pendingRecoveryURL = nil
             syncDocumentStateAfterLoad()
             isRecoveryBannerVisible = false
             recoveryTimestamp = nil
@@ -2967,7 +3038,8 @@ public final class StudioModel {
             notifyWindowMetadataChanged()
             showToast(message: "Recuperación automática restaurada", detail: "Guarda tu obra con ⌘S")
         } else {
-            autosaveManager.clearRecovery()
+            autosaveManager.clearSnapshot(at: recoveryURL)
+            pendingRecoveryURL = nil
             isRecoveryBannerVisible = false
             recoveryTimestamp = nil
             showToast(message: "No se pudo restaurar la recuperación automática", detail: nil)
@@ -2976,15 +3048,21 @@ public final class StudioModel {
     }
 
     public func discardAutosaveRecovery() {
-        autosaveManager.clearRecovery()
+        if let recoveryURL = pendingRecoveryURL ?? autosaveManager.activeRecoverySnapshotURL {
+            autosaveManager.clearSnapshot(at: recoveryURL)
+        } else {
+            autosaveManager.clearRecovery()
+        }
+        pendingRecoveryURL = nil
         isRecoveryBannerVisible = false
         recoveryTimestamp = nil
         showToast(message: "Recuperación automática descartada", detail: nil)
     }
 
-    /// Cancels periodic autosave and removes `recovery.avpp` on normal clean termination
-    /// so the recovery banner appears only after an unexpected crash or forced kill.
+    /// Flushes debounced persistence, cancels periodic autosave, and removes the active session's
+    /// recovery file on normal clean termination so the recovery banner appears only after an unexpected crash.
     public func prepareForCleanTermination() {
+        flushPendingToolMemoryPersistence()
         brushPreviewTask?.cancel()
         brushPreviewTask = nil
         autosaveTask?.cancel()
@@ -2994,6 +3072,11 @@ public final class StudioModel {
             activeSecurityScopedReferenceURL = nil
         }
         autosaveManager.clearRecovery()
+        if let restoredURL = restoredRecoveryURL {
+            autosaveManager.clearSnapshot(at: restoredURL)
+            restoredRecoveryURL = nil
+        }
+        pendingRecoveryURL = nil
         isRecoveryBannerVisible = false
         recoveryTimestamp = nil
     }
@@ -3037,7 +3120,7 @@ public final class StudioModel {
     public func resetBrushDynamics() {
         preFrictionDynamicsByTool.removeValue(forKey: selectedTool)
         brushDynamics = .default
-        persistToolMemories()
+        persistToolMemoriesNow()
         showToast(message: "Dinámica restablecida", detail: selectedTool.name)
     }
 
@@ -3091,7 +3174,7 @@ public final class StudioModel {
                 load: brushLoad,
                 dynamics: brushDynamics
             )
-            persistToolMemories()
+            persistToolMemoriesNow()
         }
 
         selectedTool = tool
@@ -3124,7 +3207,7 @@ public final class StudioModel {
     }
 
     public func toggleBrushGallery() {
-        withAnimation(.snappy(duration: 0.22)) {
+        performStudioAnimation(.snappy(duration: 0.22)) {
             isBrushGalleryOpen.toggle()
             if isBrushGalleryOpen {
                 isFocusMode = false
@@ -3135,6 +3218,38 @@ public final class StudioModel {
                 ensureBrushPreviewsLoaded(for: selectedGalleryCategory.tools)
             }
         }
+    }
+
+    public func closeBrushDynamicsPopover() {
+        guard isBrushDynamicsPopoverOpen else { return }
+        performStudioAnimation(.easeOut(duration: 0.14)) {
+            isBrushDynamicsPopoverOpen = false
+        }
+    }
+
+    /// Dismisses the highest-priority open studio overlay on `Esc`:
+    /// radial quick menu → brush dynamics panel → brush gallery → physical palette.
+    @discardableResult
+    public func dismissActiveOverlayOnEscape() -> Bool {
+        if radialMenu.isOpen {
+            performStudioAnimation(.easeOut(duration: 0.11)) {
+                closeRadialMenu()
+            }
+            return true
+        }
+        if isBrushDynamicsPopoverOpen {
+            closeBrushDynamicsPopover()
+            return true
+        }
+        if isBrushGalleryOpen {
+            toggleBrushGallery()
+            return true
+        }
+        if isPaletteOpen {
+            togglePalette()
+            return true
+        }
+        return false
     }
 
     public func openPreferences() {
@@ -3499,7 +3614,7 @@ public final class StudioModel {
         brushLoad = def.load
         brushDynamics = def.dynamics
         suppressToolMemoryPersistence = false
-        persistToolMemories()
+        persistToolMemoriesNow()
         showToast(message: "Útil restablecido", detail: selectedTool.name)
     }
 
@@ -4080,7 +4195,7 @@ public final class StudioModel {
         // Honest artist feedback: apply the ACTUAL achieved physical mix color as the active swatch.
         applyRecipe(matched.recipe, customSwatch: achievedColor)
         showToast(
-            message: String(format: "Receta física (ΔE %.1f)", deltaE),
+            message: "Receta física (ΔE \(deltaE.formatted(.number.precision(.fractionLength(1)))))",
             detail: activeRecipeSubtitle,
             swatch: achievedRGB
         )
@@ -4095,7 +4210,8 @@ public final class StudioModel {
         name: String
     ) {
         let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let finalName = cleanName.isEmpty ? "Tono personal \(slot - 13)" : cleanName
+        let hasCustomName = !cleanName.isEmpty
+        let finalName = hasCustomName ? cleanName : "Tono personal \(slot - 13)"
         let ok = engineBridge.setCustomPigment(
             slot: UInt32(slot),
             r: r,
@@ -4122,7 +4238,8 @@ public final class StudioModel {
             staining: 0.55,
             transparency: transparency,
             isCustom: true,
-            customOpacity: opacity
+            customOpacity: opacity,
+            hasUserAssignedName: hasCustomName
         )
         customPigments[slot] = meta
         selectPigmentWell(slot: slot)
@@ -4224,7 +4341,7 @@ public final class StudioModel {
             ? "Muestreo húmedo exacto"
             : (result.usedCustomFallback
                 ? "Tono físico sintetizado"
-                : String(format: "Muestreo físico seco (ΔE %.1f)", result.perceptualDelta))
+                : "Muestreo físico seco (ΔE \(result.perceptualDelta.formatted(.number.precision(.fractionLength(1)))))")
         showToast(
             message: title,
             detail: activeRecipeTitle,
@@ -4407,18 +4524,19 @@ public final class StudioModel {
     }
 
     public func toggleFocusMode() {
-        withAnimation(.easeInOut(duration: 0.2)) {
+        performStudioAnimation(.easeInOut(duration: 0.2)) {
             isFocusMode.toggle()
             if isFocusMode {
                 isPaletteOpen = false
                 isBrushGalleryOpen = false
+                isBrushDynamicsPopoverOpen = false
                 closeRadialMenu()
             }
         }
     }
 
     public func togglePalette() {
-        withAnimation(.snappy(duration: 0.20)) {
+        performStudioAnimation(.snappy(duration: 0.20)) {
             isPaletteOpen.toggle()
             if isPaletteOpen {
                 isFocusMode = false
@@ -4432,12 +4550,12 @@ public final class StudioModel {
         dismissTransientPopoversForStroke()
         closeRadialMenu()
         if isBrushGalleryOpen {
-            withAnimation(.easeOut(duration: 0.16)) {
+            performStudioAnimation(.easeOut(duration: 0.16)) {
                 isBrushGalleryOpen = false
             }
         }
         if isPaletteOpen && !isPalettePinned {
-            withAnimation(.easeOut(duration: 0.16)) {
+            performStudioAnimation(.easeOut(duration: 0.16)) {
                 isPaletteOpen = false
             }
         }
@@ -4584,19 +4702,37 @@ public final class StudioModel {
         }
     }
 
-    // MARK: - Document Lifecycle (.avpp) & Image Export
+    // MARK: - Document Lifecycle (.avpp), Safe Format Change & Image Export
 
-    private func setCanvasPresetSilently(_ preset: CanvasPresetChoice) {
-        suppressCanvasPresetSideEffects = true
-        canvasPreset = preset
-        suppressCanvasPresetSideEffects = false
+    /// Stages a requested canvas format change without modifying the active canvas, layers, or
+    /// undo history until the user explicitly confirms creating a new sheet.
+    public func requestCanvasPresetChange(_ preset: CanvasPresetChoice) {
+        guard preset != canvasPreset else {
+            pendingCanvasPresetChange = nil
+            return
+        }
+        pendingCanvasPresetChange = preset
+    }
+
+    /// Cancels a staged canvas format change, preserving the active preset and document untouched.
+    public func cancelPendingCanvasPresetChange() {
+        pendingCanvasPresetChange = nil
+    }
+
+    /// Confirms the staged canvas format change and routes cleanly through `createNewDocument`.
+    @discardableResult
+    public func confirmPendingCanvasPresetChange() -> Bool {
+        guard let requested = pendingCanvasPresetChange else { return false }
+        pendingCanvasPresetChange = nil
+        createNewDocument(preset: requested, support: supportKind, warmth: supportWarmth)
+        return true
     }
 
     private func syncDocumentStateAfterLoad() {
         let t = engineBridge.pollTelemetry()
         telemetry = t
         if let matched = CanvasPresetChoice.matchingDimensions(width: t.canvasWidth, height: t.canvasHeight) {
-            setCanvasPresetSilently(matched)
+            canvasPreset = matched
         }
         supportKind = engineBridge.supportKind()
         supportWarmth = engineBridge.supportWarmth()
@@ -4614,12 +4750,19 @@ public final class StudioModel {
 
     public func createNewDocument(preset: CanvasPresetChoice, support: SupportKindChoice, warmth: Float) {
         engineBridge.newDocument(preset: preset, support: support, warmth: warmth)
-        setCanvasPresetSilently(preset)
+        pendingCanvasPresetChange = nil
+        canvasPreset = preset
         supportKind = support
         supportWarmth = warmth
         currentDocumentURL = nil
         hasUnsavedChanges = false
         autosaveManager.clearRecovery()
+        if let restoredURL = restoredRecoveryURL {
+            autosaveManager.clearSnapshot(at: restoredURL)
+            restoredRecoveryURL = nil
+        }
+        autosaveManager.bindToDocument(url: nil)
+        pendingRecoveryURL = nil
         isRecoveryBannerVisible = false
         recoveryTimestamp = nil
         resetCamera()
@@ -4639,9 +4782,17 @@ public final class StudioModel {
             currentDocumentURL = standardized
             hasUnsavedChanges = false
             autosaveManager.clearRecovery()
+            if let restoredURL = restoredRecoveryURL {
+                autosaveManager.clearSnapshot(at: restoredURL)
+                restoredRecoveryURL = nil
+            }
+            autosaveManager.bindToDocument(url: standardized)
+            autosaveManager.clearRecovery()
+            pendingRecoveryURL = nil
             isRecoveryBannerVisible = false
             recoveryTimestamp = nil
             recentDocumentURLs = recentDocumentsStore.record(standardized)
+            systemRecentDocumentRecorder(standardized)
             notifyWindowMetadataChanged()
             showToast(message: "Obra guardada", detail: standardized.lastPathComponent)
         } else {
@@ -4656,11 +4807,19 @@ public final class StudioModel {
         let ok = engineBridge.loadAvpp(path: standardized.path)
         if ok {
             currentDocumentURL = standardized
+            autosaveManager.clearRecovery()
+            if let restoredURL = restoredRecoveryURL {
+                autosaveManager.clearSnapshot(at: restoredURL)
+                restoredRecoveryURL = nil
+            }
+            autosaveManager.bindToDocument(url: standardized)
             syncDocumentStateAfterLoad()
             hasUnsavedChanges = false
+            pendingRecoveryURL = nil
             isRecoveryBannerVisible = false
             recoveryTimestamp = nil
             recentDocumentURLs = recentDocumentsStore.record(standardized)
+            systemRecentDocumentRecorder(standardized)
             notifyWindowMetadataChanged()
             showToast(message: "Obra abierta", detail: standardized.lastPathComponent)
         } else {
@@ -4766,13 +4925,13 @@ public final class StudioModel {
             swatchG: swatch?.1,
             swatchB: swatch?.2
         )
-        withAnimation(.easeOut(duration: 0.16)) {
+        performStudioAnimation(.easeOut(duration: 0.16)) {
             toast = next
         }
         toastTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(2.2))
             guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.25)) {
+            self?.performStudioAnimation(.easeOut(duration: 0.25)) {
                 if self?.toast?.id == next.id {
                     self?.toast = nil
                 }

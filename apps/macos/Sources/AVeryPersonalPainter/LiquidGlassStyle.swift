@@ -820,7 +820,7 @@ struct LiquidGlassPressButtonStyle: ButtonStyle {
         configuration.label
             .scaleEffect(configuration.isPressed && !reduceMotion ? pressedScale : 1.0)
             .brightness(configuration.isPressed ? 0.035 : 0.0)
-            .animation(reduceMotion ? .easeOut(duration: 0.10) : LiquidGlassMotion.pressSpring, value: configuration.isPressed)
+            .animation(reduceMotion ? nil : LiquidGlassMotion.pressSpring, value: configuration.isPressed)
     }
 }
 
@@ -1219,6 +1219,7 @@ struct LiquidGlassSegmentedControl<Option: Identifiable & Hashable, Label: View>
                         }
                 }
                 .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.975))
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
                 .help(helpForOption?(option) ?? "")
             }
         }

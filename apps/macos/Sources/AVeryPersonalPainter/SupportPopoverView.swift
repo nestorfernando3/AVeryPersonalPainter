@@ -8,9 +8,21 @@ import SwiftUI
 struct SupportPopoverView: View {
     @Bindable var model: StudioModel
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var accentForeground: Color {
         LiquidGlassTokens.accentForeground(for: colorScheme)
+    }
+
+    private var canvasPresetPickerBinding: Binding<CanvasPresetChoice> {
+        Binding(
+            get: { model.canvasPreset },
+            set: { requested in
+                guard requested != model.canvasPreset else { return }
+                model.isSupportPopoverOpen = false
+                model.requestCanvasPresetChange(requested)
+            }
+        )
     }
 
     var body: some View {
@@ -91,8 +103,12 @@ struct SupportPopoverView: View {
             // Collapsible circular crystal spirit-level Gravity/Tilt micro-control
             VStack(alignment: .leading, spacing: 6) {
                 Button {
-                    withAnimation(LiquidGlassMotion.lensSpring) {
+                    if reduceMotion {
                         model.isGravityExpanded.toggle()
+                    } else {
+                        withAnimation(LiquidGlassMotion.lensSpring) {
+                            model.isGravityExpanded.toggle()
+                        }
                     }
                 } label: {
                     HStack(spacing: 6) {
@@ -114,10 +130,12 @@ struct SupportPopoverView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Nivel de inclinación y gravedad")
+                .accessibilityValue("\(Int(model.gravityAngleDegrees.rounded())) grados, \(model.isGravityExpanded ? "expandido" : "contraído")")
 
                 if model.isGravityExpanded {
                     GravityLevelView(model: model)
-                        .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
+                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
                 }
             }
 
@@ -142,7 +160,7 @@ struct SupportPopoverView: View {
 
             LiquidGlassDivider(.horizontal)
 
-            // Sheet format selector
+            // Sheet format selector (non-destructive: stages confirmation before creating a new sheet)
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
                     Text("Formato del pliego")
@@ -153,7 +171,7 @@ struct SupportPopoverView: View {
                         .foregroundStyle(.secondary)
                 }
 
-                Picker("Formato del pliego", selection: $model.canvasPreset) {
+                Picker("Formato del pliego", selection: canvasPresetPickerBinding) {
                     ForEach(CanvasPresetChoice.allCases) { preset in
                         Text("\(preset.label) (\(preset.detailLabel))").tag(preset)
                     }
@@ -161,6 +179,13 @@ struct SupportPopoverView: View {
                 .pickerStyle(.menu)
                 .labelsHidden()
                 .controlSize(.small)
+                .accessibilityLabel("Formato del pliego")
+                .accessibilityHint("Elegir otro formato solicita confirmación para crear un pliego nuevo")
+
+                Text("Cambiar el formato crea un pliego nuevo previa confirmación.")
+                    .font(.system(size: 9))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(13)
@@ -215,5 +240,7 @@ struct SupportPopoverView: View {
             .liquidGlassCard(cornerRadius: 12, isSelected: selected, accent: accentForeground)
         }
         .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.965))
+        .accessibilityLabel("\(kind.label), \(kind.caption)")
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

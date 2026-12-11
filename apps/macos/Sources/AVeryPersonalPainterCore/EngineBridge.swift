@@ -10,12 +10,15 @@ private let engineLogger = Logger(
 )
 
 /// Non-isolated lifetime owner so `engine_destroy` runs deterministically even if
-/// `EngineBridge` is deallocated without an explicit `shutdown()` call.
+/// `EngineBridge` is deallocated without an explicit `shutdown()` call, while keeping
+/// the backing `CAMetalLayer` strongly retained until after `engine_destroy` finishes.
 private final class EngineHandleBox {
     var raw: OpaquePointer?
+    private var retainedMetalLayer: CAMetalLayer?
 
-    init(raw: OpaquePointer) {
+    init(raw: OpaquePointer, metalLayer: CAMetalLayer) {
         self.raw = raw
+        self.retainedMetalLayer = metalLayer
     }
 
     func destroyNow() {
@@ -23,12 +26,14 @@ private final class EngineHandleBox {
             raw = nil
             engine_destroy(ptr)
         }
+        retainedMetalLayer = nil
     }
 
     deinit {
         if let ptr = raw {
             engine_destroy(ptr)
         }
+        retainedMetalLayer = nil
     }
 }
 
@@ -136,7 +141,7 @@ public final class EngineBridge {
             engineLogger.error("engine_create_metal returned null for \(surfaceWidth, privacy: .public)x\(surfaceHeight, privacy: .public)")
             return false
         }
-        handleBox = EngineHandleBox(raw: raw)
+        handleBox = EngineHandleBox(raw: raw, metalLayer: metalLayer)
         engineLogger.info("Attached Rust watercolor engine (\(surfaceWidth, privacy: .public)x\(surfaceHeight, privacy: .public) @ \(scaleFactor, privacy: .public)x)")
         return true
     }

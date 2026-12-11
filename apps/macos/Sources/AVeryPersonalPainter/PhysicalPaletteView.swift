@@ -15,6 +15,7 @@ struct PhysicalPaletteView: View {
     @Bindable var model: StudioModel
     var maxAvailableHeight: CGFloat = 760
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var isRenameFieldFocused: Bool
 
     private var panColumns: [GridItem] {
@@ -124,6 +125,8 @@ struct PhysicalPaletteView: View {
             }
             .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.94))
             .help("Mantener la paleta abierta al tocar el soporte")
+            .accessibilityLabel(model.isPalettePinned ? "Desfijar paleta física" : "Fijar paleta física")
+            .accessibilityAddTraits(model.isPalettePinned ? .isSelected : [])
 
             Button {
                 model.togglePalette()
@@ -143,6 +146,7 @@ struct PhysicalPaletteView: View {
             }
             .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.92))
             .help("Cerrar paleta física (P)")
+            .accessibilityLabel("Cerrar paleta física")
         }
     }
 
@@ -247,8 +251,12 @@ struct PhysicalPaletteView: View {
 
         return Button {
             NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
-            withAnimation(.easeInOut(duration: 0.20)) {
+            if reduceMotion {
                 model.setLimitedHarmonyEnabled(!enabled)
+            } else {
+                withAnimation(.easeInOut(duration: 0.20)) {
+                    model.setLimitedHarmonyEnabled(!enabled)
+                }
             }
         } label: {
             HStack(spacing: 4) {
@@ -364,17 +372,31 @@ struct PhysicalPaletteView: View {
                 }
                 .frame(height: 38)
 
-                Text(pigment.shortDisplayName)
-                    .font(.system(size: 8.4, weight: isSelected ? .semibold : .medium))
-                    .foregroundStyle(isSelected ? .primary : .secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.72)
+                VStack(spacing: 1) {
+                    Text(pigment.shortDisplayName)
+                        .font(.system(size: 8.3, weight: isSelected ? .semibold : .medium))
+                        .foregroundStyle(isSelected ? .primary : .secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.72)
+
+                    Text(pigment.code)
+                        .font(.system(size: 7.2, weight: .medium, design: .monospaced))
+                        .foregroundStyle(isSelected ? accentForeground : .secondary.opacity(0.85))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.70)
+                }
             }
             .saturation(isDimmedByHarmony ? 0.45 : 1.0)
             .opacity(isDimmedByHarmony ? 0.36 : 1.0)
-            .animation(.easeInOut(duration: 0.20), value: isDimmedByHarmony)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.20), value: isDimmedByHarmony)
         }
         .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.94))
+        .accessibilityLabel("\(pigment.name), código \(pigment.code)")
+        .accessibilityValue(pigment.traitCaption)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityAction(named: Text("Depositar en pocillo")) {
+            model.depositPigmentOnTray(slot: pigment.id)
+        }
         .draggable("avpp-pigment:\(pigment.id)") {
             HStack(spacing: 6) {
                 Circle()
@@ -681,10 +703,10 @@ struct PhysicalPaletteView: View {
                renameIndex < model.savedMixtures.count,
                let target = model.savedMixtures[renameIndex] {
                 savedMixtureInlineRenameBar(index: renameIndex, mixture: target)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
             }
         }
-        .animation(.snappy(duration: 0.18), value: model.renamingSavedMixtureIndex)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.18), value: model.renamingSavedMixtureIndex)
     }
 
     private func savedMixtureInlineRenameBar(index: Int, mixture: SavedMixtureSlot) -> some View {
@@ -1113,7 +1135,26 @@ private struct SavedMixtureMiniWellView: View {
             y: isHovered ? 1.4 : 0.9
         )
         .contentShape(Circle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(
+            saved.map { "Pocillo \(index + 1): \($0.name)" }
+                ?? "Pocillo \(index + 1) vacío"
+        )
+        .accessibilityHint(
+            saved != nil
+                ? "Pulsa para cargar esta mezcla guardada"
+                : "Pulsa para guardar la mezcla activa en este pocillo"
+        )
         .accessibilityAddTraits(.isButton)
+        .accessibilityAction {
+            onSingleTap()
+        }
+        .accessibilityAction(named: Text("Renombrar mezcla")) {
+            onRename()
+        }
+        .accessibilityAction(named: Text("Vaciar pocillo")) {
+            onClear()
+        }
         .onHover { hovering in
             if reduceMotion {
                 isHovered = hovering
