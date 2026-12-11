@@ -102,9 +102,9 @@ struct AquaBottomRibbonView: View {
         let activeTier = model.activeBrushSizeTier
 
         return HStack(spacing: 10) {
-            sizeSphereCell(tier: 0, diameter: 12, targetWidth: 26, activeTier: activeTier, label: "Tamaño pequeño (S)")
-            sizeSphereCell(tier: 1, diameter: 18, targetWidth: 32, activeTier: activeTier, label: "Tamaño medio (M)")
-            sizeSphereCell(tier: 2, diameter: 26, targetWidth: 40, activeTier: activeTier, label: "Tamaño grande (L)")
+            sizeSphereCell(tier: 0, diameter: 12, targetWidth: 26, activeTier: activeTier, label: StudioL10n.string("Tamaño pequeño (S)"))
+            sizeSphereCell(tier: 1, diameter: 18, targetWidth: 32, activeTier: activeTier, label: StudioL10n.string("Tamaño medio (M)"))
+            sizeSphereCell(tier: 2, diameter: 26, targetWidth: 40, activeTier: activeTier, label: StudioL10n.string("Tamaño grande (L)"))
         }
         .frame(width: sizeClusterWidth, height: 44)
         .contentShape(Rectangle())
@@ -162,7 +162,7 @@ struct AquaBottomRibbonView: View {
                 _scrubTierTracker.wrappedValue.lastTier = nil
             }
         }
-        .help("Tamaño del útil (\(Int(model.brushSize.rounded())) px) · clic en S/M/L o arrastra horizontalmente")
+        .help(StudioL10n.string("Tamaño del útil (\(Int(model.brushSize.rounded())) px) · clic en S/M/L o arrastra horizontalmente"))
         .accessibilityElement(children: .contain)
     }
 
@@ -212,7 +212,7 @@ struct AquaBottomRibbonView: View {
 
     private var scrubSizeBadge: some View {
         Text("\(Int(model.brushSize.rounded())) px")
-            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+            .font(LiquidGlassTokens.Typography.monoLabel)
             .monospacedDigit()
             .foregroundStyle(.primary)
             .frame(minWidth: 46)
@@ -233,9 +233,9 @@ struct AquaBottomRibbonView: View {
                 width: 40,
                 isActive: isWaterBrush,
                 help: isWaterBrush
-                    ? "Volver a \(model.lastWatercolorPaintTool.name)"
-                    : "Pincel de agua · alternar con último pincel",
-                accessibilityLabel: "Pincel de agua"
+                    ? StudioL10n.string("Volver a \(model.lastWatercolorPaintTool.name)")
+                    : StudioL10n.string("Pincel de agua · alternar con último pincel"),
+                accessibilityLabel: StudioL10n.string("Pincel de agua")
             ) {
                 model.toggleRoundAndWaterBrush()
             } icon: { active in
@@ -246,8 +246,8 @@ struct AquaBottomRibbonView: View {
                 id: "ribbonWaterTumbler",
                 width: 40,
                 isActive: false,
-                help: "Vaso de agua · enjuagar útil (W) · ⌥+clic para secar capa al instante (D)",
-                accessibilityLabel: "Vaso de agua"
+                help: StudioL10n.string("Vaso de agua · enjuagar útil (W) · ⌥+clic para secar capa al instante (D)"),
+                accessibilityLabel: StudioL10n.string("Vaso de agua")
             ) {
                 if NSEvent.modifierFlags.contains(.option) {
                     model.dryInstantly()
@@ -315,8 +315,8 @@ struct AquaBottomRibbonView: View {
                 width: 44,
                 isActive: activeID == "strokeWash",
                 usesMatchedStrokeCushion: true,
-                help: "Lavado fluido · alternar Mopa y Redondo",
-                accessibilityLabel: "Lavado fluido"
+                help: StudioL10n.string("Lavado fluido · alternar Mopa y Redondo"),
+                accessibilityLabel: StudioL10n.string("Lavado fluido")
             ) {
                 model.selectQuickStrokeStyle(0)
             } icon: { active in
@@ -328,8 +328,8 @@ struct AquaBottomRibbonView: View {
                 width: 44,
                 isActive: activeID == "strokeDry",
                 usesMatchedStrokeCushion: true,
-                help: "Textura seca / grafito · alternar Lápiz 2B y Cerda Seca",
-                accessibilityLabel: "Textura seca o grafito"
+                help: StudioL10n.string("Textura seca / grafito · alternar Lápiz 2B y Cerda Seca"),
+                accessibilityLabel: StudioL10n.string("Textura seca o grafito")
             ) {
                 model.selectQuickStrokeStyle(1)
             } icon: { active in
@@ -341,8 +341,8 @@ struct AquaBottomRibbonView: View {
                 width: 44,
                 isActive: activeID == "strokeGallery",
                 usesMatchedStrokeCushion: true,
-                help: "Galería de 18 útiles (B)",
-                accessibilityLabel: "Galería de 18 útiles"
+                help: StudioL10n.string("Galería de 18 útiles (B)"),
+                accessibilityLabel: StudioL10n.string("Galería de 18 útiles")
             ) {
                 model.selectQuickStrokeStyle(2)
             } icon: { active in

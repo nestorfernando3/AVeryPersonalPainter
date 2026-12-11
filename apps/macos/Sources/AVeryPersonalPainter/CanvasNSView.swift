@@ -120,10 +120,21 @@ final class CanvasNSView: NSView {
                 self.performPhysicalSample(atScreenYDown: self.currentHoverYDown())
             } else {
                 self.model.showToast(
-                    message: "Muestreo físico (I)",
-                    detail: "Sitúa el cursor sobre el pliego y pulsa I"
+                    message: StudioL10n.string("Muestreo físico (I)"),
+                    detail: StudioL10n.string("Sitúa el cursor sobre el pliego y pulsa I")
                 )
             }
+        }
+        model.onRecreateEngineRequested = { [weak self] in
+            guard let self else {
+                return .failure(
+                    EngineError(
+                        status: .gpuError,
+                        diagnosticMessage: StudioL10n.string("La vista del lienzo Metal ya no está disponible.")
+                    )
+                )
+            }
+            return self.recreateMetalEngine()
         }
     }
 
@@ -162,21 +173,25 @@ final class CanvasNSView: NSView {
     }
 
     override func accessibilityRoleDescription() -> String? {
-        "Lienzo de pintura"
+        StudioL10n.string("Lienzo de pintura")
     }
 
     override func accessibilityLabel() -> String? {
-        "Lienzo de acuarela y grafito, \(model.documentDisplayTitle)"
+        StudioL10n.string("Lienzo de acuarela y grafito, \(model.documentDisplayTitle)")
     }
 
     override func accessibilityValue() -> Any? {
         let zoomPct = Int((Double(model.camera.zoom) * 100.0).rounded())
-        let layerName = model.activeLayer?.name ?? "Capa 1"
-        return "Formato \(model.canvasPreset.label), soporte \(model.supportKind.label), útil \(model.selectedTool.name), pigmento \(model.activeRecipeTitle), capa \(layerName), estado \(model.wetStatus.label), zoom \(zoomPct)%"
+        let layerName = model.activeLayer?.name ?? StudioL10n.string("Capa 1")
+        return StudioL10n.string(
+            "Formato \(model.canvasPreset.label), soporte \(model.supportKind.label), útil \(model.selectedTool.name), pigmento \(model.activeRecipeTitle), capa \(layerName), estado \(model.wetStatus.label), zoom \(zoomPct)%"
+        )
     }
 
     override func accessibilityHelp() -> String? {
-        "Superficie interactiva de pintura física. Con el lienzo enfocado, usa B para útiles, P para paleta, W para enjuagar, D para secar y Espacio más arrastrar para desplazar."
+        StudioL10n.string(
+            "Superficie interactiva de pintura física. Con el lienzo enfocado, usa B para útiles, P para paleta, W para enjuagar, D para secar y Espacio más arrastrar para desplazar."
+        )
     }
 
     @available(*, unavailable)
@@ -407,6 +422,7 @@ final class CanvasNSView: NSView {
         model.engineBridge.onCanvasNeedsRedraw = nil
         model.onBrushVisualChanged = nil
         model.onRequestCanvasSample = nil
+        model.onRecreateEngineRequested = nil
         cancelActiveInteractionIfNeeded()
         setMouseCoalescingDisabled(false)
         stopDisplayLink()
@@ -444,22 +460,23 @@ final class CanvasNSView: NSView {
 
         if !model.engineBridge.isAttached {
             guard window != nil else { return }
-            let attached = model.engineBridge.attach(
+            let result = model.engineBridge.attachWithResult(
                 metalLayer: metalLayer,
                 surfaceWidth: pixelWidth,
                 surfaceHeight: pixelHeight,
                 scaleFactor: scaleFloat,
                 canvasPreset: model.canvasPreset
             )
-            if attached {
+            switch result {
+            case .success:
                 lastSurfaceWidth = pixelWidth
                 lastSurfaceHeight = pixelHeight
                 lastScaleFactor = scaleFloat
                 model.syncEngineConfiguration()
                 model.handleEngineAttached()
                 startDisplayLink()
-            } else {
-                canvasLogger.error("Failed to attach Rust engine to CAMetalLayer")
+            case .failure(let error):
+                canvasLogger.error("Failed to attach Rust engine to CAMetalLayer: \(error.userFacingDiagnosticDetail, privacy: .public)")
             }
             return
         }
@@ -474,6 +491,43 @@ final class CanvasNSView: NSView {
                 scaleFactor: scaleFloat
             )
         }
+    }
+
+    private func recreateMetalEngine() -> Result<Void, EngineError> {
+        guard !model.engineBridge.isPerformingBackgroundIO else {
+            return .failure(.operationAlreadyInProgress())
+        }
+        guard let metalLayer = metalLayerRef ?? (self.layer as? CAMetalLayer) else {
+            return .failure(
+                EngineError(
+                    status: .gpuError,
+                    diagnosticMessage: StudioL10n.string("No hay una superficie Metal activa disponible para recrear el motor gráfico.")
+                )
+            )
+        }
+        stopDisplayLink()
+        let scale = max(window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0, 1.0)
+        let pixelWidth = max(UInt32(max((bounds.width * scale).rounded(), 1)), max(lastSurfaceWidth, 1))
+        let pixelHeight = max(UInt32(max((bounds.height * scale).rounded(), 1)), max(lastSurfaceHeight, 1))
+        let scaleFloat = Float(scale)
+        metalLayer.contentsScale = scale
+        metalLayer.drawableSize = CGSize(width: CGFloat(pixelWidth), height: CGFloat(pixelHeight))
+
+        let result = model.engineBridge.attachWithResult(
+            metalLayer: metalLayer,
+            surfaceWidth: pixelWidth,
+            surfaceHeight: pixelHeight,
+            scaleFactor: scaleFloat,
+            canvasPreset: model.canvasPreset
+        )
+        if case .success = result {
+            lastSurfaceWidth = pixelWidth
+            lastSurfaceHeight = pixelHeight
+            lastScaleFactor = scaleFloat
+            startDisplayLink()
+            requestCanvasRedraw(minFrames: 24)
+        }
+        return result
     }
 
     // MARK: - ProMotion CADisplayLink (macOS 14+, 60–120 Hz, wgpu-compatible)
@@ -517,6 +571,14 @@ final class CanvasNSView: NSView {
 
     private func renderDisplayLinkFrame(targetTimestamp: CFTimeInterval) {
         guard model.engineBridge.isAttached else { return }
+        if model.engineBridge.isPerformingBackgroundIO {
+            return
+        }
+        if model.engineBridge.isDeviceLost || model.engineBridge.isPoisoned {
+            _ = model.engineBridge.inspectEngineHealth()
+            displayLink?.isPaused = true
+            return
+        }
 
         let dt: Float
         if lastDisplayTimestamp > 0 {

@@ -12,10 +12,10 @@ public enum StudioShortcutCategory: String, CaseIterable, Identifiable, Sendable
 
     public var sectionTitle: String {
         switch self {
-        case .brushesAndStroke: "PINCELES Y TRAZO"
-        case .paletteAndPhysics: "PALETA, AGUA Y FÍSICA"
-        case .navigationAndCanvas: "NAVEGACIÓN Y LIENZO"
-        case .layersAndFile: "CAPAS Y ARCHIVO"
+        case .brushesAndStroke: StudioL10n.string("PINCELES Y TRAZO")
+        case .paletteAndPhysics: StudioL10n.string("PALETA, AGUA Y FÍSICA")
+        case .navigationAndCanvas: StudioL10n.string("NAVEGACIÓN Y LIENZO")
+        case .layersAndFile: StudioL10n.string("CAPAS Y ARCHIVO")
         }
     }
 
@@ -185,340 +185,338 @@ public enum ShortcutsCatalog {
     public static let spaceKeyCode: UInt16 = 49
     public static let tabKeyCode: UInt16 = 48
 
-    public static let all: [StudioShortcutEntry] = [
-        // MARK: Brushes & Stroke
-        StudioShortcutEntry(
-            id: .toggleBrushGallery,
-            category: .brushesAndStroke,
-            displayKeys: "B",
-            menuTitle: "Galería de útiles (B)",
-            guideLabel: "Abrir o cerrar la Galería de 18 útiles",
-            canvasBinding: .singleCharacter("b")
-        ),
-        StudioShortcutEntry(
-            id: .selectFavoriteTools,
-            category: .brushesAndStroke,
-            displayKeys: "1 – 6",
-            menuTitle: "Útiles favoritos (1–6)",
-            guideLabel: "Cambiar entre los 6 útiles favoritos",
-            canvasBinding: .favoriteDigitRange
-        ),
-        StudioShortcutEntry(
-            id: .decreaseBrushSize,
-            category: .brushesAndStroke,
-            displayKeys: "[",
-            menuTitle: "Reducir tamaño ([)",
-            guideLabel: "Reducir tamaño del útil",
-            canvasBinding: .singleCharacter("[")
-        ),
-        StudioShortcutEntry(
-            id: .increaseBrushSize,
-            category: .brushesAndStroke,
-            displayKeys: "]",
-            menuTitle: "Aumentar tamaño (])",
-            guideLabel: "Aumentar tamaño del útil",
-            canvasBinding: .singleCharacter("]")
-        ),
-        StudioShortcutEntry(
-            id: .liveBrushSizeAndWater,
-            category: .brushesAndStroke,
-            displayKeys: "⌥ + Arrastrar",
-            menuTitle: "Tamaño y agua en vivo",
-            guideLabel: "Ajustar tamaño y agua / humedad en vivo"
-        ),
-        StudioShortcutEntry(
-            id: .radialMenu,
-            category: .brushesAndStroke,
-            displayKeys: "Clic derecho",
-            menuTitle: "Menú radial",
-            guideLabel: "Menú radial brújula de cristal"
-        ),
-        StudioShortcutEntry(
-            id: .pencilDoubleTap,
-            category: .brushesAndStroke,
-            displayKeys: "Doble toque Pencil",
-            menuTitle: "Alternar Pincel de Agua",
-            guideLabel: "Alternar entre útil activo y Pincel de Agua"
-        ),
-        StudioShortcutEntry(
-            id: .dismissOverlay,
-            category: .brushesAndStroke,
-            displayKeys: "Esc",
-            menuTitle: "Cerrar panel flotante (Esc)",
-            guideLabel: "Cerrar menú radial, dinámica del útil, galería o paleta",
-            canvasBinding: .escape
-        ),
+    public static var all: [StudioShortcutEntry] {
+        [
+            // MARK: Brushes & Stroke
+            StudioShortcutEntry(
+                id: .toggleBrushGallery,
+                category: .brushesAndStroke,
+                displayKeys: "B",
+                menuTitle: StudioL10n.string("Galería de útiles (B)"),
+                guideLabel: StudioL10n.string("Abrir o cerrar la Galería de 18 útiles"),
+                canvasBinding: .singleCharacter("b")
+            ),
+            StudioShortcutEntry(
+                id: .selectFavoriteTools,
+                category: .brushesAndStroke,
+                displayKeys: "1 – 6",
+                menuTitle: StudioL10n.string("Útiles favoritos (1–6)"),
+                guideLabel: StudioL10n.string("Cambiar entre los 6 útiles favoritos"),
+                canvasBinding: .favoriteDigitRange
+            ),
+            StudioShortcutEntry(
+                id: .decreaseBrushSize,
+                category: .brushesAndStroke,
+                displayKeys: "[",
+                menuTitle: StudioL10n.string("Reducir tamaño ([)"),
+                guideLabel: StudioL10n.string("Reducir tamaño del útil"),
+                canvasBinding: .singleCharacter("[")
+            ),
+            StudioShortcutEntry(
+                id: .increaseBrushSize,
+                category: .brushesAndStroke,
+                displayKeys: "]",
+                menuTitle: StudioL10n.string("Aumentar tamaño (])"),
+                guideLabel: StudioL10n.string("Aumentar tamaño del útil"),
+                canvasBinding: .singleCharacter("]")
+            ),
+            StudioShortcutEntry(
+                id: .liveBrushSizeAndWater,
+                category: .brushesAndStroke,
+                displayKeys: StudioL10n.string("⌥ + Arrastrar"),
+                menuTitle: StudioL10n.string("Tamaño y agua en vivo"),
+                guideLabel: StudioL10n.string("Ajustar tamaño y agua / humedad en vivo")
+            ),
+            StudioShortcutEntry(
+                id: .radialMenu,
+                category: .brushesAndStroke,
+                displayKeys: StudioL10n.string("Clic derecho"),
+                menuTitle: StudioL10n.string("Menú radial"),
+                guideLabel: StudioL10n.string("Menú radial brújula de cristal")
+            ),
+            StudioShortcutEntry(
+                id: .pencilDoubleTap,
+                category: .brushesAndStroke,
+                displayKeys: StudioL10n.string("Doble toque Pencil"),
+                menuTitle: StudioL10n.string("Alternar Pincel de Agua"),
+                guideLabel: StudioL10n.string("Alternar entre útil activo y Pincel de Agua")
+            ),
+            StudioShortcutEntry(
+                id: .dismissOverlay,
+                category: .brushesAndStroke,
+                displayKeys: "Esc",
+                menuTitle: StudioL10n.string("Cerrar panel flotante (Esc)"),
+                guideLabel: StudioL10n.string("Cerrar menú radial, dinámica del útil, galería o paleta"),
+                canvasBinding: .escape
+            ),
 
-        // MARK: Palette, Water & Physics
-        StudioShortcutEntry(
-            id: .togglePalette,
-            category: .paletteAndPhysics,
-            displayKeys: "P",
-            menuTitle: "Paleta física (P)",
-            guideLabel: "Mostrar u ocultar la Paleta física y porcelana",
-            canvasBinding: .singleCharacter("p")
-        ),
-        StudioShortcutEntry(
-            id: .rinseBrush,
-            category: .paletteAndPhysics,
-            displayKeys: "W",
-            menuTitle: "Vaso de agua · Enjuagar útil (W)",
-            guideLabel: "Vaso de agua · enjuagar el útil (carga 0 %)",
-            canvasBinding: .singleCharacter("w")
-        ),
-        StudioShortcutEntry(
-            id: .dryInstantly,
-            category: .paletteAndPhysics,
-            displayKeys: "D  /  ⌘D",
-            menuTitle: "Secar capa al instante",
-            guideLabel: "Secar capa al instante (o ⌥+clic en Vaso)",
-            menuBinding: MenuKeyBinding(key: "d", modifiers: [.command]),
-            canvasBinding: .singleCharacter("d")
-        ),
-        StudioShortcutEntry(
-            id: .sampleCanvasPhysical,
-            category: .paletteAndPhysics,
-            displayKeys: "I  /  ⌥⌘I",
-            menuTitle: "Muestreo físico del lienzo",
-            guideLabel: "Muestrear receta física del soporte",
-            menuBinding: MenuKeyBinding(key: "i", modifiers: [.command, .option]),
-            canvasBinding: .singleCharacter("i")
-        ),
-        StudioShortcutEntry(
-            id: .depositPigmentToTray,
-            category: .paletteAndPhysics,
-            displayKeys: "Arrastrar pastilla",
-            menuTitle: "Depositar pigmento",
-            guideLabel: "Depositar pigmento en la mesa de porcelana"
-        ),
-        StudioShortcutEntry(
-            id: .sampleTrayWithoutDisturbing,
-            category: .paletteAndPhysics,
-            displayKeys: "⌥ + Clic / Clic der.",
-            menuTitle: "Muestrear porcelana",
-            guideLabel: "Muestrear porcelana sin alterar charcos"
-        ),
-        StudioShortcutEntry(
-            id: .gravitySpiritLevel,
-            category: .paletteAndPhysics,
-            displayKeys: "Clic en Inclinación",
-            menuTitle: "Nivel de gravedad 360°",
-            guideLabel: "Abrir nivel de inclinación / gravedad 360°"
-        ),
+            // MARK: Palette, Water & Physics
+            StudioShortcutEntry(
+                id: .togglePalette,
+                category: .paletteAndPhysics,
+                displayKeys: "P",
+                menuTitle: StudioL10n.string("Paleta física (P)"),
+                guideLabel: StudioL10n.string("Mostrar u ocultar la Paleta física y porcelana"),
+                canvasBinding: .singleCharacter("p")
+            ),
+            StudioShortcutEntry(
+                id: .rinseBrush,
+                category: .paletteAndPhysics,
+                displayKeys: "W",
+                menuTitle: StudioL10n.string("Vaso de agua · Enjuagar útil (W)"),
+                guideLabel: StudioL10n.string("Vaso de agua · enjuagar el útil (carga 0 %)"),
+                canvasBinding: .singleCharacter("w")
+            ),
+            StudioShortcutEntry(
+                id: .dryInstantly,
+                category: .paletteAndPhysics,
+                displayKeys: "D  /  ⌘D",
+                menuTitle: StudioL10n.string("Secar capa al instante"),
+                guideLabel: StudioL10n.string("Secar capa al instante (o ⌥+clic en Vaso)"),
+                menuBinding: MenuKeyBinding(key: "d", modifiers: [.command]),
+                canvasBinding: .singleCharacter("d")
+            ),
+            StudioShortcutEntry(
+                id: .sampleCanvasPhysical,
+                category: .paletteAndPhysics,
+                displayKeys: "I  /  ⌥⌘I",
+                menuTitle: StudioL10n.string("Muestreo físico del lienzo"),
+                guideLabel: StudioL10n.string("Muestrear receta física del soporte"),
+                menuBinding: MenuKeyBinding(key: "i", modifiers: [.command, .option]),
+                canvasBinding: .singleCharacter("i")
+            ),
+            StudioShortcutEntry(
+                id: .depositPigmentToTray,
+                category: .paletteAndPhysics,
+                displayKeys: StudioL10n.string("Arrastrar pastilla"),
+                menuTitle: StudioL10n.string("Depositar pigmento"),
+                guideLabel: StudioL10n.string("Depositar pigmento en la mesa de porcelana")
+            ),
+            StudioShortcutEntry(
+                id: .sampleTrayWithoutDisturbing,
+                category: .paletteAndPhysics,
+                displayKeys: StudioL10n.string("⌥ + Clic / Clic der."),
+                menuTitle: StudioL10n.string("Muestrear porcelana"),
+                guideLabel: StudioL10n.string("Muestrear porcelana sin alterar charcos")
+            ),
+            StudioShortcutEntry(
+                id: .gravitySpiritLevel,
+                category: .paletteAndPhysics,
+                displayKeys: StudioL10n.string("Clic en Inclinación"),
+                menuTitle: StudioL10n.string("Nivel de gravedad 360°"),
+                guideLabel: StudioL10n.string("Abrir nivel de inclinación / gravedad 360°")
+            ),
 
-        // MARK: Navigation & Canvas
-        StudioShortcutEntry(
-            id: .panCanvas,
-            category: .navigationAndCanvas,
-            displayKeys: "Espacio + Arrastrar",
-            menuTitle: "Desplazar el soporte",
-            guideLabel: "Desplazar el soporte (con el lienzo enfocado)",
-            canvasBinding: .spaceHold
-        ),
-        StudioShortcutEntry(
-            id: .rotateCanvasDrag,
-            category: .navigationAndCanvas,
-            displayKeys: "R + Arrastrar",
-            menuTitle: "Rotar pliego",
-            guideLabel: "Rotar pliego con imán a 0°",
-            canvasBinding: .singleCharacter("r")
-        ),
-        StudioShortcutEntry(
-            id: .rotateLeft15,
-            category: .navigationAndCanvas,
-            displayKeys: "⌥⌘[",
-            menuTitle: "Rotar −15°",
-            guideLabel: "Rotar pliego −15°",
-            menuBinding: MenuKeyBinding(key: "[", modifiers: [.command, .option])
-        ),
-        StudioShortcutEntry(
-            id: .rotateRight15,
-            category: .navigationAndCanvas,
-            displayKeys: "⌥⌘]",
-            menuTitle: "Rotar +15°",
-            guideLabel: "Rotar pliego +15°",
-            menuBinding: MenuKeyBinding(key: "]", modifiers: [.command, .option])
-        ),
-        StudioShortcutEntry(
-            id: .resetRotation,
-            category: .navigationAndCanvas,
-            displayKeys: "⌥⌘0",
-            menuTitle: "Restablecer rotación 0°",
-            guideLabel: "Restablecer rotación del pliego a 0°",
-            menuBinding: MenuKeyBinding(key: "0", modifiers: [.command, .option])
-        ),
-        StudioShortcutEntry(
-            id: .zoomIn,
-            category: .navigationAndCanvas,
-            displayKeys: "⌘=",
-            menuTitle: "Acercar",
-            guideLabel: "Acercar el pliego",
-            menuBinding: MenuKeyBinding(key: "=", modifiers: [.command])
-        ),
-        StudioShortcutEntry(
-            id: .zoomOut,
-            category: .navigationAndCanvas,
-            displayKeys: "⌘−",
-            menuTitle: "Alejar",
-            guideLabel: "Alejar el pliego",
-            menuBinding: MenuKeyBinding(key: "-", modifiers: [.command])
-        ),
-        StudioShortcutEntry(
-            id: .fitToWindow,
-            category: .navigationAndCanvas,
-            displayKeys: "0  /  ⌘0",
-            menuTitle: "Ajustar a ventana",
-            guideLabel: "Ajustar pliego a la ventana",
-            menuBinding: MenuKeyBinding(key: "0", modifiers: [.command]),
-            canvasBinding: .singleCharacter("0")
-        ),
-        StudioShortcutEntry(
-            id: .actualSize,
-            category: .navigationAndCanvas,
-            displayKeys: "⌘1",
-            menuTitle: "Tamaño real 100 %",
-            guideLabel: "Ver pliego al 100 % real",
-            menuBinding: MenuKeyBinding(key: "1", modifiers: [.command])
-        ),
-        StudioShortcutEntry(
-            id: .toggleFlipX,
-            category: .navigationAndCanvas,
-            displayKeys: "F  /  ⇧⌘F",
-            menuTitle: "Volteo espejo horizontal",
-            guideLabel: "Volteo espejo horizontal del lienzo",
-            menuBinding: MenuKeyBinding(key: "f", modifiers: [.command, .shift]),
-            canvasBinding: .singleCharacter("f")
-        ),
-        StudioShortcutEntry(
-            id: .referenceImagePanel,
-            category: .navigationAndCanvas,
-            displayKeys: "⇧⌘R",
-            menuTitle: "Imagen de referencia…",
-            guideLabel: "Mostrar u ocultar imagen de referencia",
-            menuBinding: MenuKeyBinding(key: "r", modifiers: [.command, .shift])
-        ),
-        StudioShortcutEntry(
-            id: .toggleFocusMode,
-            category: .navigationAndCanvas,
-            displayKeys: "⌃⌘F",
-            menuTitle: "Modo enfoque",
-            guideLabel: "Alternar modo enfoque (ocultar paneles)",
-            menuBinding: MenuKeyBinding(key: "f", modifiers: [.control, .command])
-        ),
+            // MARK: Navigation & Canvas
+            StudioShortcutEntry(
+                id: .panCanvas,
+                category: .navigationAndCanvas,
+                displayKeys: StudioL10n.string("Espacio + Arrastrar"),
+                menuTitle: StudioL10n.string("Desplazar el soporte"),
+                guideLabel: StudioL10n.string("Desplazar el soporte (con el lienzo enfocado)"),
+                canvasBinding: .spaceHold
+            ),
+            StudioShortcutEntry(
+                id: .rotateCanvasDrag,
+                category: .navigationAndCanvas,
+                displayKeys: StudioL10n.string("R + Arrastrar"),
+                menuTitle: StudioL10n.string("Rotar pliego"),
+                guideLabel: StudioL10n.string("Rotar pliego con imán a 0°"),
+                canvasBinding: .singleCharacter("r")
+            ),
+            StudioShortcutEntry(
+                id: .rotateLeft15,
+                category: .navigationAndCanvas,
+                displayKeys: "⌥⌘[",
+                menuTitle: StudioL10n.string("Rotar −15°"),
+                guideLabel: StudioL10n.string("Rotar pliego −15°"),
+                menuBinding: MenuKeyBinding(key: "[", modifiers: [.command, .option])
+            ),
+            StudioShortcutEntry(
+                id: .rotateRight15,
+                category: .navigationAndCanvas,
+                displayKeys: "⌥⌘]",
+                menuTitle: StudioL10n.string("Rotar +15°"),
+                guideLabel: StudioL10n.string("Rotar pliego +15°"),
+                menuBinding: MenuKeyBinding(key: "]", modifiers: [.command, .option])
+            ),
+            StudioShortcutEntry(
+                id: .resetRotation,
+                category: .navigationAndCanvas,
+                displayKeys: "⌥⌘0",
+                menuTitle: StudioL10n.string("Restablecer rotación 0°"),
+                guideLabel: StudioL10n.string("Restablecer rotación del pliego a 0°"),
+                menuBinding: MenuKeyBinding(key: "0", modifiers: [.command, .option])
+            ),
+            StudioShortcutEntry(
+                id: .zoomIn,
+                category: .navigationAndCanvas,
+                displayKeys: "⌘=",
+                menuTitle: StudioL10n.string("Acercar"),
+                guideLabel: StudioL10n.string("Acercar el pliego"),
+                menuBinding: MenuKeyBinding(key: "=", modifiers: [.command])
+            ),
+            StudioShortcutEntry(
+                id: .zoomOut,
+                category: .navigationAndCanvas,
+                displayKeys: "⌘−",
+                menuTitle: StudioL10n.string("Alejar"),
+                guideLabel: StudioL10n.string("Alejar el pliego"),
+                menuBinding: MenuKeyBinding(key: "-", modifiers: [.command])
+            ),
+            StudioShortcutEntry(
+                id: .fitToWindow,
+                category: .navigationAndCanvas,
+                displayKeys: "0  /  ⌘0",
+                menuTitle: StudioL10n.string("Ajustar a ventana"),
+                guideLabel: StudioL10n.string("Ajustar pliego a la ventana"),
+                menuBinding: MenuKeyBinding(key: "0", modifiers: [.command]),
+                canvasBinding: .singleCharacter("0")
+            ),
+            StudioShortcutEntry(
+                id: .actualSize,
+                category: .navigationAndCanvas,
+                displayKeys: "⌘1",
+                menuTitle: StudioL10n.string("Tamaño real 100 %"),
+                guideLabel: StudioL10n.string("Ver pliego al 100 % real"),
+                menuBinding: MenuKeyBinding(key: "1", modifiers: [.command])
+            ),
+            StudioShortcutEntry(
+                id: .toggleFlipX,
+                category: .navigationAndCanvas,
+                displayKeys: "F  /  ⇧⌘F",
+                menuTitle: StudioL10n.string("Volteo espejo horizontal"),
+                guideLabel: StudioL10n.string("Volteo espejo horizontal del lienzo"),
+                menuBinding: MenuKeyBinding(key: "f", modifiers: [.command, .shift]),
+                canvasBinding: .singleCharacter("f")
+            ),
+            StudioShortcutEntry(
+                id: .referenceImagePanel,
+                category: .navigationAndCanvas,
+                displayKeys: "⇧⌘R",
+                menuTitle: StudioL10n.string("Imagen de referencia…"),
+                guideLabel: StudioL10n.string("Mostrar u ocultar imagen de referencia"),
+                menuBinding: MenuKeyBinding(key: "r", modifiers: [.command, .shift])
+            ),
+            StudioShortcutEntry(
+                id: .toggleFocusMode,
+                category: .navigationAndCanvas,
+                displayKeys: "⌃⌘F",
+                menuTitle: StudioL10n.string("Modo enfoque"),
+                guideLabel: StudioL10n.string("Alternar modo enfoque (ocultar paneles)"),
+                menuBinding: MenuKeyBinding(key: "f", modifiers: [.control, .command])
+            ),
 
-        // MARK: Layers & File
-        StudioShortcutEntry(
-            id: .undo,
-            category: .layersAndFile,
-            displayKeys: "⌘Z",
-            menuTitle: "Deshacer",
-            guideLabel: "Deshacer última acción",
-            menuBinding: MenuKeyBinding(key: "z", modifiers: [.command])
-        ),
-        StudioShortcutEntry(
-            id: .redo,
-            category: .layersAndFile,
-            displayKeys: "⇧⌘Z",
-            menuTitle: "Rehacer",
-            guideLabel: "Rehacer acción",
-            menuBinding: MenuKeyBinding(key: "z", modifiers: [.command, .shift])
-        ),
-        StudioShortcutEntry(
-            id: .newLayer,
-            category: .layersAndFile,
-            displayKeys: "⇧⌘N",
-            menuTitle: "Nueva capa",
-            guideLabel: "Nueva capa sobre el soporte compartido",
-            menuBinding: MenuKeyBinding(key: "n", modifiers: [.command, .shift])
-        ),
-        StudioShortcutEntry(
-            id: .duplicateLayer,
-            category: .layersAndFile,
-            displayKeys: "⌘J",
-            menuTitle: "Duplicar capa activa",
-            guideLabel: "Duplicar capa activa",
-            menuBinding: MenuKeyBinding(key: "j", modifiers: [.command])
-        ),
-        StudioShortcutEntry(
-            id: .mergeLayerDown,
-            category: .layersAndFile,
-            displayKeys: "⌘E",
-            menuTitle: "Fusionar hacia abajo",
-            guideLabel: "Fusionar capa activa hacia abajo",
-            menuBinding: MenuKeyBinding(key: "e", modifiers: [.command])
-        ),
-        StudioShortcutEntry(
-            id: .newDocument,
-            category: .layersAndFile,
-            displayKeys: "⌘N",
-            menuTitle: "Nuevo pliego…",
-            guideLabel: "Crear nuevo pliego…",
-            menuBinding: MenuKeyBinding(key: "n", modifiers: [.command])
-        ),
-        StudioShortcutEntry(
-            id: .openDocument,
-            category: .layersAndFile,
-            displayKeys: "⌘O",
-            menuTitle: "Abrir .avpp…",
-            guideLabel: "Abrir obra .avpp…",
-            menuBinding: MenuKeyBinding(key: "o", modifiers: [.command])
-        ),
-        StudioShortcutEntry(
-            id: .saveDocument,
-            category: .layersAndFile,
-            displayKeys: "⌘S",
-            menuTitle: "Guardar .avpp",
-            guideLabel: "Guardar obra .avpp",
-            menuBinding: MenuKeyBinding(key: "s", modifiers: [.command])
-        ),
-        StudioShortcutEntry(
-            id: .saveDocumentAs,
-            category: .layersAndFile,
-            displayKeys: "⇧⌘S",
-            menuTitle: "Guardar como…",
-            guideLabel: "Guardar obra como…",
-            menuBinding: MenuKeyBinding(key: "s", modifiers: [.command, .shift])
-        ),
-        StudioShortcutEntry(
-            id: .exportImage,
-            category: .layersAndFile,
-            displayKeys: "⇧⌘E",
-            menuTitle: "Exportar imagen…",
-            guideLabel: "Exportar imagen PNG/JPEG Display P3…",
-            menuBinding: MenuKeyBinding(key: "e", modifiers: [.command, .shift])
-        ),
-        StudioShortcutEntry(
-            id: .closeWindow,
-            category: .layersAndFile,
-            displayKeys: "⌘W",
-            menuTitle: "Cerrar ventana",
-            guideLabel: "Cerrar ventana activa",
-            menuBinding: MenuKeyBinding(key: "w", modifiers: [.command])
-        ),
-        StudioShortcutEntry(
-            id: .preferences,
-            category: .layersAndFile,
-            displayKeys: "⌘,",
-            menuTitle: "Preferencias del estudio…",
-            guideLabel: "Abrir preferencias del estudio",
-            menuBinding: MenuKeyBinding(key: ",", modifiers: [.command])
-        ),
-        StudioShortcutEntry(
-            id: .shortcutsGuide,
-            category: .layersAndFile,
-            displayKeys: "⌘/",
-            menuTitle: "Guía del estudio y atajos…",
-            guideLabel: "Mostrar esta guía de atajos",
-            menuBinding: MenuKeyBinding(key: "/", modifiers: [.command])
-        ),
-    ]
-
-    private static let entriesByID: [StudioShortcutID: StudioShortcutEntry] = Dictionary(
-        uniqueKeysWithValues: all.map { ($0.id, $0) }
-    )
+            // MARK: Layers & File
+            StudioShortcutEntry(
+                id: .undo,
+                category: .layersAndFile,
+                displayKeys: "⌘Z",
+                menuTitle: StudioL10n.string("Deshacer"),
+                guideLabel: StudioL10n.string("Deshacer última acción"),
+                menuBinding: MenuKeyBinding(key: "z", modifiers: [.command])
+            ),
+            StudioShortcutEntry(
+                id: .redo,
+                category: .layersAndFile,
+                displayKeys: "⇧⌘Z",
+                menuTitle: StudioL10n.string("Rehacer"),
+                guideLabel: StudioL10n.string("Rehacer acción"),
+                menuBinding: MenuKeyBinding(key: "z", modifiers: [.command, .shift])
+            ),
+            StudioShortcutEntry(
+                id: .newLayer,
+                category: .layersAndFile,
+                displayKeys: "⇧⌘N",
+                menuTitle: StudioL10n.string("Nueva capa"),
+                guideLabel: StudioL10n.string("Nueva capa sobre el soporte compartido"),
+                menuBinding: MenuKeyBinding(key: "n", modifiers: [.command, .shift])
+            ),
+            StudioShortcutEntry(
+                id: .duplicateLayer,
+                category: .layersAndFile,
+                displayKeys: "⌘J",
+                menuTitle: StudioL10n.string("Duplicar capa activa"),
+                guideLabel: StudioL10n.string("Duplicar capa activa"),
+                menuBinding: MenuKeyBinding(key: "j", modifiers: [.command])
+            ),
+            StudioShortcutEntry(
+                id: .mergeLayerDown,
+                category: .layersAndFile,
+                displayKeys: "⌘E",
+                menuTitle: StudioL10n.string("Fusionar hacia abajo"),
+                guideLabel: StudioL10n.string("Fusionar capa activa hacia abajo"),
+                menuBinding: MenuKeyBinding(key: "e", modifiers: [.command])
+            ),
+            StudioShortcutEntry(
+                id: .newDocument,
+                category: .layersAndFile,
+                displayKeys: "⌘N",
+                menuTitle: StudioL10n.string("Nuevo pliego…"),
+                guideLabel: StudioL10n.string("Crear nuevo pliego…"),
+                menuBinding: MenuKeyBinding(key: "n", modifiers: [.command])
+            ),
+            StudioShortcutEntry(
+                id: .openDocument,
+                category: .layersAndFile,
+                displayKeys: "⌘O",
+                menuTitle: StudioL10n.string("Abrir .avpp…"),
+                guideLabel: StudioL10n.string("Abrir obra .avpp…"),
+                menuBinding: MenuKeyBinding(key: "o", modifiers: [.command])
+            ),
+            StudioShortcutEntry(
+                id: .saveDocument,
+                category: .layersAndFile,
+                displayKeys: "⌘S",
+                menuTitle: StudioL10n.string("Guardar .avpp"),
+                guideLabel: StudioL10n.string("Guardar obra .avpp"),
+                menuBinding: MenuKeyBinding(key: "s", modifiers: [.command])
+            ),
+            StudioShortcutEntry(
+                id: .saveDocumentAs,
+                category: .layersAndFile,
+                displayKeys: "⇧⌘S",
+                menuTitle: StudioL10n.string("Guardar como…"),
+                guideLabel: StudioL10n.string("Guardar obra como…"),
+                menuBinding: MenuKeyBinding(key: "s", modifiers: [.command, .shift])
+            ),
+            StudioShortcutEntry(
+                id: .exportImage,
+                category: .layersAndFile,
+                displayKeys: "⇧⌘E",
+                menuTitle: StudioL10n.string("Exportar imagen…"),
+                guideLabel: StudioL10n.string("Exportar imagen PNG/JPEG Display P3…"),
+                menuBinding: MenuKeyBinding(key: "e", modifiers: [.command, .shift])
+            ),
+            StudioShortcutEntry(
+                id: .closeWindow,
+                category: .layersAndFile,
+                displayKeys: "⌘W",
+                menuTitle: StudioL10n.string("Cerrar ventana"),
+                guideLabel: StudioL10n.string("Cerrar ventana activa"),
+                menuBinding: MenuKeyBinding(key: "w", modifiers: [.command])
+            ),
+            StudioShortcutEntry(
+                id: .preferences,
+                category: .layersAndFile,
+                displayKeys: "⌘,",
+                menuTitle: StudioL10n.string("Preferencias del estudio…"),
+                guideLabel: StudioL10n.string("Abrir preferencias del estudio"),
+                menuBinding: MenuKeyBinding(key: ",", modifiers: [.command])
+            ),
+            StudioShortcutEntry(
+                id: .shortcutsGuide,
+                category: .layersAndFile,
+                displayKeys: "⌘/",
+                menuTitle: StudioL10n.string("Guía del estudio y atajos…"),
+                guideLabel: StudioL10n.string("Mostrar esta guía de atajos"),
+                menuBinding: MenuKeyBinding(key: "/", modifiers: [.command])
+            ),
+        ]
+    }
 
     public static func entry(for id: StudioShortcutID) -> StudioShortcutEntry {
-        guard let resolved = entriesByID[id] else {
+        guard let resolved = all.first(where: { $0.id == id }) else {
             preconditionFailure("Missing ShortcutsCatalog entry for \(id.rawValue)")
         }
         return resolved

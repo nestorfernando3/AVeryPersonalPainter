@@ -48,8 +48,8 @@ struct AquaToolDockView: View {
             dockButton(
                 id: "waterBrush",
                 isActive: isToolActive(.waterBrush),
-                help: "Pincel de Agua · rehumedece, funde y crea floraciones",
-                accessibilityLabel: "Pincel de Agua"
+                help: StudioL10n.string("Pincel de Agua · rehumedece, funde y crea floraciones"),
+                accessibilityLabel: StudioL10n.string("Pincel de Agua")
             ) {
                 model.selectTool(.waterBrush)
             } icon: { active in
@@ -62,8 +62,8 @@ struct AquaToolDockView: View {
             dockButton(
                 id: "watercolorSplatter",
                 isActive: isToolActive(.watercolorSplatter),
-                help: "Salpicadura · gotas y rocío húmedo",
-                accessibilityLabel: "Salpicadura"
+                help: StudioL10n.string("Salpicadura · gotas y rocío húmedo"),
+                accessibilityLabel: StudioL10n.string("Salpicadura")
             ) {
                 model.selectTool(.watercolorSplatter)
             } icon: { active in
@@ -76,8 +76,8 @@ struct AquaToolDockView: View {
             dockButton(
                 id: "watercolorFlat",
                 isActive: isToolActive(.watercolorFlat),
-                help: "Pincel Plano · cincel angular y aristas nítidas",
-                accessibilityLabel: "Pincel Plano"
+                help: StudioL10n.string("Pincel Plano · cincel angular y aristas nítidas"),
+                accessibilityLabel: StudioL10n.string("Pincel Plano")
             ) {
                 model.selectTool(.watercolorFlat)
             } icon: { active in
@@ -90,8 +90,8 @@ struct AquaToolDockView: View {
             dockButton(
                 id: "watercolorRound",
                 isActive: isToolActive(.watercolorRound),
-                help: "Pincel Redondo · marta natural de punta equilibrada",
-                accessibilityLabel: "Pincel Redondo"
+                help: StudioL10n.string("Pincel Redondo · marta natural de punta equilibrada"),
+                accessibilityLabel: StudioL10n.string("Pincel Redondo")
             ) {
                 model.selectTool(.watercolorRound)
             } icon: { active in
@@ -104,8 +104,8 @@ struct AquaToolDockView: View {
             dockButton(
                 id: "watercolorLiner",
                 isActive: isToolActive(.watercolorLiner),
-                help: "Delineador · rigger fino para detalles botánicos",
-                accessibilityLabel: "Delineador"
+                help: StudioL10n.string("Delineador · rigger fino para detalles botánicos"),
+                accessibilityLabel: StudioL10n.string("Delineador")
             ) {
                 model.selectTool(.watercolorLiner)
             } icon: { active in
@@ -118,8 +118,8 @@ struct AquaToolDockView: View {
             dockButton(
                 id: "absorbentSponge",
                 isActive: isToolActive(.absorbentSponge) || (model.stylusEraserActive && !model.selectedTool.isDryMedia),
-                help: "Esponja Porosa · levanta charcos, nubes y luces",
-                accessibilityLabel: "Esponja Porosa"
+                help: StudioL10n.string("Esponja Porosa · levanta charcos, nubes y luces"),
+                accessibilityLabel: StudioL10n.string("Esponja Porosa")
             ) {
                 model.selectTool(.absorbentSponge)
             } icon: { active in
@@ -132,8 +132,8 @@ struct AquaToolDockView: View {
             dockButton(
                 id: "eyedropper",
                 isActive: false,
-                help: "Cuentagotas físico del lienzo (I)",
-                accessibilityLabel: "Cuentagotas físico"
+                help: StudioL10n.string("Cuentagotas físico del lienzo (I)"),
+                accessibilityLabel: StudioL10n.string("Cuentagotas físico")
             ) {
                 model.requestPhysicalCanvasSample()
             } icon: { _ in
@@ -146,8 +146,8 @@ struct AquaToolDockView: View {
             dockButton(
                 id: "mistSpray",
                 isActive: false,
-                help: "Rociador · humedecer todo el soporte",
-                accessibilityLabel: "Humedecer todo el soporte"
+                help: StudioL10n.string("Rociador · humedecer todo el soporte"),
+                accessibilityLabel: StudioL10n.string("Humedecer todo el soporte")
             ) {
                 model.wetEntireSupport()
             } icon: { _ in
@@ -160,8 +160,8 @@ struct AquaToolDockView: View {
             dockButton(
                 id: "gouacheOpaque",
                 isActive: isToolActive(.gouacheOpaque),
-                help: "Gouache Cubriente · cuerpo cremoso y mate",
-                accessibilityLabel: "Gouache Cubriente"
+                help: StudioL10n.string("Gouache Cubriente · cuerpo cremoso y mate"),
+                accessibilityLabel: StudioL10n.string("Gouache Cubriente")
             ) {
                 model.selectTool(.gouacheOpaque)
             } icon: { active in
@@ -179,8 +179,8 @@ struct AquaToolDockView: View {
             dockButton(
                 id: "clearBin",
                 isActive: false,
-                help: "Limpiar capa activa",
-                accessibilityLabel: "Limpiar capa activa"
+                help: StudioL10n.string("Limpiar capa activa"),
+                accessibilityLabel: StudioL10n.string("Limpiar capa activa")
             ) {
                 model.clearCanvas()
             } icon: { _ in
@@ -211,9 +211,9 @@ struct AquaToolDockView: View {
             isActive: isPopoverOpen,
             usesMatchedDockLens: false,
             help: isToolModified
-                ? "Dinámica del útil (útil ajustado · clic para afinar o restablecer)"
-                : "Dinámica del útil y curva de presión",
-            accessibilityLabel: "Dinámica del útil"
+                ? StudioL10n.string("Dinámica del útil (útil ajustado · clic para afinar o restablecer)")
+                : StudioL10n.string("Dinámica del útil y curva de presión"),
+            accessibilityLabel: StudioL10n.string("Dinámica del útil")
         ) {
             if reduceMotion {
                 model.isBrushDynamicsPopoverOpen.toggle()

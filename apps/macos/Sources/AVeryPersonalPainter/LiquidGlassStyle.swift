@@ -34,9 +34,132 @@ enum LiquidGlassMotion {
     static let strokeDim = Animation.easeOut(duration: 0.16)
 }
 
-/// Centralized optical lighting, Fresnel bezel, and adaptive contrast tokens for both
-/// *Claro piedra* (Light) and *Oscuro neutro* (Dark) studio themes.
+/// Centralized optical lighting, Fresnel bezel, typography scale, and adaptive Display P3 color tokens
+/// for both *Claro piedra* (Light) and *Oscuro neutro* (Dark) studio themes.
 enum LiquidGlassTokens {
+    // MARK: - Semantic Typography Scale
+
+    enum Typography {
+        static let aboutTitle = Font.system(size: 19, weight: .semibold)
+        static let sheetTitle = Font.system(size: 16, weight: .semibold)
+        static let panelTitle = Font.system(size: 13.5, weight: .semibold)
+        static let panelHeading = Font.system(size: 13, weight: .semibold)
+        static let controlTitle = Font.system(size: 12, weight: .semibold)
+        static let body = Font.system(size: 11.5, weight: .regular)
+        static let bodyMedium = Font.system(size: 11.5, weight: .medium)
+        static let bodySemibold = Font.system(size: 11.5, weight: .semibold)
+        static let label = Font.system(size: 11, weight: .regular)
+        static let labelMedium = Font.system(size: 11, weight: .medium)
+        static let labelSemibold = Font.system(size: 11, weight: .semibold)
+        static let compactMedium = Font.system(size: 10.5, weight: .medium)
+        static let compactSemibold = Font.system(size: 10.5, weight: .semibold)
+        static let sectionHeader = Font.system(size: 10, weight: .semibold)
+        static let caption = Font.system(size: 10, weight: .regular)
+        static let captionMedium = Font.system(size: 10, weight: .medium)
+        static let captionSemibold = Font.system(size: 10, weight: .semibold)
+        static let micro = Font.system(size: 9.5, weight: .regular)
+        static let microMedium = Font.system(size: 9.5, weight: .medium)
+        static let microSemibold = Font.system(size: 9.5, weight: .semibold)
+        static let tiny = Font.system(size: 9, weight: .medium)
+        static let tinySemibold = Font.system(size: 9, weight: .semibold)
+        static let nano = Font.system(size: 8.5, weight: .semibold)
+
+        static let monoBody = Font.system(size: 11, weight: .regular, design: .monospaced)
+        static let monoMetric = Font.system(size: 11, weight: .semibold, design: .monospaced)
+        static let monoLabel = Font.system(size: 10.5, weight: .semibold, design: .monospaced)
+        static let monoBadge = Font.system(size: 10, weight: .semibold, design: .monospaced)
+        static let monoCaption = Font.system(size: 9.5, weight: .regular, design: .monospaced)
+        static let monoCaptionSemibold = Font.system(size: 9.5, weight: .semibold, design: .monospaced)
+        static let monoMicro = Font.system(size: 9, weight: .medium, design: .monospaced)
+        static let roundedHUD = Font.system(size: 11, design: .rounded)
+        static let roundedChip = Font.system(size: 10, weight: .semibold, design: .rounded)
+
+        static let iconLarge = Font.system(size: 15, weight: .semibold)
+        static let iconMedium = Font.system(size: 14, weight: .medium)
+        static let iconStandard = Font.system(size: 13, weight: .semibold)
+        static let iconCompact = Font.system(size: 12, weight: .medium)
+        static let iconSmall = Font.system(size: 11, weight: .medium)
+        static let iconMicro = Font.system(size: 9.5, weight: .semibold)
+    }
+
+    // MARK: - Semantic Display P3 Color Tokens
+
+    enum Palette {
+        static func wetActive(for scheme: ColorScheme) -> Color {
+            scheme == .dark
+                ? Color(.displayP3, red: 0.36, green: 0.78, blue: 1.0, opacity: 1.0)
+                : Color(.displayP3, red: 0.08, green: 0.50, blue: 0.88, opacity: 1.0)
+        }
+
+        static func warningAmber(for scheme: ColorScheme) -> Color {
+            scheme == .dark
+                ? Color(.displayP3, red: 0.98, green: 0.76, blue: 0.34, opacity: 1.0)
+                : Color(.displayP3, red: 0.82, green: 0.50, blue: 0.06, opacity: 1.0)
+        }
+
+        static func dryNeutral(for scheme: ColorScheme) -> Color {
+            scheme == .dark
+                ? Color(.displayP3, red: 0.62, green: 0.63, blue: 0.65, opacity: 0.78)
+                : Color(.displayP3, red: 0.48, green: 0.47, blue: 0.45, opacity: 0.72)
+        }
+
+        static func studioGold(for scheme: ColorScheme) -> Color {
+            scheme == .dark
+                ? Color(.displayP3, red: 0.98, green: 0.80, blue: 0.34, opacity: 1.0)
+                : Color(.displayP3, red: 0.80, green: 0.56, blue: 0.08, opacity: 1.0)
+        }
+
+        static func destructive(for scheme: ColorScheme) -> Color {
+            scheme == .dark
+                ? Color(.displayP3, red: 1.0, green: 0.44, blue: 0.42, opacity: 1.0)
+                : Color(.displayP3, red: 0.80, green: 0.16, blue: 0.16, opacity: 1.0)
+        }
+
+        static func healthyGreen(for scheme: ColorScheme) -> Color {
+            scheme == .dark
+                ? Color(.displayP3, red: 0.36, green: 0.86, blue: 0.54, opacity: 1.0)
+                : Color(.displayP3, red: 0.12, green: 0.62, blue: 0.34, opacity: 1.0)
+        }
+
+        static func atelierOchre(for scheme: ColorScheme) -> Color {
+            scheme == .dark
+                ? Color(.displayP3, red: 0.92, green: 0.72, blue: 0.44, opacity: 1.0)
+                : Color(.displayP3, red: 0.72, green: 0.44, blue: 0.16, opacity: 1.0)
+        }
+
+        static func graphiteSlate(for scheme: ColorScheme) -> Color {
+            scheme == .dark
+                ? Color(.displayP3, red: 0.72, green: 0.74, blue: 0.78, opacity: 1.0)
+                : Color(.displayP3, red: 0.30, green: 0.31, blue: 0.34, opacity: 1.0)
+        }
+
+        static func neutralBadgeFill(for scheme: ColorScheme) -> Color {
+            scheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.055)
+        }
+
+        static func paperSilhouetteFill(for scheme: ColorScheme, isSelected: Bool) -> LinearGradient {
+            if scheme == .dark {
+                return LinearGradient(
+                    colors: [
+                        Color(.displayP3, red: 0.94, green: 0.93, blue: 0.90, opacity: isSelected ? 0.96 : 0.78),
+                        Color(.displayP3, red: 0.86, green: 0.85, blue: 0.81, opacity: isSelected ? 0.92 : 0.70),
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            } else {
+                return LinearGradient(
+                    colors: [
+                        Color(.displayP3, red: 0.995, green: 0.992, blue: 0.985, opacity: 1.0),
+                        Color(.displayP3, red: 0.945, green: 0.938, blue: 0.920, opacity: 1.0),
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            }
+        }
+    }
+
     /// High-contrast optical accent foreground for active pills, badges, and links in both themes.
     /// Prevents deep system-blue-on-dark-glass muddiness in Dark Mode while staying crisp in Light Mode.
     static func accentForeground(for scheme: ColorScheme) -> Color {
@@ -1137,7 +1260,7 @@ struct LiquidGlassKeycap: View {
 
     var body: some View {
         Text(text)
-            .font(.system(size: 9, weight: .semibold, design: .monospaced))
+            .font(LiquidGlassTokens.Typography.monoMicro)
             .monospacedDigit()
             .foregroundStyle(isActive ? accent : .secondary)
             .padding(.horizontal, 6)
@@ -1147,7 +1270,7 @@ struct LiquidGlassKeycap: View {
                     .fill(
                         isActive
                             ? accent.opacity(colorScheme == .dark ? 0.24 : 0.16)
-                            : (colorScheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.055))
+                            : LiquidGlassTokens.Palette.neutralBadgeFill(for: colorScheme)
                     )
             )
             .overlay(
@@ -1843,7 +1966,7 @@ struct AquaGlassToggle: View {
                 HStack(alignment: .center, spacing: 6) {
                     if let systemImage {
                         Image(systemName: systemImage)
-                            .font(.system(size: 11, weight: .medium))
+                            .font(LiquidGlassTokens.Typography.labelMedium)
                             .foregroundStyle(
                                 isOn
                                     ? AnyShapeStyle(LiquidGlassTokens.accentForeground(for: colorScheme))
@@ -1854,7 +1977,7 @@ struct AquaGlassToggle: View {
                     }
 
                     Text(title)
-                        .font(.system(size: 10.5, weight: .medium))
+                        .font(LiquidGlassTokens.Typography.compactMedium)
                         .foregroundStyle(.primary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.88)

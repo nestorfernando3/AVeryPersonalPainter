@@ -72,15 +72,15 @@ struct GravityLevelView: View {
                             .rotationEffect(.degrees(angle))
                     }
 
-                    // Crisp subtle cardinal micro-markers (N, S, E, O) tucked neatly inside perimeter ring
+                    // Crisp subtle cardinal micro-markers tucked neatly inside perimeter ring
                     Group {
-                        Text("N")
+                        Text(StudioL10n.string("N"))
                             .position(x: center.x, y: cardinalInset)
-                        Text("S")
+                        Text(StudioL10n.string("S"))
                             .position(x: center.x, y: dialDiameter - cardinalInset)
-                        Text("E")
+                        Text(StudioL10n.string("E"))
                             .position(x: dialDiameter - cardinalInset, y: center.y)
-                        Text("O")
+                        Text(StudioL10n.string("O"))
                             .position(x: cardinalInset, y: center.y)
                     }
                     .font(.system(size: 7.5, weight: .semibold, design: .rounded))
@@ -231,9 +231,9 @@ struct GravityLevelView: View {
                         }
                 )
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Nivel de inclinación del soporte")
+                .accessibilityLabel(StudioL10n.string("Nivel de inclinación del soporte"))
                 .accessibilityValue("\(angleLabel), \(directionLabel)")
-                .accessibilityHint("Usa las flechas para inclinar el soporte en 360 grados o Inicio para nivelar a 0 grados")
+                .accessibilityHint(StudioL10n.string("Usa las flechas para inclinar el soporte en 360 grados o Inicio para nivelar a 0 grados"))
                 .accessibilityAdjustableAction { direction in
                     switch direction {
                     case .increment:
@@ -244,18 +244,18 @@ struct GravityLevelView: View {
                         break
                     }
                 }
-                .accessibilityAction(named: Text("Restablecer a 0° plano")) {
+                .accessibilityAction(named: Text(StudioL10n.string("Restablecer a 0° plano"))) {
                     model.resetGravity()
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
                     Text(angleLabel)
-                        .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                        .font(LiquidGlassTokens.Typography.controlTitle)
                         .monospacedDigit()
                         .foregroundStyle(.primary)
 
                     Text(directionLabel)
-                        .font(.system(size: 10))
+                        .font(LiquidGlassTokens.Typography.caption)
                         .foregroundStyle(.secondary)
 
                     Button {
@@ -268,8 +268,8 @@ struct GravityLevelView: View {
                             }
                         }
                     } label: {
-                        Text("0° Plano")
-                            .font(.system(size: 10.5, weight: .medium))
+                        Text(StudioL10n.string("0° Plano"))
+                            .font(LiquidGlassTokens.Typography.compactMedium)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 3)
                     }
@@ -301,18 +301,18 @@ struct GravityLevelView: View {
 
     private var directionLabel: String {
         if isFlat {
-            return "Soporte horizontal"
+            return StudioL10n.string("Soporte horizontal")
         }
         let angle = atan2(Double(model.gravityY), Double(model.gravityX)) * 180.0 / .pi
         switch angle {
-        case -22.5..<22.5: return "Escurre hacia E"
-        case 22.5..<67.5: return "Escurre hacia SE"
-        case 67.5..<112.5: return "Escurre hacia S"
-        case 112.5..<157.5: return "Escurre hacia SO"
-        case -67.5..<(-22.5): return "Escurre hacia NE"
-        case -112.5..<(-67.5): return "Escurre hacia N"
-        case -157.5..<(-112.5): return "Escurre hacia NO"
-        default: return "Escurre hacia O"
+        case -22.5..<22.5: return StudioL10n.string("Escurre hacia E")
+        case 22.5..<67.5: return StudioL10n.string("Escurre hacia SE")
+        case 67.5..<112.5: return StudioL10n.string("Escurre hacia S")
+        case 112.5..<157.5: return StudioL10n.string("Escurre hacia SO")
+        case -67.5..<(-22.5): return StudioL10n.string("Escurre hacia NE")
+        case -112.5..<(-67.5): return StudioL10n.string("Escurre hacia N")
+        case -157.5..<(-112.5): return StudioL10n.string("Escurre hacia NO")
+        default: return StudioL10n.string("Escurre hacia O")
         }
     }
 

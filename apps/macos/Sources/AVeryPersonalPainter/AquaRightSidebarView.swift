@@ -135,7 +135,7 @@ struct AquaRightSidebarView: View {
     private var primaryWaterSlidersSection: some View {
         VStack(alignment: .leading, spacing: 17) {
             AtelierSlider(
-                title: "Flujo de agua",
+                title: StudioL10n.string("Flujo de agua"),
                 valueText: "\(Int((model.brushWater * 100.0).rounded()))%",
                 value: Binding(
                     get: { Double(model.brushWater) },
@@ -149,7 +149,7 @@ struct AquaRightSidebarView: View {
             )
 
             AtelierSlider(
-                title: "Dilución de pigmento",
+                title: StudioL10n.string("Dilución de pigmento"),
                 valueText: "\(Int((model.brushLoad * 100.0).rounded()))%",
                 value: Binding(
                     get: { Double(model.brushLoad) },
@@ -163,7 +163,7 @@ struct AquaRightSidebarView: View {
             )
 
             AtelierSlider(
-                title: "Humedad del papel (%HR)",
+                title: StudioL10n.string("Humedad del papel (%HR)"),
                 valueText: "\(Int((model.paperHumidity * 100.0).rounded()))%",
                 value: Binding(
                     get: { Double(model.paperHumidity) },
@@ -182,7 +182,7 @@ struct AquaRightSidebarView: View {
             )
 
             AtelierSlider(
-                title: "Velocidad de secado",
+                title: StudioL10n.string("Velocidad de secado"),
                 valueText: "\(model.dryingSpeed.formatted(.number.precision(.fractionLength(1))))×",
                 value: Binding(
                     get: { Double(model.dryingSpeed) },
@@ -209,7 +209,7 @@ struct AquaRightSidebarView: View {
 
             // 1. Granulación (compact single-line horizontal row)
             AtelierSlider(
-                title: "Granulación",
+                title: StudioL10n.string("Granulación"),
                 valueText: "\(Int((model.brushDynamics.granulationBoost * 100.0).rounded()))%",
                 value: Binding(
                     get: { Double(model.brushDynamics.granulationBoost) },
@@ -226,7 +226,7 @@ struct AquaRightSidebarView: View {
 
             // 2. Inclinación del lienzo (compact single-line rising triangle ramp + title-tap 360° popover)
             AtelierRampSlider(
-                title: "Inclinación del lienzo",
+                title: StudioL10n.string("Inclinación del lienzo"),
                 valueText: "\(Int(model.gravityAngleDegrees.rounded()))°",
                 value: Binding(
                     get: { Double(model.gravityTiltFraction) },
@@ -245,8 +245,8 @@ struct AquaRightSidebarView: View {
             )
             .popover(isPresented: _isGravityPopoverOpen.projectedValue, arrowEdge: onRight ? .leading : .trailing) {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("INCLINACIÓN Y GRAVEDAD 360°")
-                        .font(.system(size: 9.5, weight: .semibold))
+                    Text(StudioL10n.string("INCLINACIÓN Y GRAVEDAD 360°"))
+                        .font(LiquidGlassTokens.Typography.microSemibold)
                         .tracking(0.7)
                         .foregroundStyle(.secondary)
 
@@ -256,12 +256,12 @@ struct AquaRightSidebarView: View {
                 .frame(width: 248)
                 .liquidGlassPopoverSurface()
             }
-            .help("Arrastra la rampa o pulsa el título para abrir el nivel esférico 360°")
+            .help(StudioL10n.string("Arrastra la rampa o pulsa el título para abrir el nivel esférico 360°"))
             .frame(maxWidth: .infinity)
 
             // 3. Floración de pigmento (compact single-line horizontal row)
             AtelierSlider(
-                title: "Floración de pigmento",
+                title: StudioL10n.string("Floración de pigmento"),
                 valueText: "\(Int((model.brushDynamics.flow * 100.0).rounded()))%",
                 value: Binding(
                     get: { Double(model.brushDynamics.flow) },
@@ -278,17 +278,17 @@ struct AquaRightSidebarView: View {
 
             // 4. Flujo húmedo sobre húmedo (compact single-line glass pill toggle)
             AquaGlassToggle(
-                "Flujo húmedo sobre húmedo",
+                StudioL10n.string("Flujo húmedo sobre húmedo"),
                 isOn: $model.wetOnWetFlowEnabled,
-                help: "Mantiene el agua activa sin evaporarse para mezclas húmedo sobre húmedo"
+                help: StudioL10n.string("Mantiene el agua activa sin evaporarse para mezclas húmedo sobre húmedo")
             )
             .frame(maxWidth: .infinity)
 
             // 5. Fricción pincel seco (compact single-line glass pill toggle)
             AquaGlassToggle(
-                "Fricción pincel seco",
+                StudioL10n.string("Fricción pincel seco"),
                 isOn: $model.dryBrushFrictionEnabled,
-                help: "Aumenta la fricción sobre el grano del algodón para trazos de pincel seco"
+                help: StudioL10n.string("Aumenta la fricción sobre el grano del algodón para trazos de pincel seco")
             )
             .frame(maxWidth: .infinity)
         }
@@ -312,14 +312,14 @@ struct AquaRightSidebarView: View {
 
         return HStack(alignment: .center, spacing: 6) {
             VStack(alignment: .leading, spacing: 1.5) {
-                Text("FÍSICA DEL ESTUDIO")
-                    .font(.system(size: 10.5, weight: .semibold))
+                Text(StudioL10n.string("FÍSICA DEL ESTUDIO"))
+                    .font(LiquidGlassTokens.Typography.compactSemibold)
                     .tracking(0.5)
                     .foregroundStyle(.primary)
                     .lineLimit(1)
 
-                Text("Otras configuraciones")
-                    .font(.system(size: 9, weight: .regular))
+                Text(StudioL10n.string("Otras configuraciones"))
+                    .font(LiquidGlassTokens.Typography.tiny)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
@@ -345,7 +345,7 @@ struct AquaRightSidebarView: View {
                     }
 
                     Image(systemName: "slider.vertical.3")
-                        .font(.system(size: 10.5, weight: .medium))
+                        .font(LiquidGlassTokens.Typography.compactMedium)
                         .foregroundStyle(isDynamicsPopoverOpen ? .primary : .secondary)
                         .opacity(0.72)
 
@@ -369,8 +369,8 @@ struct AquaRightSidebarView: View {
             .popover(isPresented: _isDynamicsPopoverOpen.projectedValue, arrowEdge: onRight ? .leading : .trailing) {
                 BrushDynamicsPopoverView(model: model)
             }
-            .help("Dinámica avanzada y curva de presión del útil")
-            .accessibilityLabel("Dinámica del útil")
+            .help(StudioL10n.string("Dinámica avanzada y curva de presión del útil"))
+            .accessibilityLabel(StudioL10n.string("Dinámica del útil"))
         }
     }
 }

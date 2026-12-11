@@ -90,12 +90,12 @@ struct StudioModelTests {
         }
 
         #expect(!model.hasUnsavedChanges)
-        #expect(model.documentDisplayTitle == "Obra sin título")
+        #expect(model.documentDisplayTitle == StudioL10n.string("Obra sin título"))
 
         // Marking dirty notifies window metadata
         model.markDocumentDirty()
         #expect(model.hasUnsavedChanges)
-        #expect(metadataEvents.last?.0 == "Obra sin título")
+        #expect(metadataEvents.last?.0 == StudioL10n.string("Obra sin título"))
         #expect(metadataEvents.last?.1 == true)
 
         // Creating a new sheet clears dirty flag and resets URL
@@ -522,10 +522,10 @@ struct StudioModelTests {
 
         // Non-confusing Mop icon & zero abbreviated truncations
         #expect(ToolChoice.watercolorMop.symbolName != "drop.triangle.fill")
-        #expect(ToolChoice.willowCharcoal.compactChipLabel == "Carbón")
-        #expect(ToolChoice.kneadedEraser.compactChipLabel == "Borrador")
-        #expect(HandednessChoice.rightHanded.label == "Diestro")
-        #expect(HandednessChoice.leftHanded.label == "Zurdo")
+        #expect(ToolChoice.willowCharcoal.compactChipLabel == StudioL10n.string("Carbón"))
+        #expect(ToolChoice.kneadedEraser.compactChipLabel == StudioL10n.string("Borrador"))
+        #expect(HandednessChoice.rightHanded.label == StudioL10n.string("Diestro"))
+        #expect(HandednessChoice.leftHanded.label == StudioL10n.string("Zurdo"))
 
         // Reference physical pigment matcher maps Ultramarine blue P3 sample cleanly
         if let pb29 = model.factoryPigments.first {
@@ -662,8 +662,8 @@ struct StudioModelTests {
         #expect(replacedIdx == 1)
         #expect(model.savedMixtures[0]?.pigmentWeightsByKey?[umber.stableKey] != nil)
         #expect(model.savedMixtures[1]?.recipe.dominantSlot == 12)
-        #expect(model.toast?.message == "Pocillo 2 reemplazado")
-        #expect(model.toast?.detail == "Reemplazó «\(slot1OldName)»")
+        #expect(model.toast?.message == StudioL10n.string("Pocillo \(2) reemplazado"))
+        #expect(model.toast?.detail == StudioL10n.string("Reemplazó «\(slot1OldName)»"))
 
         // Per-tool memories & Limited Harmony persist across StudioModel relaunch
         model.selectTool(.watercolorRound)
@@ -937,7 +937,7 @@ struct StudioModelTests {
         model.commitPaperHumidity(0.78)
         #expect(abs(model.paperHumidity - 0.78) < 1e-5)
         #expect(model.hasUnsavedChanges)
-        #expect(model.toast?.message != "Secado físico completado")
+        #expect(model.toast?.message != StudioL10n.string("Secado físico completado"))
 
         // Boundary 0.05 still wets rather than drying
         model.createNewDocument(preset: .preset2K, support: .coldPress, warmth: 0.35)
@@ -945,7 +945,7 @@ struct StudioModelTests {
         model.commitPaperHumidity(0.05)
         #expect(abs(model.paperHumidity - 0.05) < 1e-5)
         #expect(model.hasUnsavedChanges)
-        #expect(model.toast?.message != "Secado físico completado")
+        #expect(model.toast?.message != StudioL10n.string("Secado físico completado"))
 
         // Committing > 1.0 clamps to 1.0 and wets
         model.commitPaperHumidity(1.9)
@@ -957,7 +957,7 @@ struct StudioModelTests {
         model.commitPaperHumidity(0.04)
         #expect(abs(model.paperHumidity - 0.0) < 1e-5)
         #expect(model.hasUnsavedChanges)
-        #expect(model.toast?.message == "Secado físico completado")
+        #expect(model.toast?.message == StudioL10n.string("Secado físico completado"))
 
         // Negative and NaN commit values clamp safely to dry path
         model.paperHumidity = 0.80
@@ -1456,8 +1456,8 @@ struct StudioModelTests {
             customOpacity: .semiOpaque,
             hasUserAssignedName: false
         )
-        #expect(unnamedSlot14.shortDisplayName == "Mío 1")
-        #expect(unnamedSlot15.shortDisplayName == "Mío 2")
+        #expect(unnamedSlot14.shortDisplayName == StudioL10n.string("Mío 1"))
+        #expect(unnamedSlot15.shortDisplayName == StudioL10n.string("Mío 2"))
 
         // User-assigned name literally named "Tono personal" is respected instead of being rejected by a magic literal check
         let explicitlyNamedSpanish = PigmentMetadata(

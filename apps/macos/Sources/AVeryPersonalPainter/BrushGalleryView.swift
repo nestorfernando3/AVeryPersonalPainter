@@ -192,9 +192,7 @@ struct BrushGalleryView: View {
     }
 
     private var headerBar: some View {
-        let starTint: Color = colorScheme == .dark
-            ? Color(.displayP3, red: 1.0, green: 0.80, blue: 0.30, opacity: 1.0)
-            : Color(.displayP3, red: 0.72, green: 0.42, blue: 0.06, opacity: 1.0)
+        let starTint = LiquidGlassTokens.Palette.studioGold(for: colorScheme)
 
         return HStack(spacing: 10) {
             ToolGlyph(
@@ -202,16 +200,16 @@ struct BrushGalleryView: View {
                 size: 18,
                 tint: accentForeground
             )
-                .frame(width: 30, height: 30)
-                .liquidGlassCard(cornerRadius: 9.5, isSelected: true, accent: accentForeground)
+            .frame(width: 30, height: 30)
+            .liquidGlassCard(cornerRadius: 9.5, isSelected: true, accent: accentForeground)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("GALERÍA DE ÚTILES")
-                    .font(.system(size: 10, weight: .semibold))
+                Text(StudioL10n.string("GALERÍA DE ÚTILES"))
+                    .font(LiquidGlassTokens.Typography.sectionHeader)
                     .tracking(0.9)
                     .foregroundStyle(colorScheme == .dark ? Color.primary.opacity(0.76) : Color.secondary)
-                Text("18 instrumentos físicos · \(model.selectedTool.name)")
-                    .font(.system(size: 12, weight: .semibold))
+                Text(StudioL10n.string("18 instrumentos físicos · \(model.selectedTool.name)"))
+                    .font(LiquidGlassTokens.Typography.controlTitle)
                     .foregroundStyle(.primary)
                     .lineLimit(1)
             }
@@ -220,10 +218,10 @@ struct BrushGalleryView: View {
 
             HStack(spacing: 3) {
                 Image(systemName: "star.fill")
-                    .font(.system(size: 8.5, weight: .bold))
+                    .font(LiquidGlassTokens.Typography.nano)
                     .foregroundStyle(starTint)
-                Text("\(model.favoriteTools.count)/\(StudioModel.maxFavoriteTools)")
-                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                Text(verbatim: "\(model.favoriteTools.count)/\(StudioModel.maxFavoriteTools)")
+                    .font(LiquidGlassTokens.Typography.monoCaptionSemibold)
                     .monospacedDigit()
                     .foregroundStyle(colorScheme == .dark ? Color.primary.opacity(0.94) : .secondary)
             }
@@ -237,9 +235,9 @@ struct BrushGalleryView: View {
                 Capsule()
                     .strokeBorder(LiquidGlassTokens.bezelRim(for: colorScheme), lineWidth: 0.7)
             )
-            .help("Haz clic en la estrella de cualquier útil para fijarlo en los 6 favoritos")
+            .help(StudioL10n.string("Haz clic en la estrella de cualquier útil para fijarlo en los 6 favoritos"))
             .accessibilityElement(children: .combine)
-            .accessibilityLabel("Útiles favoritos: \(model.favoriteTools.count) de \(StudioModel.maxFavoriteTools)")
+            .accessibilityLabel(StudioL10n.string("Útiles favoritos: \(model.favoriteTools.count) de \(StudioModel.maxFavoriteTools)"))
 
             LiquidGlassKeycap(text: ShortcutsCatalog.entry(for: .toggleBrushGallery).displayKeys)
                 .accessibilityHidden(true)
@@ -248,7 +246,7 @@ struct BrushGalleryView: View {
                 model.toggleBrushGallery()
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(LiquidGlassTokens.Typography.captionSemibold)
                     .foregroundStyle(colorScheme == .dark ? Color.primary.opacity(0.80) : Color.secondary)
                     .frame(width: 24, height: 24)
                     .background(
@@ -261,8 +259,8 @@ struct BrushGalleryView: View {
                     )
             }
             .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.92))
-            .help("Cerrar galería de útiles (B / Esc)")
-            .accessibilityLabel("Cerrar galería de útiles")
+            .help(StudioL10n.string("Cerrar galería de útiles (B / Esc)"))
+            .accessibilityLabel(StudioL10n.string("Cerrar galería de útiles"))
         }
     }
 
@@ -276,10 +274,10 @@ struct BrushGalleryView: View {
         ) { category, isSelected in
             let dark = colorScheme == .dark
             let activeBadgeText: Color = dark
-                ? Color(.displayP3, red: 0.74, green: 0.92, blue: 1.0, opacity: 1.0)
+                ? LiquidGlassTokens.aquaCeruleanLight
                 : accentForeground
             let activeBadgeFill: Color = dark
-                ? Color(.displayP3, red: 0.07, green: 0.19, blue: 0.32, opacity: 0.72)
+                ? accentForeground.opacity(0.24)
                 : accentForeground.opacity(0.16)
             let inactiveBadgeFill: Color = dark
                 ? Color.black.opacity(0.28)
@@ -287,12 +285,12 @@ struct BrushGalleryView: View {
 
             HStack(spacing: 5) {
                 Image(systemName: category.symbolName)
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(LiquidGlassTokens.Typography.captionSemibold)
                 Text(category.label)
-                    .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                    .font(isSelected ? LiquidGlassTokens.Typography.labelSemibold : LiquidGlassTokens.Typography.labelMedium)
                     .lineLimit(1)
-                Text("\(category.tools.count)")
-                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                Text(verbatim: "\(category.tools.count)")
+                    .font(LiquidGlassTokens.Typography.monoCaptionSemibold)
                     .monospacedDigit()
                     .padding(.horizontal, 5)
                     .padding(.vertical, 1)
@@ -390,20 +388,20 @@ struct BrushGalleryView: View {
                             )
                             .foregroundStyle(isSelected ? accentForeground : Color.primary.opacity(0.84))
                             Text(tool.name)
-                                .font(.system(size: 11.5, weight: .semibold))
+                                .font(LiquidGlassTokens.Typography.bodySemibold)
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.88)
                             Spacer(minLength: 2)
                             if isSelected {
                                 Image(systemName: "checkmark.circle.fill")
-                                    .font(.system(size: 11.5))
+                                    .font(LiquidGlassTokens.Typography.body)
                                     .foregroundStyle(accentForeground)
                             }
                         }
 
                         Text(tool.subtitle)
-                            .font(.system(size: 9.5))
+                            .font(LiquidGlassTokens.Typography.micro)
                             .foregroundStyle(
                                 colorScheme == .dark
                                     ? Color.primary.opacity(isSelected ? 0.86 : 0.76)
@@ -420,22 +418,22 @@ struct BrushGalleryView: View {
             .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.975))
             .help("\(tool.name) — \(tool.subtitle)")
             .accessibilityLabel("\(tool.name), \(tool.subtitle)")
-            .accessibilityValue(isSelected ? "Seleccionado" : (favoriteSlot.map { "Favorito tecla \($0)" } ?? ""))
+            .accessibilityValue(
+                isSelected
+                    ? StudioL10n.string("Seleccionado")
+                    : (favoriteSlot.map { StudioL10n.string("Favorito tecla \($0)") } ?? "")
+            )
             .accessibilityAddTraits(isSelected ? .isSelected : [])
-            .accessibilityAction(named: Text(isPinned ? "Quitar de favoritos" : "Fijar en favoritos")) {
+            .accessibilityAction(named: Text(isPinned ? StudioL10n.string("Quitar de favoritos") : StudioL10n.string("Fijar en favoritos"))) {
                 model.toggleFavoriteTool(tool)
             }
 
             // Tactile Favorite Pin / Unpin Star Pill with crisp high-contrast Light & Dark Mode legibility
-            let pinnedForeground: Color = colorScheme == .dark
-                ? Color(.displayP3, red: 1.0, green: 0.80, blue: 0.28, opacity: 1.0)
-                : Color(.displayP3, red: 0.72, green: 0.42, blue: 0.05, opacity: 1.0)
+            let pinnedForeground = LiquidGlassTokens.Palette.studioGold(for: colorScheme)
             let pinnedBackground: Color = colorScheme == .dark
-                ? Color(.displayP3, red: 0.11, green: 0.105, blue: 0.10, opacity: 0.92)
+                ? Color.black.opacity(0.82)
                 : Color.white.opacity(0.94)
-            let pinnedBorder: Color = colorScheme == .dark
-                ? Color(.displayP3, red: 1.0, green: 0.78, blue: 0.28, opacity: 0.76)
-                : AtelierPalette.amberUnsaved.opacity(0.54)
+            let pinnedBorder: Color = pinnedForeground.opacity(colorScheme == .dark ? 0.76 : 0.54)
             let unpinnedForeground: Color = colorScheme == .dark
                 ? Color.white.opacity(0.86)
                 : Color.black.opacity(0.56)
@@ -452,10 +450,10 @@ struct BrushGalleryView: View {
             } label: {
                 HStack(spacing: 2.5) {
                     Image(systemName: isPinned ? "star.fill" : "star")
-                        .font(.system(size: 9, weight: .bold))
+                        .font(LiquidGlassTokens.Typography.tinySemibold)
                     if let slot = favoriteSlot {
-                        Text("\(slot)")
-                            .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                        Text(verbatim: "\(slot)")
+                            .font(LiquidGlassTokens.Typography.monoMicro)
                             .monospacedDigit()
                     }
                 }
@@ -479,13 +477,13 @@ struct BrushGalleryView: View {
             .padding(11.5)
             .help(
                 isPinned
-                    ? "Quitar \(tool.name) de favoritos"
-                    : "Fijar \(tool.name) en los 6 favoritos"
+                    ? StudioL10n.string("Quitar \(tool.name) de favoritos")
+                    : StudioL10n.string("Fijar \(tool.name) en los 6 favoritos")
             )
             .accessibilityLabel(
                 isPinned
-                    ? "Quitar \(tool.name) de favoritos, tecla \(favoriteSlot ?? 0)"
-                    : "Fijar \(tool.name) en favoritos"
+                    ? StudioL10n.string("Quitar \(tool.name) de favoritos, tecla \(favoriteSlot ?? 0)")
+                    : StudioL10n.string("Fijar \(tool.name) en favoritos")
             )
             .accessibilityAddTraits(isPinned ? .isSelected : [])
         }

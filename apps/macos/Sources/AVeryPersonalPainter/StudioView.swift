@@ -29,9 +29,6 @@ struct StudioView: View {
         )
     }
 
-    /// Default `.rightHanded` (`handedness.isRailOnRight == false`) pins the full-height AQUA studio
-    /// sidebar on the RIGHT and floats the slender crystal tool dock on the LEFT.
-    /// `.leftHanded` (`handedness.isRailOnRight == true`) cleanly mirrors both zones.
     private var sidebarOnRight: Bool {
         !model.handedness.isRailOnRight
     }
@@ -60,18 +57,13 @@ struct StudioView: View {
             let dockHeight = min(max(fullWindowHeight - 78, 512), 822)
 
             ZStack {
-                // Live behind-window translucent macOS frosted-glass architectural surround
                 StudioGlassBackdropView(theme: model.studioTheme)
                     .ignoresSafeArea()
 
-                // Full-bleed Metal watercolor & dry-media surface (100 % opaque Display P3 cotton paper over transparent surround)
                 CanvasRepresentable(model: model)
                     .ignoresSafeArea()
 
-                // 4-Zone AQUA • Atelier Chrome
                 if !model.isFocusMode {
-                    // Zone 1 (Top): Sculpted Two-Line Crystal Capsule centered over canvas safe area
-                    // Ignores top titlebar safe area so it sits cleanly level with macOS traffic lights (y = 10..64pt)
                     VStack(spacing: 0) {
                         HStack(spacing: 0) {
                             Spacer(minLength: 0)
@@ -86,7 +78,6 @@ struct StudioView: View {
                     .ignoresSafeArea(.container, edges: .top)
                     .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
 
-                    // Zone 2 (Bottom): Organic Horizontal Liquid Glass Ribbon centered beneath canvas safe area
                     VStack(spacing: 0) {
                         Spacer(minLength: 0)
                         HStack(spacing: 0) {
@@ -100,7 +91,6 @@ struct StudioView: View {
                     }
                     .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
 
-                    // Zone 3 (Slim Tool Dock): Slender Vertical Crystal Glass Capsule
                     slimToolDockLayer(dockHeight: dockHeight)
                         .transition(
                             reduceMotion
@@ -109,7 +99,6 @@ struct StudioView: View {
                                     .combined(with: .opacity)
                         )
 
-                    // Zone 4 (Full-Height Studio Sidebar + Sliding Brush Gallery / Physical Palette)
                     sidebarChromeLayer(
                         totalHeight: fullWindowHeight,
                         secondaryMaxHeight: secondaryMaxHeight
@@ -121,8 +110,6 @@ struct StudioView: View {
                                 .combined(with: .opacity)
                     )
 
-                    // Floating Brush Dynamics Liquid Glass Panel anchored beside Dock Slot 10
-                    // (guarantees 0.0pt bottom overhang at every window size & exact Slot 10 proximity)
                     if model.isBrushDynamicsPopoverOpen {
                         dockBrushDynamicsPanelLayer
                             .transition(
@@ -139,11 +126,6 @@ struct StudioView: View {
                     focusModeExitHint
                 }
 
-                // Canvas-corner camera transform badge (when zoomed/mirrored, or any non-default transform in Focus mode).
-                // When only rotated in Normal mode (`100%`, not mirrored), the Top Capsule's coalescing `15° ↺`
-                // crystal droplet pill acts as the single calm rotation indicator with zero duplicate pills.
-                // Always clears Top Capsule (`y = 10..64pt`), Left/Right Dock (`74pt`), Sidebar (`274pt`),
-                // and macOS top-left traffic lights (`y = 12..28pt`) in both Right- and Left-Handed modes.
                 if !model.camera.isDefault && (model.isFocusMode || abs(model.camera.zoom - 1.0) >= 0.015 || model.camera.flipX) {
                     VStack {
                         HStack {
@@ -161,12 +143,19 @@ struct StudioView: View {
                     .animation(reduceMotion ? nil : LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
                 }
 
-                // Recovery banner & quiet studio toast (centered cleanly in canvas safe area; glides above bottom ribbon when Palette/Gallery is open)
-                if model.isRecoveryBannerVisible || model.toast != nil {
+                // Active background file I/O banner, crash recovery banner & quiet studio toast
+                if model.activeFileOperation != nil || model.isRecoveryBannerVisible || model.toast != nil {
                     let secondaryPanelOpen = !model.isFocusMode && (model.isPaletteOpen || model.isBrushGalleryOpen)
                     LiquidGlassContainer(spacing: 8) {
                         VStack(spacing: 8) {
                             if secondaryPanelOpen { Spacer() }
+
+                            if let fileOp = model.activeFileOperation {
+                                fileOperationBanner(fileOp)
+                                    .liquidGlassID("fileOperationBanner", in: bannerNamespace, transition: .materialize)
+                                    .allowsHitTesting(false)
+                                    .transition(reduceMotion ? .opacity : .move(edge: secondaryPanelOpen ? .bottom : .top).combined(with: .opacity))
+                            }
 
                             if model.isRecoveryBannerVisible {
                                 recoveryBanner
@@ -191,12 +180,12 @@ struct StudioView: View {
                     .padding(.top, secondaryPanelOpen ? 0 : (model.isFocusMode ? 14 : 78))
                     .padding(.bottom, secondaryPanelOpen ? 86 : 0)
                     .ignoresSafeArea(.container, edges: .top)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: model.activeFileOperation)
                     .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: model.isRecoveryBannerVisible)
                     .animation(reduceMotion ? nil : LiquidGlassMotion.morphSpring, value: secondaryPanelOpen)
                     .animation(reduceMotion ? nil : LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
                 }
 
-                // Spring-loaded Option+drag live Size & Water Liquid Glass HUD pill
                 if let hud = model.optionDragHUD {
                     optionDragPill(hud)
                         .position(
@@ -206,7 +195,6 @@ struct StudioView: View {
                         .allowsHitTesting(false)
                 }
 
-                // Opt-in Technical Telemetry HUD (strictly hidden by default so frosted studio glass remains serene)
                 if !model.isFocusMode && model.showTelemetryHUD {
                     bottomDockSideCorner(bottomPadding: proxy.size.width < 1360 ? 86 : 18) {
                         TelemetryHUDView(model: model)
@@ -216,8 +204,6 @@ struct StudioView: View {
                     .animation(reduceMotion ? nil : LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
                 }
 
-                // Sculpted AQUA • Atelier Crystal Compass Radial Quick Menu (stylus barrel / secondary button)
-                // Shares exact full-window `.ignoresSafeArea()` coordinates with `CanvasNSView`.
                 if model.radialMenu.isOpen {
                     RadialMenuView(
                         model: model,
@@ -227,7 +213,6 @@ struct StudioView: View {
                     .ignoresSafeArea()
                 }
 
-                // Outermost sunlit Fresnel crystal perimeter bezel around the studio window
                 LiquidGlassWindowBezel()
                     .ignoresSafeArea()
                     .allowsHitTesting(false)
@@ -242,9 +227,17 @@ struct StudioView: View {
         }
         .onAppear {
             model.updateViewportSafeInsets(computedSafeInsets)
+            if let alertState = model.pendingErrorAlert {
+                StudioFilePanels.presentErrorAlert(alertState, model: model)
+            }
         }
         .onChange(of: computedSafeInsets) { _, nextInsets in
             model.updateViewportSafeInsets(nextInsets)
+        }
+        .onChange(of: model.pendingErrorAlert) { _, nextAlert in
+            if let alertState = nextAlert {
+                StudioFilePanels.presentErrorAlert(alertState, model: model)
+            }
         }
         .sheet(isPresented: $model.isNewDocumentSheetOpen) {
             NewDocumentSheet(model: model, isPresented: $model.isNewDocumentSheetOpen)
@@ -256,33 +249,42 @@ struct StudioView: View {
             ShortcutsGuideView(isPresented: $model.isShortcutsGuideOpen)
         }
         .alert(
-            "¿Cambiar el formato del pliego?",
+            StudioL10n.string("¿Cambiar el formato del pliego?"),
             isPresented: isCanvasPresetConfirmationPresented,
             presenting: model.pendingCanvasPresetChange
         ) { requested in
             if model.hasUnsavedChanges {
-                Button("Guardar y crear pliego nuevo") {
-                    let saved = StudioFilePanels.saveAvppDocument(model: model, forceSaveAs: false)
-                    if saved {
-                        model.confirmCanvasPresetChange(to: requested)
-                    } else {
-                        model.cancelPendingCanvasPresetChange()
+                Button(StudioL10n.string("Guardar y crear pliego nuevo")) {
+                    StudioFilePanels.saveAvppDocument(model: model, forceSaveAs: false) { saved in
+                        if saved {
+                            model.confirmCanvasPresetChange(to: requested)
+                        } else {
+                            model.cancelPendingCanvasPresetChange()
+                        }
                     }
                 }
             }
 
-            Button("Crear pliego nuevo", role: .destructive) {
+            Button(StudioL10n.string("Crear pliego nuevo"), role: .destructive) {
                 model.confirmCanvasPresetChange(to: requested)
             }
 
-            Button("Cancelar", role: .cancel) {
+            Button(StudioL10n.string("Cancelar"), role: .cancel) {
                 model.cancelPendingCanvasPresetChange()
             }
         } message: { requested in
             if model.hasUnsavedChanges {
-                Text("Cambiar el formato a \(requested.label) (\(requested.detailLabel)) crea un pliego nuevo y reemplaza el lienzo actual, sus capas y el historial de deshacer. Tienes cambios sin guardar en «\(model.documentDisplayTitle)».")
+                Text(
+                    StudioL10n.string(
+                        "Cambiar el formato a \(requested.label) (\(requested.detailLabel)) crea un pliego nuevo y reemplaza el lienzo actual, sus capas y el historial de deshacer. Tienes cambios sin guardar en «\(model.documentDisplayTitle)»."
+                    )
+                )
             } else {
-                Text("Cambiar el formato a \(requested.label) (\(requested.detailLabel)) crea un pliego nuevo y reemplaza el lienzo actual, sus capas y el historial de deshacer. Esta acción no se puede deshacer.")
+                Text(
+                    StudioL10n.string(
+                        "Cambiar el formato a \(requested.label) (\(requested.detailLabel)) crea un pliego nuevo y reemplaza el lienzo actual, sus capas y el historial de deshacer. Esta acción no se puede deshacer."
+                    )
+                )
             }
         }
     }
@@ -380,7 +382,7 @@ struct StudioView: View {
         }
     }
 
-    // MARK: - Floating Brush Dynamics Liquid Glass Panel (Anchored Beside Dock Slot 10)
+    // MARK: - Floating Brush Dynamics Liquid Glass Panel
 
     private var dockBrushDynamicsPanelLayer: some View {
         VStack(spacing: 0) {
@@ -398,7 +400,7 @@ struct StudioView: View {
                             model.closeBrushDynamicsPopover()
                         } label: {
                             Image(systemName: "xmark")
-                                .font(.system(size: 9, weight: .semibold))
+                                .font(LiquidGlassTokens.Typography.tinySemibold)
                                 .foregroundStyle(colorScheme == .dark ? Color.primary.opacity(0.82) : Color.secondary)
                                 .frame(width: 22, height: 22)
                                 .background(
@@ -413,8 +415,8 @@ struct StudioView: View {
                         .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.92))
                         .padding(.top, 10.5)
                         .padding(.trailing, 43)
-                        .help("Cerrar dinámica del útil (Esc)")
-                        .accessibilityLabel("Cerrar dinámica del útil")
+                        .help(StudioL10n.string("Cerrar dinámica del útil (Esc)"))
+                        .accessibilityLabel(StudioL10n.string("Cerrar dinámica del útil"))
                     }
                     .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                     .liquidGlassPanel(
@@ -468,14 +470,17 @@ struct StudioView: View {
                 Button {
                     model.toggleFocusMode()
                 } label: {
-                    Label("\(focusKeys) · Estudio", systemImage: sidebarOnRight ? "sidebar.right" : "sidebar.left")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 6)
+                    Label(
+                        StudioL10n.string("\(focusKeys) · Estudio"),
+                        systemImage: sidebarOnRight ? "sidebar.right" : "sidebar.left"
+                    )
+                    .font(LiquidGlassTokens.Typography.compactMedium)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 6)
                 }
                 .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.96))
                 .liquidGlassCapsule(tone: .regular, interactive: true, shadowRadius: 12, shadowY: 4)
-                .accessibilityLabel("Salir del modo enfoque (\(focusKeys))")
+                .accessibilityLabel(StudioL10n.string("Salir del modo enfoque (\(focusKeys))"))
                 .padding(sidebarOnRight ? .trailing : .leading, 14)
                 .padding(.top, sidebarOnRight ? 14 : 44)
                 if !sidebarOnRight { Spacer() }
@@ -488,29 +493,68 @@ struct StudioView: View {
         .animation(reduceMotion ? nil : LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
     }
 
-    // MARK: - Transient On-Canvas Liquid Glass HUDs
+    // MARK: - Transient On-Canvas Liquid Glass HUDs & Progress Banner
+
+    private func fileOperationBanner(_ operation: FileOperationProgress) -> some View {
+        let accent = LiquidGlassTokens.accentForeground(for: colorScheme)
+        return HStack(spacing: 8.5) {
+            if reduceMotion {
+                Image(systemName: operation.kind.symbolName)
+                    .font(LiquidGlassTokens.Typography.iconCompact)
+                    .foregroundStyle(accent)
+            } else {
+                ProgressView()
+                    .controlSize(.small)
+                    .scaleEffect(0.75)
+                    .frame(width: 14, height: 14)
+            }
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(operation.localizedMessage)
+                    .font(LiquidGlassTokens.Typography.labelSemibold)
+                    .foregroundStyle(.primary)
+                if !operation.documentName.isEmpty {
+                    Text(operation.documentName)
+                        .font(LiquidGlassTokens.Typography.micro)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+        }
+        .padding(.horizontal, 13)
+        .padding(.vertical, 7.5)
+        .liquidGlassCapsule(
+            tone: .regular,
+            tint: accent.opacity(colorScheme == .dark ? 0.12 : 0.08),
+            interactive: false,
+            shadowRadius: 14,
+            shadowY: 5
+        )
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(operation.localizedMessage) \(operation.documentName)")
+    }
 
     private func optionDragPill(_ hud: OptionDragHUDState) -> some View {
         HStack(spacing: 10) {
             HStack(spacing: 4) {
-                Text("Tamaño")
+                Text(StudioL10n.string("Tamaño"))
                     .foregroundStyle(.secondary)
-                Text("\(Int(hud.sizePx.rounded())) px")
+                Text(verbatim: "\(Int(hud.sizePx.rounded())) px")
                     .fontWeight(.semibold)
                     .monospacedDigit()
             }
             if hud.showWater {
                 LiquidGlassDivider(.vertical(height: 11))
                 HStack(spacing: 4) {
-                    Text("Agua")
+                    Text(StudioL10n.string("Agua"))
                         .foregroundStyle(.secondary)
-                    Text("\(Int((hud.water * 100.0).rounded()))%")
+                    Text(verbatim: "\(Int((hud.water * 100.0).rounded()))%")
                         .fontWeight(.semibold)
                         .monospacedDigit()
                 }
             }
         }
-        .font(.system(size: 11, design: .rounded))
+        .font(LiquidGlassTokens.Typography.roundedHUD)
         .padding(.horizontal, 13)
         .padding(.vertical, 6.5)
         .liquidGlassCapsule(tone: .regular, interactive: false, shadowRadius: 14, shadowY: 4)
@@ -519,7 +563,6 @@ struct StudioView: View {
     private func toastPill(_ toast: StudioToast) -> some View {
         HStack(spacing: 8) {
             if let swatch = toast.swatchColor {
-                // Pure Display P3 color swatch
                 Circle()
                     .fill(swatch)
                     .frame(width: 14, height: 14)
@@ -530,11 +573,11 @@ struct StudioView: View {
             }
             VStack(alignment: .leading, spacing: 1) {
                 Text(toast.message)
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(LiquidGlassTokens.Typography.labelSemibold)
                     .foregroundStyle(.primary)
                 if let detail = toast.detail, !detail.isEmpty {
                     Text(detail)
-                        .font(.system(size: 9.5))
+                        .font(LiquidGlassTokens.Typography.micro)
                         .foregroundStyle(.secondary)
                 }
             }
@@ -547,26 +590,29 @@ struct StudioView: View {
     private var recoveryBanner: some View {
         HStack(spacing: 10) {
             Image(systemName: "clock.arrow.circlepath")
-                .font(.system(size: 13, weight: .semibold))
+                .font(LiquidGlassTokens.Typography.iconStandard)
                 .foregroundStyle(LiquidGlassTokens.accentForeground(for: colorScheme))
 
             VStack(alignment: .leading, spacing: 1) {
-                Text("Se encontró una recuperación automática")
-                    .font(.system(size: 11, weight: .semibold))
+                Text(StudioL10n.string("Se encontró una recuperación automática"))
+                    .font(LiquidGlassTokens.Typography.labelSemibold)
                     .foregroundStyle(.primary)
                 if let date = model.recoveryTimestamp {
-                    Text("Guardado automático del \(date.formatted(date: .abbreviated, time: .shortened))")
-                        .font(.system(size: 9.5))
+                    let formattedDate = date.formatted(date: .abbreviated, time: .shortened)
+                    Text(StudioL10n.string("Guardado automático del \(formattedDate)"))
+                        .font(LiquidGlassTokens.Typography.micro)
                         .foregroundStyle(.secondary)
                 }
             }
 
             Button {
-                model.restoreAutosaveRecovery()
+                Task { @MainActor in
+                    _ = await model.restoreAutosaveRecoveryAsync()
+                }
             } label: {
                 let accentFg = LiquidGlassTokens.accentForeground(for: colorScheme)
-                Text("Restaurar recuperación automática")
-                    .font(.system(size: 10.5, weight: .semibold))
+                Text(StudioL10n.string("Restaurar recuperación automática"))
+                    .font(LiquidGlassTokens.Typography.compactSemibold)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 4.5)
                     .background(accentFg.opacity(colorScheme == .dark ? 0.24 : 0.14), in: Capsule())
@@ -581,13 +627,13 @@ struct StudioView: View {
             Button {
                 model.discardAutosaveRecovery()
             } label: {
-                Text("Descartar")
-                    .font(.system(size: 10.5, weight: .medium))
+                Text(StudioL10n.string("Descartar"))
+                    .font(LiquidGlassTokens.Typography.compactMedium)
                     .padding(.horizontal, 9)
                     .padding(.vertical, 4.5)
                     .background(
                         Capsule()
-                            .fill(colorScheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.055))
+                            .fill(LiquidGlassTokens.Palette.neutralBadgeFill(for: colorScheme))
                     )
                     .foregroundStyle(.secondary)
             }

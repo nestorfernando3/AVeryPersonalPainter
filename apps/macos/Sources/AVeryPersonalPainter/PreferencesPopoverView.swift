@@ -36,15 +36,15 @@ struct PreferencesPopoverView: View {
 
     private var popoverContent: some View {
         VStack(alignment: .leading, spacing: 9.5) {
-            Text("PREFERENCIAS DEL ESTUDIO")
-                .font(.system(size: 10, weight: .semibold))
+            Text(StudioL10n.string("PREFERENCIAS DEL ESTUDIO"))
+                .font(LiquidGlassTokens.Typography.sectionHeader)
                 .tracking(0.8)
                 .foregroundStyle(.secondary)
 
             // Neutral Studio Theme
             VStack(alignment: .leading, spacing: 5) {
-                Text("Tema neutro del escritorio")
-                    .font(.system(size: 11, weight: .medium))
+                Text(StudioL10n.string("Tema neutro del escritorio"))
+                    .font(LiquidGlassTokens.Typography.labelMedium)
                 LiquidGlassSegmentedControl(
                     options: Array(StudioThemeChoice.allCases),
                     selection: $model.studioTheme,
@@ -53,7 +53,7 @@ struct PreferencesPopoverView: View {
                     spacing: 3
                 ) { theme, selected in
                     Text(theme.label)
-                        .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
+                        .font(selected ? LiquidGlassTokens.Typography.compactSemibold : LiquidGlassTokens.Typography.compactMedium)
                         .foregroundStyle(selected ? .primary : .secondary)
                         .padding(.vertical, 4.5)
                         .lineLimit(1)
@@ -62,8 +62,8 @@ struct PreferencesPopoverView: View {
 
             // Handedness (Studio Layout: Tool Dock & AQUA Sidebar)
             VStack(alignment: .leading, spacing: 5) {
-                Text("Disposición del estudio")
-                    .font(.system(size: 11, weight: .medium))
+                Text(StudioL10n.string("Disposición del estudio"))
+                    .font(LiquidGlassTokens.Typography.labelMedium)
                 LiquidGlassSegmentedControl(
                     options: Array(HandednessChoice.allCases),
                     selection: $model.handedness,
@@ -72,7 +72,7 @@ struct PreferencesPopoverView: View {
                     spacing: 3
                 ) { hand, selected in
                     Text(hand.label)
-                        .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
+                        .font(selected ? LiquidGlassTokens.Typography.compactSemibold : LiquidGlassTokens.Typography.compactMedium)
                         .foregroundStyle(selected ? .primary : .secondary)
                         .padding(.vertical, 4.5)
                         .lineLimit(1)
@@ -83,12 +83,13 @@ struct PreferencesPopoverView: View {
 
             // Interactive Pressure Curve Spline Editor
             VStack(alignment: .leading, spacing: 7) {
+                let deadzonePercent = Int((model.pressureSpline.deadzone * 100).rounded())
                 HStack {
-                    Text("Curva de presión del lápiz")
-                        .font(.system(size: 11, weight: .semibold))
+                    Text(StudioL10n.string("Curva de presión del lápiz"))
+                        .font(LiquidGlassTokens.Typography.labelSemibold)
                     Spacer()
-                    Text("Zona muerta \(Int((model.pressureSpline.deadzone * 100).rounded()))%")
-                        .font(.system(size: 9.5, design: .monospaced))
+                    Text(StudioL10n.string("Zona muerta \(deadzonePercent)%"))
+                        .font(LiquidGlassTokens.Typography.monoCaption)
                         .foregroundStyle(.secondary)
                 }
 
@@ -107,14 +108,14 @@ struct PreferencesPopoverView: View {
                             }
                         } label: {
                             Text(preset.label)
-                                .font(.system(size: 10.5, weight: isSelected ? .semibold : .medium))
+                                .font(isSelected ? LiquidGlassTokens.Typography.compactSemibold : LiquidGlassTokens.Typography.compactMedium)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 4.5)
                                 .liquidGlassCard(cornerRadius: 8, isSelected: isSelected, accent: accentForeground)
                                 .foregroundStyle(isSelected ? accentForeground : .primary)
                         }
                         .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.95))
-                        .accessibilityLabel("Preajuste de curva de presión \(preset.label)")
+                        .accessibilityLabel(StudioL10n.string("Preajuste de curva de presión \(preset.label)"))
                         .accessibilityAddTraits(isSelected ? .isSelected : [])
                     }
                 }
@@ -129,7 +130,7 @@ struct PreferencesPopoverView: View {
 
                 // Live deadzone refractive Liquid Glass slider (0.00..0.10)
                 AtelierSlider(
-                    title: "Zona muerta inicial",
+                    title: StudioL10n.string("Zona muerta inicial"),
                     valueText: model.pressureSpline.deadzone.formatted(.number.precision(.fractionLength(2))),
                     value: Binding(
                         get: { Double(model.pressureSpline.deadzone) },
@@ -148,8 +149,8 @@ struct PreferencesPopoverView: View {
 
             // Stabilization
             VStack(alignment: .leading, spacing: 5) {
-                Text("Estabilización del trazo")
-                    .font(.system(size: 11, weight: .medium))
+                Text(StudioL10n.string("Estabilización del trazo"))
+                    .font(LiquidGlassTokens.Typography.labelMedium)
                 LiquidGlassSegmentedControl(
                     options: Array(StabilizationChoice.allCases),
                     selection: $model.stabilization,
@@ -158,7 +159,7 @@ struct PreferencesPopoverView: View {
                     spacing: 3
                 ) { mode, selected in
                     Text(mode.label)
-                        .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
+                        .font(selected ? LiquidGlassTokens.Typography.compactSemibold : LiquidGlassTokens.Typography.compactMedium)
                         .foregroundStyle(selected ? .primary : .secondary)
                         .padding(.vertical, 4.5)
                         .lineLimit(1)
@@ -167,7 +168,7 @@ struct PreferencesPopoverView: View {
 
             // Drying speed (0.4x .. 2.5x) via refractive Liquid Glass slider with 1.0x haptic detent
             AtelierSlider(
-                title: "Ritmo de secado",
+                title: StudioL10n.string("Ritmo de secado"),
                 valueText: "\(model.dryingSpeed.formatted(.number.precision(.fractionLength(1))))×",
                 value: Binding(
                     get: { Double(model.dryingSpeed) },
@@ -180,8 +181,8 @@ struct PreferencesPopoverView: View {
 
             // Cursor Style
             VStack(alignment: .leading, spacing: 5) {
-                Text("Cursor sobre el soporte")
-                    .font(.system(size: 11, weight: .medium))
+                Text(StudioL10n.string("Cursor sobre el soporte"))
+                    .font(LiquidGlassTokens.Typography.labelMedium)
                 LiquidGlassSegmentedControl(
                     options: Array(CursorStyleChoice.allCases),
                     selection: $model.cursorStyle,
@@ -190,7 +191,7 @@ struct PreferencesPopoverView: View {
                     spacing: 3
                 ) { style, selected in
                     Text(style.label)
-                        .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
+                        .font(selected ? LiquidGlassTokens.Typography.compactSemibold : LiquidGlassTokens.Typography.compactMedium)
                         .foregroundStyle(selected ? .primary : .secondary)
                         .padding(.vertical, 4.5)
                         .lineLimit(1)
@@ -201,10 +202,10 @@ struct PreferencesPopoverView: View {
 
             // Sculpted crystal AquaGlass telemetry HUD visibility toggle
             AquaGlassToggle(
-                "Mostrar HUD de telemetría",
+                StudioL10n.string("Mostrar HUD de telemetría"),
                 systemImage: "gauge.with.dots.needle.33percent",
                 isOn: $model.showTelemetryHUD,
-                help: "Muestra el panel técnico de telemetría sobre el borde del lienzo"
+                help: StudioL10n.string("Muestra el panel técnico de telemetría sobre el borde del lienzo")
             )
         }
         .padding(13)
@@ -356,7 +357,7 @@ private struct PressureCurveEditorView: View {
                 )
             }
             .accessibilityElement(children: .contain)
-            .accessibilityLabel("Editor de curva de presión del lápiz")
+            .accessibilityLabel(StudioL10n.string("Editor de curva de presión del lápiz"))
         }
     }
 
@@ -442,9 +443,9 @@ private struct PressureCurveEditorView: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Punto de control P\(index) de curva de presión")
-        .accessibilityValue("Entrada \(xText), salida \(yText)")
-        .accessibilityHint("Usa las flechas para mover el punto en entrada y salida, o ajusta la salida con VoiceOver")
+        .accessibilityLabel(StudioL10n.string("Punto de control P\(index) de curva de presión"))
+        .accessibilityValue(StudioL10n.string("Entrada \(xText), salida \(yText)"))
+        .accessibilityHint(StudioL10n.string("Usa las flechas para mover el punto en entrada y salida, o ajusta la salida con VoiceOver"))
         .accessibilityAdjustableAction { direction in
             switch direction {
             case .increment:
@@ -455,10 +456,10 @@ private struct PressureCurveEditorView: View {
                 break
             }
         }
-        .accessibilityAction(named: Text("Aumentar entrada")) {
+        .accessibilityAction(named: Text(StudioL10n.string("Aumentar entrada"))) {
             nudgeHandle(index: index, dx: 0.05, dy: 0)
         }
-        .accessibilityAction(named: Text("Reducir entrada")) {
+        .accessibilityAction(named: Text(StudioL10n.string("Reducir entrada"))) {
             nudgeHandle(index: index, dx: -0.05, dy: 0)
         }
         .position(position)

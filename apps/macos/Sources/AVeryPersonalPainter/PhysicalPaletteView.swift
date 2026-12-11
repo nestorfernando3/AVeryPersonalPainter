@@ -78,10 +78,10 @@ struct PhysicalPaletteView: View {
         HStack(spacing: 8) {
             HStack(spacing: 6) {
                 Image(systemName: "paintpalette.fill")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(LiquidGlassTokens.Typography.labelSemibold)
                     .foregroundStyle(terracottaForeground)
-                Text("PALETA FÍSICA · GODETE DE PORCELANA")
-                    .font(.system(size: 10, weight: .semibold))
+                Text(StudioL10n.string("PALETA FÍSICA · GODETE DE PORCELANA"))
+                    .font(LiquidGlassTokens.Typography.sectionHeader)
                     .tracking(0.85)
                     .foregroundStyle(.secondary)
             }
@@ -94,9 +94,9 @@ struct PhysicalPaletteView: View {
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: model.isPalettePinned ? "pin.fill" : "pin")
-                        .font(.system(size: 10, weight: .semibold))
-                    Text(model.isPalettePinned ? "Fijada" : "Fijar")
-                        .font(.system(size: 10, weight: .medium))
+                        .font(LiquidGlassTokens.Typography.captionSemibold)
+                    Text(model.isPalettePinned ? StudioL10n.string("Fijada") : StudioL10n.string("Fijar"))
+                        .font(LiquidGlassTokens.Typography.captionMedium)
                 }
                 .padding(.horizontal, 9)
                 .padding(.vertical, 4)
@@ -124,15 +124,19 @@ struct PhysicalPaletteView: View {
                 .foregroundStyle(model.isPalettePinned ? accentForeground : .secondary)
             }
             .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.94))
-            .help("Mantener la paleta abierta al tocar el soporte")
-            .accessibilityLabel(model.isPalettePinned ? "Desfijar paleta física" : "Fijar paleta física")
+            .help(StudioL10n.string("Mantener la paleta abierta al tocar el soporte"))
+            .accessibilityLabel(
+                model.isPalettePinned
+                    ? StudioL10n.string("Desfijar paleta física")
+                    : StudioL10n.string("Fijar paleta física")
+            )
             .accessibilityAddTraits(model.isPalettePinned ? .isSelected : [])
 
             Button {
                 model.togglePalette()
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(LiquidGlassTokens.Typography.captionSemibold)
                     .foregroundStyle(.secondary)
                     .frame(width: 24, height: 24)
                     .background(
@@ -145,8 +149,8 @@ struct PhysicalPaletteView: View {
                     )
             }
             .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.92))
-            .help("Cerrar paleta física (P)")
-            .accessibilityLabel("Cerrar paleta física")
+            .help(StudioL10n.string("Cerrar paleta física (P)"))
+            .accessibilityLabel(StudioL10n.string("Cerrar paleta física"))
         }
     }
 
@@ -157,8 +161,8 @@ struct PhysicalPaletteView: View {
             // Estuche header + discreet "Armonía limitada" toggle + traveling glass lens set selector
             VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 6) {
-                    Text("Estuche de pigmentos")
-                        .font(.system(size: 11.5, weight: .semibold))
+                    Text(StudioL10n.string("Estuche de pigmentos"))
+                        .font(LiquidGlassTokens.Typography.bodySemibold)
                         .foregroundStyle(.primary)
                     Spacer(minLength: 4)
                     limitedHarmonyTogglePill
@@ -172,7 +176,7 @@ struct PhysicalPaletteView: View {
                     spacing: 3
                 ) { set, selected in
                     Text(set.shortLabel)
-                        .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
+                        .font(selected ? LiquidGlassTokens.Typography.compactSemibold : LiquidGlassTokens.Typography.compactMedium)
                         .foregroundStyle(selected ? .primary : .secondary)
                         .padding(.vertical, 5)
                         .lineLimit(1)
@@ -219,17 +223,17 @@ struct PhysicalPaletteView: View {
                                 .frame(height: 38)
 
                             Image(systemName: "plus")
-                                .font(.system(size: 13, weight: .medium))
+                                .font(LiquidGlassTokens.Typography.iconStandard)
                                 .foregroundStyle(.secondary)
                         }
 
-                        Text("Tono +")
-                            .font(.system(size: 8.5, weight: .medium))
+                        Text(StudioL10n.string("Tono +"))
+                            .font(LiquidGlassTokens.Typography.nano)
                             .foregroundStyle(.secondary)
                     }
                 }
                 .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.94))
-                .help("Añadir pigmento personalizado al estuche (espacios 15–16)")
+                .help(StudioL10n.string("Añadir pigmento personalizado al estuche (espacios 15–16)"))
                 .popover(isPresented: $model.isCustomPigmentPopoverOpen, arrowEdge: .trailing) {
                     CustomPigmentCreatorView(model: model)
                 }
@@ -261,9 +265,9 @@ struct PhysicalPaletteView: View {
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: enabled ? "circle.hexagongrid.fill" : "circle.hexagongrid")
-                    .font(.system(size: 9.0, weight: .semibold))
-                Text("Armonía")
-                    .font(.system(size: 9.5, weight: enabled ? .semibold : .medium))
+                    .font(LiquidGlassTokens.Typography.tinySemibold)
+                Text(StudioL10n.string("Armonía"))
+                    .font(enabled ? LiquidGlassTokens.Typography.microSemibold : LiquidGlassTokens.Typography.microMedium)
             }
             .foregroundStyle(enabled ? activeTint : .secondary)
             .padding(.horizontal, 8)
@@ -292,7 +296,7 @@ struct PhysicalPaletteView: View {
             .contentShape(Capsule())
         }
         .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.94))
-        .help("Armonía limitada: resalta la tríada armónica del estuche sin bloquear ningún pigmento")
+        .help(StudioL10n.string("Armonía limitada: resalta la tríada armónica del estuche sin bloquear ningún pigmento"))
     }
 
     /// Sculpted porcelain half-pan — Display P3 pigment cake remains 100 % pure and un-tinted.
@@ -391,10 +395,10 @@ struct PhysicalPaletteView: View {
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.20), value: isDimmedByHarmony)
         }
         .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.94))
-        .accessibilityLabel("\(pigment.name), código \(pigment.code)")
+        .accessibilityLabel(StudioL10n.string("\(pigment.name), código \(pigment.code)"))
         .accessibilityValue(pigment.traitCaption)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
-        .accessibilityAction(named: Text("Depositar en pocillo")) {
+        .accessibilityAction(named: Text(StudioL10n.string("Depositar en pocillo"))) {
             model.depositPigmentOnTray(slot: pigment.id)
         }
         .draggable("avpp-pigment:\(pigment.id)") {
@@ -404,21 +408,21 @@ struct PhysicalPaletteView: View {
                     .frame(width: 18, height: 18)
                     .overlay(Circle().strokeBorder(Color.white.opacity(0.75), lineWidth: 1))
                 Text(pigment.name)
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(LiquidGlassTokens.Typography.labelSemibold)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
             .liquidGlassCapsule(tone: .regular, interactive: false, shadowRadius: 10, shadowY: 3)
         }
         .contextMenu {
-            Button("Depositar en pocillo") {
+            Button(StudioL10n.string("Depositar en pocillo")) {
                 model.depositPigmentOnTray(slot: pigment.id)
             }
-            Button("Seleccionar pigmento") {
+            Button(StudioL10n.string("Seleccionar pigmento")) {
                 model.selectPigmentWell(slot: pigment.id)
             }
         }
-        .help("\(pigment.name) (\(pigment.code)) — \(pigment.traitCaption) · Arrastra a la porcelana para depositar")
+        .help(StudioL10n.string("\(pigment.name) (\(pigment.code)) — \(pigment.traitCaption) · Arrastra a la porcelana para depositar"))
     }
 
     private func traitMicroBadge(_ letter: String) -> some View {
@@ -459,20 +463,20 @@ struct PhysicalPaletteView: View {
 
                 VStack(alignment: .leading, spacing: 2.5) {
                     Text(model.activeRecipeTitle)
-                        .font(.system(size: 11.5, weight: .semibold))
+                        .font(LiquidGlassTokens.Typography.bodySemibold)
                         .foregroundStyle(.primary)
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
 
                     if let dom = activeDominant, comps.count <= 1, let meta = model.pigmentMetadata(forSlot: dom) {
                         Text(meta.traitCaption)
-                            .font(.system(size: 9.5))
+                            .font(LiquidGlassTokens.Typography.micro)
                             .foregroundStyle(.secondary)
                             .lineLimit(2)
                             .fixedSize(horizontal: false, vertical: true)
                     } else {
-                        Text("Agua \(Int((model.brushWater * 100).rounded()))% · Carga \(Int((model.brushLoad * 100).rounded()))%")
-                            .font(.system(size: 9.5, design: .monospaced))
+                        Text(StudioL10n.string("Agua \(Int((model.brushWater * 100).rounded()))% · Carga \(Int((model.brushLoad * 100).rounded()))%"))
+                            .font(LiquidGlassTokens.Typography.monoCaption)
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
                             .lineLimit(2)
@@ -491,14 +495,14 @@ struct PhysicalPaletteView: View {
                                     .fill(meta.swatchColor)
                                     .frame(width: 7, height: 7)
                                 Text("\(meta.code) \(Int((comp.fraction * 100).rounded()))%")
-                                    .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                                    .font(LiquidGlassTokens.Typography.monoMicro)
                                     .monospacedDigit()
                             }
                             .padding(.horizontal, 6.5)
                             .padding(.vertical, 3)
                             .background(
                                 Capsule()
-                                    .fill(colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.055))
+                                    .fill(LiquidGlassTokens.Palette.neutralBadgeFill(for: colorScheme))
                             )
                         }
                     }
@@ -513,10 +517,10 @@ struct PhysicalPaletteView: View {
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: "arrow.down.right.circle.fill")
-                            .font(.system(size: 10.5))
+                            .font(LiquidGlassTokens.Typography.compactMedium)
                             .foregroundStyle(accentForeground)
-                        Text("Depositar en pocillo")
-                            .font(.system(size: 10, weight: .semibold))
+                        Text(StudioL10n.string("Depositar en pocillo"))
+                            .font(LiquidGlassTokens.Typography.captionSemibold)
                             .foregroundStyle(.primary)
                         Spacer(minLength: 0)
                     }
@@ -525,7 +529,7 @@ struct PhysicalPaletteView: View {
                     .liquidGlassCard(cornerRadius: 8.5)
                 }
                 .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.97))
-                .help("Deposita una gota fresca de este pigmento directamente en la mesa de mezcla")
+                .help(StudioL10n.string("Deposita una gota fresca de este pigmento directamente en la mesa de mezcla"))
             }
         }
         .padding(9.5)
@@ -545,8 +549,8 @@ struct PhysicalPaletteView: View {
         VStack(alignment: .leading, spacing: 9) {
             // Header + Limpiar button
             HStack {
-                Text("Mesa de Mezcla de Porcelana")
-                    .font(.system(size: 11.5, weight: .semibold))
+                Text(StudioL10n.string("Mesa de Mezcla de Porcelana"))
+                    .font(LiquidGlassTokens.Typography.bodySemibold)
                     .foregroundStyle(.primary)
 
                 Spacer()
@@ -555,8 +559,8 @@ struct PhysicalPaletteView: View {
                     NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
                     model.clearMixingTray()
                 } label: {
-                    Label("Limpiar", systemImage: "sparkles")
-                        .font(.system(size: 10, weight: .medium))
+                    Label(StudioL10n.string("Limpiar"), systemImage: "sparkles")
+                        .font(LiquidGlassTokens.Typography.captionMedium)
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 9)
                         .padding(.vertical, 4)
@@ -570,7 +574,7 @@ struct PhysicalPaletteView: View {
                         )
                 }
                 .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.94))
-                .help("Limpiar toda la mesa de mezcla de porcelana")
+                .help(StudioL10n.string("Limpiar toda la mesa de mezcla de porcelana"))
             }
 
             // 4-Mode Tactile Traveling Liquid Glass Lens Bar
@@ -585,10 +589,10 @@ struct PhysicalPaletteView: View {
             ) { mode, isSelected in
                 HStack(spacing: 4.5) {
                     Image(systemName: mode.symbolName)
-                        .font(.system(size: 10.5, weight: .semibold))
+                        .font(LiquidGlassTokens.Typography.compactSemibold)
                         .foregroundStyle(modeIconColor(mode, selected: isSelected))
                     Text(mode.label)
-                        .font(.system(size: 10.5, weight: isSelected ? .semibold : .medium))
+                        .font(isSelected ? LiquidGlassTokens.Typography.compactSemibold : LiquidGlassTokens.Typography.compactMedium)
                         .lineLimit(1)
                 }
                 .padding(.vertical, 6)
@@ -639,11 +643,11 @@ struct PhysicalPaletteView: View {
             // Full non-truncated contextual active mode hint
             HStack(alignment: .top, spacing: 5) {
                 Image(systemName: model.mixingTrayMode.symbolName)
-                    .font(.system(size: 9.5))
+                    .font(LiquidGlassTokens.Typography.micro)
                     .foregroundStyle(.secondary)
                     .padding(.top, 1.5)
                 Text(model.mixingTrayMode.hintText)
-                    .font(.system(size: 9.5))
+                    .font(LiquidGlassTokens.Typography.micro)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
@@ -655,8 +659,8 @@ struct PhysicalPaletteView: View {
     private var savedMixturesStrip: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("MEZCLAS GUARDADAS")
-                    .font(.system(size: 9, weight: .semibold))
+                Text(StudioL10n.string("MEZCLAS GUARDADAS"))
+                    .font(LiquidGlassTokens.Typography.tinySemibold)
                     .tracking(0.8)
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -666,9 +670,9 @@ struct PhysicalPaletteView: View {
                 } label: {
                     HStack(spacing: 3.5) {
                         Image(systemName: "plus")
-                            .font(.system(size: 9, weight: .bold))
-                        Text("Guardar mezcla")
-                            .font(.system(size: 9.5, weight: .semibold))
+                            .font(LiquidGlassTokens.Typography.tinySemibold)
+                        Text(StudioL10n.string("Guardar mezcla"))
+                            .font(LiquidGlassTokens.Typography.microSemibold)
                     }
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3.5)
@@ -685,7 +689,7 @@ struct PhysicalPaletteView: View {
                 .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.94))
                 .disabled(model.activeRecipe.isCleanWater)
                 .opacity(model.activeRecipe.isCleanWater ? 0.45 : 1.0)
-                .help("Guardar la receta de pigmentos activa en un pocillo cerámico")
+                .help(StudioL10n.string("Guardar la receta de pigmentos activa en un pocillo cerámico"))
             }
 
             HStack(spacing: 8) {
@@ -716,11 +720,11 @@ struct PhysicalPaletteView: View {
                 .frame(width: 11, height: 11)
                 .overlay(Circle().strokeBorder(Color.white.opacity(0.55), lineWidth: 0.7))
 
-            Text("Pocillo \(index + 1)")
-                .font(.system(size: 9.5, weight: .semibold))
+            Text(StudioL10n.string("Pocillo \(index + 1)"))
+                .font(LiquidGlassTokens.Typography.microSemibold)
                 .foregroundStyle(.secondary)
 
-            TextField("Nombre de la mezcla", text: $model.savedMixtureRenameDraft)
+            TextField(StudioL10n.string("Nombre de la mezcla"), text: $model.savedMixtureRenameDraft)
                 .textFieldStyle(.roundedBorder)
                 .controlSize(.mini)
                 .focused($isRenameFieldFocused)
@@ -735,25 +739,25 @@ struct PhysicalPaletteView: View {
                 commitSavedMixtureRename(at: index)
             } label: {
                 Image(systemName: "checkmark")
-                    .font(.system(size: 9.5, weight: .semibold))
+                    .font(LiquidGlassTokens.Typography.iconMicro)
                     .foregroundStyle(accentForeground)
                     .frame(width: 20, height: 20)
                     .background(accentForeground.opacity(colorScheme == .dark ? 0.26 : 0.16), in: Circle())
             }
             .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.90))
-            .help("Guardar nombre")
+            .help(StudioL10n.string("Guardar nombre"))
 
             Button {
                 cancelSavedMixtureRename()
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 9, weight: .semibold))
+                    .font(LiquidGlassTokens.Typography.tinySemibold)
                     .foregroundStyle(.secondary)
                     .frame(width: 20, height: 20)
                     .background(Color.primary.opacity(0.08), in: Circle())
             }
             .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.90))
-            .help("Cancelar renombrado")
+            .help(StudioL10n.string("Cancelar renombrado"))
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
@@ -936,11 +940,11 @@ private struct WaterJarCrystalCard: View {
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Vaso de agua")
-                        .font(.system(size: 11.5, weight: .semibold))
+                    Text(StudioL10n.string("Vaso de agua"))
+                        .font(LiquidGlassTokens.Typography.bodySemibold)
                         .foregroundStyle(.primary)
-                    Text("Enjuaga el útil con agua limpia (carga 0%)")
-                        .font(.system(size: 9.5))
+                    Text(StudioL10n.string("Enjuaga el útil con agua limpia (carga 0%)"))
+                        .font(LiquidGlassTokens.Typography.micro)
                         .foregroundStyle(dark ? Color.primary.opacity(0.78) : Color.secondary)
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
@@ -994,7 +998,7 @@ private struct WaterJarCrystalCard: View {
                 }
             }
         }
-        .help("Enjuagar el útil pictórico en el vaso de agua (W)")
+        .help(StudioL10n.string("Enjuagar el útil pictórico en el vaso de agua (W)"))
     }
 }
 
@@ -1137,22 +1141,22 @@ private struct SavedMixtureMiniWellView: View {
         .contentShape(Circle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(
-            saved.map { "Pocillo \(index + 1): \($0.name)" }
-                ?? "Pocillo \(index + 1) vacío"
+            saved.map { StudioL10n.string("Pocillo \(index + 1): \($0.name)") }
+                ?? StudioL10n.string("Pocillo \(index + 1) vacío")
         )
         .accessibilityHint(
             saved != nil
-                ? "Pulsa para cargar esta mezcla guardada"
-                : "Pulsa para guardar la mezcla activa en este pocillo"
+                ? StudioL10n.string("Pulsa para cargar esta mezcla guardada")
+                : StudioL10n.string("Pulsa para guardar la mezcla activa en este pocillo")
         )
         .accessibilityAddTraits(.isButton)
         .accessibilityAction {
             onSingleTap()
         }
-        .accessibilityAction(named: Text("Renombrar mezcla")) {
+        .accessibilityAction(named: Text(StudioL10n.string("Renombrar mezcla"))) {
             onRename()
         }
-        .accessibilityAction(named: Text("Vaciar pocillo")) {
+        .accessibilityAction(named: Text(StudioL10n.string("Vaciar pocillo"))) {
             onClear()
         }
         .onHover { hovering in
@@ -1172,30 +1176,30 @@ private struct SavedMixtureMiniWellView: View {
         }
         .contextMenu {
             if saved != nil {
-                Button("Cargar mezcla") {
+                Button(StudioL10n.string("Cargar mezcla")) {
                     onLoad()
                 }
-                Button("Renombrar…") {
+                Button(StudioL10n.string("Renombrar…")) {
                     onRename()
                 }
-                Button("Sobrescribir con mezcla activa") {
+                Button(StudioL10n.string("Sobrescribir con mezcla activa")) {
                     onSaveHere()
                 }
                 .disabled(isCleanWater)
                 Divider()
-                Button("Vaciar pocillo", role: .destructive) {
+                Button(StudioL10n.string("Vaciar pocillo"), role: .destructive) {
                     onClear()
                 }
             } else {
-                Button("Guardar mezcla activa aquí") {
+                Button(StudioL10n.string("Guardar mezcla activa aquí")) {
                     onSaveHere()
                 }
                 .disabled(isCleanWater)
             }
         }
         .help(
-            saved.map { "Pocillo \(index + 1): \($0.name) — Clic para cargar · doble clic para renombrar" }
-                ?? "Pocillo \(index + 1) vacío — Clic para guardar la mezcla activa"
+            saved.map { StudioL10n.string("Pocillo \(index + 1): \($0.name) — Clic para cargar · doble clic para renombrar") }
+                ?? StudioL10n.string("Pocillo \(index + 1) vacío — Clic para guardar la mezcla activa")
         )
     }
 }
@@ -1206,10 +1210,12 @@ private struct CustomPigmentSlotChoice: Identifiable, Hashable {
     let id: Int
     let label: String
 
-    static let all: [CustomPigmentSlotChoice] = [
-        CustomPigmentSlotChoice(id: 14, label: "Espacio 15"),
-        CustomPigmentSlotChoice(id: 15, label: "Espacio 16"),
-    ]
+    static var all: [CustomPigmentSlotChoice] {
+        [
+            CustomPigmentSlotChoice(id: 14, label: StudioL10n.string("Espacio 15")),
+            CustomPigmentSlotChoice(id: 15, label: StudioL10n.string("Espacio 16")),
+        ]
+    }
 }
 
 private struct CustomPigmentCreatorView: View {
@@ -1234,37 +1240,37 @@ private struct CustomPigmentCreatorView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 6) {
                 Image(systemName: "paintpalette.fill")
-                    .font(.system(size: 11.5, weight: .semibold))
+                    .font(LiquidGlassTokens.Typography.bodySemibold)
                     .foregroundStyle(accentForeground)
-                Text("Tono personalizado")
-                    .font(.system(size: 12.5, weight: .semibold))
+                Text(StudioL10n.string("Tono personalizado"))
+                    .font(LiquidGlassTokens.Typography.controlTitle)
             }
 
-            Text("Sintetiza un pigmento físico de 8 bandas Kubelka-Munk para veladuras o mezclas en el estuche.")
-                .font(.system(size: 10.5))
+            Text(StudioL10n.string("Sintetiza un pigmento físico de 8 bandas Kubelka-Munk para veladuras o mezclas en el estuche."))
+                .font(LiquidGlassTokens.Typography.compactMedium)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
             VStack(alignment: .leading, spacing: 4) {
-                Text("Nombre del pigmento")
-                    .font(.system(size: 10.5, weight: .medium))
+                Text(StudioL10n.string("Nombre del pigmento"))
+                    .font(LiquidGlassTokens.Typography.compactMedium)
                     .foregroundStyle(.secondary)
-                TextField("Ej. Turquesa mineral", text: $model.customPigmentNameDraft)
+                TextField(StudioL10n.string("Ej. Turquesa mineral"), text: $model.customPigmentNameDraft)
                     .textFieldStyle(.roundedBorder)
                     .controlSize(.small)
             }
 
             HStack {
-                Text("Tono objetivo")
-                    .font(.system(size: 11, weight: .medium))
+                Text(StudioL10n.string("Tono objetivo"))
+                    .font(LiquidGlassTokens.Typography.labelMedium)
                 Spacer()
                 ColorPicker("", selection: $model.customPigmentColorDraft, supportsOpacity: false)
                     .labelsHidden()
             }
 
             VStack(alignment: .leading, spacing: 5) {
-                Text("Carácter óptico")
-                    .font(.system(size: 10.5, weight: .medium))
+                Text(StudioL10n.string("Carácter óptico"))
+                    .font(LiquidGlassTokens.Typography.compactMedium)
                     .foregroundStyle(.secondary)
                 LiquidGlassSegmentedControl(
                     options: Array(CustomOpacityChoice.allCases),
@@ -1274,7 +1280,7 @@ private struct CustomPigmentCreatorView: View {
                     spacing: 2.5
                 ) { level, selected in
                     Text(level.label)
-                        .font(.system(size: 10, weight: selected ? .semibold : .medium))
+                        .font(selected ? LiquidGlassTokens.Typography.captionSemibold : LiquidGlassTokens.Typography.captionMedium)
                         .foregroundStyle(selected ? .primary : .secondary)
                         .padding(.vertical, 4)
                         .lineLimit(1)
@@ -1282,8 +1288,8 @@ private struct CustomPigmentCreatorView: View {
             }
 
             VStack(alignment: .leading, spacing: 5) {
-                Text("Espacio del estuche")
-                    .font(.system(size: 10.5, weight: .medium))
+                Text(StudioL10n.string("Espacio del estuche"))
+                    .font(LiquidGlassTokens.Typography.compactMedium)
                     .foregroundStyle(.secondary)
                 LiquidGlassSegmentedControl(
                     options: CustomPigmentSlotChoice.all,
@@ -1293,7 +1299,7 @@ private struct CustomPigmentCreatorView: View {
                     spacing: 2.5
                 ) { choice, selected in
                     Text(choice.label)
-                        .font(.system(size: 10, weight: selected ? .semibold : .medium))
+                        .font(selected ? LiquidGlassTokens.Typography.captionSemibold : LiquidGlassTokens.Typography.captionMedium)
                         .foregroundStyle(selected ? .primary : .secondary)
                         .padding(.vertical, 4)
                 }
@@ -1303,13 +1309,13 @@ private struct CustomPigmentCreatorView: View {
 
             HStack {
                 Spacer()
-                Button("Cancelar") {
+                Button(StudioL10n.string("Cancelar")) {
                     model.isCustomPigmentPopoverOpen = false
                 }
                 .liquidGlassNativeButton(prominent: false)
                 .controlSize(.small)
 
-                Button("Añadir al estuche") {
+                Button(StudioL10n.string("Añadir al estuche")) {
                     commitCustomPigment()
                 }
                 .liquidGlassNativeButton(prominent: true, tint: accentForeground)

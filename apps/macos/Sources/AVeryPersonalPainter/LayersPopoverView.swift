@@ -26,13 +26,17 @@ struct LayersPopoverView: View {
             // Header
             HStack {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("CAPAS")
-                        .font(.system(size: 10, weight: .semibold))
+                    Text(StudioL10n.string("CAPAS"))
+                        .font(LiquidGlassTokens.Typography.sectionHeader)
                         .tracking(0.8)
                         .foregroundStyle(colorScheme == .dark ? Color.primary.opacity(0.76) : Color.secondary)
-                    Text("\(model.layers.count) \(model.layers.count == 1 ? "capa" : "capas") sobre soporte compartido")
-                        .font(.system(size: 10))
-                        .foregroundStyle(colorScheme == .dark ? Color.primary.opacity(0.76) : Color.secondary)
+                    Text(
+                        model.layers.count == 1
+                            ? StudioL10n.string("1 capa sobre soporte compartido")
+                            : StudioL10n.string("\(model.layers.count) capas sobre soporte compartido")
+                    )
+                    .font(LiquidGlassTokens.Typography.caption)
+                    .foregroundStyle(colorScheme == .dark ? Color.primary.opacity(0.76) : Color.secondary)
                 }
 
                 Spacer()
@@ -41,22 +45,24 @@ struct LayersPopoverView: View {
                     NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
                     model.addLayer()
                 }
-                .help("Añadir nueva capa encima de la capa activa")
+                .help(StudioL10n.string("Añadir nueva capa encima de la capa activa"))
             }
 
             // Subtle VRAM/budget advisory per Issue #12
             if model.showsLayerMemoryAdvisory {
-                let advisoryAmber: Color = colorScheme == .dark
-                    ? Color(.displayP3, red: 1.0, green: 0.80, blue: 0.34, opacity: 1.0)
-                    : .orange
+                let advisoryAmber = LiquidGlassTokens.Palette.warningAmber(for: colorScheme)
                 HStack(alignment: .top, spacing: 7) {
                     Image(systemName: "info.circle")
-                        .font(.system(size: 11))
+                        .font(LiquidGlassTokens.Typography.iconSmall)
                         .foregroundStyle(advisoryAmber)
-                    Text("Tienes \(model.layers.count) capas (\(model.pausedWetLayerCount) húmedas en pausa). Secar capas inactivas libera memoria de fluidos.")
-                        .font(.system(size: 10))
-                        .foregroundStyle(colorScheme == .dark ? Color.primary.opacity(0.78) : Color.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Text(
+                        StudioL10n.string(
+                            "Tienes \(model.layers.count) capas (\(model.pausedWetLayerCount) húmedas en pausa). Secar capas inactivas libera memoria de fluidos."
+                        )
+                    )
+                    .font(LiquidGlassTokens.Typography.caption)
+                    .foregroundStyle(colorScheme == .dark ? Color.primary.opacity(0.78) : Color.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(8.5)
                 .liquidGlassCard(cornerRadius: 10, isSelected: true, accent: advisoryAmber)
@@ -80,7 +86,7 @@ struct LayersPopoverView: View {
                     activeLayerBlendModeRow(current)
 
                     AtelierSlider(
-                        title: "Intensidad óptica (veladura)",
+                        title: StudioL10n.string("Intensidad óptica (veladura)"),
                         valueText: "\(Int((current.opacity * 100.0).rounded()))%",
                         value: Binding(
                             get: { Double(current.opacity) },
@@ -92,37 +98,37 @@ struct LayersPopoverView: View {
 
                     // Order / duplicate / merge / delete toolbar
                     HStack(spacing: 5.5) {
-                        compactIconButton("arrow.up", help: "Subir capa", disabled: current.index >= model.layers.count - 1) {
+                        compactIconButton("arrow.up", help: StudioL10n.string("Subir capa"), disabled: current.index >= model.layers.count - 1) {
                             model.moveLayer(from: current.index, to: current.index + 1)
                         }
-                        compactIconButton("arrow.down", help: "Bajar capa", disabled: current.index <= 0) {
+                        compactIconButton("arrow.down", help: StudioL10n.string("Bajar capa"), disabled: current.index <= 0) {
                             model.moveLayer(from: current.index, to: current.index - 1)
                         }
-                        compactIconButton("plus.square.on.square", help: "Duplicar capa", disabled: false) {
+                        compactIconButton("plus.square.on.square", help: StudioL10n.string("Duplicar capa"), disabled: false) {
                             model.duplicateLayer(at: current.index)
                         }
-                        compactIconButton("square.stack.3d.down.right", help: "Fusionar hacia abajo (seca si está húmeda)", disabled: current.index <= 0) {
+                        compactIconButton("square.stack.3d.down.right", help: StudioL10n.string("Fusionar hacia abajo (seca si está húmeda)"), disabled: current.index <= 0) {
                             model.mergeLayerDown(at: current.index)
                         }
                         Spacer()
-                        compactIconButton("trash", help: "Eliminar capa", disabled: model.layers.count <= 1, destructive: true) {
+                        compactIconButton("trash", help: StudioL10n.string("Eliminar capa"), disabled: model.layers.count <= 1, destructive: true) {
                             model.deleteLayer(at: current.index)
                         }
                     }
 
                     // Physical layer actions
                     HStack(spacing: 6) {
-                        physicalActionButton("Secar (D)", symbol: "wind") {
+                        physicalActionButton(StudioL10n.string("Secar (D)"), symbol: "wind") {
                             model.dryInstantly()
                         }
                         physicalActionButton(
-                            "Mojar capa",
+                            StudioL10n.string("Mojar capa"),
                             symbol: "humidity.fill",
-                            iconTint: colorScheme == .dark ? accentForeground : AtelierPalette.ceruleanWet
+                            iconTint: LiquidGlassTokens.Palette.wetActive(for: colorScheme)
                         ) {
                             model.wetEntireSupport()
                         }
-                        physicalActionButton("Limpiar", symbol: "doc") {
+                        physicalActionButton(StudioL10n.string("Limpiar"), symbol: "doc") {
                             model.clearCanvas()
                         }
                     }
@@ -144,8 +150,8 @@ struct LayersPopoverView: View {
         let tint = blendModeTint(layer.blendMode)
         let isCustomMode = layer.blendMode != .normal
         return HStack(spacing: 8) {
-            Text("Modo óptico")
-                .font(.system(size: 10.5, weight: .medium))
+            Text(StudioL10n.string("Modo óptico"))
+                .font(LiquidGlassTokens.Typography.compactMedium)
                 .foregroundStyle(colorScheme == .dark ? Color.primary.opacity(0.78) : Color.secondary)
 
             Spacer()
@@ -165,18 +171,18 @@ struct LayersPopoverView: View {
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: blendModeSymbol(layer.blendMode))
-                        .font(.system(size: 9.5, weight: .semibold))
+                        .font(LiquidGlassTokens.Typography.iconMicro)
                         .foregroundStyle(
                             isCustomMode
                                 ? tint
                                 : (colorScheme == .dark ? Color.primary.opacity(0.78) : Color.secondary)
                         )
                     Text(layer.blendMode.label)
-                        .font(.system(size: 10.5, weight: .semibold))
+                        .font(LiquidGlassTokens.Typography.compactSemibold)
                         .foregroundStyle(isCustomMode ? tint : .primary)
                         .lineLimit(1)
                     Image(systemName: "chevron.up.chevron.down")
-                        .font(.system(size: 8, weight: .semibold))
+                        .font(LiquidGlassTokens.Typography.nano)
                         .foregroundStyle(colorScheme == .dark ? Color.primary.opacity(0.76) : Color.secondary)
                 }
                 .padding(.horizontal, 9)
@@ -208,7 +214,7 @@ struct LayersPopoverView: View {
             .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.96))
             .menuIndicator(.hidden)
             .fixedSize()
-            .help("Modo de fusión óptica Kubelka-Munk para la capa activa")
+            .help(StudioL10n.string("Modo de fusión óptica Kubelka-Munk para la capa activa"))
         }
     }
 
@@ -217,13 +223,12 @@ struct LayersPopoverView: View {
         let rowSecondary: Color = colorScheme == .dark
             ? Color.primary.opacity(isActive ? 0.82 : 0.76)
             : Color.secondary
-        let lockedTint: Color = colorScheme == .dark
-            ? Color(.displayP3, red: 1.0, green: 0.80, blue: 0.34, opacity: 1.0)
-            : Color.orange
+        let lockedTint = LiquidGlassTokens.Palette.warningAmber(for: colorScheme)
         let unlockedTint: Color = colorScheme == .dark
             ? Color.primary.opacity(isActive ? 0.80 : 0.76)
             : Color.secondary.opacity(0.65)
         let accentFg = LiquidGlassTokens.accentForeground(for: colorScheme)
+        let opacityPct = Int((layer.opacity * 100).rounded())
 
         return HStack(spacing: 7) {
             // Visibility eye
@@ -231,7 +236,7 @@ struct LayersPopoverView: View {
                 model.setLayerVisibility(at: layer.index, visible: !layer.visible)
             } label: {
                 Image(systemName: layer.visible ? "eye" : "eye.slash")
-                    .font(.system(size: 11))
+                    .font(LiquidGlassTokens.Typography.iconSmall)
                     .foregroundStyle(
                         layer.visible
                             ? Color.primary
@@ -240,13 +245,17 @@ struct LayersPopoverView: View {
                     .frame(width: 20, height: 20)
             }
             .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.90))
-            .help(layer.visible ? "Ocultar capa" : "Mostrar capa")
-            .accessibilityLabel(layer.visible ? "Ocultar capa \(layer.name)" : "Mostrar capa \(layer.name)")
+            .help(layer.visible ? StudioL10n.string("Ocultar capa") : StudioL10n.string("Mostrar capa"))
+            .accessibilityLabel(
+                layer.visible
+                    ? StudioL10n.string("Ocultar capa \(layer.name)")
+                    : StudioL10n.string("Mostrar capa \(layer.name)")
+            )
 
             // Layer name + badges
             VStack(alignment: .leading, spacing: 2.5) {
                 if model.renamingLayerID == layer.id {
-                    TextField("Nombre de capa", text: $model.layerRenameDraft)
+                    TextField(StudioL10n.string("Nombre de capa"), text: $model.layerRenameDraft)
                         .textFieldStyle(.roundedBorder)
                         .controlSize(.mini)
                         .focused($focusedRenamingLayerID, equals: layer.id)
@@ -260,7 +269,7 @@ struct LayersPopoverView: View {
                 } else {
                     HStack(spacing: 5) {
                         Text(layer.name)
-                            .font(.system(size: 11.5, weight: isActive ? .semibold : .regular))
+                            .font(isActive ? LiquidGlassTokens.Typography.bodySemibold : LiquidGlassTokens.Typography.body)
                             .foregroundStyle(layer.visible ? Color.primary : rowSecondary)
                             .lineLimit(1)
                             .onTapGesture(count: 2) {
@@ -270,9 +279,9 @@ struct LayersPopoverView: View {
 
                         if layer.hasGraphite {
                             Image(systemName: "pencil")
-                                .font(.system(size: 8.5))
+                                .font(LiquidGlassTokens.Typography.nano)
                                 .foregroundStyle(rowSecondary)
-                                .help("Contiene grafito seco")
+                                .help(StudioL10n.string("Contiene grafito seco"))
                         }
                     }
                 }
@@ -282,14 +291,14 @@ struct LayersPopoverView: View {
                     if layer.blendMode != .normal {
                         blendModeRowBadge(layer)
                     }
-                    Text("\(Int((layer.opacity * 100).rounded()))%")
-                        .font(.system(size: 9, weight: colorScheme == .dark ? .medium : .regular, design: .monospaced))
+                    Text(verbatim: "\(opacityPct)%")
+                        .font(LiquidGlassTokens.Typography.monoMicro)
                         .foregroundStyle(rowSecondary)
                 }
             }
             .accessibilityElement(children: model.renamingLayerID == layer.id ? .contain : .combine)
             .accessibilityLabel(
-                "Capa \(layer.name), \(layer.wetStatus.layerBadgeLabel), opacidad \(Int((layer.opacity * 100).rounded()))%\(layer.blendMode != .normal ? ", modo \(layer.blendMode.label)" : "")\(layer.visible ? "" : ", oculta")\(layer.locked ? ", bloqueada" : "")"
+                StudioL10n.string("Capa \(layer.name), \(layer.wetStatus.layerBadgeLabel), opacidad \(opacityPct)%")
             )
             .accessibilityAddTraits(
                 model.renamingLayerID == layer.id
@@ -301,7 +310,7 @@ struct LayersPopoverView: View {
                     model.selectLayer(at: layer.index)
                 }
             }
-            .accessibilityAction(named: Text("Renombrar capa")) {
+            .accessibilityAction(named: Text(StudioL10n.string("Renombrar capa"))) {
                 model.layerRenameDraft = layer.name
                 model.renamingLayerID = layer.id
             }
@@ -319,16 +328,16 @@ struct LayersPopoverView: View {
                 }
             } label: {
                 Image(systemName: model.renamingLayerID == layer.id ? "checkmark" : "pencil")
-                    .font(.system(size: 10))
+                    .font(LiquidGlassTokens.Typography.caption)
                     .foregroundStyle(model.renamingLayerID == layer.id ? accentFg : rowSecondary)
                     .frame(width: 18, height: 18)
             }
             .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.90))
-            .help("Renombrar capa")
+            .help(StudioL10n.string("Renombrar capa"))
             .accessibilityLabel(
                 model.renamingLayerID == layer.id
-                    ? "Confirmar nuevo nombre de capa \(layer.name)"
-                    : "Renombrar capa \(layer.name)"
+                    ? StudioL10n.string("Confirmar nuevo nombre de capa \(layer.name)")
+                    : StudioL10n.string("Renombrar capa \(layer.name)")
             )
 
             // Lock toggle
@@ -336,13 +345,17 @@ struct LayersPopoverView: View {
                 model.setLayerLocked(at: layer.index, locked: !layer.locked)
             } label: {
                 Image(systemName: layer.locked ? "lock.fill" : "lock.open")
-                    .font(.system(size: 10.5))
+                    .font(LiquidGlassTokens.Typography.compactMedium)
                     .foregroundStyle(layer.locked ? lockedTint : unlockedTint)
                     .frame(width: 20, height: 20)
             }
             .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.90))
-            .help(layer.locked ? "Desbloquear capa" : "Bloquear capa")
-            .accessibilityLabel(layer.locked ? "Desbloquear capa \(layer.name)" : "Bloquear capa \(layer.name)")
+            .help(layer.locked ? StudioL10n.string("Desbloquear capa") : StudioL10n.string("Bloquear capa"))
+            .accessibilityLabel(
+                layer.locked
+                    ? StudioL10n.string("Desbloquear capa \(layer.name)")
+                    : StudioL10n.string("Bloquear capa \(layer.name)")
+            )
         }
         .padding(.horizontal, 8.5)
         .padding(.vertical, 6.5)
@@ -354,7 +367,7 @@ struct LayersPopoverView: View {
             }
         }
         .contextMenu {
-            Menu("Modo óptico") {
+            Menu(StudioL10n.string("Modo óptico")) {
                 ForEach(LayerBlendModeChoice.allCases) { mode in
                     Button {
                         model.setLayerBlendMode(at: layer.index, mode: mode)
@@ -368,7 +381,7 @@ struct LayersPopoverView: View {
                 }
             }
             Divider()
-            Button("Renombrar capa") {
+            Button(StudioL10n.string("Renombrar capa")) {
                 model.layerRenameDraft = layer.name
                 model.renamingLayerID = layer.id
             }
@@ -391,7 +404,7 @@ struct LayersPopoverView: View {
             }
         } label: {
             Text(layer.blendMode.shortLabel)
-                .font(.system(size: 8.5, weight: .semibold))
+                .font(LiquidGlassTokens.Typography.nano)
                 .foregroundStyle(tint)
                 .padding(.horizontal, 5.5)
                 .padding(.vertical, 1.5)
@@ -406,7 +419,7 @@ struct LayersPopoverView: View {
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help("Modo óptico: \(layer.blendMode.label) · clic para cambiar")
+        .help(StudioL10n.string("Modo óptico: \(layer.blendMode.label) · clic para cambiar"))
     }
 
     private func blendModeTint(_ mode: LayerBlendModeChoice) -> Color {
@@ -418,9 +431,7 @@ struct LayersPopoverView: View {
                 ? Color(.displayP3, red: 0.72, green: 0.58, blue: 0.98, opacity: 1.0)
                 : Color(.displayP3, red: 0.42, green: 0.24, blue: 0.74, opacity: 1.0)
         case .screenLight:
-            colorScheme == .dark
-                ? Color(.displayP3, red: 0.98, green: 0.76, blue: 0.30, opacity: 1.0)
-                : Color(.displayP3, red: 0.72, green: 0.46, blue: 0.06, opacity: 1.0)
+            LiquidGlassTokens.Palette.warningAmber(for: colorScheme)
         }
     }
 
@@ -440,20 +451,16 @@ struct LayersPopoverView: View {
         case .dry:
             dryTint
         case .wetActive:
-            colorScheme == .dark
-                ? Color(.displayP3, red: 0.44, green: 0.78, blue: 1.0, opacity: 1.0)
-                : Color(.displayP3, red: 0.16, green: 0.58, blue: 0.88, opacity: 1.0)
+            LiquidGlassTokens.Palette.wetActive(for: colorScheme)
         case .wetPaused:
-            colorScheme == .dark
-                ? Color(.displayP3, red: 1.0, green: 0.80, blue: 0.34, opacity: 1.0)
-                : Color(.displayP3, red: 0.85, green: 0.56, blue: 0.14, opacity: 1.0)
+            LiquidGlassTokens.Palette.warningAmber(for: colorScheme)
         }
         return HStack(spacing: 3.5) {
             Circle()
                 .fill(tint)
                 .frame(width: 5.5, height: 5.5)
             Text(status.layerBadgeLabel)
-                .font(.system(size: 9, weight: colorScheme == .dark ? .semibold : .medium))
+                .font(colorScheme == .dark ? LiquidGlassTokens.Typography.tinySemibold : LiquidGlassTokens.Typography.tiny)
                 .foregroundStyle(status == .dry ? dryTint : tint)
         }
         .padding(.horizontal, 5.5)
@@ -585,8 +592,8 @@ private struct LayerNewPillButton: View {
     var body: some View {
         let dark = colorScheme == .dark
         Button(action: action) {
-            Label("Nueva", systemImage: "plus")
-                .font(.system(size: 11, weight: .semibold))
+            Label(StudioL10n.string("Nueva"), systemImage: "plus")
+                .font(LiquidGlassTokens.Typography.labelSemibold)
                 .padding(.horizontal, 9.5)
                 .padding(.vertical, 4.5)
                 .background(
@@ -620,7 +627,7 @@ private struct LayerNewPillButton: View {
                 )
         }
         .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.94))
-        .accessibilityLabel("Añadir nueva capa")
+        .accessibilityLabel(StudioL10n.string("Añadir nueva capa"))
         .onHover { hovering in
             if reduceMotion {
                 isHovered = hovering
@@ -652,16 +659,14 @@ private struct LayerCompactIconButton: View {
 
     var body: some View {
         let dark = colorScheme == .dark
-        let destructiveTint: Color = dark
-            ? Color(.displayP3, red: 1.0, green: 0.46, blue: 0.44, opacity: 0.96)
-            : Color.red.opacity(0.88)
+        let destructiveTint = LiquidGlassTokens.Palette.destructive(for: colorScheme)
         let activeHover = isHovered && !disabled
         let hoverAccent = destructive ? destructiveTint : accent
         let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
 
         Button(action: action) {
             Image(systemName: systemImage)
-                .font(.system(size: 11, weight: .medium))
+                .font(LiquidGlassTokens.Typography.iconSmall)
                 .frame(width: 28, height: 25)
                 .liquidGlassCard(cornerRadius: 8, isSelected: activeHover && destructive, accent: hoverAccent)
                 .overlay(
@@ -724,12 +729,12 @@ private struct LayerPhysicalActionButton: View {
         Button(action: action) {
             HStack(spacing: 4) {
                 Image(systemName: symbol)
-                    .font(.system(size: 10, weight: .medium))
+                    .font(LiquidGlassTokens.Typography.captionMedium)
                     .foregroundStyle(
                         iconTint ?? (isHovered ? accent : (dark ? Color.primary.opacity(0.84) : Color.secondary))
                     )
                 Text(title)
-                    .font(.system(size: 10, weight: .medium))
+                    .font(LiquidGlassTokens.Typography.captionMedium)
                     .foregroundStyle(.primary)
                     .lineLimit(1)
             }

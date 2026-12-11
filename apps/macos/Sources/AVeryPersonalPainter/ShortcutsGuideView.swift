@@ -18,22 +18,22 @@ struct ShortcutsGuideView: View {
                         .frame(width: 36, height: 36)
                         .liquidGlassCard(cornerRadius: 11, isSelected: true, accent: accentForeground)
                     Image(systemName: "paintbrush.pointed.fill")
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(LiquidGlassTokens.Typography.iconLarge)
                         .foregroundStyle(accentForeground)
                 }
                 .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Guía del estudio y atajos")
-                        .font(.system(size: 16, weight: .semibold))
-                    Text("Gestos bimanuales, porcelana de mezcla y control fluido del soporte.")
-                        .font(.system(size: 11.5))
+                    Text(StudioL10n.string("Guía del estudio y atajos"))
+                        .font(LiquidGlassTokens.Typography.sheetTitle)
+                    Text(StudioL10n.string("Gestos bimanuales, porcelana de mezcla y control fluido del soporte."))
+                        .font(LiquidGlassTokens.Typography.body)
                         .foregroundStyle(.secondary)
                 }
 
                 Spacer()
 
-                Button("Listo") {
+                Button(StudioL10n.string("Listo")) {
                     isPresented = false
                 }
                 .liquidGlassNativeButton(prominent: true)
@@ -71,11 +71,11 @@ struct ShortcutsGuideView: View {
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 5.5) {
                 Image(systemName: category.symbolName)
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(LiquidGlassTokens.Typography.sectionHeader)
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
                 Text(category.sectionTitle)
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(LiquidGlassTokens.Typography.sectionHeader)
                     .tracking(0.8)
                     .foregroundStyle(.secondary)
             }
@@ -85,7 +85,7 @@ struct ShortcutsGuideView: View {
                 ForEach(entries) { entry in
                     HStack(alignment: .center, spacing: 10) {
                         Text(entry.guideLabel)
-                            .font(.system(size: 11))
+                            .font(LiquidGlassTokens.Typography.label)
                             .foregroundStyle(.primary)
                             .lineLimit(2)
                         Spacer(minLength: 6)

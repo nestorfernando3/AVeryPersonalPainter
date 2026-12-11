@@ -30,7 +30,7 @@ public final class AutosaveManager {
         recoveryDirectory.appendingPathComponent(Self.recoveryFilename, isDirectory: false)
     }
 
-    private var tempRecoveryFileURL: URL {
+    public var tempRecoveryFileURL: URL {
         recoveryDirectory.appendingPathComponent(
             "\(Self.perDocumentPrefix)\(documentKey)\(Self.recoveryExtension).tmp",
             isDirectory: false

@@ -974,8 +974,8 @@ struct AquaKidneyPaletteView: View {
             updateHoverState { isHoveringCenterTerrace = hovering }
         }
         .position(center)
-        .help("Abrir paleta física de porcelana (P)")
-        .accessibilityLabel("Abrir paleta física de porcelana")
+        .help(StudioL10n.string("Abrir paleta física de porcelana (P)"))
+        .accessibilityLabel(StudioL10n.string("Abrir paleta física de porcelana"))
     }
 
     // MARK: - Concave Carved Clear-Glass Dish with Wet Display P3 Watercolor Pool
@@ -1282,7 +1282,7 @@ struct AquaKidneyPaletteView: View {
             hoveredPigmentID = hovering ? pigment.id : (hoveredPigmentID == pigment.id ? nil : hoveredPigmentID)
         }
         .help("\(pigment.name) (\(pigment.code)) — \(pigment.traitCaption)")
-        .accessibilityLabel("\(pigment.name), código \(pigment.code)")
+        .accessibilityLabel(StudioL10n.string("\(pigment.name), código \(pigment.code)"))
         .accessibilityValue(pigment.traitCaption)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
@@ -1313,17 +1313,17 @@ struct AquaKidneyPaletteView: View {
                     )
 
                 Text(model.activeRecipeTitle)
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(LiquidGlassTokens.Typography.captionSemibold)
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                     .truncationMode(.tail)
 
                 Text("·")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(LiquidGlassTokens.Typography.captionSemibold)
                     .foregroundStyle(isOpen ? accent.opacity(0.75) : .secondary)
 
-                Text("Paleta (P)")
-                    .font(.system(size: 9.5, weight: isOpen ? .semibold : .medium))
+                Text(StudioL10n.string("Paleta (P)"))
+                    .font(isOpen ? LiquidGlassTokens.Typography.microSemibold : LiquidGlassTokens.Typography.microMedium)
                     .foregroundStyle(isOpen ? accent : .secondary)
                     .fixedSize()
             }
@@ -1364,8 +1364,8 @@ struct AquaKidneyPaletteView: View {
         .scaleEffect(visible || reduceMotion ? 1.0 : 0.94)
         .allowsHitTesting(visible)
         .animation(reduceMotion ? .none : .easeOut(duration: 0.16), value: visible)
-        .help("Abrir o cerrar la paleta física de porcelana (P)")
-        .accessibilityLabel("Paleta física de porcelana — \(model.activeRecipeTitle)")
+        .help(StudioL10n.string("Abrir o cerrar la paleta física de porcelana (P)"))
+        .accessibilityLabel(StudioL10n.string("Paleta física de porcelana — \(model.activeRecipeTitle)"))
     }
 
     // MARK: - Helpers

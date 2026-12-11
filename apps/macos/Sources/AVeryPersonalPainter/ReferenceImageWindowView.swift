@@ -87,7 +87,7 @@ final class ReferencePanelController: NSObject, NSWindowDelegate {
             backing: .buffered,
             defer: false
         )
-        created.title = "Imagen de referencia"
+        created.title = StudioL10n.string("Imagen de referencia")
         created.identifier = NSUserInterfaceItemIdentifier("reference-panel")
         created.isOpaque = false
         created.backgroundColor = .clear
@@ -320,8 +320,8 @@ struct ReferenceImageWindowView: View {
         VStack(spacing: 7) {
             HStack(spacing: 6) {
                 if model.referenceImage == nil {
-                    Label("Referencia", systemImage: "photo.on.rectangle.angled")
-                        .font(.system(size: 10.5, weight: .medium))
+                    Label(StudioL10n.string("Referencia"), systemImage: "photo.on.rectangle.angled")
+                        .font(LiquidGlassTokens.Typography.compactMedium)
                         .foregroundStyle(.secondary)
                         .padding(.leading, 4)
                 } else {
@@ -330,10 +330,10 @@ struct ReferenceImageWindowView: View {
                     } label: {
                         HStack(spacing: 5) {
                             Image(systemName: "photo.badge.plus")
-                                .font(.system(size: 10.5, weight: .semibold))
+                                .font(LiquidGlassTokens.Typography.compactSemibold)
                                 .foregroundStyle(accentForeground)
-                            Text("Cambiar imagen…")
-                                .font(.system(size: 10.5, weight: .semibold))
+                            Text(StudioL10n.string("Cambiar imagen…"))
+                                .font(LiquidGlassTokens.Typography.compactSemibold)
                                 .foregroundStyle(.primary)
                         }
                         .padding(.horizontal, 10)
@@ -348,7 +348,7 @@ struct ReferenceImageWindowView: View {
                         )
                     }
                     .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.95))
-                    .help("Cambiar imagen de referencia (PNG, JPEG, HEIC, WebP, TIFF)")
+                    .help(StudioL10n.string("Cambiar imagen de referencia (PNG, JPEG, HEIC, WebP, TIFF)"))
                 }
 
                 Spacer(minLength: 4)
@@ -356,7 +356,7 @@ struct ReferenceImageWindowView: View {
                 toolbarToggleButton(
                     symbol: "arrow.left.and.right.righttriangle.left.righttriangle.right",
                     isActive: model.referenceFlipHorizontal,
-                    help: "Volteo horizontal"
+                    help: StudioL10n.string("Volteo horizontal")
                 ) {
                     model.referenceFlipHorizontal.toggle()
                 }
@@ -364,7 +364,7 @@ struct ReferenceImageWindowView: View {
                 toolbarToggleButton(
                     symbol: "eyedropper.halffull",
                     isActive: model.isReferenceEyedropperActive,
-                    help: "Cuentagotas físico (haz clic sobre la imagen o ⌥+clic para tomar una receta física)"
+                    help: StudioL10n.string("Cuentagotas físico (haz clic sobre la imagen o ⌥+clic para tomar una receta física)")
                 ) {
                     model.isReferenceEyedropperActive.toggle()
                 }
@@ -372,7 +372,9 @@ struct ReferenceImageWindowView: View {
                 toolbarToggleButton(
                     symbol: model.referenceAlwaysOnTop ? "pin.fill" : "pin",
                     isActive: model.referenceAlwaysOnTop,
-                    help: model.referenceAlwaysOnTop ? "Panel flotante siempre visible" : "Panel en nivel normal"
+                    help: model.referenceAlwaysOnTop
+                        ? StudioL10n.string("Panel flotante siempre visible")
+                        : StudioL10n.string("Panel en nivel normal")
                 ) {
                     model.referenceAlwaysOnTop.toggle()
                 }
@@ -380,7 +382,7 @@ struct ReferenceImageWindowView: View {
                 toolbarToggleButton(
                     symbol: "arrow.counterclockwise",
                     isActive: false,
-                    help: "Restablecer zoom y encuadre (100 %)"
+                    help: StudioL10n.string("Restablecer zoom y encuadre (100 %)")
                 ) {
                     model.resetReferenceView()
                 }
@@ -395,7 +397,7 @@ struct ReferenceImageWindowView: View {
                 spacing: 3
             ) { mode, selected in
                 Text(mode.label)
-                    .font(.system(size: 9.5, weight: selected ? .semibold : .medium))
+                    .font(selected ? LiquidGlassTokens.Typography.microSemibold : LiquidGlassTokens.Typography.microMedium)
                     .foregroundStyle(selected ? .primary : .secondary)
                     .padding(.vertical, 4)
                     .lineLimit(1)
@@ -417,7 +419,7 @@ struct ReferenceImageWindowView: View {
             action()
         } label: {
             Image(systemName: symbol)
-                .font(.system(size: 11, weight: .semibold))
+                .font(LiquidGlassTokens.Typography.labelSemibold)
                 .frame(width: 27, height: 25)
                 .liquidGlassCard(cornerRadius: 8, isSelected: isActive, accent: accentForeground)
                 .foregroundStyle(isActive ? accentForeground : .primary)
@@ -558,10 +560,10 @@ struct ReferenceImageWindowView: View {
                             Spacer()
                             HStack(spacing: 5) {
                                 Image(systemName: "eyedropper.halffull")
-                                    .font(.system(size: 10, weight: .semibold))
+                                    .font(LiquidGlassTokens.Typography.captionSemibold)
                                     .foregroundStyle(accentForeground)
-                                Text("Haz clic para tomar receta física del pigmento")
-                                    .font(.system(size: 10, weight: .medium))
+                                Text(StudioL10n.string("Haz clic para tomar receta física del pigmento"))
+                                    .font(LiquidGlassTokens.Typography.captionMedium)
                                     .foregroundStyle(.primary)
                             }
                             .padding(.horizontal, 11)
@@ -645,11 +647,11 @@ struct ReferenceImageWindowView: View {
             }
 
             VStack(spacing: 4) {
-                Text("Imagen de referencia")
-                    .font(.system(size: 13, weight: .semibold))
+                Text(StudioL10n.string("Imagen de referencia"))
+                    .font(LiquidGlassTokens.Typography.panelHeading)
                     .foregroundStyle(.primary)
-                Text("Abre o arrastra una fotografía (PNG, JPEG, HEIC, WebP o TIFF) para estudiar valores y muestrear pigmentos.")
-                    .font(.system(size: 10.5))
+                Text(StudioL10n.string("Abre o arrastra una fotografía (PNG, JPEG, HEIC, WebP o TIFF) para estudiar valores y muestrear pigmentos."))
+                    .font(LiquidGlassTokens.Typography.compactMedium)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
@@ -659,8 +661,8 @@ struct ReferenceImageWindowView: View {
             Button {
                 openReferenceImageSheet()
             } label: {
-                Label("Cargar imagen…", systemImage: "folder")
-                    .font(.system(size: 11, weight: .semibold))
+                Label(StudioL10n.string("Cargar imagen…"), systemImage: "folder")
+                    .font(LiquidGlassTokens.Typography.labelSemibold)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 3)
             }
@@ -685,7 +687,7 @@ struct ReferenceImageWindowView: View {
             }
 
             AtelierSlider(
-                title: "Opacidad imagen",
+                title: StudioL10n.string("Opacidad imagen"),
                 valueText: "\(Int((model.referenceOpacity * 100.0).rounded()))%",
                 value: Binding(
                     get: { model.referenceOpacity },
@@ -697,7 +699,7 @@ struct ReferenceImageWindowView: View {
 
             HStack(alignment: .bottom, spacing: 8) {
                 AtelierSlider(
-                    title: "Zoom",
+                    title: StudioL10n.string("Zoom"),
                     valueText: "",
                     value: Binding(
                         get: { model.referenceZoom },
@@ -724,7 +726,7 @@ struct ReferenceImageWindowView: View {
                     model.resetReferenceView()
                 } label: {
                     Text(verbatim: "\(Int((model.referenceZoom * 100.0).rounded()))%")
-                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .font(LiquidGlassTokens.Typography.monoCaptionSemibold)
                         .monospacedDigit()
                         .foregroundStyle(isZoomOrPanModified ? accentForeground : .secondary)
                         .frame(minWidth: 34)
@@ -753,7 +755,7 @@ struct ReferenceImageWindowView: View {
                         )
                 }
                 .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.94))
-                .help("Restablecer zoom al 100 % y centrar la imagen")
+                .help(StudioL10n.string("Restablecer zoom al 100 % y centrar la imagen"))
             }
         }
         .padding(.horizontal, 12)
@@ -762,7 +764,11 @@ struct ReferenceImageWindowView: View {
     }
 
     private func sampledComparisonBar(target: Color, achieved: Color, deltaE: Double) -> some View {
-        let badgeTint: Color = deltaE <= 3.0 ? .green : (deltaE <= 7.0 ? .orange : .red)
+        let badgeTint: Color = deltaE <= 3.0
+            ? LiquidGlassTokens.Palette.healthyGreen(for: colorScheme)
+            : (deltaE <= 7.0
+                ? LiquidGlassTokens.Palette.warningAmber(for: colorScheme)
+                : LiquidGlassTokens.Palette.destructive(for: colorScheme))
         return HStack(spacing: 8) {
             // Pure Display P3 split swatch dot (left = sampled target, right = achieved physical mix)
             HStack(spacing: 0) {
@@ -781,15 +787,15 @@ struct ReferenceImageWindowView: View {
                     .strokeBorder(Color.white.opacity(0.75), lineWidth: 0.9)
             )
             .shadow(color: .black.opacity(0.22), radius: 2)
-            .help("Izquierda: color muestreado de la imagen · Derecha: mezcla física real de pigmentos")
+            .help(StudioL10n.string("Izquierda: color muestreado de la imagen · Derecha: mezcla física real de pigmentos"))
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(model.activeRecipeTitle)
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(LiquidGlassTokens.Typography.captionSemibold)
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                 Text(model.activeRecipeSubtitle)
-                    .font(.system(size: 8.5))
+                    .font(LiquidGlassTokens.Typography.nano)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
@@ -797,7 +803,7 @@ struct ReferenceImageWindowView: View {
             Spacer(minLength: 4)
 
             Text("ΔE \(deltaE.formatted(.number.precision(.fractionLength(1))))")
-                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                .font(LiquidGlassTokens.Typography.monoCaptionSemibold)
                 .monospacedDigit()
                 .foregroundStyle(badgeTint)
                 .padding(.horizontal, 6.5)
@@ -807,7 +813,7 @@ struct ReferenceImageWindowView: View {
                     Capsule()
                         .strokeBorder(badgeTint.opacity(0.45), lineWidth: 0.7)
                 )
-                .help("Error perceptual CIE76 entre el objetivo muestreado y la mezcla física conseguida")
+                .help(StudioL10n.string("Error perceptual CIE76 entre el objetivo muestreado y la mezcla física conseguida"))
         }
         .padding(.horizontal, 8.5)
         .padding(.vertical, 5.5)
@@ -818,8 +824,8 @@ struct ReferenceImageWindowView: View {
 
     private func openReferenceImageSheet() {
         let panel = NSOpenPanel()
-        panel.title = "Elegir imagen de referencia"
-        panel.prompt = "Abrir"
+        panel.title = StudioL10n.string("Elegir imagen de referencia")
+        panel.prompt = StudioL10n.string("Abrir")
         panel.allowedContentTypes = Self.supportedImageTypes
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false

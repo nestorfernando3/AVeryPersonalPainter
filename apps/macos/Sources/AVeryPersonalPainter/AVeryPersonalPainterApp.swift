@@ -232,12 +232,14 @@ final class StudioAppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
-        // Warm open while engine is already attached: guard unsaved changes first.
-        guard StudioFilePanels.confirmDiscardOrSaveIfNeeded(model: model) else {
-            return
-        }
-        for url in avppURLs {
-            model.loadDocument(from: url)
+        // Warm open while engine is already attached: guard unsaved changes with a non-blocking sheet.
+        StudioFilePanels.confirmDiscardOrSave(model: model) { shouldProceed in
+            guard shouldProceed else { return }
+            Task { @MainActor in
+                for url in avppURLs {
+                    _ = await model.loadDocumentAsync(from: url)
+                }
+            }
         }
     }
 
@@ -316,7 +318,21 @@ final class StudioAppDelegate: NSObject, NSApplicationDelegate {
         guard let model = studioModel else {
             return .terminateNow
         }
-        guard StudioFilePanels.confirmDiscardOrSaveIfNeeded(model: model) else {
+        guard model.hasUnsavedChanges else {
+            finalizeCloseOfMainStudioWindow()
+            return .terminateNow
+        }
+        if let hostWindow = resolvedMainStudioWindow() {
+            StudioFilePanels.confirmDiscardOrSaveSheet(for: hostWindow, model: model) { [weak self] shouldQuit in
+                if shouldQuit {
+                    self?.studioModel?.hasUnsavedChanges = false
+                    self?.finalizeCloseOfMainStudioWindow()
+                }
+                sender.reply(toApplicationShouldTerminate: shouldQuit)
+            }
+            return .terminateLater
+        }
+        guard StudioFilePanels.confirmDiscardOrSaveHeadlessIfNeeded(model: model) else {
             return .terminateCancel
         }
         finalizeCloseOfMainStudioWindow()
@@ -425,7 +441,7 @@ final class AboutWindowController: NSObject, NSWindowDelegate {
             backing: .buffered,
             defer: false
         )
-        created.title = "Acerca de AVeryPersonalPainter"
+        created.title = StudioL10n.string("Acerca de AVeryPersonalPainter")
         created.identifier = NSUserInterfaceItemIdentifier("about-window")
         created.titleVisibility = .hidden
         created.titlebarAppearsTransparent = true
@@ -538,7 +554,7 @@ struct AVeryPersonalPainterApp: App {
         .commands {
             // MARK: AVeryPersonalPainter (App Menu)
             CommandGroup(replacing: .appInfo) {
-                Button("Acerca de AVeryPersonalPainter") {
+                Button(StudioL10n.string("Acerca de AVeryPersonalPainter")) {
                     appDelegate.openAboutWindow()
                 }
             }
@@ -562,9 +578,9 @@ struct AVeryPersonalPainterApp: App {
                 }
                 .studioKeyboardShortcut(.openDocument)
 
-                Menu("Abrir reciente") {
+                Menu(StudioL10n.string("Abrir reciente")) {
                     if model.recentDocumentURLs.isEmpty {
-                        Button("Sin obras recientes") {}
+                        Button(StudioL10n.string("Sin obras recientes")) {}
                             .disabled(true)
                     } else {
                         ForEach(model.recentDocumentURLs, id: \.self) { url in
@@ -573,7 +589,7 @@ struct AVeryPersonalPainterApp: App {
                             }
                         }
                         Divider()
-                        Button("Limpiar recientes") {
+                        Button(StudioL10n.string("Limpiar recientes")) {
                             model.clearRecentDocuments()
                         }
                     }
@@ -591,7 +607,7 @@ struct AVeryPersonalPainterApp: App {
                 }
                 .studioKeyboardShortcut(.saveDocumentAs)
 
-                Button("Volver a lo guardado") {
+                Button(StudioL10n.string("Volver a lo guardado")) {
                     StudioFilePanels.revertToSavedDocument(model: model)
                 }
                 .disabled(model.currentDocumentURL == nil || !model.hasUnsavedChanges)
@@ -647,7 +663,7 @@ struct AVeryPersonalPainterApp: App {
             CommandGroup(after: .undoRedo) {
                 Divider()
 
-                Button("Limpiar capa activa") {
+                Button(StudioL10n.string("Limpiar capa activa")) {
                     model.clearCanvas()
                 }
             }
@@ -698,7 +714,7 @@ struct AVeryPersonalPainterApp: App {
 
                 Divider()
 
-                Menu("Tema del estudio") {
+                Menu(StudioL10n.string("Tema del estudio")) {
                     ForEach(StudioThemeChoice.allCases) { theme in
                         Toggle(theme.label, isOn: Binding(
                             get: { model.studioTheme == theme },
@@ -707,18 +723,18 @@ struct AVeryPersonalPainterApp: App {
                     }
                 }
 
-                Menu("Disposición del estudio") {
-                    Toggle("Diestro (útiles izq. · estudio der.)", isOn: Binding(
+                Menu(StudioL10n.string("Disposición del estudio")) {
+                    Toggle(StudioL10n.string("Diestro (útiles izq. · estudio der.)"), isOn: Binding(
                         get: { model.handedness == .rightHanded },
                         set: { if $0 { model.handedness = .rightHanded } }
                     ))
-                    Toggle("Zurdo (estudio izq. · útiles der.)", isOn: Binding(
+                    Toggle(StudioL10n.string("Zurdo (estudio izq. · útiles der.)"), isOn: Binding(
                         get: { model.handedness == .leftHanded },
                         set: { if $0 { model.handedness = .leftHanded } }
                     ))
                 }
 
-                Toggle("Mapa de humedad", isOn: Binding(
+                Toggle(StudioL10n.string("Mapa de humedad"), isOn: Binding(
                     get: { model.renderMoistureMap },
                     set: { model.renderMoistureMap = $0 }
                 ))
@@ -736,14 +752,14 @@ struct AVeryPersonalPainterApp: App {
                 ))
                 .studioKeyboardShortcut(.toggleFocusMode)
 
-                Toggle("HUD de telemetría", isOn: Binding(
+                Toggle(StudioL10n.string("HUD de telemetría"), isOn: Binding(
                     get: { model.showTelemetryHUD },
                     set: { model.showTelemetryHUD = $0 }
                 ))
             }
 
             // MARK: Capas
-            CommandMenu("Capas") {
+            CommandMenu(StudioL10n.string("Capas")) {
                 Button(ShortcutsCatalog.entry(for: .newLayer).menuTitle) {
                     model.addLayer()
                 }
@@ -755,7 +771,7 @@ struct AVeryPersonalPainterApp: App {
                 .studioKeyboardShortcut(.duplicateLayer)
                 .disabled(model.layers.isEmpty)
 
-                Button("Eliminar capa activa") {
+                Button(StudioL10n.string("Eliminar capa activa")) {
                     model.deleteActiveLayer()
                 }
                 .disabled(model.layers.count <= 1)
@@ -768,24 +784,24 @@ struct AVeryPersonalPainterApp: App {
 
                 Divider()
 
-                Button("Subir capa") {
+                Button(StudioL10n.string("Subir capa")) {
                     model.moveActiveLayer(delta: 1)
                 }
                 .disabled(model.activeLayerIndex >= model.layers.count - 1)
 
-                Button("Bajar capa") {
+                Button(StudioL10n.string("Bajar capa")) {
                     model.moveActiveLayer(delta: -1)
                 }
                 .disabled(model.activeLayerIndex <= 0)
 
                 Divider()
 
-                Button(model.activeLayer?.visible == false ? "Mostrar capa activa" : "Ocultar capa activa") {
+                Button(model.activeLayer?.visible == false ? StudioL10n.string("Mostrar capa activa") : StudioL10n.string("Ocultar capa activa")) {
                     model.toggleActiveLayerVisibility()
                 }
                 .disabled(model.activeLayer == nil)
 
-                Button(model.activeLayer?.locked == true ? "Desbloquear capa activa" : "Bloquear capa activa") {
+                Button(model.activeLayer?.locked == true ? StudioL10n.string("Desbloquear capa activa") : StudioL10n.string("Bloquear capa activa")) {
                     model.toggleActiveLayerLock()
                 }
                 .disabled(model.activeLayer == nil)
@@ -797,18 +813,18 @@ struct AVeryPersonalPainterApp: App {
                 }
                 .studioKeyboardShortcut(.dryInstantly)
 
-                Button("Humedecer toda la capa") {
+                Button(StudioL10n.string("Humedecer toda la capa")) {
                     model.wetEntireSupport()
                 }
             }
 
             // MARK: Útiles (18 Curated Physical Studio Instruments)
-            CommandMenu("Útiles") {
+            CommandMenu(StudioL10n.string("Útiles")) {
                 Button(ShortcutsCatalog.entry(for: .toggleBrushGallery).menuTitle) {
                     model.toggleBrushGallery()
                 }
 
-                Button("Dinámica del útil…") {
+                Button(StudioL10n.string("Dinámica del útil…")) {
                     if model.isFocusMode {
                         model.isFocusMode = false
                     }
@@ -817,7 +833,7 @@ struct AVeryPersonalPainterApp: App {
 
                 Divider()
 
-                Menu("Acuarela · \(ToolChoice.watercolorTools.count)") {
+                Menu(StudioL10n.string("Acuarela · \(ToolChoice.watercolorTools.count)")) {
                     ForEach(ToolChoice.watercolorTools) { tool in
                         Toggle(tool.name, isOn: Binding(
                             get: { model.selectedTool == tool },
@@ -826,7 +842,7 @@ struct AVeryPersonalPainterApp: App {
                     }
                 }
 
-                Menu("Gouache y Tinta · \(ToolChoice.gouacheInkTools.count)") {
+                Menu(StudioL10n.string("Gouache y Tinta · \(ToolChoice.gouacheInkTools.count)")) {
                     ForEach(ToolChoice.gouacheInkTools) { tool in
                         Toggle(tool.name, isOn: Binding(
                             get: { model.selectedTool == tool },
@@ -835,7 +851,7 @@ struct AVeryPersonalPainterApp: App {
                     }
                 }
 
-                Menu("Grafito y Secos · \(ToolChoice.dryMediaTools.count)") {
+                Menu(StudioL10n.string("Grafito y Secos · \(ToolChoice.dryMediaTools.count)")) {
                     ForEach(ToolChoice.dryMediaTools) { tool in
                         Toggle(tool.name, isOn: Binding(
                             get: { model.selectedTool == tool },
@@ -861,12 +877,12 @@ struct AVeryPersonalPainterApp: App {
 
                 Divider()
 
-                Menu("Estabilización") {
-                    Toggle("Directo 1€", isOn: Binding(
+                Menu(StudioL10n.string("Estabilización")) {
+                    Toggle(StudioL10n.string("Directo 1€"), isOn: Binding(
                         get: { model.stabilization == .directOneEuro },
                         set: { if $0 { model.stabilization = .directOneEuro } }
                     ))
-                    Toggle("Suave circular", isOn: Binding(
+                    Toggle(StudioL10n.string("Suave circular"), isOn: Binding(
                         get: { model.stabilization == .smoothCircular },
                         set: { if $0 { model.stabilization = .smoothCircular } }
                     ))
@@ -874,12 +890,12 @@ struct AVeryPersonalPainterApp: App {
             }
 
             // MARK: Paleta
-            CommandMenu("Paleta") {
-                Button(model.isPaletteOpen ? "Ocultar Paleta física (P)" : "Mostrar Paleta física (P)") {
+            CommandMenu(StudioL10n.string("Paleta")) {
+                Button(model.isPaletteOpen ? StudioL10n.string("Ocultar Paleta física (P)") : StudioL10n.string("Mostrar Paleta física (P)")) {
                     model.togglePalette()
                 }
 
-                Menu("Estuche de pigmentos") {
+                Menu(StudioL10n.string("Estuche de pigmentos")) {
                     ForEach(PigmentSetChoice.allCases) { set in
                         Toggle(set.shortLabel, isOn: Binding(
                             get: { model.selectedPigmentSet == set },
@@ -896,7 +912,7 @@ struct AVeryPersonalPainterApp: App {
 
                 Divider()
 
-                Menu("Modo de mesa de mezcla") {
+                Menu(StudioL10n.string("Modo de mesa de mezcla")) {
                     ForEach(MixingTrayModeChoice.allCases) { mode in
                         Toggle(mode.menuLabel, isOn: Binding(
                             get: { model.mixingTrayMode == mode },
@@ -905,14 +921,14 @@ struct AVeryPersonalPainterApp: App {
                     }
                 }
 
-                Button("Limpiar mesa de mezcla") {
+                Button(StudioL10n.string("Limpiar mesa de mezcla")) {
                     model.clearMixingTray()
                 }
             }
 
             // MARK: Soporte
-            CommandMenu("Soporte") {
-                Menu("Papel de algodón") {
+            CommandMenu(StudioL10n.string("Soporte")) {
+                Menu(StudioL10n.string("Papel de algodón")) {
                     ForEach(SupportKindChoice.allCases) { kind in
                         Toggle(kind.label, isOn: Binding(
                             get: { model.supportKind == kind },
@@ -923,12 +939,12 @@ struct AVeryPersonalPainterApp: App {
 
                 Divider()
 
-                Toggle("Pausar secado", isOn: Binding(
+                Toggle(StudioL10n.string("Pausar secado"), isOn: Binding(
                     get: { model.dryingPaused },
                     set: { model.dryingPaused = $0 }
                 ))
 
-                Button("Restablecer inclinación 0°") {
+                Button(StudioL10n.string("Restablecer inclinación 0°")) {
                     model.resetGravity()
                 }
             }

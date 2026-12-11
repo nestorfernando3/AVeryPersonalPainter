@@ -42,15 +42,14 @@ struct SupportPopoverView: View {
 
     private var popoverContent: some View {
         VStack(alignment: .leading, spacing: 10.5) {
-            Text("SOPORTE Y FÍSICA")
-                .font(.system(size: 10, weight: .semibold))
+            Text(StudioL10n.string("SOPORTE Y FÍSICA"))
+                .font(LiquidGlassTokens.Typography.sectionHeader)
                 .tracking(0.8)
                 .foregroundStyle(.secondary)
 
-            // 4 Curated Cotton Papers (Display P3 texture swatches untouched by glass tint)
             VStack(alignment: .leading, spacing: 5.5) {
-                Text("Papel de algodón")
-                    .font(.system(size: 11, weight: .semibold))
+                Text(StudioL10n.string("Papel de algodón"))
+                    .font(LiquidGlassTokens.Typography.labelSemibold)
 
                 LazyVGrid(
                     columns: [
@@ -65,9 +64,8 @@ struct SupportPopoverView: View {
                 }
             }
 
-            // Live paper warmth refractive lens slider
             AtelierSlider(
-                title: "Calidez del papel",
+                title: StudioL10n.string("Calidez del papel"),
                 valueText: "\(Int((model.supportWarmth * 100.0).rounded()))%",
                 value: Binding(
                     get: { Double(model.supportWarmth) },
@@ -77,18 +75,17 @@ struct SupportPopoverView: View {
                 style: .warmth
             )
 
-            // Pre-wet whole sheet
             Button {
                 NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
                 model.wetEntireSupport()
             } label: {
-                let waterTint = colorScheme == .dark ? accentForeground : AtelierPalette.ceruleanWet
+                let waterTint = LiquidGlassTokens.Palette.wetActive(for: colorScheme)
                 HStack(spacing: 6.5) {
                     Image(systemName: "humidity.fill")
-                        .font(.system(size: 11))
+                        .font(LiquidGlassTokens.Typography.iconSmall)
                         .foregroundStyle(waterTint)
-                    Text("Humedecer todo el soporte")
-                        .font(.system(size: 11, weight: .medium))
+                    Text(StudioL10n.string("Humedecer todo el soporte"))
+                        .font(LiquidGlassTokens.Typography.labelMedium)
                         .foregroundStyle(.primary)
                     Spacer()
                 }
@@ -100,8 +97,8 @@ struct SupportPopoverView: View {
 
             LiquidGlassDivider(.horizontal)
 
-            // Collapsible circular crystal spirit-level Gravity/Tilt micro-control
             VStack(alignment: .leading, spacing: 6) {
+                let degrees = Int(model.gravityAngleDegrees.rounded())
                 Button {
                     if reduceMotion {
                         model.isGravityExpanded.toggle()
@@ -113,25 +110,29 @@ struct SupportPopoverView: View {
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "level")
-                            .font(.system(size: 10.5))
+                            .font(LiquidGlassTokens.Typography.compactMedium)
                             .foregroundStyle(.secondary)
-                        Text("Nivel de inclinación / gravedad")
-                            .font(.system(size: 11, weight: .medium))
+                        Text(StudioL10n.string("Nivel de inclinación / gravedad"))
+                            .font(LiquidGlassTokens.Typography.labelMedium)
                             .foregroundStyle(.primary)
                         Spacer()
-                        Text("\(Int(model.gravityAngleDegrees.rounded()))°")
-                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        Text(verbatim: "\(degrees)°")
+                            .font(LiquidGlassTokens.Typography.monoBadge)
                             .monospacedDigit()
                             .foregroundStyle(model.gravityAngleDegrees > 1.0 ? accentForeground : .secondary)
                         Image(systemName: model.isGravityExpanded ? "chevron.up" : "chevron.down")
-                            .font(.system(size: 9, weight: .semibold))
+                            .font(LiquidGlassTokens.Typography.tinySemibold)
                             .foregroundStyle(.secondary)
                     }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Nivel de inclinación y gravedad")
-                .accessibilityValue("\(Int(model.gravityAngleDegrees.rounded())) grados, \(model.isGravityExpanded ? "expandido" : "contraído")")
+                .accessibilityLabel(StudioL10n.string("Nivel de inclinación y gravedad"))
+                .accessibilityValue(
+                    model.isGravityExpanded
+                        ? StudioL10n.string("\(degrees) grados, expandido")
+                        : StudioL10n.string("\(degrees) grados, contraído")
+                )
 
                 if model.isGravityExpanded {
                     GravityLevelView(model: model)
@@ -141,37 +142,35 @@ struct SupportPopoverView: View {
 
             LiquidGlassDivider(.horizontal)
 
-            // Sculpted crystal AquaGlass physics toggles
             VStack(alignment: .leading, spacing: 7) {
                 AquaGlassToggle(
-                    "Pausar secado",
+                    StudioL10n.string("Pausar secado"),
                     systemImage: "pause.circle",
                     isOn: $model.dryingPaused,
-                    help: "Congela la evaporación del agua en el soporte"
+                    help: StudioL10n.string("Congela la evaporación del agua en el soporte")
                 )
 
                 AquaGlassToggle(
-                    "Mapa de humedad",
+                    StudioL10n.string("Mapa de humedad"),
                     systemImage: "drop.halffull",
                     isOn: $model.renderMoistureMap,
-                    help: "Visualiza la distribución de agua húmeda sobre el algodón"
+                    help: StudioL10n.string("Visualiza la distribución de agua húmeda sobre el algodón")
                 )
             }
 
             LiquidGlassDivider(.horizontal)
 
-            // Sheet format selector (non-destructive: stages confirmation before creating a new sheet)
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
-                    Text("Formato del pliego")
-                        .font(.system(size: 11, weight: .semibold))
+                    Text(StudioL10n.string("Formato del pliego"))
+                        .font(LiquidGlassTokens.Typography.labelSemibold)
                     Spacer()
                     Text(model.canvasPreset.detailLabel)
-                        .font(.system(size: 9.5, design: .monospaced))
+                        .font(LiquidGlassTokens.Typography.monoCaption)
                         .foregroundStyle(.secondary)
                 }
 
-                Picker("Formato del pliego", selection: canvasPresetPickerBinding) {
+                Picker(StudioL10n.string("Formato del pliego"), selection: canvasPresetPickerBinding) {
                     ForEach(CanvasPresetChoice.allCases) { preset in
                         Text("\(preset.label) (\(preset.detailLabel))").tag(preset)
                     }
@@ -179,11 +178,11 @@ struct SupportPopoverView: View {
                 .pickerStyle(.menu)
                 .labelsHidden()
                 .controlSize(.small)
-                .accessibilityLabel("Formato del pliego")
-                .accessibilityHint("Elegir otro formato solicita confirmación para crear un pliego nuevo")
+                .accessibilityLabel(StudioL10n.string("Formato del pliego"))
+                .accessibilityHint(StudioL10n.string("Elegir otro formato solicita confirmación para crear un pliego nuevo"))
 
-                Text("Cambiar el formato crea un pliego nuevo previa confirmación.")
-                    .font(.system(size: 9))
+                Text(StudioL10n.string("Cambiar el formato crea un pliego nuevo previa confirmación."))
+                    .font(LiquidGlassTokens.Typography.tiny)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -199,7 +198,6 @@ struct SupportPopoverView: View {
         } label: {
             VStack(alignment: .leading, spacing: 5) {
                 ZStack(alignment: .topTrailing) {
-                    // Pure Display P3 cotton paper texture swatch
                     CottonPaperSwatchView(
                         kind: kind,
                         warmth: selected ? model.supportWarmth : kind.defaultWarmth,
@@ -209,13 +207,13 @@ struct SupportPopoverView: View {
 
                     if selected {
                         Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 12))
+                            .font(LiquidGlassTokens.Typography.iconCompact)
                             .foregroundStyle(accentForeground)
                             .background(
                                 Circle()
                                     .fill(
                                         colorScheme == .dark
-                                            ? Color(.displayP3, red: 0.10, green: 0.10, blue: 0.11, opacity: 0.88)
+                                            ? Color.black.opacity(0.75)
                                             : Color.white.opacity(0.92)
                                     )
                                     .padding(1.5)
@@ -225,12 +223,12 @@ struct SupportPopoverView: View {
                 }
 
                 Text(kind.label)
-                    .font(.system(size: 10.5, weight: .semibold))
+                    .font(LiquidGlassTokens.Typography.compactSemibold)
                     .foregroundStyle(.primary)
                     .lineLimit(1)
 
                 Text(kind.caption)
-                    .font(.system(size: 8.5))
+                    .font(LiquidGlassTokens.Typography.nano)
                     .foregroundStyle((selected && colorScheme == .dark) ? Color.primary.opacity(0.78) : Color.secondary)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)

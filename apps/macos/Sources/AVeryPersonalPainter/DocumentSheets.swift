@@ -7,10 +7,12 @@ extension UTType {
     static let avppDocument = UTType(exportedAs: "org.averypersonalpainter.document", conformingTo: .data)
 }
 
-// MARK: - Native macOS File Panels (.avpp Open/Save, Unsaved Guard & Image Export)
+// MARK: - Native macOS Window-Attached File Sheets, Non-Blocking I/O & Structured Error Alerts
 
 @MainActor
 enum StudioFilePanels {
+    private static var presentedErrorAlertID: UUID?
+
     static func resolveMainHostWindow() -> NSWindow? {
         NSApplication.shared.windows.first { win in
             guard !(win is NSPanel) else { return false }
@@ -19,37 +21,13 @@ enum StudioFilePanels {
         } ?? NSApplication.shared.mainWindow ?? NSApplication.shared.keyWindow
     }
 
-    /// Prompts the user to save or discard unsaved changes using a native macOS `NSAlert`.
-    /// Returns `true` if the caller may proceed safely, or `false` if the user cancelled or saving failed.
-    @discardableResult
-    static func confirmDiscardOrSaveIfNeeded(model: StudioModel) -> Bool {
-        guard model.hasUnsavedChanges else { return true }
-
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "¿Quieres guardar los cambios en «\(model.documentDisplayTitle)»?"
-        alert.informativeText = "Si continúas sin guardar, perderás los cambios realizados desde el último guardado."
-        alert.addButton(withTitle: "Guardar")
-        let discardButton = alert.addButton(withTitle: "No guardar")
-        discardButton.hasDestructiveAction = true
-        alert.addButton(withTitle: "Cancelar")
-
-        let response = alert.runModal()
-        switch response {
-        case .alertFirstButtonReturn:
-            return saveAvppDocument(model: model, forceSaveAs: false)
-        case .alertSecondButtonReturn:
-            return true
-        default:
-            return false
-        }
-    }
-
-    /// Non-blocking document-sheet unsaved-changes confirmation attached cleanly to `hostWindow`.
+    /// Non-blocking document-sheet unsaved-changes confirmation attached cleanly to `hostWindow`
+    /// (with graceful headless fallback when no window exists).
     /// Invokes `completion(true)` if the user saved cleanly or chose to discard, or `completion(false)` if cancelled.
-    static func confirmDiscardOrSaveSheet(
-        for hostWindow: NSWindow,
+    static func confirmDiscardOrSave(
         model: StudioModel,
+        informativeText: String? = nil,
+        hostWindow: NSWindow? = nil,
         completion: @escaping @MainActor (Bool) -> Void
     ) {
         guard model.hasUnsavedChanges else {
@@ -59,46 +37,116 @@ enum StudioFilePanels {
 
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "¿Quieres guardar los cambios en «\(model.documentDisplayTitle)»?"
-        alert.informativeText = "Si cierras sin guardar, perderás los cambios realizados desde el último guardado."
-        alert.addButton(withTitle: "Guardar")
-        let discardButton = alert.addButton(withTitle: "No guardar")
+        alert.messageText = StudioL10n.string("¿Quieres guardar los cambios en «\(model.documentDisplayTitle)»?")
+        alert.informativeText = informativeText
+            ?? StudioL10n.string("Si continúas sin guardar, perderás los cambios realizados desde el último guardado.")
+        alert.addButton(withTitle: StudioL10n.string("Guardar"))
+        let discardButton = alert.addButton(withTitle: StudioL10n.string("No guardar"))
         discardButton.hasDestructiveAction = true
-        alert.addButton(withTitle: "Cancelar")
+        alert.addButton(withTitle: StudioL10n.string("Cancelar"))
 
-        alert.beginSheetModal(for: hostWindow) { response in
-            Task { @MainActor in
-                switch response {
-                case .alertFirstButtonReturn:
-                    let saved = saveAvppDocument(model: model, forceSaveAs: false)
+        let handleResponse: @MainActor (NSApplication.ModalResponse) -> Void = { response in
+            switch response {
+            case .alertFirstButtonReturn:
+                saveAvppDocument(model: model, forceSaveAs: false) { saved in
                     completion(saved)
-                case .alertSecondButtonReturn:
-                    completion(true)
-                default:
-                    completion(false)
+                }
+            case .alertSecondButtonReturn:
+                completion(true)
+            default:
+                completion(false)
+            }
+        }
+
+        if let window = hostWindow ?? resolveMainHostWindow() {
+            alert.beginSheetModal(for: window) { response in
+                Task { @MainActor in
+                    handleResponse(response)
                 }
             }
+        } else {
+            handleResponse(alert.runModal())
+        }
+    }
+
+    static func confirmDiscardOrSaveSheet(
+        for hostWindow: NSWindow,
+        model: StudioModel,
+        completion: @escaping @MainActor (Bool) -> Void
+    ) {
+        confirmDiscardOrSave(
+            model: model,
+            informativeText: StudioL10n.string("Si cierras sin guardar, perderás los cambios realizados desde el último guardado."),
+            hostWindow: hostWindow,
+            completion: completion
+        )
+    }
+
+    /// Headless-only synchronous fallback for rare cases where `applicationShouldTerminate` has no window.
+    static func confirmDiscardOrSaveHeadlessIfNeeded(model: StudioModel) -> Bool {
+        guard model.hasUnsavedChanges else { return true }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = StudioL10n.string("¿Quieres guardar los cambios en «\(model.documentDisplayTitle)»?")
+        alert.informativeText = StudioL10n.string("Si cierras sin guardar, perderás los cambios realizados desde el último guardado.")
+        alert.addButton(withTitle: StudioL10n.string("Guardar"))
+        let discardButton = alert.addButton(withTitle: StudioL10n.string("No guardar"))
+        discardButton.hasDestructiveAction = true
+        alert.addButton(withTitle: StudioL10n.string("Cancelar"))
+
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            if let existing = model.currentDocumentURL {
+                return model.saveDocument(to: existing)
+            }
+            let panel = makeSaveAvppPanel(model: model)
+            if panel.runModal() == .OK, let url = panel.url {
+                return model.saveDocument(to: url)
+            }
+            return false
+        case .alertSecondButtonReturn:
+            return true
+        default:
+            return false
         }
     }
 
     static func openAvppDocument(model: StudioModel) {
-        guard confirmDiscardOrSaveIfNeeded(model: model) else { return }
+        confirmDiscardOrSave(model: model) { shouldProceed in
+            guard shouldProceed else { return }
+            let panel = NSOpenPanel()
+            panel.title = StudioL10n.string("Abrir documento AVeryPersonalPainter")
+            panel.prompt = StudioL10n.string("Abrir")
+            panel.allowedContentTypes = [.avppDocument]
+            panel.allowsMultipleSelection = false
+            panel.canChooseDirectories = false
 
-        let panel = NSOpenPanel()
-        panel.title = "Abrir documento AVeryPersonalPainter"
-        panel.prompt = "Abrir"
-        panel.allowedContentTypes = [.avppDocument]
-        panel.allowsMultipleSelection = false
-        panel.canChooseDirectories = false
+            let onSelected: @MainActor (NSApplication.ModalResponse) -> Void = { response in
+                guard response == .OK, let url = panel.url else { return }
+                Task { @MainActor in
+                    _ = await model.loadDocumentAsync(from: url)
+                }
+            }
 
-        if panel.runModal() == .OK, let url = panel.url {
-            model.loadDocument(from: url)
+            if let hostWindow = resolveMainHostWindow() {
+                panel.beginSheetModal(for: hostWindow) { response in
+                    Task { @MainActor in
+                        onSelected(response)
+                    }
+                }
+            } else {
+                onSelected(panel.runModal())
+            }
         }
     }
 
     static func openRecentDocument(url: URL, model: StudioModel) {
-        guard confirmDiscardOrSaveIfNeeded(model: model) else { return }
-        model.loadDocument(from: url)
+        confirmDiscardOrSave(model: model) { shouldProceed in
+            guard shouldProceed else { return }
+            Task { @MainActor in
+                _ = await model.loadDocumentAsync(from: url)
+            }
+        }
     }
 
     static func revertToSavedDocument(model: StudioModel) {
@@ -106,21 +154,27 @@ enum StudioFilePanels {
 
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "¿Quieres volver a la última versión guardada de «\(model.documentDisplayTitle)»?"
-        alert.informativeText = "Se perderán todos los cambios realizados desde el último guardado."
-        let destructiveButton = alert.addButton(withTitle: "Volver a lo guardado")
+        alert.messageText = StudioL10n.string("¿Quieres volver a la última versión guardada de «\(model.documentDisplayTitle)»?")
+        alert.informativeText = StudioL10n.string("Se perderán todos los cambios realizados desde el último guardado.")
+        let destructiveButton = alert.addButton(withTitle: StudioL10n.string("Volver a lo guardado"))
         destructiveButton.hasDestructiveAction = true
-        alert.addButton(withTitle: "Cancelar")
+        alert.addButton(withTitle: StudioL10n.string("Cancelar"))
+
+        let handleRevert: @MainActor (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .alertFirstButtonReturn else { return }
+            Task { @MainActor in
+                _ = await model.loadDocumentAsync(from: url)
+            }
+        }
 
         if let hostWindow = resolveMainHostWindow() {
             alert.beginSheetModal(for: hostWindow) { response in
-                guard response == .alertFirstButtonReturn else { return }
                 Task { @MainActor in
-                    model.loadDocument(from: url)
+                    handleRevert(response)
                 }
             }
-        } else if alert.runModal() == .alertFirstButtonReturn {
-            model.loadDocument(from: url)
+        } else {
+            handleRevert(alert.runModal())
         }
     }
 
@@ -130,39 +184,188 @@ enum StudioFilePanels {
         support: SupportKindChoice,
         warmth: Float
     ) {
-        guard confirmDiscardOrSaveIfNeeded(model: model) else { return }
-        model.createNewDocument(preset: preset, support: support, warmth: warmth)
+        confirmDiscardOrSave(model: model) { shouldProceed in
+            guard shouldProceed else { return }
+            model.createNewDocument(preset: preset, support: support, warmth: warmth)
+        }
     }
 
-    @discardableResult
-    static func saveAvppDocument(model: StudioModel, forceSaveAs: Bool) -> Bool {
-        if !forceSaveAs, let existing = model.currentDocumentURL {
-            return model.saveDocument(to: existing)
-        }
-
+    private static func makeSaveAvppPanel(model: StudioModel) -> NSSavePanel {
         let panel = NSSavePanel()
-        panel.title = "Guardar obra (.avpp)"
-        panel.prompt = "Guardar"
+        panel.title = StudioL10n.string("Guardar obra (.avpp)")
+        panel.prompt = StudioL10n.string("Guardar")
         panel.allowedContentTypes = [.avppDocument]
         panel.canCreateDirectories = true
         panel.nameFieldStringValue = "\(model.documentDisplayTitle).avpp"
+        return panel
+    }
 
-        if panel.runModal() == .OK, let url = panel.url {
-            return model.saveDocument(to: url)
+    static func saveAvppDocument(
+        model: StudioModel,
+        forceSaveAs: Bool,
+        completion: (@MainActor (Bool) -> Void)? = nil
+    ) {
+        if !forceSaveAs, let existing = model.currentDocumentURL {
+            Task { @MainActor in
+                let result = await model.saveDocumentAsync(to: existing)
+                if case .success = result {
+                    completion?(true)
+                } else {
+                    completion?(false)
+                }
+            }
+            return
         }
-        return false
+
+        let panel = makeSaveAvppPanel(model: model)
+        let onSelected: @MainActor (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .OK, let url = panel.url else {
+                completion?(false)
+                return
+            }
+            Task { @MainActor in
+                let result = await model.saveDocumentAsync(to: url)
+                if case .success = result {
+                    completion?(true)
+                } else {
+                    completion?(false)
+                }
+            }
+        }
+
+        if let hostWindow = resolveMainHostWindow() {
+            panel.beginSheetModal(for: hostWindow) { response in
+                Task { @MainActor in
+                    onSelected(response)
+                }
+            }
+        } else {
+            onSelected(panel.runModal())
+        }
     }
 
     static func exportImage(model: StudioModel, format: ExportFormatChoice) {
         let panel = NSSavePanel()
-        panel.title = "Exportar imagen (\(format.label))"
-        panel.prompt = "Exportar"
+        panel.title = StudioL10n.string("Exportar imagen (\(format.label))")
+        panel.prompt = StudioL10n.string("Exportar")
         panel.allowedContentTypes = format.fileExtension == "png" ? [.png] : [.jpeg]
         panel.canCreateDirectories = true
         panel.nameFieldStringValue = "\(model.documentDisplayTitle).\(format.fileExtension)"
 
-        if panel.runModal() == .OK, let url = panel.url {
-            model.exportImage(to: url, format: format)
+        let onSelected: @MainActor (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .OK, let url = panel.url else { return }
+            Task { @MainActor in
+                _ = await model.exportImageAsync(to: url, format: format)
+            }
+        }
+
+        if let hostWindow = resolveMainHostWindow() {
+            panel.beginSheetModal(for: hostWindow) { response in
+                Task { @MainActor in
+                    onSelected(response)
+                }
+            }
+        } else {
+            onSelected(panel.runModal())
+        }
+    }
+
+    /// Presents a structured window-attached `NSAlert` sheet displaying the real Rust FFI diagnostic
+    /// message and concrete recovery buttons («Guardar como…», «Reintentar», «Abrir otro archivo…»,
+    /// «Recrear motor gráfico», «Descartar copia dañada»).
+    static func presentErrorAlert(_ alertState: StudioErrorAlertState, model: StudioModel) {
+        guard presentedErrorAlertID != alertState.id else { return }
+        presentedErrorAlertID = alertState.id
+
+        let alert = NSAlert()
+        alert.alertStyle = (alertState.error.requiresEngineRecreation || alertState.error.isABIMismatch)
+            ? .critical
+            : .warning
+        alert.messageText = alertState.title
+        alert.informativeText = alertState.informativeText
+
+        let actions = alertState.actions
+        for action in actions {
+            let button = alert.addButton(withTitle: action.localizedButtonTitle)
+            if action == .discardRecovery {
+                button.hasDestructiveAction = true
+            }
+        }
+
+        let handleChoice: @MainActor (NSApplication.ModalResponse) -> Void = { response in
+            if presentedErrorAlertID == alertState.id {
+                presentedErrorAlertID = nil
+            }
+            if model.pendingErrorAlert?.id == alertState.id {
+                model.dismissErrorAlert()
+            }
+
+            let buttonIndex = response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+            guard buttonIndex >= 0, buttonIndex < actions.count else { return }
+            let selectedAction = actions[buttonIndex]
+            executeRecoveryAction(selectedAction, for: alertState.context, model: model)
+        }
+
+        if let hostWindow = resolveMainHostWindow(), hostWindow.attachedSheet == nil {
+            alert.beginSheetModal(for: hostWindow) { response in
+                Task { @MainActor in
+                    handleChoice(response)
+                }
+            }
+        } else {
+            handleChoice(alert.runModal())
+        }
+    }
+
+    private static func executeRecoveryAction(
+        _ action: StudioErrorAlertAction,
+        for context: StudioErrorAlertContext,
+        model: StudioModel
+    ) {
+        switch action {
+        case .saveAs:
+            switch context {
+            case .save:
+                saveAvppDocument(model: model, forceSaveAs: true)
+            case .export(_, let format):
+                exportImage(model: model, format: format)
+            default:
+                saveAvppDocument(model: model, forceSaveAs: true)
+            }
+
+        case .retry:
+            switch context {
+            case .save(let url):
+                Task { @MainActor in
+                    _ = await model.saveDocumentAsync(to: url)
+                }
+            case .open(let url):
+                Task { @MainActor in
+                    _ = await model.loadDocumentAsync(from: url)
+                }
+            case .export(let url, let format):
+                Task { @MainActor in
+                    _ = await model.exportImageAsync(to: url, format: format)
+                }
+            case .recovery:
+                Task { @MainActor in
+                    _ = await model.restoreAutosaveRecoveryAsync()
+                }
+            case .engineHealth:
+                _ = model.recreateGraphicsEngine()
+            }
+
+        case .openAnother:
+            openAvppDocument(model: model)
+
+        case .recreateEngine:
+            _ = model.recreateGraphicsEngine()
+
+        case .discardRecovery:
+            model.discardAutosaveRecovery()
+
+        case .cancel:
+            break
         }
     }
 }
@@ -186,16 +389,16 @@ private struct SheetHeaderMedallion: View {
                     .frame(width: 36, height: 36)
                     .liquidGlassCard(cornerRadius: 11, isSelected: true, accent: accentForeground)
                 Image(systemName: symbol)
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(LiquidGlassTokens.Typography.iconLarge)
                     .foregroundStyle(accentForeground)
             }
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(LiquidGlassTokens.Typography.sheetTitle)
                     .foregroundStyle(.primary)
                 Text(subtitle)
-                    .font(.system(size: 11.5))
+                    .font(LiquidGlassTokens.Typography.body)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -231,23 +434,7 @@ private struct SheetProportionSilhouette: View {
     var body: some View {
         let size = silhouetteSize
         let sheetShape = RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-        let paperFill: LinearGradient = colorScheme == .dark
-            ? LinearGradient(
-                colors: [
-                    Color(.displayP3, red: 0.94, green: 0.93, blue: 0.90, opacity: isSelected ? 0.96 : 0.78),
-                    Color(.displayP3, red: 0.86, green: 0.85, blue: 0.81, opacity: isSelected ? 0.92 : 0.70),
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            : LinearGradient(
-                colors: [
-                    Color(.displayP3, red: 0.995, green: 0.992, blue: 0.985, opacity: 1.0),
-                    Color(.displayP3, red: 0.945, green: 0.938, blue: 0.920, opacity: 1.0),
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
+        let paperFill = LiquidGlassTokens.Palette.paperSilhouetteFill(for: colorScheme, isSelected: isSelected)
 
         ZStack {
             sheetShape
@@ -297,16 +484,15 @@ struct NewDocumentSheet: View {
         VStack(alignment: .leading, spacing: 14) {
             SheetHeaderMedallion(
                 symbol: "doc.badge.plus",
-                title: "Nuevo pliego",
-                subtitle: "Elige el formato y el soporte de algodón físico para iniciar una nueva obra."
+                title: StudioL10n.string("Nuevo pliego"),
+                subtitle: StudioL10n.string("Elige el formato y el soporte de algodón físico para iniciar una nueva obra.")
             )
 
             LiquidGlassDivider(.horizontal)
 
-            // Sheet Format
             VStack(alignment: .leading, spacing: 7) {
-                Text("FORMATO DEL PLIEGO")
-                    .font(.system(size: 10, weight: .semibold))
+                Text(StudioL10n.string("FORMATO DEL PLIEGO"))
+                    .font(LiquidGlassTokens.Typography.sectionHeader)
                     .tracking(0.7)
                     .foregroundStyle(.secondary)
 
@@ -333,11 +519,11 @@ struct NewDocumentSheet: View {
 
                                 VStack(spacing: 2) {
                                     Text(preset.label)
-                                        .font(.system(size: 11, weight: .semibold))
+                                        .font(LiquidGlassTokens.Typography.labelSemibold)
                                         .foregroundStyle(selected ? accentForeground : .primary)
                                         .lineLimit(1)
                                     Text(preset.detailLabel)
-                                        .font(.system(size: 9.5, design: .monospaced))
+                                        .font(LiquidGlassTokens.Typography.monoCaption)
                                         .monospacedDigit()
                                         .foregroundStyle((selected && colorScheme == .dark) ? Color.primary.opacity(0.82) : Color.secondary)
                                 }
@@ -352,10 +538,9 @@ struct NewDocumentSheet: View {
                 }
             }
 
-            // Paper Support (pure Display P3 cotton paper swatches preserved untouched)
             VStack(alignment: .leading, spacing: 7) {
-                Text("SOPORTE DE ALGODÓN")
-                    .font(.system(size: 10, weight: .semibold))
+                Text(StudioL10n.string("SOPORTE DE ALGODÓN"))
+                    .font(LiquidGlassTokens.Typography.sectionHeader)
                     .tracking(0.7)
                     .foregroundStyle(.secondary)
 
@@ -382,10 +567,10 @@ struct NewDocumentSheet: View {
                                 .frame(width: 34, height: 34)
                                 VStack(alignment: .leading, spacing: 1.5) {
                                     Text(kind.label)
-                                        .font(.system(size: 11, weight: .semibold))
+                                        .font(LiquidGlassTokens.Typography.labelSemibold)
                                         .foregroundStyle(selected ? accentForeground : .primary)
                                     Text(kind.caption)
-                                        .font(.system(size: 9.5))
+                                        .font(LiquidGlassTokens.Typography.micro)
                                         .foregroundStyle((selected && colorScheme == .dark) ? Color.primary.opacity(0.82) : Color.secondary)
                                         .lineLimit(2)
                                         .fixedSize(horizontal: false, vertical: true)
@@ -401,9 +586,8 @@ struct NewDocumentSheet: View {
                 }
             }
 
-            // Paper Warmth refractive Liquid Glass slider
             AtelierSlider(
-                title: "Calidez del papel",
+                title: StudioL10n.string("Calidez del papel"),
                 valueText: "\(Int((model.newDocWarmthDraft * 100).rounded()))%",
                 value: Binding(
                     get: { Double(model.newDocWarmthDraft) },
@@ -414,20 +598,19 @@ struct NewDocumentSheet: View {
                 detentValue: Double(model.newDocSupportDraft.defaultWarmth)
             )
 
-            // Compact 1-Click Recents Resume Section
             if !model.recentDocumentURLs.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        Text("RECIENTES")
-                            .font(.system(size: 10, weight: .semibold))
+                        Text(StudioL10n.string("RECIENTES"))
+                            .font(LiquidGlassTokens.Typography.sectionHeader)
                             .tracking(0.7)
                             .foregroundStyle(.secondary)
                         Spacer()
-                        Button("Limpiar") {
+                        Button(StudioL10n.string("Limpiar")) {
                             model.clearRecentDocuments()
                         }
                         .buttonStyle(.plain)
-                        .font(.system(size: 10, weight: .medium))
+                        .font(LiquidGlassTokens.Typography.captionMedium)
                         .foregroundStyle(.secondary)
                     }
 
@@ -446,13 +629,13 @@ struct NewDocumentSheet: View {
 
             HStack {
                 Spacer()
-                Button("Cancelar") {
+                Button(StudioL10n.string("Cancelar")) {
                     isPresented = false
                 }
                 .liquidGlassNativeButton(prominent: false)
                 .keyboardShortcut(.cancelAction)
 
-                Button("Crear pliego") {
+                Button(StudioL10n.string("Crear pliego")) {
                     let preset = model.newDocPresetDraft
                     let support = model.newDocSupportDraft
                     let warmth = model.newDocWarmthDraft
@@ -492,18 +675,18 @@ struct NewDocumentSheet: View {
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: "doc.richtext")
-                    .font(.system(size: 11, weight: .medium))
+                    .font(LiquidGlassTokens.Typography.iconSmall)
                     .foregroundStyle(.secondary)
                     .frame(width: 18)
 
                 VStack(alignment: .leading, spacing: 1) {
                     Text(stem)
-                        .font(.system(size: 11, weight: .medium))
+                        .font(LiquidGlassTokens.Typography.labelMedium)
                         .foregroundStyle(.primary)
                         .lineLimit(1)
                     if !folder.isEmpty {
                         Text(folder)
-                            .font(.system(size: 9.5))
+                            .font(LiquidGlassTokens.Typography.micro)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
@@ -511,14 +694,14 @@ struct NewDocumentSheet: View {
 
                 Spacer(minLength: 4)
 
-                Text(".avpp")
-                    .font(.system(size: 9, weight: .medium, design: .monospaced))
+                Text(verbatim: ".avpp")
+                    .font(LiquidGlassTokens.Typography.monoMicro)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 5.5)
                     .padding(.vertical, 1.5)
                     .background(
                         Capsule()
-                            .fill(colorScheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.055))
+                            .fill(LiquidGlassTokens.Palette.neutralBadgeFill(for: colorScheme))
                     )
             }
             .padding(.horizontal, 9.5)
@@ -546,8 +729,8 @@ struct ExportImageSheet: View {
         VStack(alignment: .leading, spacing: 14) {
             SheetHeaderMedallion(
                 symbol: "square.and.arrow.up",
-                title: "Exportar imagen",
-                subtitle: "Compone todas las capas visibles sobre el grano del soporte con colorimetría fiel."
+                title: StudioL10n.string("Exportar imagen"),
+                subtitle: StudioL10n.string("Compone todas las capas visibles sobre el grano del soporte con colorimetría fiel.")
             )
 
             LiquidGlassDivider(.horizontal)
@@ -561,20 +744,20 @@ struct ExportImageSheet: View {
                     } label: {
                         HStack(spacing: 10) {
                             Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                                .font(.system(size: 14))
+                                .font(LiquidGlassTokens.Typography.iconMedium)
                                 .foregroundStyle(selected ? accentForeground : .secondary)
 
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(format.label)
-                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .font(LiquidGlassTokens.Typography.bodySemibold)
                                     .foregroundStyle(selected ? accentForeground : .primary)
                                 Text(format.caption)
-                                    .font(.system(size: 10))
+                                    .font(LiquidGlassTokens.Typography.caption)
                                     .foregroundStyle((selected && colorScheme == .dark) ? Color.primary.opacity(0.82) : Color.secondary)
                             }
                             Spacer()
-                            Text(".\(format.fileExtension)")
-                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                            Text(verbatim: ".\(format.fileExtension)")
+                                .font(LiquidGlassTokens.Typography.monoBadge)
                                 .foregroundStyle(selected ? accentForeground : Color.secondary)
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 2.5)
@@ -583,7 +766,7 @@ struct ExportImageSheet: View {
                                         .fill(
                                             selected
                                                 ? accentForeground.opacity(colorScheme == .dark ? 0.20 : 0.12)
-                                                : (colorScheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.055))
+                                                : LiquidGlassTokens.Palette.neutralBadgeFill(for: colorScheme)
                                         )
                                 )
                                 .overlay(
@@ -607,17 +790,16 @@ struct ExportImageSheet: View {
             LiquidGlassDivider(.horizontal)
 
             HStack(spacing: 8) {
-                // Crystal dimensions & Display P3 badge
                 HStack(spacing: 5) {
                     Image(systemName: "viewfinder")
-                        .font(.system(size: 9.5, weight: .semibold))
+                        .font(LiquidGlassTokens.Typography.iconMicro)
                         .foregroundStyle(accentForeground)
                     Text(verbatim: "\(Int(model.activeCanvasSize.width)) × \(Int(model.activeCanvasSize.height)) px")
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .font(LiquidGlassTokens.Typography.monoBadge)
                         .monospacedDigit()
                         .foregroundStyle(.primary)
-                    Text("· Display P3")
-                        .font(.system(size: 9.5, weight: .medium))
+                    Text(verbatim: "· Display P3")
+                        .font(LiquidGlassTokens.Typography.microMedium)
                         .foregroundStyle(.secondary)
                 }
                 .padding(.horizontal, 9.5)
@@ -633,13 +815,13 @@ struct ExportImageSheet: View {
 
                 Spacer()
 
-                Button("Cancelar") {
+                Button(StudioL10n.string("Cancelar")) {
                     isPresented = false
                 }
                 .liquidGlassNativeButton(prominent: false)
                 .keyboardShortcut(.cancelAction)
 
-                Button("Elegir destino…") {
+                Button(StudioL10n.string("Elegir destino…")) {
                     let format = model.exportFormatDraft
                     isPresented = false
                     DispatchQueue.main.async {
@@ -666,8 +848,8 @@ private enum AboutDocumentTab: Int, CaseIterable, Identifiable, Hashable {
 
     var label: String {
         switch self {
-        case .notice: "Aviso y créditos (NOTICE)"
-        case .license: "Licencia Apache-2.0"
+        case .notice: StudioL10n.string("Aviso y créditos (NOTICE)")
+        case .license: StudioL10n.string("Licencia Apache-2.0")
         }
     }
 }
@@ -698,7 +880,7 @@ struct AboutView: View {
 
     private var noticeText: String {
         loadBundledText(named: "NOTICE")
-            ?? "AVeryPersonalPainter — Estudio pictórico nativo bajo licencia Apache-2.0."
+            ?? StudioL10n.string("AVeryPersonalPainter — Estudio pictórico nativo bajo licencia Apache-2.0.")
     }
 
     var body: some View {
@@ -711,7 +893,6 @@ struct AboutView: View {
 
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(alignment: .center, spacing: 16) {
-                        // 64×64 App Icon with subtle crystal specular bevel highlight ring
                         ZStack {
                             Image(nsImage: NSApplication.shared.applicationIconImage)
                                 .resizable()
@@ -743,13 +924,13 @@ struct AboutView: View {
 
                         VStack(alignment: .leading, spacing: 4.5) {
                             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                Text("AVeryPersonalPainter")
-                                    .font(.system(size: 19, weight: .semibold))
+                                Text(verbatim: "AVeryPersonalPainter")
+                                    .font(LiquidGlassTokens.Typography.aboutTitle)
                                     .tracking(-0.2)
                                     .foregroundStyle(.primary)
 
-                                Text("v\(appVersion)")
-                                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                Text(verbatim: "v\(appVersion)")
+                                    .font(LiquidGlassTokens.Typography.monoBadge)
                                     .monospacedDigit()
                                     .foregroundStyle(accentForeground)
                                     .padding(.horizontal, 7)
@@ -767,12 +948,12 @@ struct AboutView: View {
                                     )
                             }
 
-                            Text("macOS Apple Silicon · Metal · Display P3")
-                                .font(.system(size: 11, weight: .medium))
+                            Text(verbatim: "macOS Apple Silicon · Metal · Display P3")
+                                .font(LiquidGlassTokens.Typography.labelMedium)
                                 .foregroundStyle(.secondary)
 
-                            Text("Estudio pictórico nativo de acuarela física (8 bandas Kubelka-Munk) y grafito seco, bajo licencia Apache-2.0.")
-                                .font(.system(size: 11))
+                            Text(StudioL10n.string("Estudio pictórico nativo de acuarela física (8 bandas Kubelka-Munk) y grafito seco, bajo licencia Apache-2.0."))
+                                .font(LiquidGlassTokens.Typography.label)
                                 .foregroundStyle(.primary.opacity(colorScheme == .dark ? 0.80 : 0.75))
                                 .lineSpacing(1.5)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -789,14 +970,14 @@ struct AboutView: View {
                         spacing: 3
                     ) { tab, selected in
                         Text(tab.label)
-                            .font(.system(size: 11, weight: selected ? .semibold : .medium))
+                            .font(selected ? LiquidGlassTokens.Typography.labelSemibold : LiquidGlassTokens.Typography.labelMedium)
                             .foregroundStyle(selected ? .primary : .secondary)
                             .padding(.vertical, 5)
                     }
 
                     ScrollView {
                         Text(model.aboutShowsLicense ? licenseText : noticeText)
-                            .font(.system(size: 11, design: .monospaced))
+                            .font(LiquidGlassTokens.Typography.monoBody)
                             .foregroundStyle(.primary.opacity(colorScheme == .dark ? 0.90 : 0.88))
                             .lineSpacing(2.0)
                             .textSelection(.enabled)

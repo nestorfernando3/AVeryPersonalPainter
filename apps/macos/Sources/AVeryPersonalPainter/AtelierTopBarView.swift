@@ -62,8 +62,8 @@ struct AtelierTopBarView: View {
 
     private var editorialHeaderRow: some View {
         HStack(spacing: 0) {
-            Text("AVeryPersonalPainter")
-                .font(.system(size: 12, weight: .semibold))
+            Text(verbatim: "AVeryPersonalPainter")
+                .font(LiquidGlassTokens.Typography.controlTitle)
                 .tracking(-0.12)
                 .foregroundStyle(.primary)
                 .lineLimit(1)
@@ -89,10 +89,10 @@ struct AtelierTopBarView: View {
                         .fill(AtelierPalette.amberUnsaved)
                         .frame(width: 5.5, height: 5.5)
                         .shadow(color: AtelierPalette.amberUnsaved.opacity(0.45), radius: 2.2)
-                        .help("Cambios sin guardar")
+                        .help(StudioL10n.string("Cambios sin guardar"))
                 }
                 Text(model.documentDisplayTitle)
-                    .font(.system(size: 12, weight: .regular))
+                    .font(LiquidGlassTokens.Typography.label)
                     .foregroundStyle(.primary.opacity(0.84))
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -110,30 +110,30 @@ struct AtelierTopBarView: View {
         .onHover { hovering in
             updateHover(id: "docTitle", hovering: hovering)
         }
-        .help("Documento: Nuevo, Abrir, Guardar, Volver o Exportar")
+        .help(StudioL10n.string("Documento: Nuevo, Abrir, Guardar, Volver o Exportar"))
     }
 
     @ViewBuilder
     private var documentMenuItems: some View {
-        Button("Nuevo pliego… (⌘N)") {
+        Button(StudioL10n.string("Nuevo pliego… (⌘N)")) {
             model.isNewDocumentSheetOpen = true
         }
-        Button("Abrir .avpp… (⌘O)") {
+        Button(StudioL10n.string("Abrir .avpp… (⌘O)")) {
             StudioFilePanels.openAvppDocument(model: model)
         }
         Divider()
-        Button("Guardar .avpp (⌘S)") {
+        Button(StudioL10n.string("Guardar .avpp (⌘S)")) {
             StudioFilePanels.saveAvppDocument(model: model, forceSaveAs: false)
         }
-        Button("Guardar como… (⇧⌘S)") {
+        Button(StudioL10n.string("Guardar como… (⇧⌘S)")) {
             StudioFilePanels.saveAvppDocument(model: model, forceSaveAs: true)
         }
-        Button("Volver a lo guardado") {
+        Button(StudioL10n.string("Volver a lo guardado")) {
             StudioFilePanels.revertToSavedDocument(model: model)
         }
         .disabled(model.currentDocumentURL == nil || !model.hasUnsavedChanges)
         Divider()
-        Button("Exportar imagen… (⇧⌘E)") {
+        Button(StudioL10n.string("Exportar imagen… (⇧⌘E)")) {
             model.isExportImageSheetOpen = true
         }
     }
@@ -155,7 +155,11 @@ struct AtelierTopBarView: View {
     }
 
     private var archivoMenu: some View {
-        editorialMenu(id: "menuArchivo", title: "Archivo", help: "Archivo: Nuevo, Abrir, Guardar, Volver o Exportar") {
+        editorialMenu(
+            id: "menuArchivo",
+            title: StudioL10n.string("Archivo"),
+            help: StudioL10n.string("Archivo: Nuevo, Abrir, Guardar, Volver o Exportar")
+        ) {
             documentMenuItems
         }
     }
@@ -163,31 +167,37 @@ struct AtelierTopBarView: View {
     private var lienzoMenu: some View {
         let zoomPercent = Int((Double(model.camera.zoom) * 100.0).rounded())
         let isLight = model.studioTheme == .lightStone
+        let rotLeftKeys = ShortcutsCatalog.entry(for: .rotateLeft15).displayKeys
+        let rotRightKeys = ShortcutsCatalog.entry(for: .rotateRight15).displayKeys
+        let resetRotKeys = ShortcutsCatalog.entry(for: .resetRotation).displayKeys
+        let flipKeys = ShortcutsCatalog.entry(for: .toggleFlipX).displayKeys
+        let refKeys = ShortcutsCatalog.entry(for: .referenceImagePanel).displayKeys
+        let focusKeys = ShortcutsCatalog.entry(for: .toggleFocusMode).displayKeys
 
         return editorialMenu(
             id: "menuLienzo",
-            title: "Lienzo",
-            help: "Deshacer, rehacer, zoom, rotación, espejo, referencia, tema y modo foco"
+            title: StudioL10n.string("Lienzo"),
+            help: StudioL10n.string("Deshacer, rehacer, zoom, rotación, espejo, referencia, tema y modo foco")
         ) {
-            Button("Deshacer (⌘Z)") {
+            Button(StudioL10n.string("Deshacer (⌘Z)")) {
                 model.undo()
             }
             .disabled(!model.canUndo)
 
-            Button("Rehacer (⇧⌘Z)") {
+            Button(StudioL10n.string("Rehacer (⇧⌘Z)")) {
                 model.redo()
             }
             .disabled(!model.canRedo)
 
             Divider()
 
-            Button("Ajustar a ventana (⌘0)") {
+            Button(StudioL10n.string("Ajustar a ventana (⌘0)")) {
                 model.resetCamera()
             }
-            Button("Tamaño real 100 % (⌘1)") {
+            Button(StudioL10n.string("Tamaño real 100 % (⌘1)")) {
                 model.zoomToActualSize()
             }
-            Menu("Zoom (\(zoomPercent) %)") {
+            Menu(StudioL10n.string("Zoom (\(zoomPercent) %)")) {
                 ForEach([0.25, 0.50, 1.00, 2.00] as [Float], id: \.self) { preset in
                     let pct = Int((Double(preset) * 100.0).rounded())
                     Button {
@@ -196,7 +206,7 @@ struct AtelierTopBarView: View {
                         if abs(model.camera.zoom - preset) < 0.015 {
                             Label("\(pct) %", systemImage: "checkmark")
                         } else {
-                            Text("\(pct) %")
+                            Text(verbatim: "\(pct) %")
                         }
                     }
                 }
@@ -204,28 +214,28 @@ struct AtelierTopBarView: View {
 
             Divider()
 
-            Button("Rotar −15° (\(ShortcutsCatalog.entry(for: .rotateLeft15).displayKeys))") {
+            Button(StudioL10n.string("Rotar −15° (\(rotLeftKeys))")) {
                 model.rotateBy(degrees: -15.0)
             }
-            Button("Rotar +15° (\(ShortcutsCatalog.entry(for: .rotateRight15).displayKeys))") {
+            Button(StudioL10n.string("Rotar +15° (\(rotRightKeys))")) {
                 model.rotateBy(degrees: 15.0)
             }
-            Button("Restablecer rotación 0° (\(ShortcutsCatalog.entry(for: .resetRotation).displayKeys))") {
+            Button(StudioL10n.string("Restablecer rotación 0° (\(resetRotKeys))")) {
                 model.resetRotation()
             }
             .disabled(!isRotated)
 
-            Toggle("Reflejar horizontalmente (\(ShortcutsCatalog.entry(for: .toggleFlipX).displayKeys))", isOn: Binding(
+            Toggle(StudioL10n.string("Reflejar horizontalmente (\(flipKeys))"), isOn: Binding(
                 get: { model.camera.flipX },
                 set: { _ in model.toggleFlipX() }
             ))
 
             Divider()
 
-            Button("Imagen de referencia (\(ShortcutsCatalog.entry(for: .referenceImagePanel).displayKeys))") {
+            Button(StudioL10n.string("Imagen de referencia (\(refKeys))")) {
                 model.openReferencePanel()
             }
-            Button(isLight ? "Cambiar a tema Oscuro neutro" : "Cambiar a tema Claro piedra") {
+            Button(isLight ? StudioL10n.string("Cambiar a tema Oscuro neutro") : StudioL10n.string("Cambiar a tema Claro piedra")) {
                 if reduceMotion {
                     model.studioTheme = isLight ? .darkNeutral : .lightStone
                 } else {
@@ -234,20 +244,20 @@ struct AtelierTopBarView: View {
                     }
                 }
             }
-            Toggle("Modo enfoque (\(ShortcutsCatalog.entry(for: .toggleFocusMode).displayKeys))", isOn: Binding(
+            Toggle(StudioL10n.string("Modo enfoque (\(focusKeys))"), isOn: Binding(
                 get: { model.isFocusMode },
                 set: { _ in model.toggleFocusMode() }
             ))
-            Toggle("HUD de telemetría", isOn: $model.showTelemetryHUD)
+            Toggle(StudioL10n.string("HUD de telemetría"), isOn: $model.showTelemetryHUD)
         }
     }
 
     private var pigmentoButton: some View {
         editorialActionButton(
             id: "itemPigmento",
-            title: "Pigmento",
+            title: StudioL10n.string("Pigmento"),
             isActive: model.isPaletteOpen,
-            help: "Mostrar u ocultar la Paleta de Porcelana y mesa de mezcla (P)"
+            help: StudioL10n.string("Mostrar u ocultar la Paleta de Porcelana y mesa de mezcla (P)")
         ) {
             model.togglePalette()
         }
@@ -256,35 +266,35 @@ struct AtelierTopBarView: View {
     private var aguaMenu: some View {
         editorialMenu(
             id: "menuAgua",
-            title: "Agua",
-            help: "Enjuagar pincel, secar capa, pausar secado, humedecer soporte o mapa de humedad"
+            title: StudioL10n.string("Agua"),
+            help: StudioL10n.string("Enjuagar pincel, secar capa, pausar secado, humedecer soporte o mapa de humedad")
         ) {
-            Button("Enjuagar útil en vaso (W)") {
+            Button(StudioL10n.string("Enjuagar útil en vaso (W)")) {
                 model.rinseBrush()
             }
-            Button("Secar capa al instante (D)") {
+            Button(StudioL10n.string("Secar capa al instante (D)")) {
                 model.dryInstantly()
             }
-            Button(model.dryingPaused ? "Reanudar secado" : "Pausar secado") {
+            Button(model.dryingPaused ? StudioL10n.string("Reanudar secado") : StudioL10n.string("Pausar secado")) {
                 model.dryingPaused.toggle()
             }
             Divider()
-            Button("Humedecer todo el soporte") {
+            Button(StudioL10n.string("Humedecer todo el soporte")) {
                 model.wetEntireSupport()
             }
-            Toggle("Mapa de humedad", isOn: $model.renderMoistureMap)
+            Toggle(StudioL10n.string("Mapa de humedad"), isOn: $model.renderMoistureMap)
         }
     }
 
     private var capasButton: some View {
-        let layerCount = model.telemetryLayerCount
+        let layerCount = Int(model.telemetryLayerCount)
         let wetLabel = model.wetStatus.label
 
         return editorialActionButton(
             id: "itemCapas",
-            title: "Capas",
+            title: StudioL10n.string("Capas"),
             isActive: model.isLayersPopoverOpen,
-            help: "Capas del soporte (\(layerCount) · \(wetLabel))"
+            help: StudioL10n.string("Capas del soporte (\(layerCount) · \(wetLabel))")
         ) {
             model.isLayersPopoverOpen.toggle()
         }
@@ -297,9 +307,9 @@ struct AtelierTopBarView: View {
     private var soporteButton: some View {
         editorialActionButton(
             id: "itemSoporte",
-            title: "Soporte",
+            title: StudioL10n.string("Soporte"),
             isActive: model.isSupportPopoverOpen,
-            help: "Soporte de algodón: \(model.supportKind.label)"
+            help: StudioL10n.string("Soporte de algodón: \(model.supportKind.label)")
         ) {
             model.isSupportPopoverOpen.toggle()
         }
@@ -311,9 +321,9 @@ struct AtelierTopBarView: View {
     private var preferenciasButton: some View {
         editorialActionButton(
             id: "itemPreferencias",
-            title: "Preferencias",
+            title: StudioL10n.string("Preferencias"),
             isActive: model.isPreferencesPopoverOpen,
-            help: "Preferencias del estudio (⌘,)"
+            help: StudioL10n.string("Preferencias del estudio (⌘,)")
         ) {
             model.isPreferencesPopoverOpen.toggle()
         }
@@ -325,9 +335,9 @@ struct AtelierTopBarView: View {
     private var ayudaButton: some View {
         editorialActionButton(
             id: "itemAyuda",
-            title: "Ayuda",
+            title: StudioL10n.string("Ayuda"),
             isActive: model.isShortcutsGuideOpen,
-            help: "Guía del estudio y atajos (⌘/)"
+            help: StudioL10n.string("Guía del estudio y atajos (⌘/)")
         ) {
             model.isShortcutsGuideOpen = true
         }
@@ -345,7 +355,7 @@ struct AtelierTopBarView: View {
 
         return Button(action: action) {
             Text(title)
-                .font(.system(size: 11, weight: isActive ? .semibold : .medium))
+                .font(isActive ? LiquidGlassTokens.Typography.labelSemibold : LiquidGlassTokens.Typography.labelMedium)
                 .foregroundStyle(isActive ? accentFg : .primary)
                 .lineLimit(1)
                 .padding(.horizontal, 8)
@@ -373,7 +383,7 @@ struct AtelierTopBarView: View {
             content()
         } label: {
             Text(title)
-                .font(.system(size: 11, weight: .medium))
+                .font(LiquidGlassTokens.Typography.labelMedium)
                 .foregroundStyle(.primary)
                 .lineLimit(1)
                 .padding(.horizontal, 8)
@@ -395,6 +405,7 @@ struct AtelierTopBarView: View {
 
     private var rotationBadgePill: some View {
         let formattedDeg = "\(model.camera.rotationDegrees.formatted(.number.precision(.fractionLength(0))))°"
+        let resetRotKeys = ShortcutsCatalog.entry(for: .resetRotation).displayKeys
         return Button {
             NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
             if reduceMotion {
@@ -407,10 +418,10 @@ struct AtelierTopBarView: View {
         } label: {
             HStack(spacing: 4) {
                 Text(formattedDeg)
-                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                    .font(LiquidGlassTokens.Typography.monoLabel)
                     .monospacedDigit()
                 Image(systemName: "arrow.counterclockwise")
-                    .font(.system(size: 9.5, weight: .semibold))
+                    .font(LiquidGlassTokens.Typography.iconMicro)
             }
             .foregroundStyle(LiquidGlassTokens.accentForeground(for: colorScheme))
             .padding(.horizontal, 11)
@@ -425,8 +436,8 @@ struct AtelierTopBarView: View {
             shadowRadius: 14,
             shadowY: 5
         )
-        .help("Restablecer rotación del pliego a 0° (\(ShortcutsCatalog.entry(for: .resetRotation).displayKeys))")
-        .accessibilityLabel("Rotación del pliego \(formattedDeg), pulsar para restablecer a 0°")
+        .help(StudioL10n.string("Restablecer rotación del pliego a 0° (\(resetRotKeys))"))
+        .accessibilityLabel(StudioL10n.string("Rotación del pliego \(formattedDeg), pulsar para restablecer a 0°"))
     }
 
     // MARK: - Optical Styling Helpers

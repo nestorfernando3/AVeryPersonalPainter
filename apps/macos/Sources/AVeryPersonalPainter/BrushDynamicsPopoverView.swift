@@ -58,7 +58,7 @@ struct BrushDynamicsPopoverView: View {
 
             VStack(alignment: .leading, spacing: 3.5) {
                 AtelierSlider(
-                    title: "Opacidad / Cuerpo",
+                    title: StudioL10n.string("Opacidad / Cuerpo"),
                     valueText: "\(Int((model.brushDynamics.opacity * 100.0).rounded()))%",
                     value: Binding(
                         get: { Double(model.brushDynamics.opacity) },
@@ -69,7 +69,7 @@ struct BrushDynamicsPopoverView: View {
                 )
 
                 AtelierSlider(
-                    title: "Flujo",
+                    title: StudioL10n.string("Flujo"),
                     valueText: "\(Int((model.brushDynamics.flow * 100.0).rounded()))%",
                     value: Binding(
                         get: { Double(model.brushDynamics.flow) },
@@ -80,7 +80,7 @@ struct BrushDynamicsPopoverView: View {
                 )
 
                 AtelierSlider(
-                    title: "Granulación extra",
+                    title: StudioL10n.string("Granulación extra"),
                     valueText: "\(Int((model.brushDynamics.granulationBoost * 100.0).rounded()))%",
                     value: Binding(
                         get: { Double(model.brushDynamics.granulationBoost) },
@@ -92,7 +92,7 @@ struct BrushDynamicsPopoverView: View {
 
                 HStack(spacing: 12) {
                     AtelierSlider(
-                        title: "Espaciado",
+                        title: StudioL10n.string("Espaciado"),
                         valueText: "\(model.brushDynamics.spacingScale.formatted(.number.precision(.fractionLength(2))))×",
                         value: Binding(
                             get: { Double(model.brushDynamics.spacingScale) },
@@ -104,7 +104,7 @@ struct BrushDynamicsPopoverView: View {
                     )
 
                     AtelierSlider(
-                        title: "Dispersión",
+                        title: StudioL10n.string("Dispersión"),
                         valueText: "\(Int((model.brushDynamics.jitter * 100.0).rounded()))%",
                         value: Binding(
                             get: { Double(model.brushDynamics.jitter) },
@@ -124,8 +124,8 @@ struct BrushDynamicsPopoverView: View {
                 NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
                 model.resetActiveToolToDefaults()
             } label: {
-                Label("Restablecer útil", systemImage: "arrow.counterclockwise")
-                    .font(.system(size: 10.5, weight: .semibold))
+                Label(StudioL10n.string("Restablecer útil"), systemImage: "arrow.counterclockwise")
+                    .font(LiquidGlassTokens.Typography.compactSemibold)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 4.5)
                     .liquidGlassCard(cornerRadius: 9, isSelected: isToolModified, accent: accentForeground)
@@ -134,8 +134,8 @@ struct BrushDynamicsPopoverView: View {
             .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.97))
             .disabled(!isToolModified)
             .opacity(isToolModified ? 1.0 : 0.48)
-            .help("Restablece tamaño, agua, carga y dinámica de \(model.selectedTool.name) a sus valores de taller")
-            .accessibilityLabel("Restablecer útil \(model.selectedTool.name)")
+            .help(StudioL10n.string("Restablece tamaño, agua, carga y dinámica de \(model.selectedTool.name) a sus valores de taller"))
+            .accessibilityLabel(StudioL10n.string("Restablecer útil \(model.selectedTool.name)"))
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
@@ -144,12 +144,12 @@ struct BrushDynamicsPopoverView: View {
     private var headerSection: some View {
         HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 1) {
-                Text("DINÁMICA DEL ÚTIL")
-                    .font(.system(size: 9.5, weight: .semibold))
+                Text(StudioL10n.string("DINÁMICA DEL ÚTIL"))
+                    .font(LiquidGlassTokens.Typography.microSemibold)
                     .tracking(0.85)
                     .foregroundStyle(.secondary)
                 Text(model.selectedTool.name)
-                    .font(.system(size: 11.5, weight: .semibold))
+                    .font(LiquidGlassTokens.Typography.bodySemibold)
                     .foregroundStyle(.primary)
                     .lineLimit(1)
             }
@@ -181,15 +181,15 @@ struct BrushDynamicsPopoverView: View {
     private var pressureCurveSection: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
-                Text("Curva de presión")
-                    .font(.system(size: 10.5, weight: .semibold))
+                Text(StudioL10n.string("Curva de presión"))
+                    .font(LiquidGlassTokens.Typography.compactSemibold)
                     .foregroundStyle(.primary)
 
                 Spacer()
 
                 if activeMatchingPreset == nil {
-                    Text("Personalizada")
-                        .font(.system(size: 9, weight: .semibold))
+                    Text(StudioL10n.string("Personalizada"))
+                        .font(LiquidGlassTokens.Typography.tinySemibold)
                         .foregroundStyle(accentForeground)
                         .padding(.horizontal, 6.5)
                         .padding(.vertical, 2)
@@ -216,14 +216,14 @@ struct BrushDynamicsPopoverView: View {
                         }
                     } label: {
                         Text(preset.label)
-                            .font(.system(size: 10, weight: isSelected ? .semibold : .medium))
+                            .font(isSelected ? LiquidGlassTokens.Typography.captionSemibold : LiquidGlassTokens.Typography.captionMedium)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 3.5)
                             .liquidGlassCard(cornerRadius: 8, isSelected: isSelected, accent: accentForeground)
                             .foregroundStyle(isSelected ? accentForeground : .primary)
                     }
                     .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.95))
-                    .accessibilityLabel("Preajuste de curva de presión \(preset.label)")
+                    .accessibilityLabel(StudioL10n.string("Preajuste de curva de presión \(preset.label)"))
                     .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
             }
@@ -254,13 +254,11 @@ private struct DynamicsPressureCurveEditorView: View {
     private let inset: CGFloat = 12
 
     private var curveAccentP3: Color {
-        colorScheme == .dark
-            ? Color(.displayP3, red: 0.34, green: 0.72, blue: 0.99, opacity: 1.0)
-            : Color(.displayP3, red: 0.11, green: 0.49, blue: 0.86, opacity: 1.0)
+        LiquidGlassTokens.Palette.wetActive(for: colorScheme)
     }
 
     private var liveDotP3: Color {
-        Color(.displayP3, red: 0.98, green: 0.62, blue: 0.18, opacity: 1.0)
+        LiquidGlassTokens.Palette.warningAmber(for: colorScheme)
     }
 
     var body: some View {
@@ -401,8 +399,10 @@ private struct DynamicsPressureCurveEditorView: View {
                 VStack {
                     HStack {
                         if hasLivePressure {
-                            Text("Lápiz \(Int((clampedRaw * 100).rounded()))% → \(Int((liveOut * 100).rounded()))%")
-                                .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+                            let rawPct = Int((clampedRaw * 100).rounded())
+                            let outPct = Int((liveOut * 100).rounded())
+                            Text(StudioL10n.string("Lápiz \(rawPct)% → \(outPct)%"))
+                                .font(LiquidGlassTokens.Typography.monoMicro)
                                 .monospacedDigit()
                                 .foregroundStyle(liveDotP3)
                                 .padding(.horizontal, 6)
@@ -414,8 +414,8 @@ private struct DynamicsPressureCurveEditorView: View {
                         } else if let handleIdx = activeDragHandle ?? focusedHandle {
                             let hx = handleIdx == 1 ? spline.p1x : spline.p2x
                             let hy = handleIdx == 1 ? spline.p1y : spline.p2y
-                            Text("P\(handleIdx)  \(hx.formatted(.number.precision(.fractionLength(2)))) · \(hy.formatted(.number.precision(.fractionLength(2))))")
-                                .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+                            Text(verbatim: "P\(handleIdx)  \(hx.formatted(.number.precision(.fractionLength(2)))) · \(hy.formatted(.number.precision(.fractionLength(2))))")
+                                .font(LiquidGlassTokens.Typography.monoMicro)
                                 .monospacedDigit()
                                 .foregroundStyle(curveAccentP3)
                                 .padding(.horizontal, 6)
@@ -425,8 +425,8 @@ private struct DynamicsPressureCurveEditorView: View {
                                         .fill(curveAccentP3.opacity(colorScheme == .dark ? 0.22 : 0.14))
                                 )
                         } else {
-                            Text("Salida")
-                                .font(.system(size: 8.0, weight: .medium))
+                            Text(StudioL10n.string("Salida"))
+                                .font(LiquidGlassTokens.Typography.nano)
                                 .foregroundStyle(.secondary)
                         }
                         Spacer()
@@ -434,8 +434,8 @@ private struct DynamicsPressureCurveEditorView: View {
                     Spacer()
                     HStack {
                         Spacer()
-                        Text("Presión")
-                            .font(.system(size: 8.0, weight: .medium))
+                        Text(StudioL10n.string("Presión"))
+                            .font(LiquidGlassTokens.Typography.nano)
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -485,7 +485,7 @@ private struct DynamicsPressureCurveEditorView: View {
                 )
             }
             .accessibilityElement(children: .contain)
-            .accessibilityLabel("Editor de curva de presión")
+            .accessibilityLabel(StudioL10n.string("Editor de curva de presión"))
         }
     }
 
@@ -576,9 +576,9 @@ private struct DynamicsPressureCurveEditorView: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Punto de control P\(index) de curva de presión")
-        .accessibilityValue("Entrada \(xText), salida \(yText)")
-        .accessibilityHint("Usa las flechas para mover el punto en entrada y salida, o ajusta la salida con VoiceOver")
+        .accessibilityLabel(StudioL10n.string("Punto de control P\(index) de curva de presión"))
+        .accessibilityValue(StudioL10n.string("Entrada \(xText), salida \(yText)"))
+        .accessibilityHint(StudioL10n.string("Usa las flechas para mover el punto en entrada y salida, o ajusta la salida con VoiceOver"))
         .accessibilityAdjustableAction { direction in
             switch direction {
             case .increment:
@@ -589,10 +589,10 @@ private struct DynamicsPressureCurveEditorView: View {
                 break
             }
         }
-        .accessibilityAction(named: Text("Aumentar entrada")) {
+        .accessibilityAction(named: Text(StudioL10n.string("Aumentar entrada"))) {
             nudgeHandle(index: index, dx: 0.05, dy: 0)
         }
-        .accessibilityAction(named: Text("Reducir entrada")) {
+        .accessibilityAction(named: Text(StudioL10n.string("Reducir entrada"))) {
             nudgeHandle(index: index, dx: -0.05, dy: 0)
         }
         .position(position)

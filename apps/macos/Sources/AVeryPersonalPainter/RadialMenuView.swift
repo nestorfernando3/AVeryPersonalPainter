@@ -262,7 +262,7 @@ struct RadialMenuView: View {
             // 0 (N, -90°): Deshacer
             RadialMenuItem(
                 id: 0,
-                title: "Deshacer",
+                title: StudioL10n.string("Deshacer"),
                 hintBadge: "⌘Z",
                 iconKind: .sfSymbol("arrow.uturn.backward"),
                 isHighlighted: false,
@@ -282,7 +282,7 @@ struct RadialMenuView: View {
             // 2 (E, 0°): Vaso / Agua limpia
             RadialMenuItem(
                 id: 2,
-                title: "Vaso",
+                title: StudioL10n.string("Vaso"),
                 hintBadge: "W",
                 iconKind: .aquaDock(.waterTumbler),
                 isHighlighted: false,
@@ -302,7 +302,7 @@ struct RadialMenuView: View {
             // 4 (S, +90°): Secar al instante
             RadialMenuItem(
                 id: 4,
-                title: "Secar",
+                title: StudioL10n.string("Secar"),
                 hintBadge: "D",
                 iconKind: .dryWind(model.wetStatus),
                 isHighlighted: model.wetStatus != .dry,
@@ -322,7 +322,7 @@ struct RadialMenuView: View {
             // 6 (W, 180°): Paleta física
             RadialMenuItem(
                 id: 6,
-                title: "Paleta",
+                title: StudioL10n.string("Paleta"),
                 hintBadge: "P",
                 iconKind: .sfSymbol("paintpalette", activeSymbol: "paintpalette.fill"),
                 isHighlighted: model.isPaletteOpen,
@@ -332,8 +332,8 @@ struct RadialMenuView: View {
             // 7 (NW, -135°): Dinámica del útil
             RadialMenuItem(
                 id: 7,
-                title: "Dinámica",
-                hintBadge: "Útil",
+                title: StudioL10n.string("Dinámica"),
+                hintBadge: StudioL10n.string("Útil"),
                 iconKind: .aquaDock(.dynamicsSliders),
                 isHighlighted: model.isBrushDynamicsPopoverOpen,
                 isDisabled: false,
@@ -615,7 +615,7 @@ struct RadialMenuView: View {
                         .frame(width: 22, height: 22)
 
                     Text(item.title)
-                        .font(.system(size: 10, weight: isEmphasized ? .semibold : .medium))
+                        .font(isEmphasized ? LiquidGlassTokens.Typography.captionSemibold : LiquidGlassTokens.Typography.captionMedium)
                         .tracking(-0.1)
                         .foregroundStyle(labelColor(isDisabled: item.isDisabled, isEmphasized: isEmphasized))
                         .lineLimit(1)
@@ -662,17 +662,15 @@ struct RadialMenuView: View {
             let windTint: Color = if isEmphasized {
                 tint
             } else if isWetActive {
-                colorScheme == .dark
-                    ? Color(.displayP3, red: 0.48, green: 0.82, blue: 1.0, opacity: 1.0)
-                    : AtelierPalette.ceruleanWet
+                LiquidGlassTokens.Palette.wetActive(for: colorScheme)
             } else if isWetPaused {
-                AtelierPalette.amberUnsaved
+                LiquidGlassTokens.Palette.warningAmber(for: colorScheme)
             } else {
                 tint
             }
 
             Image(systemName: "wind")
-                .font(.system(size: 15, weight: isEmphasized ? .semibold : .medium))
+                .font(LiquidGlassTokens.Typography.iconLarge)
                 .foregroundStyle(windTint)
         }
     }
@@ -755,15 +753,15 @@ struct RadialMenuView: View {
 
                     if let hoveredItem {
                         Text(hoveredItem.hintBadge)
-                            .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+                            .font(LiquidGlassTokens.Typography.monoMicro)
                             .foregroundStyle(accentFg)
                             .lineLimit(1)
                             .minimumScaleFactor(0.75)
                             .frame(maxWidth: Self.hubDiameter - 14)
                             .transition(.opacity)
                     } else if isCenterHubHovered {
-                        Text("Cerrar")
-                            .font(.system(size: 8.0, weight: .medium))
+                        Text(StudioL10n.string("Cerrar"))
+                            .font(LiquidGlassTokens.Typography.nano)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                             .transition(.opacity)
@@ -773,8 +771,8 @@ struct RadialMenuView: View {
                 .contentShape(Circle())
             }
             .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.92))
-            .help("Cerrar menú rápido (Esc)")
-            .accessibilityLabel("Cerrar menú rápido")
+            .help(StudioL10n.string("Cerrar menú rápido (Esc)"))
+            .accessibilityLabel(StudioL10n.string("Cerrar menú rápido"))
         }
         .animation(
             reduceMotion ? nil : .easeOut(duration: 0.11),

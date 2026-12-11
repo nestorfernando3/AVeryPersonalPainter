@@ -119,15 +119,15 @@ final class MixingTrayNSView: NSView {
     }
 
     override func accessibilityRoleDescription() -> String? {
-        "Mesa de mezcla de porcelana"
+        StudioL10n.string("Mesa de mezcla de porcelana")
     }
 
     override func accessibilityLabel() -> String? {
-        "Mesa de mezcla de porcelana"
+        StudioL10n.string("Mesa de mezcla de porcelana")
     }
 
     override func accessibilityValue() -> Any? {
-        "Modo \(activeMode.label). Receta activa: \(model.activeRecipeTitle)"
+        StudioL10n.string("Modo \(activeMode.label). Receta activa: \(model.activeRecipeTitle)")
     }
 
     override func accessibilityHelp() -> String? {

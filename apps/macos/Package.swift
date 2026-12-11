@@ -81,6 +81,8 @@ let package = Package(
             name: "AVeryPersonalPainterCore",
             dependencies: ["CAvppEngine"],
             path: "Sources/AVeryPersonalPainterCore",
+            exclude: ["Resources/Localizable.xcstrings"],
+            resources: [.process("Resources")],
             linkerSettings: engineLinkerSettings
         ),
         .executableTarget(

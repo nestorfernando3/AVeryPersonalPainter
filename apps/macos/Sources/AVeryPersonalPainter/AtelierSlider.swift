@@ -379,7 +379,7 @@ private struct CompactSliderReadoutPill: View {
 
     var body: some View {
         Text(text)
-            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+            .font(LiquidGlassTokens.Typography.monoCaptionSemibold)
             .monospacedDigit()
             .foregroundStyle(.primary)
             .padding(.horizontal, 5.5)
@@ -571,8 +571,8 @@ struct AtelierSlider: View {
         .accessibilityValue(resolvedAccessibilityValue)
         .accessibilityHint(
             isDisabled
-                ? "Desactivado para el útil actual"
-                : "Usa las flechas del teclado o VoiceOver para ajustar el valor"
+                ? StudioL10n.string("Desactivado para el útil actual")
+                : StudioL10n.string("Usa las flechas del teclado o VoiceOver para ajustar el valor")
         )
         .accessibilityAdjustableAction { direction in
             switch direction {
@@ -609,13 +609,13 @@ struct AtelierSlider: View {
         return VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .firstTextBaseline) {
                 Text(title)
-                    .font(.system(size: 11, weight: .medium))
+                    .font(LiquidGlassTokens.Typography.labelMedium)
                     .foregroundStyle(isDisabled ? .tertiary : .primary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.9)
                 Spacer(minLength: 6)
                 Text(valueText)
-                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .font(LiquidGlassTokens.Typography.monoBadge)
                     .monospacedDigit()
                     .foregroundStyle(isDisabled ? .tertiary : .secondary)
                     .opacity(showValueReadoutOnHoverOnly ? (readoutVisible ? 0.85 : 0.0) : 1.0)
@@ -651,7 +651,7 @@ struct AtelierSlider: View {
 
         return HStack(alignment: .center, spacing: 6) {
             Text(title)
-                .font(.system(size: 10.5, weight: .medium))
+                .font(LiquidGlassTokens.Typography.compactMedium)
                 .foregroundStyle(isDisabled ? .tertiary : .primary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
@@ -660,7 +660,7 @@ struct AtelierSlider: View {
 
             if !showValueReadoutOnHoverOnly {
                 Text(valueText)
-                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                    .font(LiquidGlassTokens.Typography.monoCaptionSemibold)
                     .monospacedDigit()
                     .foregroundStyle(isDisabled ? .tertiary : .secondary)
             }
@@ -1278,8 +1278,8 @@ struct AtelierRampSlider: View {
         .accessibilityValue(resolvedAccessibilityValue)
         .accessibilityHint(
             onTitleTap != nil
-                ? "Usa las flechas para inclinar o pulsa Intro para abrir el nivel de gravedad 360 grados"
-                : "Usa las flechas del teclado o VoiceOver para ajustar el valor"
+                ? StudioL10n.string("Usa las flechas para inclinar o pulsa Intro para abrir el nivel de gravedad 360 grados")
+                : StudioL10n.string("Usa las flechas del teclado o VoiceOver para ajustar el valor")
         )
         .accessibilityAdjustableAction { direction in
             switch direction {
@@ -1291,7 +1291,7 @@ struct AtelierRampSlider: View {
                 break
             }
         }
-        .accessibilityAction(named: Text("Abrir nivel de gravedad 360°")) {
+        .accessibilityAction(named: Text(StudioL10n.string("Abrir nivel de gravedad 360°"))) {
             onTitleTap?()
         }
         .onHover { hovering in
@@ -1352,7 +1352,7 @@ struct AtelierRampSlider: View {
                 titleLabel(fontSize: 11)
                 Spacer(minLength: 6)
                 Text(valueText)
-                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .font(LiquidGlassTokens.Typography.monoBadge)
                     .monospacedDigit()
                     .foregroundStyle(isDisabled ? .tertiary : .secondary)
                     .opacity(showValueReadoutOnHoverOnly ? (readoutVisible ? 0.85 : 0.0) : 1.0)
@@ -1389,7 +1389,7 @@ struct AtelierRampSlider: View {
 
             if !showValueReadoutOnHoverOnly {
                 Text(valueText)
-                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                    .font(LiquidGlassTokens.Typography.monoCaptionSemibold)
                     .monospacedDigit()
                     .foregroundStyle(isDisabled ? .tertiary : .secondary)
             }

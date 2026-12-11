@@ -11,7 +11,6 @@ struct TelemetryHUDView: View {
         let statusColor = wetDotColor(t.wetStatus)
 
         HStack(spacing: 11) {
-            // Wet state indicator
             HStack(spacing: 5) {
                 Circle()
                     .fill(statusColor)
@@ -21,24 +20,21 @@ struct TelemetryHUDView: View {
                         radius: 3
                     )
                 Text(t.wetStatus.label)
-                    .font(.system(size: 10.5, weight: .semibold))
+                    .font(LiquidGlassTokens.Typography.compactSemibold)
                     .foregroundStyle(.primary)
             }
 
             LiquidGlassDivider(.vertical(height: 14))
 
-            // Brush reservoir micro-meters (water & pigment)
             if !model.selectedTool.isGraphite {
                 HStack(spacing: 8) {
                     reservoirMeter(
-                        label: "Agua",
+                        label: StudioL10n.string("Agua"),
                         value: model.selectedTool == .absorbentSponge ? 0.0 : t.brushWaterRemaining,
-                        tint: colorScheme == .dark
-                            ? Color(.displayP3, red: 0.44, green: 0.78, blue: 1.0, opacity: 1.0)
-                            : Color(.displayP3, red: 0.22, green: 0.62, blue: 0.92, opacity: 1.0)
+                        tint: LiquidGlassTokens.Palette.wetActive(for: colorScheme)
                     )
                     reservoirMeter(
-                        label: "Pigmento",
+                        label: StudioL10n.string("Pigmento"),
                         value: (!model.selectedTool.usesPigmentLoad || model.stylusEraserActive || model.activeRecipe.isCleanWater)
                             ? 0.0
                             : t.brushPigmentRemaining,
@@ -49,12 +45,11 @@ struct TelemetryHUDView: View {
                 LiquidGlassDivider(.vertical(height: 14))
             }
 
-            // Numeric performance & memory stats
             HStack(spacing: 9) {
                 metricCell(t.fps.formatted(.number.precision(.fractionLength(0))), unit: "FPS")
                 metricCell(t.gpuFrameMs.formatted(.number.precision(.fractionLength(1))), unit: "ms")
                 metricCell(t.simHz.formatted(.number.precision(.fractionLength(0))), unit: "Hz")
-                metricCell("\(t.activeTiles)/\(t.totalTiles)", unit: "tiles")
+                metricCell("\(t.activeTiles)/\(t.totalTiles)", unit: StudioL10n.string("bloques"))
                 metricCell(t.vramMiB.formatted(.number.precision(.fractionLength(1))), unit: "MiB")
             }
         }
@@ -66,11 +61,11 @@ struct TelemetryHUDView: View {
     private func metricCell(_ value: String, unit: String) -> some View {
         HStack(spacing: 2.5) {
             Text(value)
-                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                .font(LiquidGlassTokens.Typography.monoLabel)
                 .monospacedDigit()
                 .foregroundStyle(.primary)
             Text(unit)
-                .font(.system(size: 9.5, weight: .regular))
+                .font(LiquidGlassTokens.Typography.micro)
                 .foregroundStyle(.secondary)
         }
     }
@@ -79,7 +74,7 @@ struct TelemetryHUDView: View {
         let clamped = CGFloat(min(max(value, 0.0), 1.0))
         return VStack(alignment: .leading, spacing: 2) {
             Text(label)
-                .font(.system(size: 8.5, weight: .medium))
+                .font(LiquidGlassTokens.Typography.nano)
                 .foregroundStyle(.secondary)
             ZStack(alignment: .leading) {
                 Capsule()
@@ -95,15 +90,11 @@ struct TelemetryHUDView: View {
     private func wetDotColor(_ status: WetStatus) -> Color {
         switch status {
         case .dry:
-            Color.secondary.opacity(colorScheme == .dark ? 0.65 : 0.55)
+            LiquidGlassTokens.Palette.dryNeutral(for: colorScheme)
         case .wetActive:
-            colorScheme == .dark
-                ? Color(.displayP3, red: 0.44, green: 0.78, blue: 1.0, opacity: 1.0)
-                : Color(.displayP3, red: 0.16, green: 0.58, blue: 0.88, opacity: 1.0)
+            LiquidGlassTokens.Palette.wetActive(for: colorScheme)
         case .wetPaused:
-            colorScheme == .dark
-                ? Color(.displayP3, red: 1.0, green: 0.80, blue: 0.34, opacity: 1.0)
-                : Color(.displayP3, red: 0.85, green: 0.56, blue: 0.14, opacity: 1.0)
+            LiquidGlassTokens.Palette.warningAmber(for: colorScheme)
         }
     }
 }
@@ -115,28 +106,31 @@ struct ViewportStatusPill: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Text("\(Int((Double(model.camera.zoom) * 100.0).rounded()))%")
-                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+            Text(verbatim: "\(Int((Double(model.camera.zoom) * 100.0).rounded()))%")
+                .font(LiquidGlassTokens.Typography.monoLabel)
                 .monospacedDigit()
 
             if abs(model.camera.rotationDegrees) >= 0.5 {
-                Text("\(model.camera.rotationDegrees.formatted(.number.precision(.fractionLength(0))))°")
-                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                Text(verbatim: "\(model.camera.rotationDegrees.formatted(.number.precision(.fractionLength(0))))°")
+                    .font(LiquidGlassTokens.Typography.monoLabel)
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
             }
 
             if model.camera.flipX {
-                Label("Espejo", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(LiquidGlassTokens.accentForeground(for: colorScheme))
+                Label(
+                    StudioL10n.string("Espejo"),
+                    systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right"
+                )
+                .font(LiquidGlassTokens.Typography.captionMedium)
+                .foregroundStyle(LiquidGlassTokens.accentForeground(for: colorScheme))
             }
 
             Button {
                 model.resetCamera()
             } label: {
                 Image(systemName: "arrow.counterclockwise")
-                    .font(.system(size: 9.5, weight: .semibold))
+                    .font(LiquidGlassTokens.Typography.iconMicro)
                     .foregroundStyle(.primary)
                     .frame(width: 20, height: 20)
                     .background(
@@ -152,8 +146,8 @@ struct ViewportStatusPill: View {
                     )
             }
             .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.92))
-            .help("Restablecer vista y rotación (⌘0)")
-            .accessibilityLabel("Restablecer vista")
+            .help(StudioL10n.string("Restablecer vista y rotación (⌘0)"))
+            .accessibilityLabel(StudioL10n.string("Restablecer vista"))
         }
         .padding(.horizontal, 11)
         .padding(.vertical, 5.5)

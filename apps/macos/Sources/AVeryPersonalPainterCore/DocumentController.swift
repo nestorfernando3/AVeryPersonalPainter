@@ -1,0 +1,867 @@
+import AppKit
+import CAvppEngine
+import CoreGraphics
+import Foundation
+import Observation
+
+// MARK: - Canvas & Export Formats
+
+public enum CanvasPresetChoice: UInt32, CaseIterable, Identifiable, Sendable {
+    case preset2K = 0
+    case preset4K = 1
+    case a4Portrait = 2
+    case a4Landscape = 3
+    case ratio3x2 = 4
+
+    public var id: UInt32 { rawValue }
+
+    public var label: String {
+        switch self {
+        case .preset2K: StudioL10n.string("2K Cuadrado")
+        case .preset4K: StudioL10n.string("4K Cuadrado")
+        case .a4Portrait: StudioL10n.string("A4 Vertical")
+        case .a4Landscape: StudioL10n.string("A4 Horizontal")
+        case .ratio3x2: StudioL10n.string("3:2 Paisaje")
+        }
+    }
+
+    public var shortLabel: String {
+        switch self {
+        case .preset2K: "2K"
+        case .preset4K: "4K"
+        case .a4Portrait: StudioL10n.string("A4 V")
+        case .a4Landscape: StudioL10n.string("A4 H")
+        case .ratio3x2: "3:2"
+        }
+    }
+
+    public var detailLabel: String {
+        switch self {
+        case .preset2K: "2048 × 2048"
+        case .preset4K: "4096 × 4096"
+        case .a4Portrait: "2048 × 2880"
+        case .a4Landscape: "2880 × 2048"
+        case .ratio3x2: "3072 × 2048"
+        }
+    }
+
+    public var pixelSize: CGSize {
+        switch self {
+        case .preset2K: CGSize(width: 2048, height: 2048)
+        case .preset4K: CGSize(width: 4096, height: 4096)
+        case .a4Portrait: CGSize(width: 2048, height: 2880)
+        case .a4Landscape: CGSize(width: 2880, height: 2048)
+        case .ratio3x2: CGSize(width: 3072, height: 2048)
+        }
+    }
+
+    public var ffiValue: UInt32 {
+        switch self {
+        case .preset2K: UInt32(AvppCanvasPreset_Canvas2K.rawValue)
+        case .preset4K: UInt32(AvppCanvasPreset_Canvas4K.rawValue)
+        case .a4Portrait: UInt32(AvppCanvasPreset_CanvasA4Portrait.rawValue)
+        case .a4Landscape: UInt32(AvppCanvasPreset_CanvasA4Landscape.rawValue)
+        case .ratio3x2: UInt32(AvppCanvasPreset_Canvas3x2Landscape.rawValue)
+        }
+    }
+
+    public static func matchingDimensions(width: UInt32, height: UInt32) -> CanvasPresetChoice? {
+        allCases.first {
+            UInt32($0.pixelSize.width) == width && UInt32($0.pixelSize.height) == height
+        }
+    }
+}
+
+public enum ExportFormatChoice: UInt32, CaseIterable, Identifiable, Sendable {
+    case png8DisplayP3 = 0
+    case png16DisplayP3 = 1
+    case png8Srgb = 2
+    case jpegDisplayP3 = 3
+    case jpegSrgb = 4
+
+    public var id: UInt32 { rawValue }
+
+    public var label: String {
+        switch self {
+        case .png8DisplayP3: StudioL10n.string("PNG 8-bit · Display P3")
+        case .png16DisplayP3: StudioL10n.string("PNG 16-bit · Display P3")
+        case .png8Srgb: StudioL10n.string("PNG 8-bit · sRGB perceptual")
+        case .jpegDisplayP3: StudioL10n.string("JPEG · Display P3")
+        case .jpegSrgb: StudioL10n.string("JPEG · sRGB perceptual")
+        }
+    }
+
+    public var caption: String {
+        switch self {
+        case .png8DisplayP3: StudioL10n.string("Gama amplia con perfil ICC Display P3 embebido")
+        case .png16DisplayP3: StudioL10n.string("16 bits por canal · ideal para archivo e impresión")
+        case .png8Srgb: StudioL10n.string("Conversión perceptual OKLCh → sRGB fiel para web")
+        case .jpegDisplayP3: StudioL10n.string("Compresión ligera con perfil ICC Display P3")
+        case .jpegSrgb: StudioL10n.string("Compatibilidad universal con mapeo perceptual OKLCh")
+        }
+    }
+
+    public var fileExtension: String {
+        switch self {
+        case .png8DisplayP3, .png16DisplayP3, .png8Srgb: "png"
+        case .jpegDisplayP3, .jpegSrgb: "jpg"
+        }
+    }
+
+    public var ffiValue: UInt32 {
+        switch self {
+        case .png8DisplayP3: UInt32(AvppExportFormat_Png8DisplayP3.rawValue)
+        case .png16DisplayP3: UInt32(AvppExportFormat_Png16DisplayP3.rawValue)
+        case .png8Srgb: UInt32(AvppExportFormat_Png8Srgb.rawValue)
+        case .jpegDisplayP3: UInt32(AvppExportFormat_JpegDisplayP3.rawValue)
+        case .jpegSrgb: UInt32(AvppExportFormat_JpegSrgb.rawValue)
+        }
+    }
+}
+
+// MARK: - Background File Operation Progress & Structured Alert State
+
+public enum FileOperationKind: String, Equatable, Hashable, Sendable {
+    case saving
+    case opening
+    case exporting
+    case autosaving
+    case restoringRecovery
+
+    public var symbolName: String {
+        switch self {
+        case .saving: "square.and.arrow.down"
+        case .opening: "folder"
+        case .exporting: "photo.on.rectangle.angled"
+        case .autosaving: "clock.arrow.circlepath"
+        case .restoringRecovery: "arrow.counterclockwise.circle"
+        }
+    }
+
+    public var statusTitle: String {
+        switch self {
+        case .saving: StudioL10n.string("Guardando obra…")
+        case .opening: StudioL10n.string("Abriendo obra…")
+        case .exporting: StudioL10n.string("Exportando imagen…")
+        case .autosaving: StudioL10n.string("Guardando copia de seguridad…")
+        case .restoringRecovery: StudioL10n.string("Restaurando recuperación automática…")
+        }
+    }
+}
+
+/// Observable background I/O progress descriptor displayed in the studio chrome without blocking UI interaction.
+public struct FileOperationProgress: Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public let kind: FileOperationKind
+    public let documentName: String
+    public let startedAt: Date
+
+    public init(
+        id: UUID = UUID(),
+        kind: FileOperationKind,
+        documentName: String,
+        startedAt: Date = Date()
+    ) {
+        self.id = id
+        self.kind = kind
+        self.documentName = documentName
+        self.startedAt = startedAt
+    }
+
+    public var localizedMessage: String {
+        kind.statusTitle
+    }
+}
+
+/// Identifies the operation that failed so the window-attached `NSAlert` sheet offers exact recovery actions.
+public enum StudioErrorAlertContext: Equatable, Hashable, Sendable {
+    case save(url: URL)
+    case open(url: URL)
+    case export(url: URL, format: ExportFormatChoice)
+    case recovery(url: URL)
+    case engineHealth
+}
+
+/// Concrete recovery buttons rendered by the window-attached `NSAlert` sheet.
+public enum StudioErrorAlertAction: Equatable, Hashable, Sendable {
+    case retry
+    case saveAs
+    case openAnother
+    case recreateEngine
+    case discardRecovery
+    case cancel
+
+    public var localizedButtonTitle: String {
+        switch self {
+        case .retry: StudioL10n.string("Reintentar")
+        case .saveAs: StudioL10n.string("Guardar como…")
+        case .openAnother: StudioL10n.string("Abrir otro archivo…")
+        case .recreateEngine: StudioL10n.string("Recrear motor gráfico")
+        case .discardRecovery: StudioL10n.string("Descartar copia dañada")
+        case .cancel: StudioL10n.string("Cerrar")
+        }
+    }
+}
+
+/// Structured alert payload carrying the real Rust `EngineError` diagnostic and concrete recovery buttons.
+public struct StudioErrorAlertState: Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public let context: StudioErrorAlertContext
+    public let error: EngineError
+    public let title: String
+    public let informativeText: String
+    public let actions: [StudioErrorAlertAction]
+
+    public init(
+        id: UUID = UUID(),
+        context: StudioErrorAlertContext,
+        error: EngineError
+    ) {
+        self.id = id
+        self.context = context
+        self.error = error
+
+        switch context {
+        case .save(let url):
+            self.title = StudioL10n.string("No se pudo guardar «\(url.lastPathComponent)»")
+        case .open(let url):
+            self.title = StudioL10n.string("No se pudo abrir «\(url.lastPathComponent)»")
+        case .export(let url, _):
+            self.title = StudioL10n.string("No se pudo exportar «\(url.lastPathComponent)»")
+        case .recovery:
+            self.title = StudioL10n.string("No se pudo restaurar la recuperación automática")
+        case .engineHealth:
+            self.title = error.errorDescription
+                ?? StudioL10n.string("El motor gráfico encontró un error crítico")
+        }
+
+        var detailParts: [String] = []
+        let diagnostic = error.userFacingDiagnosticDetail
+        if !diagnostic.isEmpty {
+            detailParts.append(diagnostic)
+        }
+        if let suggestion = error.recoverySuggestion, !suggestion.isEmpty {
+            detailParts.append(suggestion)
+        }
+        self.informativeText = detailParts.joined(separator: "\n\n")
+
+        if error.isABIMismatch {
+            self.actions = [.cancel]
+        } else if error.requiresEngineRecreation {
+            switch context {
+            case .recovery:
+                self.actions = [.recreateEngine, .discardRecovery, .cancel]
+            default:
+                self.actions = [.recreateEngine, .cancel]
+            }
+        } else {
+            switch context {
+            case .save:
+                self.actions = [.saveAs, .retry, .cancel]
+            case .open:
+                self.actions = [.retry, .openAnother, .cancel]
+            case .export:
+                self.actions = [.saveAs, .retry, .cancel]
+            case .recovery:
+                self.actions = [.discardRecovery, .cancel]
+            case .engineHealth:
+                self.actions = [.recreateEngine, .cancel]
+            }
+        }
+    }
+}
+
+// MARK: - Injectable File I/O Seam for Non-Blocking Engine Execution & Unit Tests
+
+/// Encapsulates the synchronous and asynchronous file operations invoked by `DocumentController`
+/// so production code delegates cleanly to `EngineBridge`'s serialized background actor while
+/// Swift Testing suites can simulate slow operations, progress transitions, and Rust failures.
+public struct DocumentFileIOHandlers {
+    public var saveAsync: @MainActor (URL) async -> Result<Void, EngineError>
+    public var loadAsync: @MainActor (URL) async -> Result<Void, EngineError>
+    public var exportAsync: @MainActor (URL, ExportFormatChoice) async -> Result<Void, EngineError>
+    public var autosaveAsync: @MainActor (AutosaveManager) async -> Result<Void, EngineError>
+    public var saveSync: @MainActor (URL) -> Result<Void, EngineError>
+    public var loadSync: @MainActor (URL) -> Result<Void, EngineError>
+    public var exportSync: @MainActor (URL, ExportFormatChoice) -> Result<Void, EngineError>
+    public var autosaveSync: @MainActor (AutosaveManager) -> Bool
+
+    public init(
+        saveAsync: @escaping @MainActor (URL) async -> Result<Void, EngineError>,
+        loadAsync: @escaping @MainActor (URL) async -> Result<Void, EngineError>,
+        exportAsync: @escaping @MainActor (URL, ExportFormatChoice) async -> Result<Void, EngineError>,
+        autosaveAsync: @escaping @MainActor (AutosaveManager) async -> Result<Void, EngineError>,
+        saveSync: @escaping @MainActor (URL) -> Result<Void, EngineError>,
+        loadSync: @escaping @MainActor (URL) -> Result<Void, EngineError>,
+        exportSync: @escaping @MainActor (URL, ExportFormatChoice) -> Result<Void, EngineError>,
+        autosaveSync: @escaping @MainActor (AutosaveManager) -> Bool
+    ) {
+        self.saveAsync = saveAsync
+        self.loadAsync = loadAsync
+        self.exportAsync = exportAsync
+        self.autosaveAsync = autosaveAsync
+        self.saveSync = saveSync
+        self.loadSync = loadSync
+        self.exportSync = exportSync
+        self.autosaveSync = autosaveSync
+    }
+
+    @MainActor
+    public static func live(engineBridge: EngineBridge) -> DocumentFileIOHandlers {
+        DocumentFileIOHandlers(
+            saveAsync: { url in
+                await engineBridge.saveAvppAsync(path: url.path)
+            },
+            loadAsync: { url in
+                await engineBridge.loadAvppAsync(path: url.path)
+            },
+            exportAsync: { url, format in
+                await engineBridge.exportImageAsync(path: url.path, format: format)
+            },
+            autosaveAsync: { manager in
+                await engineBridge.writeRecoveryAtomicallyAsync(
+                    recoveryDirectory: manager.recoveryDirectory,
+                    targetURL: manager.recoveryFileURL,
+                    tempURL: manager.tempRecoveryFileURL
+                )
+            },
+            saveSync: { url in
+                engineBridge.saveAvppWithResult(path: url.path)
+            },
+            loadSync: { url in
+                engineBridge.loadAvppWithResult(path: url.path)
+            },
+            exportSync: { url, format in
+                engineBridge.exportImageWithResult(path: url.path, format: format)
+            },
+            autosaveSync: { manager in
+                manager.writeRecoveryAtomically { path in
+                    engineBridge.saveAvpp(path: path)
+                }
+            }
+        )
+    }
+}
+
+// MARK: - DocumentController
+
+/// Dedicated `@MainActor @Observable` controller owning `.avpp` document lifecycle, dirty state,
+/// recent documents, crash-safe autosave, non-blocking save/open/export progress, pending canvas
+/// format confirmation, and structured Rust error alert state.
+@MainActor
+@Observable
+public final class DocumentController {
+    public static let autosaveIntervalSeconds: Int = 60
+
+    public let recentDocumentsStore: RecentDocumentsStore
+    public let autosaveManager: AutosaveManager
+
+    @ObservationIgnored
+    private let engineBridge: EngineBridge
+
+    @ObservationIgnored
+    private let ioHandlers: DocumentFileIOHandlers
+
+    @ObservationIgnored
+    private let systemRecentDocumentRecorder: @MainActor (URL) -> Void
+
+    @ObservationIgnored
+    private var autosaveTask: Task<Void, Never>?
+
+    @ObservationIgnored
+    private var pendingRecoveryURL: URL? = nil
+
+    @ObservationIgnored
+    private var restoredRecoveryURL: URL? = nil
+
+    @ObservationIgnored
+    public var onWindowMetadataChanged: ((_ title: String, _ isEdited: Bool) -> Void)?
+
+    @ObservationIgnored
+    public var onDocumentLoaded: (() -> Void)?
+
+    @ObservationIgnored
+    public var onToast: ((_ message: String, _ detail: String?) -> Void)?
+
+    @ObservationIgnored
+    public var isActivelyPaintingProvider: (() -> Bool)?
+
+    public private(set) var canvasPreset: CanvasPresetChoice = .preset2K
+    public var pendingCanvasPresetChange: CanvasPresetChoice? = nil
+
+    public var currentDocumentURL: URL? {
+        didSet {
+            if oldValue != currentDocumentURL {
+                notifyWindowMetadataChanged()
+            }
+        }
+    }
+
+    public var hasUnsavedChanges: Bool = false {
+        didSet {
+            if oldValue != hasUnsavedChanges {
+                notifyWindowMetadataChanged()
+            }
+        }
+    }
+
+    public var pendingOpenDocumentURLs: [URL] = []
+    public var recentDocumentURLs: [URL] = []
+    public var isRecoveryBannerVisible: Bool = false
+    public var recoveryTimestamp: Date? = nil
+
+    public var newDocPresetDraft: CanvasPresetChoice = .preset2K
+    public var newDocSupportDraft: SupportKindChoice = .coldPress
+    public var newDocWarmthDraft: Float = 0.35
+    public var exportFormatDraft: ExportFormatChoice = .png8DisplayP3
+
+    /// Non-nil while a non-blocking `.avpp` save, open, export, or autosave runs off `@MainActor`.
+    public private(set) var activeFileOperation: FileOperationProgress? = nil
+
+    /// Structured failure alert carrying real Rust FFI diagnostics + recovery actions.
+    public var pendingErrorAlert: StudioErrorAlertState? = nil
+
+    public init(
+        engineBridge: EngineBridge = EngineBridge(),
+        userDefaults: UserDefaults = .standard,
+        recentDocumentsStore: RecentDocumentsStore? = nil,
+        autosaveManager: AutosaveManager? = nil,
+        ioHandlers: DocumentFileIOHandlers? = nil,
+        systemRecentDocumentRecorder: (@MainActor (URL) -> Void)? = nil
+    ) {
+        self.engineBridge = engineBridge
+        let resolvedRecents = recentDocumentsStore ?? RecentDocumentsStore(defaults: userDefaults)
+        self.recentDocumentsStore = resolvedRecents
+        self.autosaveManager = autosaveManager ?? AutosaveManager()
+        self.ioHandlers = ioHandlers ?? .live(engineBridge: engineBridge)
+        self.systemRecentDocumentRecorder = systemRecentDocumentRecorder ?? { url in
+            NSDocumentController.shared.noteNewRecentDocumentURL(url)
+        }
+        self.recentDocumentURLs = resolvedRecents.recentURLs()
+    }
+
+    public var documentDisplayTitle: String {
+        currentDocumentURL?.deletingPathExtension().lastPathComponent
+            ?? StudioL10n.string("Obra sin título")
+    }
+
+    public var isFileOperationInProgress: Bool {
+        activeFileOperation != nil
+    }
+
+    // MARK: - Dirty State & Window Metadata
+
+    public func markDocumentDirty() {
+        if !hasUnsavedChanges {
+            hasUnsavedChanges = true
+        }
+    }
+
+    public func notifyWindowMetadataChanged() {
+        onWindowMetadataChanged?(documentDisplayTitle, hasUnsavedChanges)
+    }
+
+    public func setCanvasPresetFromEngineSync(_ preset: CanvasPresetChoice) {
+        canvasPreset = preset
+    }
+
+    // MARK: - Structured Error Alert Presentation
+
+    public func reportError(_ error: EngineError, context: StudioErrorAlertContext) {
+        pendingErrorAlert = StudioErrorAlertState(context: context, error: error)
+    }
+
+    public func reportEngineHealthFailure(_ error: EngineError) {
+        pendingErrorAlert = StudioErrorAlertState(context: .engineHealth, error: error)
+    }
+
+    public func dismissErrorAlert() {
+        pendingErrorAlert = nil
+    }
+
+    // MARK: - Safe Canvas Preset Staging
+
+    public func requestCanvasPresetChange(_ preset: CanvasPresetChoice) {
+        guard preset != canvasPreset else {
+            pendingCanvasPresetChange = nil
+            return
+        }
+        pendingCanvasPresetChange = preset
+    }
+
+    public func cancelPendingCanvasPresetChange() {
+        pendingCanvasPresetChange = nil
+    }
+
+    public func completeNewDocumentCreation(preset: CanvasPresetChoice) {
+        pendingCanvasPresetChange = nil
+        canvasPreset = preset
+        currentDocumentURL = nil
+        hasUnsavedChanges = false
+        autosaveManager.clearRecovery()
+        if let restoredURL = restoredRecoveryURL {
+            autosaveManager.clearSnapshot(at: restoredURL)
+            restoredRecoveryURL = nil
+        }
+        autosaveManager.bindToDocument(url: nil)
+        pendingRecoveryURL = nil
+        isRecoveryBannerVisible = false
+        recoveryTimestamp = nil
+        notifyWindowMetadataChanged()
+    }
+
+    // MARK: - Finder Cold-Launch Queue, Recents & Autosave
+
+    public func enqueueOpenDocumentURLs(_ urls: [URL]) {
+        let avppURLs = urls
+            .map(\.standardizedFileURL)
+            .filter { $0.isFileURL && $0.pathExtension.lowercased() == "avpp" }
+        guard !avppURLs.isEmpty else { return }
+        for url in avppURLs where !pendingOpenDocumentURLs.contains(url) {
+            pendingOpenDocumentURLs.append(url)
+        }
+    }
+
+    public func refreshRecentDocuments() {
+        let updated = recentDocumentsStore.recentURLs()
+        if updated != recentDocumentURLs {
+            recentDocumentURLs = updated
+        }
+    }
+
+    public func clearRecentDocuments() {
+        recentDocumentsStore.clear()
+        recentDocumentURLs = []
+    }
+
+    public func handleEngineAttached() {
+        startAutosaveLoop()
+
+        if !pendingOpenDocumentURLs.isEmpty {
+            let queued = pendingOpenDocumentURLs
+            pendingOpenDocumentURLs.removeAll()
+            for url in queued where url.pathExtension.lowercased() == "avpp" {
+                _ = loadDocument(from: url)
+            }
+        } else if let candidateURL = autosaveManager.activeRecoverySnapshotURL {
+            pendingRecoveryURL = candidateURL
+            recoveryTimestamp = autosaveManager.recoveryTimestamp(for: candidateURL)
+            isRecoveryBannerVisible = true
+        }
+
+        notifyWindowMetadataChanged()
+    }
+
+    public func startAutosaveLoop() {
+        autosaveTask?.cancel()
+        autosaveTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(DocumentController.autosaveIntervalSeconds))
+                guard !Task.isCancelled, let self else { break }
+                _ = await self.performPeriodicAutosaveIfNeededAsync()
+            }
+        }
+    }
+
+    public func stopAutosaveLoop() {
+        autosaveTask?.cancel()
+        autosaveTask = nil
+    }
+
+    @discardableResult
+    public func performPeriodicAutosaveIfNeeded() -> Bool {
+        guard hasUnsavedChanges,
+              engineBridge.isAttached,
+              !(isActivelyPaintingProvider?() ?? false),
+              !isRecoveryBannerVisible,
+              activeFileOperation == nil else {
+            return false
+        }
+        return ioHandlers.autosaveSync(autosaveManager)
+    }
+
+    @discardableResult
+    public func performPeriodicAutosaveIfNeededAsync() async -> Bool {
+        guard hasUnsavedChanges,
+              engineBridge.isAttached,
+              !(isActivelyPaintingProvider?() ?? false),
+              !isRecoveryBannerVisible,
+              activeFileOperation == nil else {
+            return false
+        }
+        let op = FileOperationProgress(kind: .autosaving, documentName: documentDisplayTitle)
+        activeFileOperation = op
+        defer {
+            if activeFileOperation?.id == op.id {
+                activeFileOperation = nil
+            }
+        }
+        let result = await ioHandlers.autosaveAsync(autosaveManager)
+        if case .success = result {
+            return true
+        }
+        return false
+    }
+
+    // MARK: - Save, Open, Export & Recovery (Non-Blocking Async + Sync Compat)
+
+    @discardableResult
+    public func saveDocumentAsync(to url: URL) async -> Result<Void, EngineError> {
+        let standardized = url.standardizedFileURL
+        guard activeFileOperation == nil else {
+            let busy = EngineError.operationAlreadyInProgress()
+            reportError(busy, context: .save(url: standardized))
+            return .failure(busy)
+        }
+        let op = FileOperationProgress(kind: .saving, documentName: standardized.lastPathComponent)
+        activeFileOperation = op
+        defer {
+            if activeFileOperation?.id == op.id {
+                activeFileOperation = nil
+            }
+        }
+
+        let result = await ioHandlers.saveAsync(standardized)
+        handleSaveResult(result, url: standardized)
+        return result
+    }
+
+    @discardableResult
+    public func saveDocument(to url: URL) -> Bool {
+        let standardized = url.standardizedFileURL
+        let result = ioHandlers.saveSync(standardized)
+        handleSaveResult(result, url: standardized)
+        if case .success = result {
+            return true
+        }
+        return false
+    }
+
+    private func handleSaveResult(_ result: Result<Void, EngineError>, url standardized: URL) {
+        switch result {
+        case .success:
+            currentDocumentURL = standardized
+            hasUnsavedChanges = false
+            autosaveManager.clearRecovery()
+            if let restoredURL = restoredRecoveryURL {
+                autosaveManager.clearSnapshot(at: restoredURL)
+                restoredRecoveryURL = nil
+            }
+            autosaveManager.bindToDocument(url: standardized)
+            autosaveManager.clearRecovery()
+            pendingRecoveryURL = nil
+            isRecoveryBannerVisible = false
+            recoveryTimestamp = nil
+            recentDocumentURLs = recentDocumentsStore.record(standardized)
+            systemRecentDocumentRecorder(standardized)
+            notifyWindowMetadataChanged()
+            onToast?(StudioL10n.string("Obra guardada"), standardized.lastPathComponent)
+        case .failure(let error):
+            reportError(error, context: .save(url: standardized))
+        }
+    }
+
+    @discardableResult
+    public func loadDocumentAsync(from url: URL) async -> Result<Void, EngineError> {
+        let standardized = url.standardizedFileURL
+        guard activeFileOperation == nil else {
+            let busy = EngineError.operationAlreadyInProgress()
+            reportError(busy, context: .open(url: standardized))
+            return .failure(busy)
+        }
+        let op = FileOperationProgress(kind: .opening, documentName: standardized.lastPathComponent)
+        activeFileOperation = op
+        defer {
+            if activeFileOperation?.id == op.id {
+                activeFileOperation = nil
+            }
+        }
+
+        let result = await ioHandlers.loadAsync(standardized)
+        handleLoadResult(result, url: standardized)
+        return result
+    }
+
+    @discardableResult
+    public func loadDocument(from url: URL) -> Bool {
+        let standardized = url.standardizedFileURL
+        let result = ioHandlers.loadSync(standardized)
+        handleLoadResult(result, url: standardized)
+        if case .success = result {
+            return true
+        }
+        return false
+    }
+
+    private func handleLoadResult(_ result: Result<Void, EngineError>, url standardized: URL) {
+        switch result {
+        case .success:
+            currentDocumentURL = standardized
+            autosaveManager.clearRecovery()
+            if let restoredURL = restoredRecoveryURL {
+                autosaveManager.clearSnapshot(at: restoredURL)
+                restoredRecoveryURL = nil
+            }
+            autosaveManager.bindToDocument(url: standardized)
+            onDocumentLoaded?()
+            hasUnsavedChanges = false
+            pendingRecoveryURL = nil
+            isRecoveryBannerVisible = false
+            recoveryTimestamp = nil
+            recentDocumentURLs = recentDocumentsStore.record(standardized)
+            systemRecentDocumentRecorder(standardized)
+            notifyWindowMetadataChanged()
+            onToast?(StudioL10n.string("Obra abierta"), standardized.lastPathComponent)
+        case .failure(let error):
+            if !FileManager.default.fileExists(atPath: standardized.path) {
+                recentDocumentURLs = recentDocumentsStore.remove(standardized)
+            }
+            reportError(error, context: .open(url: standardized))
+        }
+    }
+
+    @discardableResult
+    public func exportImageAsync(to url: URL, format: ExportFormatChoice) async -> Result<Void, EngineError> {
+        let standardized = url.standardizedFileURL
+        guard activeFileOperation == nil else {
+            let busy = EngineError.operationAlreadyInProgress()
+            reportError(busy, context: .export(url: standardized, format: format))
+            return .failure(busy)
+        }
+        let op = FileOperationProgress(kind: .exporting, documentName: standardized.lastPathComponent)
+        activeFileOperation = op
+        defer {
+            if activeFileOperation?.id == op.id {
+                activeFileOperation = nil
+            }
+        }
+
+        let result = await ioHandlers.exportAsync(standardized, format)
+        handleExportResult(result, url: standardized, format: format)
+        return result
+    }
+
+    @discardableResult
+    public func exportImage(to url: URL, format: ExportFormatChoice) -> Bool {
+        let standardized = url.standardizedFileURL
+        let result = ioHandlers.exportSync(standardized, format)
+        handleExportResult(result, url: standardized, format: format)
+        if case .success = result {
+            return true
+        }
+        return false
+    }
+
+    private func handleExportResult(
+        _ result: Result<Void, EngineError>,
+        url standardized: URL,
+        format: ExportFormatChoice
+    ) {
+        switch result {
+        case .success:
+            onToast?(
+                StudioL10n.string("Imagen exportada"),
+                "\(standardized.lastPathComponent) · \(format.label)"
+            )
+        case .failure(let error):
+            reportError(error, context: .export(url: standardized, format: format))
+        }
+    }
+
+    @discardableResult
+    public func restoreAutosaveRecoveryAsync() async -> Result<Void, EngineError> {
+        guard let recoveryURL = pendingRecoveryURL ?? autosaveManager.activeRecoverySnapshotURL else {
+            isRecoveryBannerVisible = false
+            recoveryTimestamp = nil
+            pendingRecoveryURL = nil
+            return .failure(
+                EngineError(
+                    status: .ioError,
+                    diagnosticMessage: StudioL10n.string("No existe ningún archivo de recuperación automática disponible.")
+                )
+            )
+        }
+        guard activeFileOperation == nil else {
+            let busy = EngineError.operationAlreadyInProgress()
+            reportError(busy, context: .recovery(url: recoveryURL))
+            return .failure(busy)
+        }
+
+        let op = FileOperationProgress(kind: .restoringRecovery, documentName: recoveryURL.lastPathComponent)
+        activeFileOperation = op
+        defer {
+            if activeFileOperation?.id == op.id {
+                activeFileOperation = nil
+            }
+        }
+
+        let result = await ioHandlers.loadAsync(recoveryURL)
+        handleRecoveryResult(result, recoveryURL: recoveryURL)
+        return result
+    }
+
+    @discardableResult
+    public func restoreAutosaveRecovery() -> Bool {
+        guard let recoveryURL = pendingRecoveryURL ?? autosaveManager.activeRecoverySnapshotURL else {
+            isRecoveryBannerVisible = false
+            recoveryTimestamp = nil
+            pendingRecoveryURL = nil
+            return false
+        }
+        let result = ioHandlers.loadSync(recoveryURL)
+        handleRecoveryResult(result, recoveryURL: recoveryURL)
+        if case .success = result {
+            return true
+        }
+        return false
+    }
+
+    private func handleRecoveryResult(_ result: Result<Void, EngineError>, recoveryURL: URL) {
+        switch result {
+        case .success:
+            currentDocumentURL = nil
+            autosaveManager.bindToDocument(url: nil)
+            restoredRecoveryURL = recoveryURL
+            pendingRecoveryURL = nil
+            onDocumentLoaded?()
+            isRecoveryBannerVisible = false
+            recoveryTimestamp = nil
+            hasUnsavedChanges = true
+            notifyWindowMetadataChanged()
+            onToast?(
+                StudioL10n.string("Recuperación automática restaurada"),
+                StudioL10n.string("Guarda tu obra con ⌘S")
+            )
+        case .failure(let error):
+            autosaveManager.clearSnapshot(at: recoveryURL)
+            pendingRecoveryURL = nil
+            isRecoveryBannerVisible = false
+            recoveryTimestamp = nil
+            reportError(error, context: .recovery(url: recoveryURL))
+        }
+    }
+
+    public func discardAutosaveRecovery() {
+        if let recoveryURL = pendingRecoveryURL ?? autosaveManager.activeRecoverySnapshotURL {
+            autosaveManager.clearSnapshot(at: recoveryURL)
+        } else {
+            autosaveManager.clearRecovery()
+        }
+        pendingRecoveryURL = nil
+        isRecoveryBannerVisible = false
+        recoveryTimestamp = nil
+        onToast?(StudioL10n.string("Recuperación automática descartada"), nil)
+    }
+
+    public func prepareForCleanTermination() {
+        stopAutosaveLoop()
+        autosaveManager.clearRecovery()
+        if let restoredURL = restoredRecoveryURL {
+            autosaveManager.clearSnapshot(at: restoredURL)
+            restoredRecoveryURL = nil
+        }
+        pendingRecoveryURL = nil
+        isRecoveryBannerVisible = false
+        recoveryTimestamp = nil
+    }
+}
