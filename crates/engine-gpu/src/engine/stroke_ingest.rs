@@ -13,6 +13,7 @@ use engine_stroke::{
 use glam::Vec2;
 
 use crate::snapshot::{CompressedTilePayload, TileChannelKey, UndoDelta};
+use crate::stroke_undo::StrokeCaptureScope;
 use crate::{RenderMode, ViewportTransform, WatercolorEngine};
 
 impl WatercolorEngine {
@@ -217,6 +218,21 @@ impl WatercolorEngine {
         self.gpu.queue.submit(Some(enc.finish()));
     }
 
+    /// CoW undo capture scope for a stroke with the current tool on the active layer: dry
+    /// graphite and masking fluid only snapshot their own channel while the layer is dry.
+    fn stroke_capture_scope(&self) -> StrokeCaptureScope {
+        let wet = self.active_layer().medium.has_active_wet_tiles();
+        if wet {
+            StrokeCaptureScope::AllChannels
+        } else if self.brush.tool.is_masking() {
+            StrokeCaptureScope::MaskOnly
+        } else if self.brush.tool.is_dry_media() {
+            StrokeCaptureScope::GraphiteOnly
+        } else {
+            StrokeCaptureScope::AllChannels
+        }
+    }
+
     pub fn push_stroke_samples(&mut self, samples: &[StrokeSample]) {
         if samples.is_empty() || self.active_layer().locked {
             return;
@@ -240,16 +256,14 @@ impl WatercolorEngine {
                         self.flush_pending_dabs_on_active();
                         self.enqueue_active_stroke_undo_async();
                     }
-                    let label = if self.brush.tool.is_dry_media() {
+                    let label = if self.brush.tool.is_dry_media() || self.brush.tool.is_masking() {
                         format!("Trazo {}", self.brush.tool.profile().name)
                     } else {
                         format!("Pincelada {}", self.brush.tool.profile().name)
                     };
-                    let dry_media_only = self.brush.tool.is_dry_media()
-                        && !self.active_layer().medium.has_active_wet_tiles();
+                    let scope = self.stroke_capture_scope();
                     let layer_id = self.active_layer().id;
-                    self.stroke_undo
-                        .begin_stroke(layer_id, label, dry_media_only);
+                    self.stroke_undo.begin_stroke(layer_id, label, scope);
                     self.stroke_pipeline.process_samples(
                         &[*sample],
                         &self.brush,
@@ -258,14 +272,10 @@ impl WatercolorEngine {
                 }
                 StrokePhase::Move => {
                     if !self.stroke_undo.is_active() {
-                        let dry_media_only = self.brush.tool.is_dry_media()
-                            && !self.active_layer().medium.has_active_wet_tiles();
+                        let scope = self.stroke_capture_scope();
                         let layer_id = self.active_layer().id;
-                        self.stroke_undo.begin_stroke(
-                            layer_id,
-                            "Trazo".to_string(),
-                            dry_media_only,
-                        );
+                        self.stroke_undo
+                            .begin_stroke(layer_id, "Trazo".to_string(), scope);
                     }
                     self.stroke_pipeline.process_samples(
                         &[*sample],
@@ -442,6 +452,27 @@ impl WatercolorEngine {
     /// Expose active-layer graphite tile count for verification/diagnostics.
     pub fn active_layer_graphite_tiles(&self) -> u32 {
         self.active_layer().medium.tile_stats().graphite_tiles
+    }
+
+    /// Expose active-layer masking-fluid tile count for verification/diagnostics (ADR-0009).
+    pub fn active_layer_mask_tiles(&self) -> u32 {
+        self.active_layer().medium.tile_stats().mask_tiles
+    }
+
+    /// Read the full physical state (water, wet/settled pigment, dry RT, graphite, mask) of one
+    /// active-layer pixel, flushing pending dabs first. Diagnostics and headless tests only.
+    pub fn probe_active_layer_pixel(
+        &mut self,
+        x: u32,
+        y: u32,
+    ) -> engine_media::PixelPhysicalReadback {
+        self.flush_pending_dabs_on_active();
+        self.active_layer().medium.tile_pool().read_pixel_physical(
+            &self.gpu.device,
+            &self.gpu.queue,
+            x,
+            y,
+        )
     }
 }
 

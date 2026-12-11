@@ -26,7 +26,7 @@ struct TelemetryHUDView: View {
 
             LiquidGlassDivider(.vertical(height: 14))
 
-            if !model.selectedTool.isGraphite {
+            if !model.selectedTool.isGraphite && !model.selectedTool.isMasking {
                 HStack(spacing: 8) {
                     reservoirMeter(
                         label: StudioL10n.string("Agua"),

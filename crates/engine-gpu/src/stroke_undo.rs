@@ -15,7 +15,7 @@ const MAX_STAGING_RING_BUFFERS: usize = 8;
 const MAX_STAGING_RING_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_INFLIGHT_ASYNC_UNDO: usize = 4;
 
-pub(crate) const ALL_TILE_CHANNELS: [TileChannelKind; 12] = [
+pub(crate) const ALL_TILE_CHANNELS: [TileChannelKind; 13] = [
     TileChannelKind::DryRt,
     TileChannelKind::SettledBank(0),
     TileChannelKind::SettledBank(1),
@@ -28,9 +28,29 @@ pub(crate) const ALL_TILE_CHANNELS: [TileChannelKind; 12] = [
     TileChannelKind::WetBank(1),
     TileChannelKind::WetBank(2),
     TileChannelKind::WetBank(3),
+    TileChannelKind::Mask,
 ];
 
 const GRAPHITE_ONLY_CHANNELS: [TileChannelKind; 1] = [TileChannelKind::Graphite];
+const MASK_ONLY_CHANNELS: [TileChannelKind; 1] = [TileChannelKind::Mask];
+
+/// Which tile channels a stroke's CoW undo capture must snapshot.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum StrokeCaptureScope {
+    /// Wet media (or any stroke while the layer is still wet): every channel + 1-tile halo.
+    AllChannels,
+    /// Dry graphite/charcoal on a dry layer: only the touched graphite tiles.
+    GraphiteOnly,
+    /// Masking fluid apply/remove on a dry layer: only the touched mask tiles (ADR-0009).
+    MaskOnly,
+}
+
+impl StrokeCaptureScope {
+    /// `true` when the stroke only touches its own footprint (no wet halo, no live simulation).
+    pub(crate) fn is_footprint_only(self) -> bool {
+        !matches!(self, Self::AllChannels)
+    }
+}
 
 pub(crate) fn to_snapshot_channel(ch: TileChannelKind) -> SnapshotChannel {
     match ch {
@@ -40,6 +60,7 @@ pub(crate) fn to_snapshot_channel(ch: TileChannelKind) -> SnapshotChannel {
         TileChannelKind::FluidHalf => SnapshotChannel::FluidHalf,
         TileChannelKind::FluidFull => SnapshotChannel::FluidFull,
         TileChannelKind::WetBank(b) => SnapshotChannel::WetBank(b),
+        TileChannelKind::Mask => SnapshotChannel::Mask,
     }
 }
 
@@ -51,6 +72,7 @@ pub(crate) fn from_snapshot_channel(ch: SnapshotChannel) -> TileChannelKind {
         SnapshotChannel::FluidHalf => TileChannelKind::FluidHalf,
         SnapshotChannel::FluidFull => TileChannelKind::FluidFull,
         SnapshotChannel::WetBank(b) => TileChannelKind::WetBank(b),
+        SnapshotChannel::Mask => TileChannelKind::Mask,
     }
 }
 
@@ -187,7 +209,7 @@ impl PendingAsyncUndoCapture {
 pub(crate) struct ActiveStrokeUndo {
     pub(crate) layer_id: u64,
     pub(crate) label: String,
-    pub(crate) dry_media_only: bool,
+    pub(crate) scope: StrokeCaptureScope,
     pub(crate) captured_tiles: HashSet<u32>,
     pub(crate) before_tiles: BTreeMap<TileChannelKey, CompressedTilePayload>,
     pub(crate) pending_before_captures: Vec<PendingTileCapture>,
@@ -195,10 +217,10 @@ pub(crate) struct ActiveStrokeUndo {
 
 impl ActiveStrokeUndo {
     fn channels(&self) -> &'static [TileChannelKind] {
-        if self.dry_media_only {
-            &GRAPHITE_ONLY_CHANNELS
-        } else {
-            &ALL_TILE_CHANNELS
+        match self.scope {
+            StrokeCaptureScope::AllChannels => &ALL_TILE_CHANNELS,
+            StrokeCaptureScope::GraphiteOnly => &GRAPHITE_ONLY_CHANNELS,
+            StrokeCaptureScope::MaskOnly => &MASK_ONLY_CHANNELS,
         }
     }
 }
@@ -230,15 +252,19 @@ impl StrokeUndoRecorder {
         self.active_stroke.as_ref().map(|s| s.layer_id)
     }
 
-    pub(crate) fn active_dry_media_only(&self) -> Option<bool> {
-        self.active_stroke.as_ref().map(|s| s.dry_media_only)
+    /// `Some(true)` when the active stroke only touches its own footprint (dry graphite or
+    /// masking fluid on a dry layer), `Some(false)` for wet strokes, `None` without a stroke.
+    pub(crate) fn active_footprint_only(&self) -> Option<bool> {
+        self.active_stroke
+            .as_ref()
+            .map(|s| s.scope.is_footprint_only())
     }
 
-    pub(crate) fn begin_stroke(&mut self, layer_id: u64, label: String, dry_media_only: bool) {
+    pub(crate) fn begin_stroke(&mut self, layer_id: u64, label: String, scope: StrokeCaptureScope) {
         self.active_stroke = Some(ActiveStrokeUndo {
             layer_id,
             label,
-            dry_media_only,
+            scope,
             captured_tiles: HashSet::new(),
             before_tiles: BTreeMap::new(),
             pending_before_captures: Vec::new(),

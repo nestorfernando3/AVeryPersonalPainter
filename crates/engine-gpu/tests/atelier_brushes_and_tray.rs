@@ -222,6 +222,9 @@ fn atelier_verify_18_brushes_gallery() {
 
     // Step 2: Paint all 18 studio instruments cleanly in their dedicated cells!
     for (idx, tool) in ToolKind::ALL.into_iter().enumerate() {
+        if tool.is_masking() {
+            continue;
+        }
         let (x0, x1, yc) = cell_box(idx);
         match tool {
             ToolKind::WatercolorRound => {
@@ -698,6 +701,9 @@ fn atelier_verify_18_brushes_gallery() {
                     );
                 }
             }
+            // The masking tools reserve paper instead of painting it; they
+            // have no cell in the 3x6 studio sheet.
+            ToolKind::MaskingFluid | ToolKind::MaskRemover => {}
         }
     }
 
@@ -1180,7 +1186,7 @@ fn atelier_verify_18_brush_previews_contact_sheet() {
     const STRIP_W: u32 = 420;
     const STRIP_H: u32 = 96;
     const COLS: u32 = 3;
-    const ROWS: u32 = 6;
+    const ROWS: u32 = (ToolKind::ALL.len() as u32).div_ceil(COLS);
     const PAD: u32 = 16;
 
     let sheet_w = COLS * STRIP_W + (COLS + 1) * PAD;
@@ -1239,8 +1245,9 @@ fn atelier_verify_18_brush_previews_contact_sheet() {
     }
     let total_ms = t0.elapsed().as_secs_f32() * 1000.0;
     println!(
-        "All 18 Retina 420x96 GPU brush previews rendered in {total_ms:.1} ms ({:.2} ms avg/brush)",
-        total_ms / 18.0
+        "All {} Retina 420x96 GPU brush previews rendered in {total_ms:.1} ms ({:.2} ms avg/brush)",
+        ToolKind::ALL.len(),
+        total_ms / ToolKind::ALL.len() as f32
     );
 
     // Verify custom dimension bilinear resampling still works cleanly!

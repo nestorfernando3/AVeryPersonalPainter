@@ -158,6 +158,7 @@
 "Crear pliego nuevo" = "Crear pliego nuevo";
 "Crema" = "Crema";
 "Crema Cálido" = "Crema Cálido";
+"Crepé de caucho · retira la reserva y deja ver el papel" = "Crepé de caucho · retira la reserva y deja ver el papel";
 "Cuatro gestos para empezar. Todos los atajos están en la guía (⌘/)." = "Cuatro gestos para empezar. Todos los atajos están en la guía (⌘/).";
 "Cubriente" = "Cubriente";
 "Cuentagotas físico" = "Cuentagotas físico";
@@ -233,6 +234,7 @@
 "Enjuagar el útil pictórico en el vaso de agua (W)" = "Enjuagar el útil pictórico en el vaso de agua (W)";
 "Enjuagar pincel, secar capa, pausar secado, humedecer soporte o mapa de humedad" = "Enjuagar pincel, secar capa, pausar secado, humedecer soporte o mapa de humedad";
 "Enjuagar útil en vaso (W)" = "Enjuagar útil en vaso (W)";
+"Enmascarar" = "Enmascarar";
 "Entrada %@, salida %@" = "Entrada %@, salida %@";
 "Equilibrada" = "Equilibrada";
 "Error de entrada/salida de archivo" = "Error de entrada/salida de archivo";
@@ -282,6 +284,7 @@
 "Fino" = "Fino";
 "Firme" = "Firme";
 "Floración de pigmento" = "Floración de pigmento";
+"Fluido de Enmascarar" = "Fluido de Enmascarar";
 "Flujo" = "Flujo";
 "Flujo de agua" = "Flujo de agua";
 "Flujo húmedo sobre húmedo" = "Flujo húmedo sobre húmedo";
@@ -300,6 +303,8 @@
 "Galería de útiles (B)" = "Galería de útiles (B)";
 "Gama amplia con perfil ICC Display P3 embebido" = "Gama amplia con perfil ICC Display P3 embebido";
 "Gestos bimanuales, porcelana de mezcla y control fluido del soporte." = "Gestos bimanuales, porcelana de mezcla y control fluido del soporte.";
+"Goma" = "Goma";
+"Goma de Enmascarar" = "Goma de Enmascarar";
 "Goma maleable · levanta solo grafito y carboncillo" = "Goma maleable · levanta solo grafito y carboncillo";
 "Gota de agua" = "Gota de agua";
 "Gotas y rocío húmedo · textura orgánica libre" = "Gotas y rocío húmedo · textura orgánica libre";
@@ -391,6 +396,7 @@
 "Lápiz 2B" = "Lápiz 2B";
 "Lápiz 2H" = "Lápiz 2H";
 "Lápiz 6B" = "Lápiz 6B";
+"Látex líquido · reserva los blancos del papel" = "Látex líquido · reserva los blancos del papel";
 "MEZCLAS GUARDADAS" = "MEZCLAS GUARDADAS";
 "Mantener la paleta abierta al tocar el soporte" = "Mantener la paleta abierta al tocar el soporte";
 "Mantiene el agua activa sin evaporarse para mezclas húmedo sobre húmedo" = "Mantiene el agua activa sin evaporarse para mezclas húmedo sobre húmedo";
@@ -576,6 +582,7 @@
 "Renombrar capa %@" = "Renombrar capa %@";
 "Renombrar mezcla" = "Renombrar mezcla";
 "Renombrar…" = "Renombrar…";
+"Reserva" = "Reserva";
 "Restablece tamaño, agua, carga y dinámica de %@ a sus valores de taller" = "Restablece tamaño, agua, carga y dinámica de %@ a sus valores de taller";
 "Restablecer a 0° plano" = "Restablecer a 0° plano";
 "Restablecer inclinación 0°" = "Restablecer inclinación 0°";

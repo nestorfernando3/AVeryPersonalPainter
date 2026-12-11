@@ -287,7 +287,7 @@ pub struct FootprintDab {
     pub tool_kind: u32,
     /// Bitmask of `DAB_FLAG_*` bits (`STROKE_START`, `STROKE_END`, `LIFTING`, `DRY_MEDIA`,
     /// `ERASE_GRAPHITE`, `CHISEL_FLAT`, `FILBERT`, `FAN_BRISTLES`, `DRY_BRISTLE`, `SPLATTER`,
-    /// `GOUACHE_BODY`, `SUMI_INK`, `DIP_PEN`, `CHARCOAL`).
+    /// `GOUACHE_BODY`, `SUMI_INK`, `DIP_PEN`, `CHARCOAL`, `MASK_APPLY`, `MASK_REMOVE`).
     pub flags: u32,
     pub tilt_factor: f32,
     pub bristle_seed: f32,
@@ -311,6 +311,10 @@ pub const DAB_FLAG_GOUACHE_BODY: u32 = 1 << 10;
 pub const DAB_FLAG_SUMI_INK: u32 = 1 << 11;
 pub const DAB_FLAG_DIP_PEN: u32 = 1 << 12;
 pub const DAB_FLAG_CHARCOAL: u32 = 1 << 13;
+/// Masking-fluid dab: write reserve coverage into the layer's `R8` mask channel (ADR-0009).
+pub const DAB_FLAG_MASK_APPLY: u32 = 1 << 14;
+/// Masking-fluid pickup dab: rub reserve coverage off the layer's mask channel (ADR-0009).
+pub const DAB_FLAG_MASK_REMOVE: u32 = 1 << 15;
 
 /// Configuration for the CPU stroke pipeline.
 #[derive(Copy, Clone, Debug, PartialEq)]

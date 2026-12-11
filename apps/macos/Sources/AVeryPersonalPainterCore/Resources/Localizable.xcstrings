@@ -2687,6 +2687,23 @@
         }
       }
     },
+    "Crepé de caucho · retira la reserva y deja ver el papel": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rubber crepe pickup · lifts the mask and reveals the paper"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Crepé de caucho · retira la reserva y deja ver el papel"
+          }
+        }
+      }
+    },
     "Cuatro gestos para empezar. Todos los atajos están en la guía (⌘/).": {
       "extractionState": "manual",
       "localizations": {
@@ -3962,6 +3979,23 @@
         }
       }
     },
+    "Enmascarar": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mask"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enmascarar"
+          }
+        }
+      }
+    },
     "Entrada %@, salida %@": {
       "extractionState": "manual",
       "localizations": {
@@ -4795,6 +4829,23 @@
         }
       }
     },
+    "Fluido de Enmascarar": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Masking Fluid"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fluido de Enmascarar"
+          }
+        }
+      }
+    },
     "Flujo": {
       "extractionState": "manual",
       "localizations": {
@@ -5097,6 +5148,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "Gestos bimanuales, porcelana de mezcla y control fluido del soporte."
+          }
+        }
+      }
+    },
+    "Goma": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pickup"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Goma"
+          }
+        }
+      }
+    },
+    "Goma de Enmascarar": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mask Remover"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Goma de Enmascarar"
           }
         }
       }
@@ -6644,6 +6729,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Lápiz 6B"
+          }
+        }
+      }
+    },
+    "Látex líquido · reserva los blancos del papel": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Liquid latex · reserves the paper whites"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Látex líquido · reserva los blancos del papel"
           }
         }
       }
@@ -9789,6 +9891,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Renombrar…"
+          }
+        }
+      }
+    },
+    "Reserva": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Masking"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reserva"
           }
         }
       }

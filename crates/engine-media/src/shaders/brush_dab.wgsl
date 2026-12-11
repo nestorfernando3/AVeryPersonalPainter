@@ -82,6 +82,15 @@ struct BrushReservoirGpu {
 @group(0) @binding(19) var paper_sampler: sampler;
 @group(0) @binding(20) var<storage, read_write> fluid_water_f32: array<vec2<f32>>;
 @group(0) @binding(21) var paper_macro_tex: texture_2d<f32>;
+// Masking-fluid reserve (`R8x4` packed, ADR-0009): sealed pixels take neither water nor pigment.
+@group(0) @binding(22) var<storage, read> mask_buf: array<u32>;
+
+fn is_mask_sealed(entry: TileEntry, lx: u32, ly: u32) -> bool {
+    if (entry.mask_slot == UNALLOCATED_SLOT) {
+        return false;
+    }
+    return unpack_mask_byte(mask_buf[mask_tile_word_idx(entry.mask_slot, lx, ly)], lx) >= MASK_SEAL_THRESHOLD;
+}
 
 fn read_wet_bank(bank: u32, slot: u32, lx: u32, ly: u32) -> vec4<f32> {
     if (slot == UNALLOCATED_SLOT) {
@@ -257,6 +266,10 @@ fn apply_dab_tiles(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     let entry = tile_table[tile_idx];
     if (entry.fluid_full_slot == UNALLOCATED_SLOT) {
+        return;
+    }
+    // Dried masking fluid seals the paper: no water, no pigment, no lifting underneath it.
+    if (is_mask_sealed(entry, lx, ly)) {
         return;
     }
 
@@ -957,6 +970,9 @@ fn wet_entire_support_pass(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     let entry = tile_table[tile_idx];
     if (entry.fluid_full_slot == UNALLOCATED_SLOT) {
+        return;
+    }
+    if (is_mask_sealed(entry, lx, ly)) {
         return;
     }
 

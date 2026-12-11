@@ -144,6 +144,15 @@ private struct ProceduralBrushStrokeFallback: View {
                 let shade = Color(.displayP3, red: 0.36, green: 0.36, blue: 0.37, opacity: 0.25)
                 ctx.stroke(basePath, with: .color(shade), style: StrokeStyle(lineWidth: h * 0.56, lineCap: .round))
                 ctx.stroke(basePath, with: .color(AtelierPalette.cottonPaperFrame), style: StrokeStyle(lineWidth: h * 0.26, lineCap: .round))
+
+            case .maskingFluid:
+                let latex = Color(.displayP3, red: 0.93, green: 0.80, blue: 0.36, opacity: 0.55)
+                ctx.stroke(basePath, with: .color(latex), style: StrokeStyle(lineWidth: h * 0.30, lineCap: .round))
+                ctx.stroke(basePath, with: .color(latex.opacity(0.9)), style: StrokeStyle(lineWidth: 1.2, lineCap: .round))
+
+            case .maskRemover:
+                let latex = Color(.displayP3, red: 0.93, green: 0.80, blue: 0.36, opacity: 0.45)
+                ctx.stroke(basePath, with: .color(latex), style: StrokeStyle(lineWidth: h * 0.34, lineCap: .round, dash: [h * 0.5, h * 0.35]))
             }
         }
     }
@@ -151,9 +160,9 @@ private struct ProceduralBrushStrokeFallback: View {
 
 // MARK: - Visual 18-Brush Liquid Glass Atelier Gallery
 
-/// Museum-grade 484 pt floating Liquid Glass Brush Gallery organizing all 18 curated real-media
-/// instruments into 3 traveling-lens tabs (*Acuarela · 10*, *Gouache y Tinta · 3*,
-/// *Grafito y Secos · 5*) with untouched Retina GPU stroke strips, adaptive row-aligned height,
+/// Museum-grade 484 pt floating Liquid Glass Brush Gallery organizing all 20 curated real-media
+/// instruments into 4 traveling-lens tabs (*Acuarela · 10*, *Gouache y Tinta · 3*,
+/// *Grafito y Secos · 5*, *Reserva · 2*) with untouched Retina GPU stroke strips, adaptive row-aligned height,
 /// and high-contrast 1-click favorite pinning.
 struct BrushGalleryView: View {
     @Bindable var model: StudioModel
@@ -360,7 +369,9 @@ struct BrushGalleryView: View {
         let isSelected = model.selectedTool == tool && !model.stylusEraserActive
         let favoriteSlot = model.favoriteSlotNumber(for: tool)
         let isPinned = favoriteSlot != nil
-        let strokeAccent = tool.isDryMedia
+        let strokeAccent = tool.isMasking
+            ? Color(.displayP3, red: 0.86, green: 0.70, blue: 0.24, opacity: 1.0)
+            : tool.isDryMedia
             ? Color(.displayP3, red: 0.22, green: 0.22, blue: 0.24, opacity: 1.0)
             : (model.activeRecipe.isCleanWater ? AtelierPalette.ceruleanWet : model.activeDisplayRecipeColor)
 

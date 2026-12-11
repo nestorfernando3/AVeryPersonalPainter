@@ -212,7 +212,7 @@ impl WatercolorEngine {
 
         // If a stroke is active in-flight, encode pre-stroke CoW tile copies directly into this
         // frame's CommandEncoder BEFORE mutating GPU pools (ZERO mid-stroke `device.poll` stalls!).
-        if let Some(dry_media_only) = self.stroke_undo.active_dry_media_only() {
+        if let Some(dry_media_only) = self.stroke_undo.active_footprint_only() {
             if !self.pending_dabs.is_empty() {
                 let touched = self
                     .active_layer()
@@ -380,6 +380,8 @@ impl WatercolorEngine {
                     ctx.surface_supports_transparent_desk,
                     is_premultiplied,
                     self.display_color_space,
+                    true,
+                    // Live studio view: show the masking-fluid film (ADR-0009).
                     true,
                     vp_ts,
                 );
@@ -594,6 +596,8 @@ impl WatercolorEngine {
             false,
             color_space,
             true,
+            // Only full-viewport snapshots show the masking film; canvas exports never do.
+            !direct_canvas_mode,
             None,
         );
 
@@ -1131,6 +1135,94 @@ impl WatercolorEngine {
                     &mut t,
                 );
                 encode_stroke_and_sim(&mut medium, &mut stroke_pipe, &b, &s, 0, &mut enc);
+            }
+            ToolKind::MaskingFluid | ToolKind::MaskRemover => {
+                // Reserve an S-curve of masking fluid, then float a wash straight over it: the
+                // latex keeps a crisp white line of bare paper inside the wash (ADR-0009).
+                let mask_b = make_brush(
+                    ToolKind::MaskingFluid,
+                    PigmentId::UltramarineBlue,
+                    if tool == ToolKind::MaskRemover {
+                        18.0
+                    } else {
+                        12.0
+                    },
+                    0.0,
+                    0.0,
+                    false,
+                );
+                let mask_s = build_s_curve(
+                    24.0, 232.0, 32.0, 11.0, 40, 0.70, 0.95, 0.70, 1.40, 1.40, None, 0.012, 0.012,
+                    &mut t,
+                );
+                encode_stroke_and_sim(&mut medium, &mut stroke_pipe, &mask_b, &mask_s, 0, &mut enc);
+                let wash_b = make_brush(
+                    ToolKind::WatercolorMop,
+                    PigmentId::UltramarineBlue,
+                    40.0,
+                    0.78,
+                    0.80,
+                    true,
+                );
+                let wash_s = build_band(18.0, 238.0, 32.0, 32.0, 26, 0.92, 1.30, None, &mut t);
+                encode_stroke_and_sim(
+                    &mut medium,
+                    &mut stroke_pipe,
+                    &wash_b,
+                    &wash_s,
+                    10,
+                    &mut enc,
+                );
+                if tool == ToolKind::MaskRemover {
+                    // Dry the first wash, rub the reserve off the right half and glaze over it:
+                    // the freed paper now takes the second wash.
+                    self.gpu.queue.submit(Some(enc.finish()));
+                    medium.dry_instantly(&self.gpu.device, &self.gpu.queue);
+                    enc = self
+                        .gpu
+                        .device
+                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("brush_preview_mask_remover_pass2"),
+                        });
+                    let rub_b = make_brush(
+                        ToolKind::MaskRemover,
+                        PigmentId::UltramarineBlue,
+                        64.0,
+                        0.0,
+                        0.0,
+                        false,
+                    );
+                    for _ in 0..2 {
+                        let rub_s =
+                            build_band(132.0, 238.0, 32.0, 32.0, 24, 0.95, 1.40, None, &mut t);
+                        encode_stroke_and_sim(
+                            &mut medium,
+                            &mut stroke_pipe,
+                            &rub_b,
+                            &rub_s,
+                            0,
+                            &mut enc,
+                        );
+                    }
+                    let glaze_b = make_brush(
+                        ToolKind::WatercolorMop,
+                        PigmentId::AlizarinCrimson,
+                        40.0,
+                        0.72,
+                        0.55,
+                        false,
+                    );
+                    let glaze_s =
+                        build_band(132.0, 238.0, 32.0, 32.0, 14, 0.90, 1.30, None, &mut t);
+                    encode_stroke_and_sim(
+                        &mut medium,
+                        &mut stroke_pipe,
+                        &glaze_b,
+                        &glaze_s,
+                        8,
+                        &mut enc,
+                    );
+                }
             }
             ToolKind::KneadedEraser => {
                 let g6 = make_brush(

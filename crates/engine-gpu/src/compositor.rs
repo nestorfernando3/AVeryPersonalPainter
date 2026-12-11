@@ -68,6 +68,7 @@ struct DirtyFilterUniforms {
 @group(0) @binding(17) var<storage, read_write> tile_hashes: array<vec2<u32>>;
 @group(0) @binding(18) var<storage, read_write> filtered_tiles: array<u32>;
 @group(0) @binding(19) var<storage, read_write> indirect_args: array<atomic<u32>>;
+@group(0) @binding(20) var<storage, read> mask_buf: array<u32>;
 
 var<workgroup> sh_h0: array<u32, 64>;
 var<workgroup> sh_h1: array<u32, 64>;
@@ -105,6 +106,7 @@ fn filter_dirty_tiles(
         h1 = mix_u32(h1, u32(entry.fluid_full_slot != UNALLOCATED_SLOT));
         h0 = mix_u32(h0, u32(entry.dry_rt_slot != UNALLOCATED_SLOT));
         h1 = mix_u32(h1, u32(entry.graphite_slot != UNALLOCATED_SLOT));
+        h0 = mix_u32(h0, u32(entry.mask_slot != UNALLOCATED_SLOT) + 0x4D41u);
     }
 
     if (entry.fluid_full_slot != UNALLOCATED_SLOT) {
@@ -272,6 +274,19 @@ fn filter_dirty_tiles(
             if (gw != 0u) {
                 h0 = mix_u32(h0, gw ^ (k * 71u + 17u));
                 h1 = mix_u32(h1, (gw >> 16u) ^ (k * 73u + 18u));
+            }
+        }
+    }
+
+    // Masking fluid (R8 packed 4 px/word, 1024 words/tile): its viewport film lives in the
+    // composite alpha channel, so mask edits must re-trigger the tile composite.
+    if (entry.mask_slot != UNALLOCATED_SLOT) {
+        let base_slot = entry.mask_slot * 1024u;
+        for (var k = lid; k < 1024u; k = k + 64u) {
+            let mw = mask_buf[base_slot + k];
+            if (mw != 0u) {
+                h0 = mix_u32(h0, mw ^ (k * 79u + 19u));
+                h1 = mix_u32(h1, (mw >> 8u) ^ (k * 83u + 23u));
             }
         }
     }
@@ -1081,6 +1096,7 @@ impl SpectralCompositor {
                 bgl_storage_rw(17),
                 bgl_storage_rw(18),
                 bgl_storage_rw(19),
+                bgl_storage_ro(20),
             ],
         });
         let filter_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -1177,6 +1193,7 @@ impl SpectralCompositor {
                     },
                     count: None,
                 },
+                bgl_storage_ro(30),
             ],
         });
 
@@ -2246,6 +2263,10 @@ impl SpectralCompositor {
                         binding: 19,
                         resource: self.indirect_dispatch_buffer.as_entire_binding(),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 20,
+                        resource: tiles.mask_buffer().as_entire_binding(),
+                    },
                 ],
             });
             if self.filter_cached_bgs.len() >= 8 {
@@ -2442,6 +2463,10 @@ impl SpectralCompositor {
                     wgpu::BindGroupEntry {
                         binding: 29,
                         resource: wgpu::BindingResource::TextureView(&self.composite_mip_views[0]),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 30,
+                        resource: active_medium.tile_pool().mask_buffer().as_entire_binding(),
                     },
                 ],
             });
@@ -2804,6 +2829,11 @@ impl SpectralCompositor {
                     }
                 }
             }
+            // The composite alpha carries `1 + masking_fluid_coverage` for the live viewport film
+            // (ADR-0009); every consumer of this readback sees an opaque sheet.
+            for a in out.iter_mut().skip(3).step_by(4) {
+                *a = 1.0;
+            }
             Ok(out)
         })
     }
@@ -3033,6 +3063,10 @@ impl SpectralCompositor {
                     wgpu::BindGroupEntry {
                         binding: 29,
                         resource: wgpu::BindingResource::TextureView(&scratch.out_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 30,
+                        resource: tiles.mask_buffer().as_entire_binding(),
                     },
                 ],
             });
