@@ -5,55 +5,110 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      allow_unsigned_draft:
+        description: "Allow ad-hoc unsigned build (uploads CI artifact only; NEVER publishes a public GitHub Release)"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
 
 jobs:
+  # Clean-room signing & release job: intentionally does NOT mount shared rust-cache
+  # to eliminate cache-poisoning exposure from unprivileged branch builds.
   release-macos:
-    name: Build, Sign & Publish macOS arm64 Release
+    name: Build, Sign, Notarize & Publish macOS arm64 Release
     runs-on: macos-15
-    timeout-minutes: 45
+    timeout-minutes: 55
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install stable Rust toolchain (rustfmt, clippy)
-        uses: dtolnay/rust-toolchain@stable
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          components: rustfmt, clippy
+          fetch-depth: 0
 
-      - name: Cache Cargo registry and target
-        uses: Swatinem/rust-cache@v2
-
-      - name: Install build-time tools (cbindgen, cargo-deny)
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cbindgen,cargo-deny
-
-      - name: Run release preflight checks
+      - name: Preflight version consistency (git tag vs Cargo.toml vs Info.plist)
+        id: version-check
         run: |
-          cargo fmt --check
-          cargo clippy --workspace --all-targets -- -D warnings
-          cargo test --workspace
-          cargo deny check licenses
+          CARGO_VER="$(
+            awk '
+              /^\[workspace\.package\]/ { in_sec=1; next }
+              /^\[/ { in_sec=0 }
+              in_sec && $1 == "version" && $2 == "=" {
+                gsub(/"/, "", $3)
+                print $3
+                exit
+              }
+            ' Cargo.toml
+          )"
+          SHORT_VER="${CARGO_VER%%[-+]*}"
+          PLIST_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' apps/macos/Resources/Info.plist)"
+          PLIST_SHORT="${PLIST_VER%%[-+]*}"
 
-      - name: Import Apple Developer ID certificate (when configured)
+          echo "Cargo.toml workspace version : $CARGO_VER"
+          echo "Derived CFBundleShortVersion : $SHORT_VER"
+          echo "Info.plist version           : $PLIST_VER (base: $PLIST_SHORT)"
+
+          if [[ ! "$SHORT_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Workspace version base '$SHORT_VER' is not strict 3-integer X.Y.Z"
+            exit 1
+          fi
+
+          if [[ "$PLIST_SHORT" != "$SHORT_VER" ]]; then
+            echo "::error::Info.plist CFBundleShortVersionString base ('$PLIST_SHORT') does not match Cargo.toml ('$SHORT_VER')"
+            exit 1
+          fi
+
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG_VER="${GITHUB_REF_NAME#v}"
+            echo "Git tag version              : $TAG_VER"
+            if [[ "$TAG_VER" != "$CARGO_VER" ]]; then
+              echo "::error::Git tag '${GITHUB_REF_NAME}' (version '$TAG_VER') does not match Cargo.toml workspace version ('$CARGO_VER')"
+              exit 1
+            fi
+          fi
+
+          echo "cargo_version=$CARGO_VER" >> "$GITHUB_OUTPUT"
+          echo "short_version=$SHORT_VER" >> "$GITHUB_OUTPUT"
+
+      - name: Validate signing & notarization secrets (fail closed on tag releases)
         id: apple-signing
         env:
           CERT_P12_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_CERT_P12_BASE64 }}
           CERT_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_CERT_PASSWORD }}
           SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
+          API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
           NOTARY_APPLE_ID: ${{ secrets.APPLE_NOTARY_APPLE_ID }}
           NOTARY_TEAM_ID: ${{ secrets.APPLE_NOTARY_TEAM_ID }}
           NOTARY_APP_PASSWORD: ${{ secrets.APPLE_NOTARY_APP_PASSWORD }}
+          ALLOW_UNSIGNED_DRAFT: ${{ inputs.allow_unsigned_draft }}
         run: |
+          HAS_SIGNING=0
           if [[ -n "$CERT_P12_BASE64" && -n "$CERT_PASSWORD" && -n "$SIGN_IDENTITY" ]]; then
+            HAS_SIGNING=1
+          fi
+
+          HAS_NOTARY_API=0
+          if [[ -n "$API_KEY_ID" && -n "$API_ISSUER_ID" && -n "$API_KEY_P8" ]]; then
+            HAS_NOTARY_API=1
+          fi
+
+          HAS_NOTARY_LEGACY=0
+          if [[ -n "$NOTARY_APPLE_ID" && -n "$NOTARY_TEAM_ID" && -n "$NOTARY_APP_PASSWORD" ]]; then
+            HAS_NOTARY_LEGACY=1
+          fi
+
+          if [[ "$HAS_SIGNING" -eq 1 && ( "$HAS_NOTARY_API" -eq 1 || "$HAS_NOTARY_LEGACY" -eq 1 ) ]]; then
             KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
             KEYCHAIN_PASS="$(uuidgen)"
             CERT_PATH="$RUNNER_TEMP/developer-id.p12"
@@ -68,54 +123,90 @@ jobs:
             rm -f "$CERT_PATH"
 
             echo "mode=developer-id" >> "$GITHUB_OUTPUT"
-            if [[ -n "$NOTARY_APPLE_ID" && -n "$NOTARY_TEAM_ID" && -n "$NOTARY_APP_PASSWORD" ]]; then
-              echo "notarize=true" >> "$GITHUB_OUTPUT"
-            else
-              echo "notarize=false" >> "$GITHUB_OUTPUT"
-            fi
-          else
-            echo "No Developer ID secrets configured; defaulting to open-source ad-hoc signing."
-            echo "mode=adhoc" >> "$GITHUB_OUTPUT"
+            echo "notarize=true" >> "$GITHUB_OUTPUT"
+          elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && "$ALLOW_UNSIGNED_DRAFT" == "true" ]]; then
+            echo "::warning::Manual workflow_dispatch with allow_unsigned_draft=true: building ad-hoc draft artifact ONLY (public GitHub Release publication is disabled)."
+            echo "mode=adhoc-draft" >> "$GITHUB_OUTPUT"
             echo "notarize=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Missing Apple Developer ID signing and/or notarization secrets. Public tag releases MUST be Developer ID signed and Apple notarized (configure APPLE_DEVELOPER_ID_CERT_P12_BASE64, APPLE_DEVELOPER_ID_CERT_PASSWORD, APPLE_SIGN_IDENTITY, and App Store Connect API Key secrets APPLE_API_KEY_ID, APPLE_API_ISSUER_ID, APPLE_API_KEY_P8)."
+            exit 1
           fi
 
-      - name: Package AVeryPersonalPainter.app and .dmg
+      - name: Install pinned Rust toolchain (from rust-toolchain.toml)
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.100.1"
+          components: rustfmt, clippy
+
+      - name: Install pinned build-time tools (cbindgen, cargo-deny)
+        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2
+        with:
+          tool: cbindgen@0.29.4,cargo-deny@0.22.3
+
+      - name: Run release preflight verification
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cbindgen \
+            --config crates/engine-ffi/cbindgen.toml \
+            --crate engine-ffi \
+            --output apps/macos/Sources/CAvppEngine/include/avpp_engine.h
+          git diff --exit-code apps/macos/Sources/CAvppEngine/include/avpp_engine.h
+          cargo test --locked --workspace
+          ./scripts/verify-licenses.sh
+
+      - name: Package, sign, notarize & staple .app, .dmg, and .app.zip
         env:
           APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
-        run: ./scripts/package-macos.sh --release --dmg
-
-      - name: Notarize and staple .dmg (when Apple notary secrets are configured)
-        if: steps.apple-signing.outputs.notarize == 'true'
-        env:
-          NOTARY_APPLE_ID: ${{ secrets.APPLE_NOTARY_APPLE_ID }}
-          NOTARY_TEAM_ID: ${{ secrets.APPLE_NOTARY_TEAM_ID }}
-          NOTARY_APP_PASSWORD: ${{ secrets.APPLE_NOTARY_APP_PASSWORD }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_NOTARY_APPLE_ID: ${{ secrets.APPLE_NOTARY_APPLE_ID }}
+          APPLE_NOTARY_TEAM_ID: ${{ secrets.APPLE_NOTARY_TEAM_ID }}
+          APPLE_NOTARY_APP_PASSWORD: ${{ secrets.APPLE_NOTARY_APP_PASSWORD }}
+          AVPP_BUILD_NUMBER: ${{ github.run_number }}
         run: |
-          xcrun notarytool submit dist/AVeryPersonalPainter-arm64.dmg \
-            --apple-id "$NOTARY_APPLE_ID" \
-            --team-id "$NOTARY_TEAM_ID" \
-            --password "$NOTARY_APP_PASSWORD" \
-            --wait
-          xcrun stapler staple dist/AVeryPersonalPainter-arm64.dmg
-          xcrun stapler validate dist/AVeryPersonalPainter-arm64.dmg
-
-      - name: Package .app.zip and generate SHA256SUMS.txt
-        run: |
-          ditto -c -k --keepParent dist/AVeryPersonalPainter.app dist/AVeryPersonalPainter-arm64.app.zip
-          (
-            cd dist
-            shasum -a 256 AVeryPersonalPainter-arm64.dmg AVeryPersonalPainter-arm64.app.zip > SHA256SUMS.txt
-          )
+          PKG_ARGS=(--release --dmg --zip --build-number "$AVPP_BUILD_NUMBER")
+          if [[ "${{ steps.apple-signing.outputs.notarize }}" == "true" ]]; then
+            PKG_ARGS+=(--notarize)
+          fi
+          ./scripts/package-macos.sh "${PKG_ARGS[@]}"
           cat dist/SHA256SUMS.txt
+
+      - name: Verify final packaged bundle metadata & signature
+        run: |
+          plutil -lint dist/AVeryPersonalPainter.app/Contents/Info.plist
+          SHORT_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' dist/AVeryPersonalPainter.app/Contents/Info.plist)"
+          BUILD_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' dist/AVeryPersonalPainter.app/Contents/Info.plist)"
+          echo "Verified bundle: CFBundleShortVersionString=$SHORT_VER, CFBundleVersion=$BUILD_VER"
+          [[ "$SHORT_VER" == "${{ steps.version-check.outputs.short_version }}" ]]
+          [[ "$BUILD_VER" == "${{ github.run_number }}" ]]
+          if [[ "${{ steps.apple-signing.outputs.notarize }}" == "true" ]]; then
+            xcrun stapler validate dist/AVeryPersonalPainter.app
+            xcrun stapler validate dist/AVeryPersonalPainter-arm64.dmg
+            spctl --assess --type execute --verbose=4 dist/AVeryPersonalPainter.app
+          fi
 
       - name: Clean up temporary signing keychain
         if: always() && steps.apple-signing.outputs.mode == 'developer-id'
         run: |
           security delete-keychain "$RUNNER_TEMP/app-signing.keychain-db" 2>/dev/null || true
 
-      - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+      - name: Upload unsigned ad-hoc draft artifact (manual workflow_dispatch only)
+        if: steps.apple-signing.outputs.mode == 'adhoc-draft'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: AVeryPersonalPainter-UNNOTARIZED-ADHOC-DRAFT-arm64
+          path: |
+            dist/AVeryPersonalPainter-arm64.dmg
+            dist/AVeryPersonalPainter-arm64.app.zip
+            dist/SHA256SUMS.txt
+          retention-days: 7
+
+      - name: Publish signed & notarized GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') && steps.apple-signing.outputs.notarize == 'true'
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           generate_release_notes: true
           draft: false
@@ -125,7 +216,8 @@ jobs:
 
             - **Requisitos:** macOS 14 Sonoma o posterior en Apple Silicon (Metal + Display P3).
             - **Licencia:** Apache License 2.0 (consulta `LICENSE` y `NOTICE` dentro del paquete).
-            - **Firma:** ${{ steps.apple-signing.outputs.notarize == 'true' && 'Developer ID + Notarizado por Apple' || (steps.apple-signing.outputs.mode == 'developer-id' && 'Developer ID' || 'Ad-hoc open-source (si Gatekeeper muestra aviso al primer inicio, abre con clic derecho → Abrir o ejecuta `xattr -dr com.apple.quarantine /Applications/AVeryPersonalPainter.app`)') }}.
+            - **Firma y notarización:** Firmado con Apple Developer ID (Hardened Runtime + entitlements mínimos), notarizado con Apple `notarytool` y con ticket grapado tanto en `AVeryPersonalPainter.app` (incluido en `.app.zip` y dentro del `.dmg`) como en `AVeryPersonalPainter-arm64.dmg`.
+            - **Privacidad:** Sin telemetría ni conexiones de red.
 
             Verifica la integridad descargando `SHA256SUMS.txt` y ejecutando `shasum -a 256 -c SHA256SUMS.txt`.
           files: |

@@ -11,24 +11,39 @@ let rustDebugLibDir = workspaceRoot.appendingPathComponent("target/debug").path
 
 func resolvedRustLibDir() -> String {
     let fm = FileManager.default
-    if let explicit = ProcessInfo.processInfo.environment["AVPP_RUST_PROFILE"]?.lowercased() {
-        if explicit == "release" { return rustReleaseLibDir }
-        if explicit == "debug" { return rustDebugLibDir }
+    let rawProfile = ProcessInfo.processInfo.environment["AVPP_RUST_PROFILE"]?
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+        .lowercased()
+
+    let profile: String
+    switch rawProfile {
+    case nil, "", "release":
+        profile = "release"
+    case "debug":
+        profile = "debug"
+    case let other?:
+        fputs(
+            "warning: [AVeryPersonalPainter] Unrecognized AVPP_RUST_PROFILE='\(other)' (expected 'release' or 'debug'); defaulting to 'release'.\n",
+            stderr
+        )
+        profile = "release"
     }
-    let debugLib = "\(rustDebugLibDir)/libavpp_engine.a"
-    let releaseLib = "\(rustReleaseLibDir)/libavpp_engine.a"
-    let debugDate = (try? fm.attributesOfItem(atPath: debugLib)[.modificationDate]) as? Date
-    let releaseDate = (try? fm.attributesOfItem(atPath: releaseLib)[.modificationDate]) as? Date
-    switch (debugDate, releaseDate) {
-    case let (d?, r?):
-        return r > d ? rustReleaseLibDir : rustDebugLibDir
-    case (.some, .none):
-        return rustDebugLibDir
-    case (.none, .some):
-        return rustReleaseLibDir
-    case (.none, .none):
-        return rustDebugLibDir
+
+    let selectedDir = (profile == "debug") ? rustDebugLibDir : rustReleaseLibDir
+    let staticLibPath = "\(selectedDir)/libavpp_engine.a"
+    if !fm.fileExists(atPath: staticLibPath) {
+        let buildFlag = (profile == "debug") ? "--debug" : "--release"
+        fputs(
+            """
+            warning: [AVeryPersonalPainter] Missing Rust static library for profile '\(profile)' at \(staticLibPath).
+            Build it first with: ./scripts/build-rust.sh \(buildFlag)
+            (Release is used by default; pass AVPP_RUST_PROFILE=debug only when linking a debug Rust build.)
+
+            """,
+            stderr
+        )
     }
+    return selectedDir
 }
 
 let activeRustLibDir = resolvedRustLibDir()
@@ -49,6 +64,7 @@ let engineLinkerSettings: [LinkerSetting] = [
 
 let package = Package(
     name: "AVeryPersonalPainter",
+    defaultLocalization: "es",
     platforms: [
         .macOS(.v14),
     ],

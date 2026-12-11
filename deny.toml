@@ -1,7 +1,11 @@
-# Strict license policy enforcing ADR-0002 (Apache-2.0 + OSI permissive / CC0-1.0 only)
+# Strict supply-chain and license policy enforcing ADR-0002 (Apache-2.0 + OSI permissive / CC0-1.0 only)
 
 [graph]
 targets = ["aarch64-apple-darwin"]
+
+[advisories]
+yanked = "deny"
+ignore = []
 
 [licenses]
 confidence-threshold = 0.8
@@ -22,7 +26,12 @@ exceptions = []
 
 [bans]
 multiple-versions = "allow"
-wildcards = "deny"
+# Internal workspace members currently omit `publish = false`, so cargo-deny's
+# `allow-wildcard-paths = true` cannot exempt internal `{ path = "crates/..." }`
+# dependencies under `wildcards = "deny"` yet. Keep `warn` until `publish = false`
+# is added to `crates/*/Cargo.toml` (then restore `wildcards = "deny"`).
+wildcards = "warn"
+allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "deny"

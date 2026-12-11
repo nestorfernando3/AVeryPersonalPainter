@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<!--
+  Minimal Hardened Runtime entitlements for AVeryPersonalPainter (Developer ID distribution).
+  - Zero Hardened Runtime exceptions (no JIT, no unsigned executable memory, no DYLD overrides,
+    no disable-library-validation).
+  - Zero network entitlements (the application performs no network connections or telemetry).
+  - Zero camera, microphone, location, or private user-data entitlements.
+  - App Sandbox is intentionally not enabled for direct Developer ID distribution so users can
+    open/export .avpp documents and assets freely without App Store sandbox restrictions.
+-->
+<dict/>
+</plist>
