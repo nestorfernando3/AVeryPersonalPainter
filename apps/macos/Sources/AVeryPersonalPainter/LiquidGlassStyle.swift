@@ -464,6 +464,7 @@ struct LiquidGlassContainer<Content: View>: View {
     }
 
     var body: some View {
+        #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
             GlassEffectContainer(spacing: spacing) {
                 content()
@@ -471,6 +472,9 @@ struct LiquidGlassContainer<Content: View>: View {
         } else {
             content()
         }
+        #else
+        content()
+        #endif
     }
 }
 
@@ -507,6 +511,7 @@ private struct LiquidGlassShapeModifier<S: InsettableShape>: ViewModifier {
             accent: tint
         )
 
+        #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
             let base: Glass = tone == .clear ? .clear : .regular
             let effectiveTint: Color? = tint ?? (tone == .regular ? LiquidGlassTokens.darkAdaptiveGlassTint(for: colorScheme) : nil)
@@ -562,45 +567,71 @@ private struct LiquidGlassShapeModifier<S: InsettableShape>: ViewModifier {
                     y: 1.5
                 )
         } else {
-            content
-                .background(
-                    ZStack {
-                        if reduceTransparency {
-                            shape.fill(LiquidGlassTokens.fallbackSurfaceWash(for: colorScheme, reduceTransparency: true))
-                        } else {
-                            shape.fill(tone == .clear ? .ultraThinMaterial : .regularMaterial)
-                            shape.fill(LiquidGlassTokens.fallbackSurfaceWash(for: colorScheme, reduceTransparency: false))
-                            if let tint {
-                                shape.fill(tint.opacity(colorScheme == .dark ? 0.22 : 0.14))
-                            }
-                            shape
-                                .inset(by: 1.2)
-                                .fill(LiquidGlassTokens.upperGlassCatchlight(for: colorScheme))
-                        }
-                    }
-                )
-                .overlay(
-                    ZStack {
-                        shape
-                            .inset(by: innerBevelInset)
-                            .strokeBorder(innerCatchlight, lineWidth: 1.05)
-
-                        shape
-                            .strokeBorder(outerRim, lineWidth: outerRimWidth)
-                    }
-                    .allowsHitTesting(false)
-                )
-                .shadow(
-                    color: LiquidGlassTokens.shadowColor(for: colorScheme, strength: shadowRadius > 16 ? 1.0 : 0.78),
-                    radius: shadowRadius,
-                    y: shadowY
-                )
-                .shadow(
-                    color: Color.black.opacity(colorScheme == .dark ? 0.28 : 0.09),
-                    radius: 3.0,
-                    y: 1.5
-                )
+            fallbackBody(
+                content: content,
+                outerRim: outerRim,
+                outerRimWidth: outerRimWidth,
+                innerCatchlight: innerCatchlight,
+                innerBevelInset: innerBevelInset
+            )
         }
+        #else
+        fallbackBody(
+            content: content,
+            outerRim: outerRim,
+            outerRimWidth: outerRimWidth,
+            innerCatchlight: innerCatchlight,
+            innerBevelInset: innerBevelInset
+        )
+        #endif
+    }
+
+    @ViewBuilder
+    private func fallbackBody(
+        content: Content,
+        outerRim: LinearGradient,
+        outerRimWidth: CGFloat,
+        innerCatchlight: LinearGradient,
+        innerBevelInset: CGFloat
+    ) -> some View {
+        content
+            .background(
+                ZStack {
+                    if reduceTransparency {
+                        shape.fill(LiquidGlassTokens.fallbackSurfaceWash(for: colorScheme, reduceTransparency: true))
+                    } else {
+                        shape.fill(tone == .clear ? .ultraThinMaterial : .regularMaterial)
+                        shape.fill(LiquidGlassTokens.fallbackSurfaceWash(for: colorScheme, reduceTransparency: false))
+                        if let tint {
+                            shape.fill(tint.opacity(colorScheme == .dark ? 0.22 : 0.14))
+                        }
+                        shape
+                            .inset(by: 1.2)
+                            .fill(LiquidGlassTokens.upperGlassCatchlight(for: colorScheme))
+                    }
+                }
+            )
+            .overlay(
+                ZStack {
+                    shape
+                        .inset(by: innerBevelInset)
+                        .strokeBorder(innerCatchlight, lineWidth: 1.05)
+
+                    shape
+                        .strokeBorder(outerRim, lineWidth: outerRimWidth)
+                }
+                .allowsHitTesting(false)
+            )
+            .shadow(
+                color: LiquidGlassTokens.shadowColor(for: colorScheme, strength: shadowRadius > 16 ? 1.0 : 0.78),
+                radius: shadowRadius,
+                y: shadowY
+            )
+            .shadow(
+                color: Color.black.opacity(colorScheme == .dark ? 0.28 : 0.09),
+                radius: 3.0,
+                y: 1.5
+            )
     }
 }
 
@@ -616,6 +647,7 @@ private struct LiquidGlassLensModifier<S: InsettableShape>: ViewModifier {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     func body(content: Content) -> some View {
+        #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
             let base: Glass = .clear
             let tinted: Glass = tint.map { base.tint($0) } ?? base
@@ -656,30 +688,38 @@ private struct LiquidGlassLensModifier<S: InsettableShape>: ViewModifier {
                     y: isProminent ? 2.5 : 1.5
                 )
         } else {
-            content
-                .background(
-                    ZStack {
-                        shape.fill(.ultraThinMaterial)
-                        shape.fill(LiquidGlassTokens.lensSpecularGlaze(for: colorScheme))
-                        if let tint {
-                            shape.fill(tint.opacity(colorScheme == .dark ? 0.22 : 0.12))
-                        }
-                    }
-                )
-                .overlay(
-                    shape
-                        .strokeBorder(
-                            colorScheme == .dark ? Color.white.opacity(0.32) : Color.black.opacity(0.12),
-                            lineWidth: isProminent ? 1.0 : 0.8
-                        )
-                        .allowsHitTesting(false)
-                )
-                .shadow(
-                    color: Color.black.opacity(colorScheme == .dark ? 0.38 : 0.16),
-                    radius: isProminent ? 6 : 3.5,
-                    y: isProminent ? 2 : 1.2
-                )
+            fallbackLensBody(content: content)
         }
+        #else
+        fallbackLensBody(content: content)
+        #endif
+    }
+
+    @ViewBuilder
+    private func fallbackLensBody(content: Content) -> some View {
+        content
+            .background(
+                ZStack {
+                    shape.fill(.ultraThinMaterial)
+                    shape.fill(LiquidGlassTokens.lensSpecularGlaze(for: colorScheme))
+                    if let tint {
+                        shape.fill(tint.opacity(colorScheme == .dark ? 0.22 : 0.12))
+                    }
+                }
+            )
+            .overlay(
+                shape
+                    .strokeBorder(
+                        colorScheme == .dark ? Color.white.opacity(0.32) : Color.black.opacity(0.12),
+                        lineWidth: isProminent ? 1.0 : 0.8
+                    )
+                    .allowsHitTesting(false)
+            )
+            .shadow(
+                color: Color.black.opacity(colorScheme == .dark ? 0.38 : 0.16),
+                radius: isProminent ? 6 : 3.5,
+                y: isProminent ? 2 : 1.2
+            )
     }
 }
 
@@ -895,6 +935,7 @@ extension View {
         in namespace: Namespace.ID,
         transition: LiquidGlassTransitionKind = .matchedGeometry
     ) -> some View {
+        #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
             let resolvedTransition: GlassEffectTransition = switch transition {
             case .matchedGeometry: .matchedGeometry
@@ -907,6 +948,9 @@ extension View {
         } else {
             self
         }
+        #else
+        self
+        #endif
     }
 
     /// Unites related glass views into a single coalescing droplet body inside `LiquidGlassContainer` (macOS 26+).
@@ -915,16 +959,21 @@ extension View {
         id: ID,
         namespace: Namespace.ID
     ) -> some View {
+        #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
             self.glassEffectUnion(id: id, namespace: namespace)
         } else {
             self
         }
+        #else
+        self
+        #endif
     }
 
     /// Native macOS 26 `.glass` / `.glassProminent` button styling with crisp fallback on macOS 14–15.
     @ViewBuilder
     func liquidGlassNativeButton(prominent: Bool = false, tint: Color? = nil) -> some View {
+        #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
             if prominent {
                 if let tint {
@@ -940,18 +989,26 @@ extension View {
                 }
             }
         } else {
-            if prominent {
-                if let tint {
-                    self.buttonStyle(.borderedProminent).tint(tint)
-                } else {
-                    self.buttonStyle(.borderedProminent)
-                }
+            fallbackNativeButton(prominent: prominent, tint: tint)
+        }
+        #else
+        fallbackNativeButton(prominent: prominent, tint: tint)
+        #endif
+    }
+
+    @ViewBuilder
+    private func fallbackNativeButton(prominent: Bool, tint: Color?) -> some View {
+        if prominent {
+            if let tint {
+                self.buttonStyle(.borderedProminent).tint(tint)
             } else {
-                if let tint {
-                    self.buttonStyle(.bordered).tint(tint)
-                } else {
-                    self.buttonStyle(.bordered)
-                }
+                self.buttonStyle(.borderedProminent)
+            }
+        } else {
+            if let tint {
+                self.buttonStyle(.bordered).tint(tint)
+            } else {
+                self.buttonStyle(.bordered)
             }
         }
     }
@@ -1560,6 +1617,7 @@ private struct LiquidGlassOrganicRibbonModifier: ViewModifier {
         )
         let rimWidth: CGFloat = increaseContrast ? 1.85 : 1.6
 
+        #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
             let base: Glass = .regular
             let tinted: Glass = LiquidGlassTokens.darkAdaptiveGlassTint(for: colorScheme).map { base.tint($0) } ?? base
@@ -1584,34 +1642,47 @@ private struct LiquidGlassOrganicRibbonModifier: ViewModifier {
                     y: 1.8
                 )
         } else {
-            content
-                .background(
-                    ZStack {
-                        if reduceTransparency {
-                            shape.fill(LiquidGlassTokens.fallbackSurfaceWash(for: colorScheme, reduceTransparency: true))
-                        } else {
-                            shape.fill(.regularMaterial)
-                            shape.fill(LiquidGlassTokens.fallbackSurfaceWash(for: colorScheme, reduceTransparency: false))
-                        }
-                    }
-                )
-                .overlay(OrganicRibbonMeniscusHighlight(colorScheme: colorScheme))
-                .overlay(
-                    shape
-                        .strokeBorder(bezelGradient, lineWidth: rimWidth)
-                        .allowsHitTesting(false)
-                )
-                .shadow(
-                    color: LiquidGlassTokens.shadowColor(for: colorScheme, strength: 1.0),
-                    radius: 20,
-                    y: 8
-                )
-                .shadow(
-                    color: Color.black.opacity(colorScheme == .dark ? 0.28 : 0.10),
-                    radius: 3.5,
-                    y: 1.8
-                )
+            fallbackRibbonBody(content: content, shape: shape, bezelGradient: bezelGradient, rimWidth: rimWidth)
         }
+        #else
+        fallbackRibbonBody(content: content, shape: shape, bezelGradient: bezelGradient, rimWidth: rimWidth)
+        #endif
+    }
+
+    @ViewBuilder
+    private func fallbackRibbonBody(
+        content: Content,
+        shape: OrganicLiquidRibbonShape,
+        bezelGradient: LinearGradient,
+        rimWidth: CGFloat
+    ) -> some View {
+        content
+            .background(
+                ZStack {
+                    if reduceTransparency {
+                        shape.fill(LiquidGlassTokens.fallbackSurfaceWash(for: colorScheme, reduceTransparency: true))
+                    } else {
+                        shape.fill(.regularMaterial)
+                        shape.fill(LiquidGlassTokens.fallbackSurfaceWash(for: colorScheme, reduceTransparency: false))
+                    }
+                }
+            )
+            .overlay(OrganicRibbonMeniscusHighlight(colorScheme: colorScheme))
+            .overlay(
+                shape
+                    .strokeBorder(bezelGradient, lineWidth: rimWidth)
+                    .allowsHitTesting(false)
+            )
+            .shadow(
+                color: LiquidGlassTokens.shadowColor(for: colorScheme, strength: 1.0),
+                radius: 20,
+                y: 8
+            )
+            .shadow(
+                color: Color.black.opacity(colorScheme == .dark ? 0.28 : 0.10),
+                radius: 3.5,
+                y: 1.8
+            )
     }
 }
 
@@ -1665,6 +1736,7 @@ private struct LiquidGlassSidebarPanelModifier: ViewModifier {
     }
 
     func body(content: Content) -> some View {
+        #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
             let base: Glass = .regular
             let resolved: Glass = LiquidGlassTokens.darkAdaptiveGlassTint(for: colorScheme).map { base.tint($0) } ?? base
@@ -1683,27 +1755,35 @@ private struct LiquidGlassSidebarPanelModifier: ViewModifier {
                     y: 0
                 )
         } else {
-            content
-                .background(
-                    ZStack {
-                        if reduceTransparency {
-                            Rectangle()
-                                .fill(LiquidGlassTokens.fallbackSurfaceWash(for: colorScheme, reduceTransparency: true))
-                        } else {
-                            Rectangle().fill(.regularMaterial)
-                            Rectangle()
-                                .fill(LiquidGlassTokens.sidebarSurfaceWash(for: colorScheme, reduceTransparency: false))
-                        }
-                    }
-                )
-                .overlay(innerSeamView, alignment: innerEdgeAlignment)
-                .shadow(
-                    color: LiquidGlassTokens.shadowColor(for: colorScheme, strength: 0.82),
-                    radius: 22,
-                    x: onRight ? -7 : 7,
-                    y: 0
-                )
+            fallbackSidebarBody(content: content)
         }
+        #else
+        fallbackSidebarBody(content: content)
+        #endif
+    }
+
+    @ViewBuilder
+    private func fallbackSidebarBody(content: Content) -> some View {
+        content
+            .background(
+                ZStack {
+                    if reduceTransparency {
+                        Rectangle()
+                            .fill(LiquidGlassTokens.fallbackSurfaceWash(for: colorScheme, reduceTransparency: true))
+                    } else {
+                        Rectangle().fill(.regularMaterial)
+                        Rectangle()
+                            .fill(LiquidGlassTokens.sidebarSurfaceWash(for: colorScheme, reduceTransparency: false))
+                    }
+                }
+            )
+            .overlay(innerSeamView, alignment: innerEdgeAlignment)
+            .shadow(
+                color: LiquidGlassTokens.shadowColor(for: colorScheme, strength: 0.82),
+                radius: 22,
+                x: onRight ? -7 : 7,
+                y: 0
+            )
     }
 }
 

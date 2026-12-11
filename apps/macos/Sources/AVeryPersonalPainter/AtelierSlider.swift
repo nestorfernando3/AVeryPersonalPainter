@@ -305,6 +305,7 @@ private struct WaterDropletThumbView: View {
             endPoint: .bottomTrailing
         )
 
+        #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
             let base: Glass = .clear
             let tinted: Glass = tintColor.map { base.tint($0) } ?? base
@@ -329,32 +330,45 @@ private struct WaterDropletThumbView: View {
                     y: 0.9
                 )
         } else {
-            bodyContent
-                .background(
-                    ZStack {
-                        if reduceTransparency {
-                            shape.fill(
-                                dark
-                                    ? Color(.displayP3, red: 0.24, green: 0.29, blue: 0.35, opacity: 0.95)
-                                    : Color(.displayP3, red: 0.95, green: 0.98, blue: 1.0, opacity: 0.96)
-                            )
-                        } else {
-                            shape.fill(.ultraThinMaterial)
-                        }
-                    }
-                )
-                .overlay(
-                    shape
-                        .strokeBorder(rimGradient, lineWidth: dragging ? 1.15 : 0.95)
-                        .allowsHitTesting(false)
-                )
-                .shadow(
-                    color: (dragging ? causticColor : Color.black)
-                        .opacity(dark ? 0.44 : 0.22),
-                    radius: dragging ? 5.5 : 3.2,
-                    y: dragging ? 2.4 : 1.6
-                )
+            fallbackDropletBody(bodyContent: bodyContent, shape: shape, rimGradient: rimGradient, dark: dark)
         }
+        #else
+        fallbackDropletBody(bodyContent: bodyContent, shape: shape, rimGradient: rimGradient, dark: dark)
+        #endif
+    }
+
+    @ViewBuilder
+    private func fallbackDropletBody<Content: View>(
+        bodyContent: Content,
+        shape: WaterDropletShape,
+        rimGradient: LinearGradient,
+        dark: Bool
+    ) -> some View {
+        bodyContent
+            .background(
+                ZStack {
+                    if reduceTransparency {
+                        shape.fill(
+                            dark
+                                ? Color(.displayP3, red: 0.24, green: 0.29, blue: 0.35, opacity: 0.95)
+                                : Color(.displayP3, red: 0.95, green: 0.98, blue: 1.0, opacity: 0.96)
+                        )
+                    } else {
+                        shape.fill(.ultraThinMaterial)
+                    }
+                }
+            )
+            .overlay(
+                shape
+                    .strokeBorder(rimGradient, lineWidth: isDragging ? 1.15 : 0.95)
+                    .allowsHitTesting(false)
+            )
+            .shadow(
+                color: (isDragging ? causticColor : Color.black)
+                    .opacity(dark ? 0.44 : 0.22),
+                radius: isDragging ? 5.5 : 3.2,
+                y: isDragging ? 2.4 : 1.6
+            )
     }
 }
 

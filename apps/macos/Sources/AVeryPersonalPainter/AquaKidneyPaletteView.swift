@@ -433,6 +433,7 @@ struct AquaKidneyPaletteView: View {
             endPoint: .bottomTrailing
         )
 
+        #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
             let smokedDarkTint = Color(.displayP3, red: 0.07, green: 0.10, blue: 0.14, opacity: 0.20)
             let resolvedGlass: Glass = dark ? Glass.clear.tint(smokedDarkTint) : .clear
@@ -448,6 +449,14 @@ struct AquaKidneyPaletteView: View {
                 shape.fill(crystalGlaze)
             }
         }
+        #else
+        ZStack {
+            if !reduceTransparency {
+                shape.fill(.ultraThinMaterial).opacity(dark ? 0.65 : 0.45)
+            }
+            shape.fill(crystalGlaze)
+        }
+        #endif
     }
 
     // MARK: - Organic Bleeding Translucent Watercolor Washes & Capillary Blooms
