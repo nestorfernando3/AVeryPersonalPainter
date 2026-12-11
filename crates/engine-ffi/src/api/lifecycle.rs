@@ -177,14 +177,52 @@ pub unsafe extern "C" fn engine_create_metal(
     })
 }
 
-/// Destroy an engine instance previously created by `engine_create_metal`.
+/// Create a new headless GPU engine without a `CAMetalLayer` or window surface (used for
+/// automated integration tests, offline validation, and background document processing).
+/// Returns null on failure and records the cause in `engine_last_status` / `engine_last_error_message`.
+#[no_mangle]
+pub extern "C" fn engine_create_headless(canvas_preset: u32) -> *mut AvppEngine {
+    ffi_guard("engine_create_headless", core::ptr::null_mut(), || {
+        init_logging_once();
+        let Some(preset) = parse_enum::<AvppCanvasPreset, CanvasSizePreset>(
+            "engine_create_headless",
+            "canvas_preset",
+            canvas_preset,
+        ) else {
+            return core::ptr::null_mut();
+        };
+        let cfg = EngineConfig {
+            canvas_preset: preset,
+            ..EngineConfig::default()
+        };
+        match WatercolorEngine::new_headless(cfg) {
+            Ok(inner) => {
+                #[cfg(target_os = "macos")]
+                let eng = AvppEngine::new_with_retained_layer(inner, None);
+                #[cfg(not(target_os = "macos"))]
+                let eng = AvppEngine::new(inner);
+                Box::into_raw(Box::new(eng))
+            }
+            Err(err) => {
+                let msg = format!("engine_create_headless failed: {err}");
+                log::error!("{msg}");
+                set_last_error(status_from_engine_error(&err, false), msg);
+                core::ptr::null_mut()
+            }
+        }
+    })
+}
+
+/// Destroy an engine instance previously created by `engine_create_metal` or `engine_create_headless`.
 /// Clears the handle canary before dropping and releases any retained `CAMetalLayer`.
 ///
 /// # Safety
-/// `engine` must be null or a valid pointer returned by `engine_create_metal` and not freed yet.
+/// `engine` must be null or a valid pointer returned by `engine_create_metal` or
+/// `engine_create_headless` and not freed yet.
 #[no_mangle]
 pub unsafe extern "C" fn engine_destroy(engine: *mut AvppEngine) {
-    // SAFETY: Caller guarantees `engine` is null or a live unfreed pointer from `engine_create_metal`.
+    // SAFETY: Caller guarantees `engine` is null or a live unfreed pointer from `engine_create_metal`
+    // or `engine_create_headless`.
     unsafe { destroy_engine(engine) };
 }
 

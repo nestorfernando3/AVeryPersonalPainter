@@ -934,11 +934,19 @@ struct AvppEngine *engine_create_metal(void *metal_layer,
                                        uint32_t canvas_preset);
 
 /**
- * Destroy an engine instance previously created by `engine_create_metal`.
+ * Create a new headless GPU engine without a `CAMetalLayer` or window surface (used for
+ * automated integration tests, offline validation, and background document processing).
+ * Returns null on failure and records the cause in `engine_last_status` / `engine_last_error_message`.
+ */
+struct AvppEngine *engine_create_headless(uint32_t canvas_preset);
+
+/**
+ * Destroy an engine instance previously created by `engine_create_metal` or `engine_create_headless`.
  * Clears the handle canary before dropping and releases any retained `CAMetalLayer`.
  *
  * # Safety
- * `engine` must be null or a valid pointer returned by `engine_create_metal` and not freed yet.
+ * `engine` must be null or a valid pointer returned by `engine_create_metal` or
+ * `engine_create_headless` and not freed yet.
  */
 void engine_destroy(struct AvppEngine *engine);
 

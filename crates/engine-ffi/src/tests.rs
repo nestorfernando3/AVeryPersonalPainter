@@ -974,6 +974,10 @@ fn out_of_range_enum_values_rejected_across_all_ffi_entrypoints() {
         let initial_telemetry = engine_get_telemetry(eng);
 
         for bad in [999u32, u32::MAX] {
+            // `engine_create_headless` rejects invalid `canvas_preset` without GPU init.
+            assert!(engine_create_headless(bad).is_null());
+            assert_last_error(AvppStatus::InvalidArgument);
+
             // `engine_create_metal` validates `canvas_preset` before retaining/using `metal_layer`.
             let fake_layer = core::ptr::dangling_mut::<c_void>();
             assert!(engine_create_metal(fake_layer, 1280, 800, 2.0, bad).is_null());
@@ -1764,6 +1768,39 @@ fn device_lost_and_gpu_error_ffi_handle_healthy_null_and_corrupt_handles() {
         assert_eq!(buf[0], 0);
         assert_eq!(engine_last_status(), AvppStatus::InvalidArgument as u32);
         assert_eq!(read_last_error_string(), "sticky_device_lost_check");
+
+        engine_destroy(eng);
+        assert_eq!(engine_last_status(), AvppStatus::Ok as u32);
+    }
+}
+
+#[test]
+fn engine_create_headless_valid_and_invalid_presets() {
+    // Invalid presets fail cleanly with `AvppStatus::InvalidArgument` and non-empty message.
+    for bad in [5u32, 9999u32, u32::MAX] {
+        let ptr = engine_create_headless(bad);
+        assert!(ptr.is_null(), "expected null for invalid preset {bad}");
+        assert_last_error(AvppStatus::InvalidArgument);
+    }
+
+    // Valid preset initializes a live headless GPU handle that ticks, reports telemetry, and destroys cleanly.
+    let eng = engine_create_headless(AvppCanvasPreset::CanvasA4Portrait as u32);
+    assert!(!eng.is_null(), "expected valid headless engine handle");
+    assert_eq!(engine_last_status(), AvppStatus::Ok as u32);
+
+    // SAFETY: `eng` is a live handle returned by `engine_create_headless` and destroyed below.
+    unsafe {
+        assert!(!engine_is_poisoned(eng));
+        assert!(!engine_is_device_lost(eng));
+        assert_eq!(engine_layer_count(eng), 1);
+
+        let telemetry = engine_get_telemetry(eng);
+        assert_eq!(telemetry.canvas_width, 2048);
+        assert_eq!(telemetry.canvas_height, 2880);
+        assert_eq!(telemetry.layer_count, 1);
+
+        assert!(engine_tick_and_render(eng, 1.0 / 60.0));
+        assert_eq!(engine_last_status(), AvppStatus::Ok as u32);
 
         engine_destroy(eng);
         assert_eq!(engine_last_status(), AvppStatus::Ok as u32);

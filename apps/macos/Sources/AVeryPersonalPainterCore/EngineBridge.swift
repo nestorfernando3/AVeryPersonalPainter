@@ -240,10 +240,30 @@ private struct EngineFileIOOutcome: Sendable {
     let gpuDiagnostic: String?
 }
 
+private struct EngineHeadlessCreateOutcome: Sendable {
+    let result: Result<UInt, EngineError>
+}
+
 /// Dedicated serial non-MainActor executor that runs blocking Rust `.avpp` save/load, autosave
 /// atomic promotion + `fsync`, and PNG/JPEG export I/O off the main thread while `EngineBridge`
 /// temporarily holds an exclusive handle lease so zero main-actor FFI calls race with Rust.
 private actor EngineFileIOActor {
+    func createHeadless(presetFFI: UInt32) -> EngineHeadlessCreateOutcome {
+        guard let raw = engine_create_headless(presetFFI) else {
+            let status = EngineStatusCode(ffiRawValue: engine_last_status())
+            let message = EngineBridge.readLastErrorMessage()
+            let resolvedStatus: EngineStatusCode = (status != .ok) ? status : .gpuError
+            let error = EngineError(
+                status: resolvedStatus,
+                diagnosticMessage: message.isEmpty
+                    ? "engine_create_headless returned null for preset \(presetFFI)"
+                    : message
+            )
+            return EngineHeadlessCreateOutcome(result: .failure(error))
+        }
+        return EngineHeadlessCreateOutcome(result: .success(UInt(bitPattern: raw)))
+    }
+
     func saveAvpp(handleAddress: UInt, path: String) -> EngineFileIOOutcome {
         guard let handle = OpaquePointer(bitPattern: handleAddress) else {
             return EngineFileIOOutcome(
@@ -420,7 +440,7 @@ private final class EngineHandleBox {
     var raw: OpaquePointer?
     private var retainedMetalLayer: CAMetalLayer?
 
-    init(raw: OpaquePointer, metalLayer: CAMetalLayer) {
+    init(raw: OpaquePointer, metalLayer: CAMetalLayer? = nil) {
         self.raw = raw
         self.retainedMetalLayer = metalLayer
     }
@@ -511,6 +531,7 @@ public final class EngineBridge {
     private let abiVersionProvider: @Sendable () -> UInt32
 
     private weak var lastAttachedMetalLayer: CAMetalLayer?
+    private var isHeadlessSession: Bool = false
     private var lastSurfaceWidth: UInt32 = 0
     private var lastSurfaceHeight: UInt32 = 0
     private var lastScaleFactor: Float = 2.0
@@ -541,6 +562,13 @@ public final class EngineBridge {
     /// Active handle for synchronous `@MainActor` FFI calls (always `nil` while leased to background I/O).
     private var activeHandle: OpaquePointer? {
         isPerformingBackgroundIO ? nil : handleBox?.raw
+    }
+
+    /// Scoped internal access to the live opaque C engine handle for FFI contract tests.
+    /// Returns `nil` when unattached or while leased to background I/O.
+    internal func withActiveRawHandle<R>(_ body: (OpaquePointer) throws -> R) rethrows -> R? {
+        guard let handle = activeHandle else { return nil }
+        return try body(handle)
     }
 
     public var hasQueuedStrokeSamples: Bool {
@@ -763,6 +791,7 @@ public final class EngineBridge {
         abiCompatibilityError = nil
 
         lastAttachedMetalLayer = metalLayer
+        isHeadlessSession = false
         lastSurfaceWidth = max(surfaceWidth, 1)
         lastSurfaceHeight = max(surfaceHeight, 1)
         lastScaleFactor = max(scaleFactor, 1.0)
@@ -792,11 +821,124 @@ public final class EngineBridge {
         return .success(())
     }
 
-    /// Recreates the underlying Rust Metal engine on the previously attached `CAMetalLayer`
+    /// Attaches a real GPU-backed headless Rust engine without requiring a live `CAMetalLayer`
+    /// or `NSWindow` (used by automated integration tests and headless document workflows).
+    @discardableResult
+    public func attachHeadless(canvasPreset: CanvasPresetChoice = .preset2K) -> Bool {
+        if case .failure = attachHeadlessWithResult(canvasPreset: canvasPreset) {
+            return false
+        }
+        return true
+    }
+
+    /// Attaches a fresh headless GPU Rust engine via `engine_create_headless`, verifying C ABI
+    /// version compatibility first and returning a typed `EngineError` on failure.
+    public func attachHeadlessWithResult(
+        canvasPreset: CanvasPresetChoice = .preset2K
+    ) -> Result<Void, EngineError> {
+        guard !isPerformingBackgroundIO else {
+            let err = EngineError.operationAlreadyInProgress()
+            lastError = err
+            return .failure(err)
+        }
+        let runtimeVersion = abiVersionProvider()
+        if case .failure(let abiError) = Self.verifyABICompatibility(
+            expected: Self.expectedABIVersion,
+            actual: runtimeVersion
+        ) {
+            abiCompatibilityError = abiError
+            reportHealthFailureOnce(abiError)
+            return .failure(abiError)
+        }
+        abiCompatibilityError = nil
+
+        lastAttachedMetalLayer = nil
+        isHeadlessSession = true
+
+        shutdown()
+        guard let raw = engine_create_headless(canvasPreset.ffiValue) else {
+            let error = captureLastError(
+                fallbackStatus: .gpuError,
+                fallbackMessage: "engine_create_headless returned null for preset \(canvasPreset.rawValue)"
+            )
+            engineLogger.error("engine_create_headless failed: \(error.userFacingDiagnosticDetail, privacy: .public)")
+            reportHealthFailureOnce(error)
+            return .failure(error)
+        }
+
+        handleBox = EngineHandleBox(raw: raw, metalLayer: nil)
+        hasReportedHealthFailure = false
+        lastError = nil
+        engineLogger.info("Attached headless Rust watercolor engine (preset=\(canvasPreset.rawValue, privacy: .public))")
+        return .success(())
+    }
+
+    /// Non-blocking off-main-thread headless GPU engine initialization via `engine_create_headless`,
+    /// keeping `@MainActor` responsive while Metal pipelines compile.
+    public func attachHeadlessAsync(
+        canvasPreset: CanvasPresetChoice = .preset2K
+    ) async -> Result<Void, EngineError> {
+        guard !isPerformingBackgroundIO else {
+            let err = EngineError.operationAlreadyInProgress()
+            lastError = err
+            return .failure(err)
+        }
+        let runtimeVersion = abiVersionProvider()
+        if case .failure(let abiError) = Self.verifyABICompatibility(
+            expected: Self.expectedABIVersion,
+            actual: runtimeVersion
+        ) {
+            abiCompatibilityError = abiError
+            reportHealthFailureOnce(abiError)
+            return .failure(abiError)
+        }
+        abiCompatibilityError = nil
+
+        lastAttachedMetalLayer = nil
+        isHeadlessSession = true
+
+        shutdown()
+        isPerformingBackgroundIO = true
+        let presetFFI = canvasPreset.ffiValue
+        let actor = fileIOActor
+        let outcome = await actor.createHeadless(presetFFI: presetFFI)
+        isPerformingBackgroundIO = false
+
+        switch outcome.result {
+        case .failure(let error):
+            engineLogger.error("engine_create_headless failed: \(error.userFacingDiagnosticDetail, privacy: .public)")
+            reportHealthFailureOnce(error)
+            return .failure(error)
+        case .success(let address):
+            guard let raw = OpaquePointer(bitPattern: address) else {
+                let error = EngineError(
+                    status: .gpuError,
+                    diagnosticMessage: "engine_create_headless returned invalid null handle address"
+                )
+                reportHealthFailureOnce(error)
+                return .failure(error)
+            }
+            if pendingShutdownAfterIO {
+                pendingShutdownAfterIO = false
+                engine_destroy(raw)
+                return .success(())
+            }
+            handleBox = EngineHandleBox(raw: raw, metalLayer: nil)
+            hasReportedHealthFailure = false
+            lastError = nil
+            engineLogger.info("Attached headless Rust watercolor engine async (preset=\(canvasPreset.rawValue, privacy: .public))")
+            return .success(())
+        }
+    }
+
+    /// Recreates the underlying Rust Metal or headless engine on the previously attached configuration
     /// (used for recovery after GPU device loss or engine poisoning).
     public func recreateAttachedEngine(canvasPreset: CanvasPresetChoice) -> Result<Void, EngineError> {
         guard !isPerformingBackgroundIO else {
             return .failure(.operationAlreadyInProgress())
+        }
+        if isHeadlessSession && lastAttachedMetalLayer == nil {
+            return attachHeadlessWithResult(canvasPreset: canvasPreset)
         }
         guard let metalLayer = lastAttachedMetalLayer else {
             let error = EngineError(
