@@ -1,13 +1,14 @@
 //! Opaque engine handle ownership, canary validation, panic poisoning, and `CAMetalLayer` retention.
 
 use core::any::Any;
+use core::ffi::c_char;
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use engine_gpu::WatercolorEngine;
 use engine_stroke::StrokeSample;
 
-use crate::status::{clear_last_error, set_last_error, AvppStatus};
+use crate::status::{clear_last_error, copy_utf8_message, set_last_error, AvppStatus};
 
 const INITIAL_SCRATCH_SAMPLES_CAPACITY: usize = 1024;
 
@@ -381,5 +382,57 @@ pub(crate) unsafe fn is_engine_poisoned(engine: *const AvppEngine) -> bool {
         }
         // SAFETY: Canary matched `ENGINE_CANARY_ALIVE`, so reading the atomic flag is sound.
         unsafe { (*engine).is_poisoned() }
+    })
+}
+
+/// Inspect whether `engine`'s underlying wgpu GPU device has been lost without clobbering
+/// thread-local error state.
+///
+/// # Safety
+/// `engine` must be null or a valid pointer returned by `engine_create_metal`.
+pub(crate) unsafe fn is_engine_device_lost(engine: *const AvppEngine) -> bool {
+    ffi_guard_no_clear("engine_is_device_lost", false, || {
+        if engine.is_null() || !engine.is_aligned() {
+            return false;
+        }
+        // SAFETY: `engine` is non-null and aligned; validate canary before accessing `inner`.
+        let canary = unsafe { core::ptr::addr_of!((*engine).body.canary).read() };
+        if canary != ENGINE_CANARY_ALIVE {
+            return false;
+        }
+        // SAFETY: Canary matched `ENGINE_CANARY_ALIVE`, so `engine` is live and reading the
+        // atomic device-lost flag via `inner.is_device_lost()` is sound.
+        unsafe { (*engine).body.inner.is_device_lost() }
+    })
+}
+
+/// Copy `engine`'s most recent uncaptured wgpu GPU error or device-lost diagnostic message into
+/// `buf` without clobbering thread-local error state.
+///
+/// # Safety
+/// `engine` must be null or a valid pointer returned by `engine_create_metal`.
+/// If `buf` is non-null and `buf_len > 0`, `buf` must point to at least `buf_len` writable bytes.
+pub(crate) unsafe fn copy_engine_last_gpu_error(
+    engine: *const AvppEngine,
+    buf: *mut c_char,
+    buf_len: usize,
+) -> usize {
+    ffi_guard_no_clear("engine_last_gpu_error", 0, || {
+        let msg = if engine.is_null() || !engine.is_aligned() {
+            None
+        } else {
+            // SAFETY: `engine` is non-null and aligned; validate canary before accessing `inner`.
+            let canary = unsafe { core::ptr::addr_of!((*engine).body.canary).read() };
+            if canary != ENGINE_CANARY_ALIVE {
+                None
+            } else {
+                // SAFETY: Canary matched `ENGINE_CANARY_ALIVE`, so `engine` is live and
+                // `inner.last_gpu_error()` safely reads its internal mutex-guarded diagnostic.
+                unsafe { (*engine).body.inner.last_gpu_error() }
+            }
+        };
+        // SAFETY: Caller guarantees `buf` is valid for `buf_len` writable bytes when non-null
+        // and `buf_len > 0`.
+        unsafe { copy_utf8_message(msg.as_deref().unwrap_or(""), buf, buf_len) }
     })
 }

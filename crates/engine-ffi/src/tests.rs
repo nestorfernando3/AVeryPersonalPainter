@@ -709,7 +709,9 @@ fn null_pointer_safety_across_all_ffi_entry_points() {
 
         let null_eng: *mut AvppEngine = core::ptr::null_mut();
         assert!(!engine_is_poisoned(null_eng));
-        // `engine_is_poisoned` must not clobber last status.
+        assert!(!engine_is_device_lost(null_eng));
+        assert_eq!(engine_last_gpu_error(null_eng, core::ptr::null_mut(), 0), 0);
+        // Diagnostic queries must not clobber last status.
         assert_eq!(engine_last_status(), AvppStatus::NullHandle as u32);
 
         engine_resize_surface(null_eng, 1920, 1080, 2.0);
@@ -1697,5 +1699,73 @@ fn layer_blend_mode_and_commit_mixing_tray_stroke_ffi() {
         engine_commit_mixing_tray_stroke(eng);
 
         engine_destroy(eng);
+    }
+}
+
+#[test]
+fn device_lost_and_gpu_error_ffi_handle_healthy_null_and_corrupt_handles() {
+    let inner = WatercolorEngine::new_headless(EngineConfig::default()).expect("headless engine");
+    let eng = AvppEngine::new_headless_for_test(inner);
+
+    let mut fake = core::mem::MaybeUninit::<AvppEngine>::zeroed();
+    let fake_ptr = fake.as_mut_ptr();
+    // SAFETY: `fake` has exact size and alignment of `AvppEngine` and `canary` sits at offset 0.
+    unsafe {
+        fake_ptr.cast::<u64>().write(0xDEAD_BEEF_CAFE_BABE);
+    }
+
+    // SAFETY: Testing documented diagnostic behavior on a live headless handle, null handle,
+    // corrupt-canary handle, and misaligned pointer; `eng` is destroyed before returning.
+    unsafe {
+        // Seed a sticky thread-local FFI error to verify non-clobbering semantics.
+        set_last_error(AvppStatus::InvalidArgument, "sticky_device_lost_check");
+
+        // 1. Healthy headless engine reports no device loss and no GPU error.
+        assert!(!engine_is_device_lost(eng));
+        assert_eq!(engine_last_gpu_error(eng, core::ptr::null_mut(), 0), 0);
+        let mut buf = [b'X' as c_char; 16];
+        assert_eq!(engine_last_gpu_error(eng, buf.as_mut_ptr(), buf.len()), 0);
+        assert_eq!(buf[0], 0);
+        assert_eq!(engine_last_status(), AvppStatus::InvalidArgument as u32);
+        assert_eq!(read_last_error_string(), "sticky_device_lost_check");
+
+        // 2. Null handle returns false / 0 cleanly without clobbering last error.
+        let null_eng: *const AvppEngine = core::ptr::null();
+        assert!(!engine_is_device_lost(null_eng));
+        buf.fill(b'Y' as c_char);
+        assert_eq!(
+            engine_last_gpu_error(null_eng, buf.as_mut_ptr(), buf.len()),
+            0
+        );
+        assert_eq!(buf[0], 0);
+        assert_eq!(engine_last_status(), AvppStatus::InvalidArgument as u32);
+
+        // 3. Corrupt-canary handle (non-zero bad canary and zeroed post-destroy canary).
+        assert!(!engine_is_device_lost(fake_ptr));
+        buf.fill(b'Z' as c_char);
+        assert_eq!(
+            engine_last_gpu_error(fake_ptr, buf.as_mut_ptr(), buf.len()),
+            0
+        );
+        assert_eq!(buf[0], 0);
+        fake_ptr.cast::<u64>().write(0);
+        assert!(!engine_is_device_lost(fake_ptr));
+        assert_eq!(engine_last_gpu_error(fake_ptr, core::ptr::null_mut(), 0), 0);
+        assert_eq!(engine_last_status(), AvppStatus::InvalidArgument as u32);
+
+        // 4. Misaligned non-null pointer rejected before dereference.
+        let misaligned = core::ptr::without_provenance::<AvppEngine>(1);
+        assert!(!engine_is_device_lost(misaligned));
+        buf.fill(b'W' as c_char);
+        assert_eq!(
+            engine_last_gpu_error(misaligned, buf.as_mut_ptr(), buf.len()),
+            0
+        );
+        assert_eq!(buf[0], 0);
+        assert_eq!(engine_last_status(), AvppStatus::InvalidArgument as u32);
+        assert_eq!(read_last_error_string(), "sticky_device_lost_check");
+
+        engine_destroy(eng);
+        assert_eq!(engine_last_status(), AvppStatus::Ok as u32);
     }
 }

@@ -6,7 +6,7 @@ use engine_core::{CanvasSizePreset, ExportFormat, SupportKind};
 
 use crate::convert::{parse_enum, read_c_path, sanitize_f32};
 use crate::guard::{with_engine_mut, with_engine_ref, AvppEngine, AvppEngineBody};
-use crate::status::{set_last_error, status_from_engine_error, AvppStatus};
+use crate::status::{record_engine_error, set_last_error, AvppStatus};
 use crate::types::{AvppCanvasPreset, AvppExportFormat, AvppSupportKind};
 
 /// Switch physical cotton paper support and paper warmth (`0.0..1.0`).
@@ -138,9 +138,8 @@ pub unsafe extern "C" fn engine_save_avpp(
         match eng.inner.save_avpp(&path) {
             Ok(()) => true,
             Err(err) => {
-                let msg = format!("engine_save_avpp failed for `{}`: {err}", path.display());
-                log::warn!("{msg}");
-                set_last_error(status_from_engine_error(&err, false), msg);
+                let context = format!("engine_save_avpp for `{}`", path.display());
+                record_engine_error(&context, &eng.inner, &err, false);
                 false
             }
         }
@@ -170,9 +169,8 @@ pub unsafe extern "C" fn engine_load_avpp(
         match eng.inner.load_avpp(&path) {
             Ok(()) => true,
             Err(err) => {
-                let msg = format!("engine_load_avpp failed for `{}`: {err}", path.display());
-                log::warn!("{msg}");
-                set_last_error(status_from_engine_error(&err, true), msg);
+                let context = format!("engine_load_avpp for `{}`", path.display());
+                record_engine_error(&context, &eng.inner, &err, true);
                 false
             }
         }
@@ -208,9 +206,8 @@ pub unsafe extern "C" fn engine_export_image(
         match eng.inner.export_image(&path, parsed_format) {
             Ok(()) => true,
             Err(err) => {
-                let msg = format!("engine_export_image failed for `{}`: {err}", path.display());
-                log::warn!("{msg}");
-                set_last_error(status_from_engine_error(&err, false), msg);
+                let context = format!("engine_export_image for `{}`", path.display());
+                record_engine_error(&context, &eng.inner, &err, false);
                 false
             }
         }

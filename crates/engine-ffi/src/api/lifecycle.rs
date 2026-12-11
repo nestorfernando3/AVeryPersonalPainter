@@ -9,12 +9,12 @@ use crate::convert::{parse_enum, sanitize_f32};
 #[cfg(target_os = "macos")]
 use crate::guard::RetainedMetalLayer;
 use crate::guard::{
-    destroy_engine, ffi_guard, ffi_guard_no_clear, init_logging_once, is_engine_poisoned,
-    with_engine_mut, AvppEngine,
+    copy_engine_last_gpu_error, destroy_engine, ffi_guard, ffi_guard_no_clear, init_logging_once,
+    is_engine_device_lost, is_engine_poisoned, with_engine_mut, AvppEngine,
 };
 use crate::status::{
-    copy_last_error_message, last_status, set_last_error, status_from_engine_error, AvppStatus,
-    AVPP_ABI_VERSION,
+    copy_last_error_message, last_status, record_engine_error, set_last_error,
+    status_from_engine_error, AvppStatus, AVPP_ABI_VERSION,
 };
 use crate::types::AvppCanvasPreset;
 
@@ -62,6 +62,39 @@ pub unsafe extern "C" fn engine_last_error_message(buf: *mut c_char, buf_len: us
 pub unsafe extern "C" fn engine_is_poisoned(engine: *const AvppEngine) -> bool {
     // SAFETY: Caller guarantees `engine` is null or a valid `AvppEngine` pointer.
     unsafe { is_engine_poisoned(engine) }
+}
+
+/// Return `true` if `engine`'s underlying wgpu GPU device has been lost or destroyed.
+/// Returns `false` safely for null, misaligned, or corrupt handles without clobbering
+/// thread-local FFI error state.
+///
+/// # Safety
+/// `engine` must be null or a valid pointer returned by `engine_create_metal`.
+#[no_mangle]
+pub unsafe extern "C" fn engine_is_device_lost(engine: *const AvppEngine) -> bool {
+    // SAFETY: Caller guarantees `engine` is null or a valid `AvppEngine` pointer.
+    unsafe { is_engine_device_lost(engine) }
+}
+
+/// Copy `engine`'s most recent uncaptured wgpu GPU error or device-lost diagnostic message into
+/// `buf` (NUL-terminated, truncated cleanly on a UTF-8 character boundary to fit within `buf_len`
+/// bytes), without clearing or mutating the calling thread's `engine_last_status()` state.
+///
+/// Returns the total buffer length in bytes needed to store the full message **including** the
+/// trailing NUL byte, or `0` if `engine` is null/invalid or no GPU error has been recorded.
+/// Safe to call with `buf == NULL` or `buf_len == 0` to query the required allocation size.
+///
+/// # Safety
+/// `engine` must be null or a valid pointer returned by `engine_create_metal`.
+/// If `buf` is non-null and `buf_len > 0`, `buf` must point to at least `buf_len` writable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn engine_last_gpu_error(
+    engine: *const AvppEngine,
+    buf: *mut c_char,
+    buf_len: usize,
+) -> usize {
+    // SAFETY: Caller guarantees `engine` is null or valid and `buf` is writable for `buf_len` bytes.
+    unsafe { copy_engine_last_gpu_error(engine, buf, buf_len) }
 }
 
 /// Create a new engine attached to a `CAMetalLayer` pointer (`*mut c_void`).
@@ -165,13 +198,34 @@ pub unsafe extern "C" fn engine_tick_and_render(engine: *mut AvppEngine, dt_sec:
     // SAFETY: Caller guarantees `engine` is null or a valid live `AvppEngine` pointer.
     unsafe {
         with_engine_mut("engine_tick_and_render", engine, false, |eng| {
+            if eng.inner.is_device_lost() {
+                let detail = eng
+                    .inner
+                    .last_gpu_error()
+                    .unwrap_or_else(|| "GPU device lost".to_string());
+                let msg = format!("engine_tick_and_render failed: {detail}");
+                log::error!("{msg}");
+                set_last_error(AvppStatus::GpuError, msg);
+                return false;
+            }
             let dt = sanitize_f32(dt_sec, 1.0 / 60.0).clamp(0.0, 0.1);
             match eng.inner.tick_and_render(dt) {
-                Ok(()) => true,
+                Ok(()) => {
+                    if eng.inner.is_device_lost() {
+                        let detail = eng
+                            .inner
+                            .last_gpu_error()
+                            .unwrap_or_else(|| "GPU device lost".to_string());
+                        let msg = format!("engine_tick_and_render failed: {detail}");
+                        log::error!("{msg}");
+                        set_last_error(AvppStatus::GpuError, msg);
+                        false
+                    } else {
+                        true
+                    }
+                }
                 Err(err) => {
-                    let msg = format!("engine_tick_and_render failed: {err}");
-                    log::warn!("{msg}");
-                    set_last_error(status_from_engine_error(&err, false), msg);
+                    record_engine_error("engine_tick_and_render", &eng.inner, &err, false);
                     false
                 }
             }

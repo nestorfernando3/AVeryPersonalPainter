@@ -8,7 +8,7 @@ use engine_core::{CustomOpacityLevel, PigmentId, PigmentRecipe, ToolKind};
 
 use crate::convert::{decode_p3_transfer_to_linear, parse_enum, read_c_str_lossy, sanitize_f32};
 use crate::guard::{with_engine_mut, with_engine_ref, AvppEngine, AvppEngineBody};
-use crate::status::{set_last_error, status_from_engine_error, AvppStatus};
+use crate::status::{record_engine_error, set_last_error, AvppStatus};
 use crate::types::{
     AvppBrushDynamicsC, AvppCustomOpacityLevel, AvppPigmentId, AvppRecipeC, AvppToolKind,
 };
@@ -121,9 +121,7 @@ pub unsafe extern "C" fn engine_set_custom_pigment(
         {
             Ok(_) => true,
             Err(err) => {
-                let msg = format!("engine_set_custom_pigment failed: {err}");
-                log::warn!("{msg}");
-                set_last_error(status_from_engine_error(&err, false), msg);
+                record_engine_error("engine_set_custom_pigment", &eng.inner, &err, false);
                 false
             }
         }
@@ -282,9 +280,7 @@ pub unsafe extern "C" fn engine_render_brush_preview_rgba8(
                 false
             }
             Err(err) => {
-                let msg = format!("engine_render_brush_preview_rgba8 failed: {err}");
-                log::warn!("{msg}");
-                set_last_error(status_from_engine_error(&err, false), msg);
+                record_engine_error("engine_render_brush_preview_rgba8", &eng.inner, &err, false);
                 false
             }
         }

@@ -7,7 +7,7 @@ use engine_gpu::WatercolorEngine;
 
 use crate::convert::{parse_enum, sanitize_f32};
 use crate::guard::{ffi_guard, with_engine_mut, AvppEngine, AvppEngineBody};
-use crate::status::{set_last_error, status_from_engine_error, AvppStatus};
+use crate::status::{record_engine_error, set_last_error, AvppStatus};
 use crate::types::{AvppMixingTrayMode, AvppRecipeC};
 use crate::MIXING_TRAY_RGBA8_BYTES;
 
@@ -311,9 +311,7 @@ pub unsafe extern "C" fn engine_render_mixing_tray_rgba8(
                 false
             }
             Err(err) => {
-                let msg = format!("engine_render_mixing_tray_rgba8 failed: {err}");
-                log::warn!("{msg}");
-                set_last_error(status_from_engine_error(&err, false), msg);
+                record_engine_error("engine_render_mixing_tray_rgba8", &eng.inner, &err, false);
                 false
             }
         }

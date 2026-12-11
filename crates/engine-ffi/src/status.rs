@@ -3,8 +3,9 @@
 use core::cell::RefCell;
 use core::ffi::c_char;
 use core::slice;
+use std::borrow::Cow;
 
-use engine_gpu::EngineError;
+use engine_gpu::{EngineError, WatercolorEngine};
 
 /// Monotonic C ABI version constant checked by native hosts at startup via `engine_abi_version()`.
 pub const AVPP_ABI_VERSION: u32 = 1;
@@ -101,6 +102,54 @@ pub(crate) fn last_status() -> AvppStatus {
     LAST_ERROR.with(|slot| slot.borrow().status)
 }
 
+/// Copy a UTF-8 diagnostic string into `buf` (NUL-terminated, truncated cleanly on a UTF-8
+/// character boundary to fit within `buf_len` bytes, replacing interior NULs with spaces).
+///
+/// Returns the total buffer length in bytes needed to store the full message **including** the
+/// trailing NUL byte, or `0` when `msg` is empty.
+///
+/// Safe to call with `buf == null` or `buf_len == 0` to query the required allocation size.
+///
+/// # Safety
+/// If `buf` is non-null and `buf_len > 0`, `buf` must point to at least `buf_len` writable bytes.
+pub(crate) unsafe fn copy_utf8_message(msg: &str, buf: *mut c_char, buf_len: usize) -> usize {
+    if msg.is_empty() {
+        if !buf.is_null() && buf_len > 0 {
+            // SAFETY: Caller guarantees `buf` points to at least `buf_len >= 1` writable bytes.
+            unsafe {
+                *buf = 0;
+            }
+        }
+        return 0;
+    }
+
+    let sanitized: Cow<'_, str> = if msg.contains('\0') {
+        Cow::Owned(msg.replace('\0', " "))
+    } else {
+        Cow::Borrowed(msg)
+    };
+    let text = sanitized.as_ref();
+    let needed_with_nul = text.len().saturating_add(1);
+
+    if buf.is_null() || buf_len == 0 {
+        return needed_with_nul;
+    }
+
+    let max_bytes = buf_len - 1;
+    let mut end = text.len().min(max_bytes);
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+
+    // SAFETY: Caller guarantees `buf` is non-null and points to at least `buf_len` writable
+    // `c_char` elements (`u8` has identical size and alignment 1).
+    let dst = unsafe { slice::from_raw_parts_mut(buf.cast::<u8>(), buf_len) };
+    dst[..end].copy_from_slice(&text.as_bytes()[..end]);
+    dst[end] = 0;
+
+    needed_with_nul
+}
+
 /// Copy the current thread's last error message into `buf` (NUL-terminated, truncated cleanly on a
 /// UTF-8 character boundary to fit within `buf_len` bytes).
 ///
@@ -114,37 +163,42 @@ pub(crate) fn last_status() -> AvppStatus {
 pub(crate) unsafe fn copy_last_error_message(buf: *mut c_char, buf_len: usize) -> usize {
     LAST_ERROR.with(|slot| {
         let state = slot.borrow();
-        if state.status == AvppStatus::Ok || state.message.is_empty() {
-            if !buf.is_null() && buf_len > 0 {
-                // SAFETY: Caller guarantees `buf` points to at least `buf_len >= 1` writable bytes.
-                unsafe {
-                    *buf = 0;
-                }
-            }
-            return 0;
-        }
-
-        let msg = state.message.as_str();
-        let needed_with_nul = msg.len().saturating_add(1);
-
-        if buf.is_null() || buf_len == 0 {
-            return needed_with_nul;
-        }
-
-        let max_bytes = buf_len - 1;
-        let mut end = msg.len().min(max_bytes);
-        while end > 0 && !msg.is_char_boundary(end) {
-            end -= 1;
-        }
-
-        // SAFETY: Caller guarantees `buf` is non-null and points to at least `buf_len` writable
-        // `c_char` elements (`u8` has identical size and alignment 1).
-        let dst = unsafe { slice::from_raw_parts_mut(buf.cast::<u8>(), buf_len) };
-        dst[..end].copy_from_slice(&msg.as_bytes()[..end]);
-        dst[end] = 0;
-
-        needed_with_nul
+        let msg = if state.status == AvppStatus::Ok {
+            ""
+        } else {
+            state.message.as_str()
+        };
+        // SAFETY: Caller guarantees `buf` is valid for `buf_len` writable bytes when non-null
+        // and `buf_len > 0`.
+        unsafe { copy_utf8_message(msg, buf, buf_len) }
     })
+}
+
+/// Record an `EngineError` in the calling thread's FFI status/message, promoting to
+/// `AvppStatus::GpuError` and appending `WatercolorEngine::last_gpu_error()` when the GPU device
+/// is lost or a GPU error diagnostic is available.
+pub(crate) fn record_engine_error(
+    context: &str,
+    engine: &WatercolorEngine,
+    err: &EngineError,
+    is_document_load: bool,
+) {
+    let device_lost = engine.is_device_lost();
+    let status = if device_lost {
+        AvppStatus::GpuError
+    } else {
+        status_from_engine_error(err, is_document_load)
+    };
+    let msg = match (device_lost, engine.last_gpu_error()) {
+        (true, Some(gpu_msg)) => format!("{context} failed (GPU device lost: {gpu_msg}): {err}"),
+        (true, None) => format!("{context} failed (GPU device lost): {err}"),
+        (false, Some(gpu_msg)) if status == AvppStatus::GpuError => {
+            format!("{context} failed: {err} (last GPU error: {gpu_msg})")
+        }
+        (false, _) => format!("{context} failed: {err}"),
+    };
+    log::warn!("{msg}");
+    set_last_error(status, msg);
 }
 
 /// Map an internal `EngineError` to the most specific public `AvppStatus`.

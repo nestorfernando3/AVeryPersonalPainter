@@ -895,6 +895,31 @@ uintptr_t engine_last_error_message(char *buf, uintptr_t buf_len);
 bool engine_is_poisoned(const struct AvppEngine *engine);
 
 /**
+ * Return `true` if `engine`'s underlying wgpu GPU device has been lost or destroyed.
+ * Returns `false` safely for null, misaligned, or corrupt handles without clobbering
+ * thread-local FFI error state.
+ *
+ * # Safety
+ * `engine` must be null or a valid pointer returned by `engine_create_metal`.
+ */
+bool engine_is_device_lost(const struct AvppEngine *engine);
+
+/**
+ * Copy `engine`'s most recent uncaptured wgpu GPU error or device-lost diagnostic message into
+ * `buf` (NUL-terminated, truncated cleanly on a UTF-8 character boundary to fit within `buf_len`
+ * bytes), without clearing or mutating the calling thread's `engine_last_status()` state.
+ *
+ * Returns the total buffer length in bytes needed to store the full message **including** the
+ * trailing NUL byte, or `0` if `engine` is null/invalid or no GPU error has been recorded.
+ * Safe to call with `buf == NULL` or `buf_len == 0` to query the required allocation size.
+ *
+ * # Safety
+ * `engine` must be null or a valid pointer returned by `engine_create_metal`.
+ * If `buf` is non-null and `buf_len > 0`, `buf` must point to at least `buf_len` writable bytes.
+ */
+uintptr_t engine_last_gpu_error(const struct AvppEngine *engine, char *buf, uintptr_t buf_len);
+
+/**
  * Create a new engine attached to a `CAMetalLayer` pointer (`*mut c_void`).
  * On macOS, the engine retains a strong Objective-C reference to `metal_layer` until destroyed.
  * Returns null on failure and records the cause in `engine_last_status` / `engine_last_error_message`.
