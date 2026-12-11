@@ -107,3 +107,16 @@ RUSTUP_TOOLCHAIN=stable cargo run --release --locked -p engine-gpu --example rou
 2. **Arquitectura VRAM dispersa en 4K:** la migración de `below_cache_RT` y `above_cache_RT` a atlas dispersos por *tile* más búfer auxiliar compacto `RG16F` y paginación LRU/LZ4 de capas inactivas (`512 MiB` de presupuesto suave para capas inactivas, techo total consciente de memoria de `3 GiB`) elimina el suelo fijo de `1,34 GiB` y hace viable el trabajo 4K multicapa incluso en equipos Apple Silicon de 8 GB de memoria unificada.
 3. **Diferencia entre envío y sincronización GPU:** `tick_and_render` en modo headless no espera un *drawable* de `CAMetalLayer`; operaciones como `step_simulation_headless`, `dry_instantly`, `save_avpp`, `load_avpp`, `export_image`, `render_brush_preview_rgba8` y `render_mixing_tray_rgba8` sí sincronizan por completo con la GPU e incluyen lectura y E/S a disco temporal. Además, `GpuPassTimings` ofrece perfilado GPU nativo por pase cuando el dispositivo habilita `wgpu::Features::TIMESTAMP_QUERY`.
 4. **Seguimiento en CI:** el job `benchmarks` de GitHub Actions ejecuta ambos binarios en modo no bloqueante (`continue-on-error: true`) sobre `macos-15` y publica `perf_bench.json` y `round2_bench.json` como artefactos descargables durante 30 días.
+
+---
+
+## Coste interactivo de un pliego 4K totalmente húmedo (`sim_4k_full_wet_120f`)
+
+Añadido el 2026-12-11 tras corregir la degradación a 30 Hz (`plan_sim_steps`). Mide 120 fotogramas reales a cadencia de pantalla de 60 Hz, cada uno sincronizado con la GPU, sobre un 4K con todos los *tiles* húmedos (cadencia de simulación degradada a 30 Hz).
+
+| Variante | Media / fotograma | p50 | p95 |
+| --- | ---: | ---: | ---: |
+| Antes (2 subpasos CFL por paso a 30 Hz) | 64,8 / 91,4 ms | 60,0 / 86,1 ms | 189,7 / 226,6 ms |
+| Después (1 subpaso por paso, sin deuda) | 52,1 / 18,2 ms | 77,0 / 34,8 ms | 120,7 / 37,4 ms |
+
+> **Advertencia de medición:** las dos parejas A/B se tomaron con la máquina cargada (*load average* entre 8 y 13), y la segunda pasada de «después» coincidió con una ventana más tranquila (`sim_and_composite_2k_30steps` volvió a `9,38 ms`, su valor de referencia). La dirección es consistente en ambas parejas, sobre todo en p95, pero las cifras absolutas deben repetirse en un equipo en reposo.

@@ -290,6 +290,23 @@
         }
       }
     },
+    "A4 H 300": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A4 L 300"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A4 H 300"
+          }
+        }
+      }
+    },
     "A4 Horizontal": {
       "extractionState": "manual",
       "localizations": {
@@ -303,6 +320,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "A4 Horizontal"
+          }
+        }
+      }
+    },
+    "A4 Horizontal · 300 ppp": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A4 Landscape · 300 ppi"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A4 Horizontal · 300 ppp"
           }
         }
       }
@@ -324,6 +358,23 @@
         }
       }
     },
+    "A4 V 300": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A4 P 300"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A4 V 300"
+          }
+        }
+      }
+    },
     "A4 Vertical": {
       "extractionState": "manual",
       "localizations": {
@@ -337,6 +388,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "A4 Vertical"
+          }
+        }
+      }
+    },
+    "A4 Vertical · 300 ppp": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A4 Portrait · 300 ppi"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A4 Vertical · 300 ppp"
           }
         }
       }
@@ -371,6 +439,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Abanico"
+          }
+        }
+      }
+    },
+    "Abre el nivel en Física del estudio para que la gravedad arrastre los lavados.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open the level in Studio Physics so gravity pulls your washes."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abre el nivel en Física del estudio para que la gravedad arrastre los lavados."
           }
         }
       }
@@ -1374,6 +1459,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Bajar capa"
+          }
+        }
+      }
+    },
+    "Bienvenida al estudio": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Welcome to the studio"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bienvenida al estudio"
           }
         }
       }
@@ -2585,6 +2687,23 @@
         }
       }
     },
+    "Cuatro gestos para empezar. Todos los atajos están en la guía (⌘/).": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Four gestures to get started. Every shortcut is in the guide (⌘/)."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cuatro gestos para empezar. Todos los atajos están en la guía (⌘/)."
+          }
+        }
+      }
+    },
     "Cubriente": {
       "extractionState": "manual",
       "localizations": {
@@ -3605,6 +3724,23 @@
         }
       }
     },
+    "El pigmento fluye mientras el papel está húmedo. Pulsa D para secar la capa al instante.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pigment flows while the paper is wet. Press D to dry the layer instantly."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El pigmento fluye mientras el papel está húmedo. Pulsa D para secar la capa al instante."
+          }
+        }
+      }
+    },
     "El útil tiene agua limpia": {
       "extractionState": "manual",
       "localizations": {
@@ -3720,6 +3856,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "Eliminar capa activa"
+          }
+        }
+      }
+    },
+    "Empezar a pintar": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Start painting"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Empezar a pintar"
+          }
+        }
+      }
+    },
+    "Enjuaga el pincel": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rinse the brush"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enjuaga el pincel"
           }
         }
       }
@@ -4740,6 +4910,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Ftalo"
+          }
+        }
+      }
+    },
+    "Fusionando capas…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Merging layers…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fusionando capas…"
           }
         }
       }
@@ -5913,6 +6100,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Imagen exportada"
+          }
+        }
+      }
+    },
+    "Inclina el pliego": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tilt the sheet"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inclina el pliego"
           }
         }
       }
@@ -7600,6 +7804,23 @@
         }
       }
     },
+    "No se pudo fusionar la capa": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not merge the layer"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo fusionar la capa"
+          }
+        }
+      }
+    },
     "No se pudo guardar «%@»": {
       "extractionState": "manual",
       "localizations": {
@@ -7630,6 +7851,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "No se pudo restaurar la recuperación automática"
+          }
+        }
+      }
+    },
+    "No se pudo secar la capa": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not dry the layer"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo secar la capa"
           }
         }
       }
@@ -8603,6 +8841,23 @@
         }
       }
     },
+    "Pinta con agua real": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paint with real water"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pinta con agua real"
+          }
+        }
+      }
+    },
     "Pirrol": {
       "extractionState": "manual",
       "localizations": {
@@ -8888,6 +9143,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "Presión"
+          }
+        }
+      }
+    },
+    "Pulsa I sobre el lienzo para recuperar los pigmentos de una mezcla.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Press I on the canvas to recover the pigments of a mix."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pulsa I sobre el lienzo para recuperar los pigmentos de una mezcla."
+          }
+        }
+      }
+    },
+    "Pulsa W para lavar el útil en el vaso de agua antes de cambiar de color.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Press W to rinse the tool in the water jar before switching colors."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pulsa W para lavar el útil en el vaso de agua antes de cambiar de color."
           }
         }
       }
@@ -10201,6 +10490,40 @@
         }
       }
     },
+    "Secado instantáneo": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instant drying"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Secado instantáneo"
+          }
+        }
+      }
+    },
+    "Secando la capa…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Drying layer…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Secando la capa…"
+          }
+        }
+      }
+    },
     "Secar": {
       "extractionState": "manual",
       "localizations": {
@@ -10932,6 +11255,23 @@
         }
       }
     },
+    "Toma la receta del papel": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pick the recipe from the paper"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toma la receta del papel"
+          }
+        }
+      }
+    },
     "Tono +": {
       "extractionState": "manual",
       "localizations": {
@@ -11302,6 +11642,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Ver pliego al 100 % real"
+          }
+        }
+      }
+    },
+    "Ver todos los atajos": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "See all shortcuts"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ver todos los atajos"
           }
         }
       }

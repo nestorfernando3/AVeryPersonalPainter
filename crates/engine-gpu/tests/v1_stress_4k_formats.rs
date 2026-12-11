@@ -296,6 +296,18 @@ fn non_square_canvas_formats_corners_graphite_merge_and_avpp() {
             2048u32,
             "3x2_landscape",
         ),
+        (
+            CanvasSizePreset::CanvasA4Portrait300,
+            2496u32,
+            3520u32,
+            "a4_portrait_300ppi",
+        ),
+        (
+            CanvasSizePreset::CanvasA4Landscape300,
+            3520u32,
+            2496u32,
+            "a4_landscape_300ppi",
+        ),
     ];
 
     for (preset, expected_w, expected_h, tag) in presets {

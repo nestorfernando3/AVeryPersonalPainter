@@ -279,6 +279,33 @@ private actor EngineFileIOActor {
         return Self.captureOutcome(ok: ok, handle: handle, fallbackContext: "engine_save_avpp")
     }
 
+    func dryInstantly(handleAddress: UInt) -> EngineFileIOOutcome {
+        guard let handle = OpaquePointer(bitPattern: handleAddress) else {
+            return EngineFileIOOutcome(
+                result: .failure(.engineNotAttached(operation: StudioL10n.string("Secado instantáneo"))),
+                isPoisoned: false,
+                isDeviceLost: false,
+                gpuDiagnostic: nil
+            )
+        }
+        engine_dry_instantly(handle)
+        let healthy = !engine_is_poisoned(handle) && !engine_is_device_lost(handle)
+        return Self.captureOutcome(ok: healthy, handle: handle, fallbackContext: "engine_dry_instantly")
+    }
+
+    func mergeLayerDown(handleAddress: UInt, index: UInt32) -> EngineFileIOOutcome {
+        guard let handle = OpaquePointer(bitPattern: handleAddress) else {
+            return EngineFileIOOutcome(
+                result: .failure(.engineNotAttached(operation: StudioL10n.string("Fusionar hacia abajo"))),
+                isPoisoned: false,
+                isDeviceLost: false,
+                gpuDiagnostic: nil
+            )
+        }
+        let ok = engine_merge_layer_down(handle, index)
+        return Self.captureOutcome(ok: ok, handle: handle, fallbackContext: "engine_merge_layer_down")
+    }
+
     func loadAvpp(handleAddress: UInt, path: String) -> EngineFileIOOutcome {
         guard let handle = OpaquePointer(bitPattern: handleAddress) else {
             return EngineFileIOOutcome(
@@ -467,7 +494,7 @@ public final class StrokeSampleRingBuffer {
 
     private let storage: UnsafeMutableBufferPointer<StrokeSampleC>
     private var head: Int = 0
-    private var count: Int = 0
+    public private(set) var count: Int = 0
 
     public init() {
         let ptr = UnsafeMutablePointer<StrokeSampleC>.allocate(capacity: Self.capacity)
@@ -1161,11 +1188,23 @@ public final class EngineBridge {
 
     public func enqueueStrokeSample(_ sample: StrokeSampleC) {
         if sampleRing.isFull {
+            if activeHandle == nil && isPerformingBackgroundIO {
+                // Engine leased to background I/O: never overwrite buffered samples of an
+                // in-flight stroke; keep them losslessly until the lease returns.
+                leaseOverflowSamples.append(sample)
+                return
+            }
             drainStrokeSamples()
         }
         sampleRing.append(sample)
         onCanvasNeedsRedraw?()
     }
+
+    /// Samples received while the ring was full during a background-I/O lease (drained after the ring).
+    private var leaseOverflowSamples: [StrokeSampleC] = []
+
+    /// Samples currently buffered while the engine is leased (ring + overflow); exposed for tests.
+    public var bufferedStrokeSampleCount: Int { sampleRing.count + leaseOverflowSamples.count }
 
     public func drainStrokeSamples() {
         guard let handle = activeHandle else {
@@ -1176,6 +1215,14 @@ public final class EngineBridge {
         }
         sampleRing.drain { ptr, count in
             engine_push_stroke_samples(handle, ptr, UInt(count))
+        }
+        if !leaseOverflowSamples.isEmpty {
+            leaseOverflowSamples.withUnsafeBufferPointer { buf in
+                if let base = buf.baseAddress {
+                    engine_push_stroke_samples(handle, base, UInt(buf.count))
+                }
+            }
+            leaseOverflowSamples.removeAll(keepingCapacity: false)
         }
     }
 
@@ -1614,6 +1661,7 @@ public final class EngineBridge {
 
         if clearSamplesBeforeLease {
             sampleRing.clear()
+            leaseOverflowSamples.removeAll()
         } else {
             drainStrokeSamples()
         }
@@ -1634,6 +1682,8 @@ public final class EngineBridge {
             returnedBox?.destroyNow()
         } else {
             handleBox = returnedBox
+            // Flush strokes buffered during the lease in order (ring first, then overflow).
+            drainStrokeSamples()
         }
 
         if case .failure(let error) = outcome.result {
@@ -1653,6 +1703,31 @@ public final class EngineBridge {
             reportHealthFailureOnce(healthError)
         }
         return outcome.result
+    }
+
+    /// Off-main-thread instant drying: on a fully wet 4K sheet `engine_dry_instantly` takes
+    /// seconds of GPU work, which must never freeze `@MainActor` (no spinning cursor).
+    public func dryInstantlyAsync() async -> Result<Void, EngineError> {
+        let result = await performSerializedBackgroundIO(
+            operationName: StudioL10n.string("Secado instantáneo"),
+            clearSamplesBeforeLease: false
+        ) { actor, handleAddress in
+            await actor.dryInstantly(handleAddress: handleAddress)
+        }
+        onCanvasNeedsRedraw?()
+        return result
+    }
+
+    /// Off-main-thread merge-down (the engine dries the active layer before baking it below).
+    public func mergeLayerDownAsync(at index: UInt32) async -> Result<Void, EngineError> {
+        let result = await performSerializedBackgroundIO(
+            operationName: StudioL10n.string("Fusionar hacia abajo"),
+            clearSamplesBeforeLease: false
+        ) { actor, handleAddress in
+            await actor.mergeLayerDown(handleAddress: handleAddress, index: index)
+        }
+        onCanvasNeedsRedraw?()
+        return result
     }
 
     /// Non-blocking off-main-thread `.avpp` save returning structured Rust diagnostics on error.

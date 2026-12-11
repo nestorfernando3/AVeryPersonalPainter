@@ -61,6 +61,8 @@ const fn canvas_preset_dims_const(preset: engine_core::CanvasSizePreset) -> (u32
         engine_core::CanvasSizePreset::CanvasA4Portrait => (2048, 2880),
         engine_core::CanvasSizePreset::CanvasA4Landscape => (2880, 2048),
         engine_core::CanvasSizePreset::Canvas3x2Landscape => (3072, 2048),
+        engine_core::CanvasSizePreset::CanvasA4Portrait300 => (2496, 3520),
+        engine_core::CanvasSizePreset::CanvasA4Landscape300 => (3520, 2496),
     }
 }
 
@@ -69,12 +71,14 @@ const fn canvas_preset_tile_count_const(preset: engine_core::CanvasSizePreset) -
     w.div_ceil(TILE_SIZE) * h.div_ceil(TILE_SIZE)
 }
 
-const ALL_CANVAS_PRESETS: [engine_core::CanvasSizePreset; 5] = [
+const ALL_CANVAS_PRESETS: [engine_core::CanvasSizePreset; 7] = [
     engine_core::CanvasSizePreset::Canvas2K,
     engine_core::CanvasSizePreset::Canvas4K,
     engine_core::CanvasSizePreset::CanvasA4Portrait,
     engine_core::CanvasSizePreset::CanvasA4Landscape,
     engine_core::CanvasSizePreset::Canvas3x2Landscape,
+    engine_core::CanvasSizePreset::CanvasA4Portrait300,
+    engine_core::CanvasSizePreset::CanvasA4Landscape300,
 ];
 
 const _: () = {

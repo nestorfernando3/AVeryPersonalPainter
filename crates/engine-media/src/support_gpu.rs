@@ -289,9 +289,10 @@ impl SupportGpuResources {
     /// Snapshot the current calibrated [`SupportDescriptor`] (interior-mutable so shared `Arc`s
     /// update live paper warmth without regenerating 1024² maps).
     pub fn descriptor(&self) -> SupportDescriptor {
+        // A poisoned lock still holds a valid plain-data descriptor; recover it rather than panic.
         self.descriptor
             .read()
-            .expect("support descriptor lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
     }
 
@@ -299,9 +300,10 @@ impl SupportGpuResources {
     /// without re-uploading 1024² maps or recreating BindGroups. Re-bakes the `256x256` macro-noise
     /// map in-place only if `desc.seed` actually changed.
     pub fn write_descriptor_uniform(&self, queue: &wgpu::Queue, desc: &SupportDescriptor) {
-        if let Ok(mut guard) = self.descriptor.write() {
-            *guard = desc.clone();
-        }
+        *self
+            .descriptor
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = desc.clone();
         self.rebake_macro_noise_if_seed_changed(queue, desc.seed as u32);
         let uniform = Self::build_uniform(desc, self.height_bias, self.height_gain);
         queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniform));
@@ -309,7 +311,10 @@ impl SupportGpuResources {
 
     pub fn update_scale_and_seed(&self, queue: &wgpu::Queue, px_per_mm: f32, seed: u64) {
         let desc = {
-            let mut guard = self.descriptor.write().expect("support descriptor lock");
+            let mut guard = self
+                .descriptor
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             guard.px_per_mm = px_per_mm;
             guard.seed = seed;
             guard.clone()

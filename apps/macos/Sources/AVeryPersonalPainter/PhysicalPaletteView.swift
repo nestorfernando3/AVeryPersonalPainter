@@ -378,13 +378,13 @@ struct PhysicalPaletteView: View {
 
                 VStack(spacing: 1) {
                     Text(pigment.shortDisplayName)
-                        .font(.system(size: 8.3, weight: isSelected ? .semibold : .medium))
+                        .font(.system(size: 10, weight: isSelected ? .semibold : .medium))
                         .foregroundStyle(isSelected ? .primary : .secondary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.72)
 
                     Text(pigment.code)
-                        .font(.system(size: 7.2, weight: .medium, design: .monospaced))
+                        .font(.system(size: 9, weight: .medium, design: .monospaced))
                         .foregroundStyle(isSelected ? accentForeground : .secondary.opacity(0.85))
                         .lineLimit(1)
                         .minimumScaleFactor(0.70)
@@ -427,7 +427,7 @@ struct PhysicalPaletteView: View {
 
     private func traitMicroBadge(_ letter: String) -> some View {
         Text(letter)
-            .font(.system(size: 7.2, weight: .bold, design: .rounded))
+            .font(.system(size: 9, weight: .bold, design: .rounded))
             .foregroundStyle(.white)
             .padding(.horizontal, 2.8)
             .padding(.vertical, 0.8)
@@ -743,6 +743,7 @@ struct PhysicalPaletteView: View {
                     .foregroundStyle(accentForeground)
                     .frame(width: 20, height: 20)
                     .background(accentForeground.opacity(colorScheme == .dark ? 0.26 : 0.16), in: Circle())
+                    .atelierHitTarget()
             }
             .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.90))
             .help(StudioL10n.string("Guardar nombre"))
@@ -755,6 +756,7 @@ struct PhysicalPaletteView: View {
                     .foregroundStyle(.secondary)
                     .frame(width: 20, height: 20)
                     .background(Color.primary.opacity(0.08), in: Circle())
+                    .atelierHitTarget()
             }
             .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.90))
             .help(StudioL10n.string("Cancelar renombrado"))
@@ -1105,7 +1107,7 @@ private struct SavedMixtureMiniWellView: View {
                     )
                     .overlay(
                         Image(systemName: "plus")
-                            .font(.system(size: 7.5, weight: .semibold))
+                            .font(.system(size: 9, weight: .semibold))
                             .foregroundStyle(
                                 isHovered
                                     ? accentForeground

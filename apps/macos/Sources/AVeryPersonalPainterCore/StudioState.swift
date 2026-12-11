@@ -353,6 +353,10 @@ public final class StudioModel {
         get { chrome.cursorStyle }
         set { chrome.cursorStyle = newValue }
     }
+    public var isWelcomeVisible: Bool { chrome.isWelcomeVisible }
+    public func dismissWelcome() { chrome.dismissWelcome() }
+    public func showWelcome() { chrome.showWelcome() }
+
     public var showTelemetryHUD: Bool {
         get { chrome.showTelemetryHUD }
         set { chrome.showTelemetryHUD = newValue }
@@ -523,6 +527,7 @@ public final class StudioModel {
     }
     public var activeFileOperation: FileOperationProgress? { documentController.activeFileOperation }
     public var isFileOperationInProgress: Bool { documentController.isFileOperationInProgress }
+    public var isPausedSheetVeilVisible: Bool { documentController.isPausedSheetVeilVisible }
     public var pendingErrorAlert: StudioErrorAlertState? {
         get { documentController.pendingErrorAlert }
         set { documentController.pendingErrorAlert = newValue }
@@ -1563,10 +1568,43 @@ public final class StudioModel {
         refreshLayersFromEngine()
     }
 
+    /// Wet tiles above which instant drying runs off `@MainActor` (≈0,6 ms of GPU work per wet
+    /// tile on Apple Silicon: 48 tiles stay under ~30 ms and are dried synchronously).
+    public static let synchronousDryWetTileLimit: UInt32 = 48
+
     public func dryInstantly() {
         paperHumidity = 0.0
-        engineBridge.dryInstantly()
         markDocumentDirty()
+        let wetTiles = engineBridge.pollTelemetry().activeTiles
+        guard wetTiles > Self.synchronousDryWetTileLimit else {
+            engineBridge.dryInstantly()
+            finishDryInstantly()
+            return
+        }
+        Task { @MainActor [weak self] in
+            await self?.dryInstantlyInBackground()
+        }
+    }
+
+    /// Dries the active layer off `@MainActor` behind the progress pill (canvas input paused).
+    @discardableResult
+    public func dryInstantlyInBackground() async -> Result<Void, EngineError> {
+        paperHumidity = 0.0
+        let result = await documentController.performExclusiveEngineOperation(kind: .drying) {
+            await engineBridge.dryInstantlyAsync()
+        }
+        switch result {
+        case .success:
+            markDocumentDirty()
+            finishDryInstantly()
+        case .failure(let error):
+            refreshLayersFromEngine()
+            showToast(message: StudioL10n.string("No se pudo secar la capa"), detail: error.localizedDescription)
+        }
+        return result
+    }
+
+    private func finishDryInstantly() {
         refreshLayersFromEngine()
         showToast(message: StudioL10n.string("Secado físico completado"), detail: nil)
     }
@@ -1749,11 +1787,28 @@ public final class StudioModel {
 
     public func mergeLayerDown(at index: Int) {
         guard index > 0 else { return }
-        if engineBridge.mergeLayerDown(at: UInt32(index)) {
-            markDocumentDirty()
-            refreshLayersFromEngine()
-            showToast(message: StudioL10n.string("Capa fusionada hacia abajo"), detail: nil)
+        Task { @MainActor [weak self] in
+            await self?.mergeLayerDownInBackground(at: index)
         }
+    }
+
+    /// Merges a layer down off `@MainActor`: the engine first dries the layer, which takes
+    /// seconds on a wet 4K sheet.
+    @discardableResult
+    public func mergeLayerDownInBackground(at index: Int) async -> Result<Void, EngineError> {
+        guard index > 0 else { return .failure(.operationAlreadyInProgress()) }
+        let result = await documentController.performExclusiveEngineOperation(kind: .mergingLayers) {
+            await engineBridge.mergeLayerDownAsync(at: UInt32(index))
+        }
+        refreshLayersFromEngine()
+        switch result {
+        case .success:
+            markDocumentDirty()
+            showToast(message: StudioL10n.string("Capa fusionada hacia abajo"), detail: nil)
+        case .failure(let error):
+            showToast(message: StudioL10n.string("No se pudo fusionar la capa"), detail: error.localizedDescription)
+        }
+        return result
     }
 
     public func duplicateActiveLayer() { duplicateLayer(at: activeLayerIndex) }

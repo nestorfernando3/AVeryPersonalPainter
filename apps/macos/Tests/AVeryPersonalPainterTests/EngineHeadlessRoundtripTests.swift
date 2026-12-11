@@ -835,6 +835,84 @@ struct EngineHeadlessRoundtripTests {
 
     // MARK: - 7. Headless Lifecycle, ABI Enforcement & Recreation
 
+    @Test("Instant drying and merge-down of a fully wet sheet run off the main actor and release the handle")
+    func dryAndMergeDownRunInBackgroundLease() async throws {
+        let bridge = try await makeHeadlessBridge(preset: .preset2K)
+        defer { bridge.shutdown() }
+
+        // Fully wet sheet: far above the synchronous-drying threshold.
+        bridge.wetEntireSupport(amount: 1.0)
+        _ = bridge.tickAndRender(dtSec: 1.0 / 60.0)
+        let wet = bridge.pollTelemetry().activeTiles
+        #expect(wet > StudioModel.synchronousDryWetTileLimit)
+
+        let dryResult = await bridge.dryInstantlyAsync()
+        if case .failure(let error) = dryResult {
+            Issue.record("dryInstantlyAsync failed: \(error.userFacingDiagnosticDetail)")
+        }
+        #expect(!bridge.isPerformingBackgroundIO)
+        #expect(bridge.isAttached)
+        _ = bridge.tickAndRender(dtSec: 1.0 / 60.0)
+        #expect(bridge.pollTelemetry().activeTiles == 0)
+
+        // Merge a wet upper layer down in the background lease.
+        let upper = bridge.addLayer(name: "Lavado húmedo")
+        #expect(upper == 1)
+        #expect(bridge.selectLayer(at: 1))
+        bridge.wetEntireSupport(amount: 1.0)
+        let mergeResult = await bridge.mergeLayerDownAsync(at: 1)
+        if case .failure(let error) = mergeResult {
+            Issue.record("mergeLayerDownAsync failed: \(error.userFacingDiagnosticDetail)")
+        }
+        #expect(bridge.layerCount() == 1)
+        #expect(!bridge.isPerformingBackgroundIO)
+        #expect(!bridge.isPoisoned)
+
+        // Merging the bottom layer is rejected cleanly without poisoning the engine.
+        let invalid = await bridge.mergeLayerDownAsync(at: 0)
+        if case .success = invalid {
+            Issue.record("mergeLayerDownAsync(at: 0) unexpectedly succeeded")
+        }
+        #expect(!bridge.isPoisoned)
+        #expect(bridge.isAttached)
+    }
+
+    @Test("Stroke samples arriving during a background lease are kept beyond the ring capacity and flushed after")
+    func leasedStrokeSamplesAreKeptLosslessly() async throws {
+        let bridge = try await makeHeadlessBridge(preset: .preset2K)
+        defer { bridge.shutdown() }
+
+        bridge.wetEntireSupport(amount: 1.0)
+        let lease = Task { @MainActor in await bridge.dryInstantlyAsync() }
+        var spins = 0
+        while !bridge.isPerformingBackgroundIO && spins < 1000 {
+            await Task.yield()
+            spins += 1
+        }
+        #expect(bridge.isPerformingBackgroundIO)
+
+        // Synchronous main-actor enqueues cannot race the lease return, so this is deterministic.
+        let total = StrokeSampleRingBuffer.capacity + 500
+        for i in 0..<total {
+            let phase: StrokePhaseChoice = i == 0 ? .down : (i == total - 1 ? .up : .move)
+            bridge.enqueueStrokeSample(
+                makeStrokeSample(
+                    x: 400 + Float(i % 800),
+                    y: 1024,
+                    pressure: 0.6,
+                    timeSec: 10.0 + Double(i) / 240.0,
+                    phase: phase
+                )
+            )
+        }
+        #expect(bridge.bufferedStrokeSampleCount == total)
+
+        _ = await lease.value
+        #expect(!bridge.isPerformingBackgroundIO)
+        #expect(bridge.bufferedStrokeSampleCount == 0)
+        #expect(!bridge.isPoisoned)
+    }
+
     @Test("Headless initialization creates GPU engine without CAMetalLayer, enforces ABI, and recreates cleanly")
     func headlessInitABIAndRecreation() async throws {
         // Verify ABI mismatch is rejected before calling into Rust engine creation (sync + async).

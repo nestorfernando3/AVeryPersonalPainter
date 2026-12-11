@@ -177,6 +177,8 @@ enum AvppCanvasPreset
     AvppCanvasPreset_CanvasA4Portrait = 2,
     AvppCanvasPreset_CanvasA4Landscape = 3,
     AvppCanvasPreset_Canvas3x2Landscape = 4,
+    AvppCanvasPreset_CanvasA4Portrait300 = 5,
+    AvppCanvasPreset_CanvasA4Landscape300 = 6,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L

@@ -6,6 +6,24 @@ Todos los cambios relevantes de **AVeryPersonalPainter** se documentan en este a
 
 ## [Unreleased]
 
+### Regresiones conocidas
+- **Coste de la simulación física completa (Ola 2):** `sim_and_composite_2k_30steps` pasó de `88,7 ms` a `286,4 ms` (`9,55 ms`/paso) y `dry_instantly_4k_full_wet` de `1.319 ms` a `2.433 ms`, por el agua `f32`, la difusión capilar Curtis §4.3 y el solver RB-GS SOR. Ver [`docs/perf.md`](./docs/perf.md) y el benchmark `sim_4k_full_wet_120f`.
+
+### Auditoría 2026-12-11 · segunda ronda
+- **E/S sin pérdida de trazos:** durante guardar, abrir, exportar, secar o fusionar se rechazan los trazos nuevos, las muestras de un trazo en curso se conservan sin límite y el lienzo muestra un velo si la operación dura más de 350 ms.
+- **Deshacer de propiedades de capa:** opacidad, visibilidad, bloqueo, modo de fusión y nombre; un arrastre continuo de opacidad cuenta como un solo paso.
+- **Formatos A4 a 300 ppp:** `A4 Vertical · 300 ppp` (`2496×3520`) y `A4 Horizontal · 300 ppp` (`3520×2496`).
+- **Localización con fuente única:** `scripts/sync-localization.py` genera los `.strings` desde `Localizable.xcstrings` y CI comprueba que no diverjan.
+- **Legibilidad y accesibilidad:** escala tipográfica con cuerpo de 12 pt y suelo de 10 pt; áreas de clic mínimas de 24 × 24 pt en botones de icono.
+- **Bienvenida en el primer arranque** con cuatro gestos del estudio, reabrible desde Ayuda.
+- **Autoguardado** que reintenta cada 3 s si coincide con un trazo, en lugar de esperar otro minuto.
+- **Robustez:** los hilos de inicialización y los bloqueos envenenados ya no provocan pánicos; devuelven error o recuperan el estado.
+- **Benchmark `sim_4k_full_wet_120f`** y [ADR-0007](./docs/adr/0007-single-window-single-document-v1.md) (ventana única).
+
+### Rendimiento bajo carga (auditoría 2026-12-11)
+- **Degradación de simulación con coste acotado:** con la cadencia reducida a `30 Hz` (4K con más del 65 % de *tiles* húmedos) cada paso avanza `1/60 s` de tiempo físico y cuesta un único subpaso CFL; antes los subpasos anulaban el ahorro. Bajo carga el lavado evoluciona a cámara lenta. Los fotogramas lentos (más de 1,5 periodos) codifican un solo paso y descartan la deuda acumulada.
+- **Secado instantáneo y fusión hacia abajo fuera del hilo principal:** se ejecutan en el préstamo exclusivo del motor con indicador de progreso; el secado de 48 *tiles* húmedos o menos sigue siendo síncrono.
+
 ### Seguridad e integridad de datos (Fase 0 y Fase 1)
 - **Carga `.avpp` 100 % transaccional y pila de capas no vacía (`LayerStack<T>`):** `load_avpp` decodifica, migra (`migrate_manifest`) y valida todo el archivo fuera de línea antes de intercambiar el estado vivo; un documento corrupto o truncado nunca vacía ni destruye la obra abierta.
 - **LZ4 estrictamente acotado y presupuestos globales (`ArchiveBudgets`):** eliminado todo uso de `decompress_size_prepended` en código de producción (`mixing_tray.rs`, `snapshot.rs`, `document.rs`), con límites estrictos (`MAX_LAYERS = 32`, `MAX_ARCHIVE_ENTRIES = 512`, `2 GiB` totales descomprimidos), validación cruzada de preset/dimensiones/`tile_idx`/slots personalizados, `AVPP_SCHEMA_VERSION` consistente al guardar y `sync_all` del directorio padre tras el `rename` atómico.

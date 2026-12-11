@@ -304,6 +304,20 @@ public final class ChromeState {
     public var aboutShowsLicense: Bool = false
     public var isEditingTextField: Bool = false
 
+    /// First-launch welcome card with a few physical-studio tips (dismissed once, reopenable from Help).
+    public var isWelcomeVisible: Bool = false
+
+    public static let welcomeSeenDefaultsKey = "avpp.hasSeenWelcome"
+
+    public func dismissWelcome() {
+        isWelcomeVisible = false
+        userDefaults.set(true, forKey: Self.welcomeSeenDefaultsKey)
+    }
+
+    public func showWelcome() {
+        isWelcomeVisible = true
+    }
+
     public var radialMenu: RadialMenuState = RadialMenuState()
     public var optionDragHUD: OptionDragHUDState?
     public var toast: StudioToast?
@@ -319,6 +333,8 @@ public final class ChromeState {
 
         let savedCursor = userDefaults.string(forKey: "avpp.cursorStyle")
         self.cursorStyle = savedCursor.flatMap { CursorStyleChoice(rawValue: $0) } ?? .brushContour
+
+        self.isWelcomeVisible = !userDefaults.bool(forKey: Self.welcomeSeenDefaultsKey)
 
         if userDefaults.object(forKey: "avpp.showTelemetryHUD") != nil {
             self.showTelemetryHUD = userDefaults.bool(forKey: "avpp.showTelemetryHUD")
@@ -455,6 +471,10 @@ public final class ChromeState {
             performStudioAnimation(.snappy(duration: 0.20)) {
                 isPaletteOpen = false
             }
+            return true
+        }
+        if isWelcomeVisible {
+            dismissWelcome()
             return true
         }
         return false

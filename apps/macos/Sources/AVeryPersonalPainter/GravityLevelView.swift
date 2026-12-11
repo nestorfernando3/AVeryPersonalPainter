@@ -83,7 +83,7 @@ struct GravityLevelView: View {
                         Text(StudioL10n.string("O"))
                             .position(x: cardinalInset, y: center.y)
                     }
-                    .font(.system(size: 7.5, weight: .semibold, design: .rounded))
+                    .font(.system(size: 9, weight: .semibold, design: .rounded))
                     .foregroundStyle(.secondary.opacity(0.65))
                     .allowsHitTesting(false)
 

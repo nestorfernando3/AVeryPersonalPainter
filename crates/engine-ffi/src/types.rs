@@ -90,6 +90,8 @@ pub enum AvppCanvasPreset {
     CanvasA4Portrait = 2,
     CanvasA4Landscape = 3,
     Canvas3x2Landscape = 4,
+    CanvasA4Portrait300 = 5,
+    CanvasA4Landscape300 = 6,
 }
 
 /// Viewport visualization mode for C ABI.

@@ -1521,6 +1521,28 @@ struct StudioModelTests {
         #expect(model.dismissActiveOverlayOnEscape())
         #expect(!model.isPaletteOpen)
 
+        // Clean defaults show the first-launch welcome card; Escape closes it last.
+        #expect(model.isWelcomeVisible)
+        #expect(model.dismissActiveOverlayOnEscape())
+        #expect(!model.isWelcomeVisible)
+
         #expect(!model.dismissActiveOverlayOnEscape())
+    }
+
+    @Test("Welcome card shows on first launch only and can be reopened from Help")
+    func welcomeCardFirstLaunchPersistence() {
+        let suiteName = "avpp.tests.welcome.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let first = ChromeState(userDefaults: defaults)
+        #expect(first.isWelcomeVisible)
+        first.dismissWelcome()
+        #expect(!first.isWelcomeVisible)
+
+        let relaunch = ChromeState(userDefaults: defaults)
+        #expect(!relaunch.isWelcomeVisible)
+        relaunch.showWelcome()
+        #expect(relaunch.isWelcomeVisible)
     }
 }

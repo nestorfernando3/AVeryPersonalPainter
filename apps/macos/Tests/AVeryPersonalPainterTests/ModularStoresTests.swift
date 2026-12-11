@@ -324,6 +324,11 @@ struct ModularStoresTests {
 
         #expect(chrome.dismissActiveOverlayOnEscape() == true)
         #expect(!chrome.isPaletteOpen)
+
+        // First-launch welcome card is the last overlay Escape closes, and stays dismissed.
+        #expect(chrome.isWelcomeVisible)
+        #expect(chrome.dismissActiveOverlayOnEscape() == true)
+        #expect(!chrome.isWelcomeVisible)
         #expect(chrome.dismissActiveOverlayOnEscape() == false)
 
         // Focus mode toggles cleanly
