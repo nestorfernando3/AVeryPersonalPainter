@@ -14,7 +14,7 @@ use engine_core::{
 };
 use engine_stroke::{
     FootprintDab, DAB_FLAG_DRY_MEDIA, DAB_FLAG_ERASE_GRAPHITE, DAB_FLAG_GOUACHE_BODY,
-    DAB_FLAG_LIFTING,
+    DAB_FLAG_LIFTING, DAB_FLAG_MASK_APPLY, DAB_FLAG_MASK_REMOVE,
 };
 use glam::Vec2;
 
@@ -29,6 +29,29 @@ use crate::{
 };
 
 pub const COMMON_WGSL: &str = include_str!("shaders/common.wgsl");
+
+/// GPU pass a footprint dab is routed to inside `apply_dabs`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum DabRoute {
+    Watercolor,
+    Graphite,
+    /// Masking-fluid apply/remove (ADR-0009): writes only the `R8` reserve channel.
+    Mask,
+}
+
+/// `true` when `dab` applies or removes masking fluid (ADR-0009).
+#[inline]
+pub fn is_mask_dab(dab: &FootprintDab) -> bool {
+    (dab.flags & (DAB_FLAG_MASK_APPLY | DAB_FLAG_MASK_REMOVE)) != 0
+        || dab.tool_kind == ToolKind::MaskingFluid as u32
+        || dab.tool_kind == ToolKind::MaskRemover as u32
+}
+
+/// `true` when `dab` rubs masking fluid off (ADR-0009).
+#[inline]
+pub fn is_mask_remove_dab(dab: &FootprintDab) -> bool {
+    (dab.flags & DAB_FLAG_MASK_REMOVE) != 0 || dab.tool_kind == ToolKind::MaskRemover as u32
+}
 const BRUSH_DAB_WGSL: &str = include_str!("shaders/brush_dab.wgsl");
 const GRAPHITE_DAB_WGSL: &str = include_str!("shaders/graphite_dab.wgsl");
 const FLUID_HALF_WGSL: &str = include_str!("shaders/fluid_half.wgsl");
@@ -171,6 +194,8 @@ pub struct WatercolorPipelines {
 
     graphite_bgl: wgpu::BindGroupLayout,
     graphite_dab_pipeline: wgpu::ComputePipeline,
+    /// Masking-fluid apply/remove dab (ADR-0009), sharing the graphite bind group layout.
+    mask_dab_pipeline: wgpu::ComputePipeline,
 
     fluid_half_bgl: wgpu::BindGroupLayout,
     fluid_half_advect_pipeline: wgpu::ComputePipeline,
@@ -232,6 +257,7 @@ impl WatercolorPipelines {
                 bgl_sampler(19),
                 bgl_storage(20, false),
                 bgl_tex2d(21),
+                bgl_storage(22, true),
             ],
         });
         let dab_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -265,6 +291,7 @@ impl WatercolorPipelines {
                 bgl_tex2d(7),
                 bgl_sampler(8),
                 bgl_tex2d(9),
+                bgl_storage(10, false),
             ],
         });
         let graphite_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -274,6 +301,8 @@ impl WatercolorPipelines {
         });
         let graphite_dab_pipeline =
             make_compute_pipeline(device, "apply_graphite_dab", &graphite_pl, &graphite_module);
+        let mask_dab_pipeline =
+            make_compute_pipeline(device, "apply_mask_dab", &graphite_pl, &graphite_module);
 
         let fluid_half_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("fluid_half_bgl"),
@@ -290,6 +319,7 @@ impl WatercolorPipelines {
                 bgl_sampler(9),
                 bgl_storage(10, true),
                 bgl_tex2d(11),
+                bgl_storage(12, true),
             ],
         });
         let fluid_half_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -340,6 +370,7 @@ impl WatercolorPipelines {
                 bgl_storage(12, true),
                 bgl_storage(13, false),
                 bgl_tex2d(14),
+                bgl_storage(15, true),
             ],
         });
         let fluid_full_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -374,6 +405,7 @@ impl WatercolorPipelines {
                 bgl_sampler(14),
                 bgl_storage(15, true),
                 bgl_tex2d(16),
+                bgl_storage(17, true),
             ],
         });
         let pigment_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -411,10 +443,11 @@ impl WatercolorPipelines {
             make_bank_buf(3),
         ];
 
-        // Fused multi-bank pigment transport requires 18 storage buffers per compute stage
-        // (Apple Silicon Metal supports 29+; fallback gracefully to per-bank on lower limits).
+        // Fused multi-bank pigment transport requires 19 storage buffers per compute stage
+        // (18 + the masking-fluid reserve; Apple Silicon Metal supports 29+; fallback gracefully
+        // to per-bank on lower limits).
         let (pigment_multi_bgl, pigment_multi_pipeline, bank_mask_uniform_buffers) =
-            if device.limits().max_storage_buffers_per_shader_stage >= 18 {
+            if device.limits().max_storage_buffers_per_shader_stage >= 19 {
                 let multi_module = Self::create_shader(
                     device,
                     "pigment_transport_multi",
@@ -449,6 +482,7 @@ impl WatercolorPipelines {
                         bgl_sampler(23),
                         bgl_storage(24, true),
                         bgl_tex2d(25),
+                        bgl_storage(26, true),
                     ],
                 });
                 let multi_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -489,6 +523,7 @@ impl WatercolorPipelines {
                 bgl_storage(15, false),
                 bgl_storage(16, false),
                 bgl_storage(17, false),
+                bgl_storage(18, true),
             ],
         });
         let bake_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -506,6 +541,7 @@ impl WatercolorPipelines {
             wet_support_pipeline,
             graphite_bgl,
             graphite_dab_pipeline,
+            mask_dab_pipeline,
             fluid_half_bgl,
             fluid_half_advect_pipeline,
             fluid_half_div_pipeline,
@@ -1038,7 +1074,8 @@ impl WatercolorMedium {
         let (gw, gh) = self.tiles.grid_dims();
         let mut set = HashSet::new();
         for dab in dabs {
-            let is_dry = (dab.flags & DAB_FLAG_DRY_MEDIA) != 0;
+            // Dry media and masking fluid never spread: no 1-tile wet halo.
+            let is_dry = (dab.flags & DAB_FLAG_DRY_MEDIA) != 0 || is_mask_dab(dab);
             let [min_x, min_y, max_x, max_y] = compute_dab_bbox_pixels(dab, cw, ch);
 
             let tx0 = (min_x / TILE_SIZE).min(gw - 1);
@@ -1404,6 +1441,10 @@ impl WatercolorMedium {
                     binding: 25,
                     resource: wgpu::BindingResource::TextureView(self.support.macro_noise_view()),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 26,
+                    resource: self.tiles.mask_buffer().as_entire_binding(),
+                },
             ],
         });
         if self.bg_cache.pigment_multi.len() >= 8 {
@@ -1526,6 +1567,10 @@ impl WatercolorMedium {
                     binding: 21,
                     resource: wgpu::BindingResource::TextureView(self.support.macro_noise_view()),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 22,
+                    resource: self.tiles.mask_buffer().as_entire_binding(),
+                },
             ],
         })
     }
@@ -1580,6 +1625,10 @@ impl WatercolorMedium {
                 wgpu::BindGroupEntry {
                     binding: 9,
                     resource: wgpu::BindingResource::TextureView(self.support.macro_noise_view()),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 10,
+                    resource: self.tiles.mask_buffer().as_entire_binding(),
                 },
             ],
         })
@@ -1637,6 +1686,10 @@ impl WatercolorMedium {
                 wgpu::BindGroupEntry {
                     binding: 11,
                     resource: wgpu::BindingResource::TextureView(self.support.macro_noise_view()),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 12,
+                    resource: self.tiles.mask_buffer().as_entire_binding(),
                 },
             ],
         })
@@ -1709,6 +1762,10 @@ impl WatercolorMedium {
                 wgpu::BindGroupEntry {
                     binding: 14,
                     resource: wgpu::BindingResource::TextureView(self.support.macro_noise_view()),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 15,
+                    resource: self.tiles.mask_buffer().as_entire_binding(),
                 },
             ],
         })
@@ -1786,6 +1843,10 @@ impl WatercolorMedium {
                 wgpu::BindGroupEntry {
                     binding: 16,
                     resource: wgpu::BindingResource::TextureView(self.support.macro_noise_view()),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 17,
+                    resource: self.tiles.mask_buffer().as_entire_binding(),
                 },
             ],
         })
@@ -1867,6 +1928,10 @@ impl WatercolorMedium {
                 wgpu::BindGroupEntry {
                     binding: 17,
                     resource: self.tile_stats_flags_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 18,
+                    resource: self.tiles.mask_buffer().as_entire_binding(),
                 },
             ],
         })
@@ -2449,13 +2514,15 @@ impl MediumModule for WatercolorMedium {
         let (cw, ch) = self.tiles.canvas_dims();
         let (gw, gh) = self.tiles.grid_dims();
 
-        let mut dispatch_list: Vec<(bool, DabDispatchUniformGpu)> = Vec::with_capacity(dabs.len());
+        let mut dispatch_list: Vec<(DabRoute, DabDispatchUniformGpu)> =
+            Vec::with_capacity(dabs.len());
         let mut flat_dab_tiles = core::mem::take(&mut self.scratch_dab_tiles);
         flat_dab_tiles.clear();
         let mut touched_set = core::mem::take(&mut self.scratch_touched);
         touched_set.clear();
         let mut any_watercolor = false;
         let mut any_graphite = false;
+        let mut any_mask = false;
 
         let recipe_slots = self
             .active_recipe
@@ -2469,7 +2536,8 @@ impl MediumModule for WatercolorMedium {
         }
 
         for dab in dabs {
-            let is_dry = (dab.flags & DAB_FLAG_DRY_MEDIA) != 0;
+            let is_mask = is_mask_dab(dab);
+            let is_dry = !is_mask && (dab.flags & DAB_FLAG_DRY_MEDIA) != 0;
             let is_erase_graphite = (dab.flags & DAB_FLAG_ERASE_GRAPHITE) != 0
                 || dab.tool_kind == ToolKind::KneadedEraser as u32;
 
@@ -2482,7 +2550,33 @@ impl MediumModule for WatercolorMedium {
             let ty1 = (max_y / TILE_SIZE).min(gh - 1);
 
             let tile_offset = flat_dab_tiles.len() as u32;
-            if is_dry {
+            let route = if is_mask {
+                DabRoute::Mask
+            } else if is_dry {
+                DabRoute::Graphite
+            } else {
+                DabRoute::Watercolor
+            };
+            if is_mask {
+                any_mask = true;
+                let is_remove = is_mask_remove_dab(dab);
+                for ty in ty0..=ty1 {
+                    for tx in tx0..=tx1 {
+                        let idx = ty * gw + tx;
+                        if is_remove {
+                            // Rubbing bare paper never allocates a reserve tile.
+                            if self.tiles.entries()[idx as usize].mask_slot != UNALLOCATED_SLOT {
+                                flat_dab_tiles.push(idx);
+                                touched_set.insert(idx);
+                            }
+                        } else {
+                            self.tiles.ensure_mask_tile(idx, device, encoder);
+                            flat_dab_tiles.push(idx);
+                            touched_set.insert(idx);
+                        }
+                    }
+                }
+            } else if is_dry {
                 any_graphite = true;
                 for ty in ty0..=ty1 {
                     for tx in tx0..=tx1 {
@@ -2584,7 +2678,7 @@ impl MediumModule for WatercolorMedium {
             let tile_count = flat_dab_tiles.len() as u32 - tile_offset;
             let dyn_cfg = self.active_dynamics.sanitized();
             dispatch_list.push((
-                is_dry,
+                route,
                 DabDispatchUniformGpu {
                     dab: *dab,
                     tile_offset,
@@ -2662,7 +2756,7 @@ impl MediumModule for WatercolorMedium {
         } else {
             None
         };
-        if any_graphite {
+        if any_graphite || any_mask {
             self.ensure_graphite_bg_cached(device);
         }
 
@@ -2672,12 +2766,12 @@ impl MediumModule for WatercolorMedium {
                 timestamp_writes: None,
             });
             let wc_bg = wc_bg_idx.map(|i| &self.bg_cache.dab[i].1);
-            let gr_bg = if any_graphite {
+            let gr_bg = if any_graphite || any_mask {
                 self.bg_cache.graphite.as_ref()
             } else {
                 None
             };
-            for (i, (is_dry, disp)) in dispatch_list.iter().enumerate() {
+            for (i, (route, disp)) in dispatch_list.iter().enumerate() {
                 if disp.tile_count == 0 {
                     continue;
                 }
@@ -2686,7 +2780,15 @@ impl MediumModule for WatercolorMedium {
                 let bh = disp.bbox[3].saturating_sub(disp.bbox[1]) + 1;
                 let wg_x = bw.div_ceil(8);
                 let wg_y = bh.div_ceil(8);
-                if *is_dry {
+                if *route == DabRoute::Mask {
+                    if let Some(bg) = gr_bg {
+                        // One invocation per packed `R8x4` word (4 pixels from the aligned left edge).
+                        let words = (disp.bbox[2].saturating_sub(disp.bbox[0] & !3u32)) / 4 + 1;
+                        pass.set_pipeline(&self.pipelines.mask_dab_pipeline);
+                        pass.set_bind_group(0, bg, &[dyn_offset]);
+                        pass.dispatch_workgroups(words.div_ceil(8), wg_y, 1);
+                    }
+                } else if *route == DabRoute::Graphite {
                     if let Some(bg) = gr_bg {
                         pass.set_pipeline(&self.pipelines.graphite_dab_pipeline);
                         pass.set_bind_group(0, bg, &[dyn_offset]);
@@ -2712,7 +2814,7 @@ impl MediumModule for WatercolorMedium {
             if let Some(last) = dabs
                 .iter()
                 .rev()
-                .find(|d| (d.flags & DAB_FLAG_DRY_MEDIA) == 0)
+                .find(|d| (d.flags & DAB_FLAG_DRY_MEDIA) == 0 && !is_mask_dab(d))
             {
                 if (last.flags & engine_stroke::DAB_FLAG_STROKE_START) != 0 {
                     self.reservoir_state = BrushReservoirState {

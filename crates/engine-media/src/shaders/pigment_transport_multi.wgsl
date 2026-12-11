@@ -41,6 +41,24 @@ struct BankMaskUniform {
 @group(0) @binding(23) var paper_sampler: sampler;
 @group(0) @binding(24) var<storage, read> fluid_water_f32_src: array<vec2<f32>>;
 @group(0) @binding(25) var paper_macro_tex: texture_2d<f32>;
+// Masking-fluid reserve (`R8x4` packed, ADR-0009): sealed pixels are zero-flux walls.
+@group(0) @binding(26) var<storage, read> mask_buf: array<u32>;
+
+// True iff full-res pixel `(px, py)` is sealed by dried masking fluid (outside canvas = open).
+fn px_mask_sealed(px: i32, py: i32) -> bool {
+    if (px < 0 || py < 0 || px >= i32(sim.canvas_w) || py >= i32(sim.canvas_h)) {
+        return false;
+    }
+    let tx = u32(px) / TILE_SIZE;
+    let ty = u32(py) / TILE_SIZE;
+    let slot = tile_table[ty * sim.grid_w + tx].mask_slot;
+    if (slot == UNALLOCATED_SLOT) {
+        return false;
+    }
+    let lx = u32(px) % TILE_SIZE;
+    let ly = u32(py) % TILE_SIZE;
+    return unpack_mask_byte(mask_buf[mask_tile_word_idx(slot, lx, ly)], lx) >= MASK_SEAL_THRESHOLD;
+}
 
 var<workgroup> wg_has_pigment: atomic<u32>;
 var<workgroup> wg_any_work: atomic<u32>;
@@ -416,14 +434,20 @@ fn pigment_transport_multi_step(
         let grav_mag = length(sim.gravity);
         let dt = clamp(sim.dt_sec, 0.0005, 0.05);
 
-        let fwall_r = (lx == TILE_SIZE - 1u) && (tx + 1u < sim.grid_w)
+        let tile_fwall_r = (lx == TILE_SIZE - 1u) && (tx + 1u < sim.grid_w)
             && (tile_table[tile_idx + 1u].fluid_full_slot == UNALLOCATED_SLOT);
-        let fwall_l = (lx == 0u) && (tx > 0u)
+        let tile_fwall_l = (lx == 0u) && (tx > 0u)
             && (tile_table[tile_idx - 1u].fluid_full_slot == UNALLOCATED_SLOT);
-        let fwall_d = (ly == TILE_SIZE - 1u) && (ty + 1u < sim.grid_h)
+        let tile_fwall_d = (ly == TILE_SIZE - 1u) && (ty + 1u < sim.grid_h)
             && (tile_table[tile_idx + sim.grid_w].fluid_full_slot == UNALLOCATED_SLOT);
-        let fwall_u = (ly == 0u) && (ty > 0u)
+        let tile_fwall_u = (ly == 0u) && (ty > 0u)
             && (tile_table[tile_idx - sim.grid_w].fluid_full_slot == UNALLOCATED_SLOT);
+        // Masking fluid seals faces exactly like unallocated tiles: no advection, no diffusion (ADR-0009).
+        let sealed_c = px_mask_sealed(px, py);
+        let fwall_r = tile_fwall_r || sealed_c || px_mask_sealed(px + 1, py);
+        let fwall_l = tile_fwall_l || sealed_c || px_mask_sealed(px - 1, py);
+        let fwall_d = tile_fwall_d || sealed_c || px_mask_sealed(px, py + 1);
+        let fwall_u = tile_fwall_u || sealed_c || px_mask_sealed(px, py - 1);
 
         face_r = compute_face_hydro(ff_c, h_c, ff_r, h_r, v_r, sim.gravity.x, grav_mag, dt, px + 1 >= i32(sim.canvas_w), fwall_r);
         face_l = compute_face_hydro(ff_c, h_c, ff_l, h_l, v_l, -sim.gravity.x, grav_mag, dt, px - 1 < 0, fwall_l);

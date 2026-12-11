@@ -19,7 +19,8 @@ struct ViewportUniformsGpu {
     rotation_rad: f32,
     flip_x: u32,
     /// Bit 0: `direct_canvas_mode`; Bit 1: `transparent_desk`; Bit 2: `is_premultiplied_alpha`;
-    /// Bit 3: `output_srgb` (`DisplayColorSpace::Srgb`); Bit 4: `enable_tpdf_dither`.
+    /// Bit 3: `output_srgb` (`DisplayColorSpace::Srgb`); Bit 4: `enable_tpdf_dither`;
+    /// Bit 5: `show_mask_overlay` (live viewport masking-fluid film, ADR-0009).
     direct_canvas_mode: u32,
     scale_factor: f32,
     studio_theme: u32,
@@ -233,6 +234,7 @@ impl ViewportRenderer {
             is_premultiplied_alpha,
             DisplayColorSpace::DisplayP3,
             true,
+            false,
             None,
         );
     }
@@ -256,6 +258,7 @@ impl ViewportRenderer {
         is_premultiplied_alpha: bool,
         display_color_space: DisplayColorSpace,
         enable_tpdf_dither: bool,
+        show_mask_overlay: bool,
         timestamp_query: Option<(&wgpu::QuerySet, u32, u32)>,
     ) {
         let Some(bg) = self.bind_group.as_ref() else {
@@ -270,7 +273,8 @@ impl ViewportRenderer {
             | (u32::from(effective_transparent_desk) << 1)
             | (u32::from(is_premultiplied_alpha) << 2)
             | (u32::from(output_srgb) << 3)
-            | (u32::from(enable_tpdf_dither) << 4);
+            | (u32::from(enable_tpdf_dither) << 4)
+            | (u32::from(show_mask_overlay && !direct_canvas_mode) << 5);
         let u = ViewportUniformsGpu {
             view_size: [view_width.max(1) as f32, view_height.max(1) as f32],
             canvas_size: [canvas_width.max(1) as f32, canvas_height.max(1) as f32],

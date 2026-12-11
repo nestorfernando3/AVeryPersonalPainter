@@ -27,6 +27,9 @@
 @group(0) @binding(15) var<storage, read_write> dry_rt_slab3: array<u32>;
 @group(0) @binding(16) var<storage, read_write> fluid_water_f32: array<vec2<f32>>;
 @group(0) @binding(17) var<storage, read_write> tile_stats_flags: array<atomic<u32>>;
+// Masking fluid (ADR-0009): latex-sealed pixels never re-enter a wet/dry cycle, so their
+// previously settled pigment and `dry_RT` stay exactly as they were when the mask went on.
+@group(0) @binding(18) var<storage, read> mask_buf: array<u32>;
 
 var<workgroup> wg_settled_nonempty: atomic<u32>;
 var<workgroup> wg_settled_checked: atomic<u32>;
@@ -241,14 +244,28 @@ fn bake_dry_tiles(
         let st2 = bank_stain_vec(2u);
         let st3 = bank_stain_vec(3u);
 
-        let fix0 = w0 * bank_new_fixed_frac(st0, consolidate_all) + s0 * bank_settled_fixed_frac(st0, prior_baked, consolidate_all);
-        let fix1 = w1 * bank_new_fixed_frac(st1, consolidate_all) + s1 * bank_settled_fixed_frac(st1, prior_baked, consolidate_all);
-        let fix2 = w2 * bank_new_fixed_frac(st2, consolidate_all) + s2 * bank_settled_fixed_frac(st2, prior_baked, consolidate_all);
-        let fix3 = w3 * bank_new_fixed_frac(st3, consolidate_all) + s3 * bank_settled_fixed_frac(st3, prior_baked, consolidate_all);
+        var sealed = false;
+        if (entry.mask_slot != UNALLOCATED_SLOT) {
+            let mw = mask_buf[mask_tile_word_idx(entry.mask_slot, lx, ly)];
+            sealed = unpack_mask_byte(mw, lx) >= MASK_SEAL_THRESHOLD;
+        }
+        let settled_gate = select(1.0, 0.0, sealed);
 
-        let fixed_layer = km_layer_from_conc16(fix0, fix1, fix2, fix3, pigments);
-        let dry_composed = kubelka_compose_8(dry_bottom, fixed_layer);
-        write_dry_rt_pair(slab_idx, dry_base, dry_composed);
+        let fix0 = w0 * bank_new_fixed_frac(st0, consolidate_all) + s0 * (bank_settled_fixed_frac(st0, prior_baked, consolidate_all) * settled_gate);
+        let fix1 = w1 * bank_new_fixed_frac(st1, consolidate_all) + s1 * (bank_settled_fixed_frac(st1, prior_baked, consolidate_all) * settled_gate);
+        let fix2 = w2 * bank_new_fixed_frac(st2, consolidate_all) + s2 * (bank_settled_fixed_frac(st2, prior_baked, consolidate_all) * settled_gate);
+        let fix3 = w3 * bank_new_fixed_frac(st3, consolidate_all) + s3 * (bank_settled_fixed_frac(st3, prior_baked, consolidate_all) * settled_gate);
+
+        // A sealed pixel carries no new wet pigment (the dab and every flux treat it as a wall),
+        // so leave its `dry_RT` bit-exact instead of composing an identity layer over it.
+        if (!sealed) {
+            let fixed_layer = km_layer_from_conc16(fix0, fix1, fix2, fix3, pigments);
+            let dry_composed = kubelka_compose_8(dry_bottom, fixed_layer);
+            write_dry_rt_pair(slab_idx, dry_base, dry_composed);
+        } else if ((entry.flags & TILE_FLAG_DRY_RT_NEEDS_INIT) != 0u) {
+            // Fresh dry slot: initialize the sealed pixel to clean paper (identity pair).
+            write_dry_rt_pair(slab_idx, dry_base, dry_bottom);
+        }
 
         var rem0 = max((w0 + s0) - fix0, vec4<f32>(0.0));
         var rem1 = max((w1 + s1) - fix1, vec4<f32>(0.0));

@@ -344,7 +344,7 @@ fn avpp_full_roundtrip_and_zip_store_structure_inspection() {
         assert!(!names.iter().any(|n| n.starts_with("layers/7/tiles_wet")));
         assert!(!names.iter().any(|n| n.starts_with("layers/12/")));
 
-        // Verify manifest.json is pretty JSON with schema_version == 1.
+        // Verify manifest.json is pretty JSON with the current schema_version.
         let mut manifest_text = String::new();
         zip.by_name("manifest.json")
             .unwrap()
@@ -352,7 +352,7 @@ fn avpp_full_roundtrip_and_zip_store_structure_inspection() {
             .unwrap();
         assert!(manifest_text.contains('\n'), "manifest.json must be pretty");
         let json_val: serde_json::Value = serde_json::from_str(&manifest_text).unwrap();
-        assert_eq!(json_val["schema_version"], 1);
+        assert_eq!(json_val["schema_version"], AVPP_SCHEMA_VERSION);
 
         // Verify preview.png signature + embedded Display P3 iCCP chunk.
         let mut preview_bytes = Vec::new();

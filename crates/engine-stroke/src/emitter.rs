@@ -11,8 +11,8 @@ use crate::{
     FootprintDab, PointerKind, PressureCurve, PressureCurvePreset, PressureSpline,
     DAB_FLAG_CHARCOAL, DAB_FLAG_CHISEL_FLAT, DAB_FLAG_DIP_PEN, DAB_FLAG_DRY_BRISTLE,
     DAB_FLAG_DRY_MEDIA, DAB_FLAG_ERASE_GRAPHITE, DAB_FLAG_FAN_BRISTLES, DAB_FLAG_FILBERT,
-    DAB_FLAG_GOUACHE_BODY, DAB_FLAG_LIFTING, DAB_FLAG_SPLATTER, DAB_FLAG_STROKE_END,
-    DAB_FLAG_STROKE_START, DAB_FLAG_SUMI_INK,
+    DAB_FLAG_GOUACHE_BODY, DAB_FLAG_LIFTING, DAB_FLAG_MASK_APPLY, DAB_FLAG_MASK_REMOVE,
+    DAB_FLAG_SPLATTER, DAB_FLAG_STROKE_END, DAB_FLAG_STROKE_START, DAB_FLAG_SUMI_INK,
 };
 
 const GOLDEN_RATIO_CONJUGATE: f64 = 0.618_033_988_749_894_9;
@@ -109,6 +109,8 @@ impl BrushTipEmitter {
         if pointer_kind == PointerKind::Eraser {
             if brush_tool.is_dry_media() {
                 ToolKind::KneadedEraser
+            } else if brush_tool.is_masking() {
+                ToolKind::MaskRemover
             } else {
                 ToolKind::AbsorbentSponge
             }
@@ -178,6 +180,16 @@ impl BrushTipEmitter {
             ToolKind::AbsorbentSponge | ToolKind::KneadedEraser => {
                 let nominal = (size_px * 0.5).max(2.0);
                 nominal * (0.40 + 0.60 * p)
+            }
+            ToolKind::MaskingFluid => {
+                // Latex from a cheap synthetic brush: firm tip, crisp edge, gentle pressure swell.
+                let nominal = (size_px * 0.5).max(1.5);
+                nominal * (0.45 + 0.55 * p)
+            }
+            ToolKind::MaskRemover => {
+                // Rubber cement pickup block: broad, almost pressure-independent contact.
+                let nominal = (size_px * 0.5).max(3.0);
+                nominal * (0.70 + 0.30 * p)
             }
             ToolKind::Graphite2H => {
                 let nominal = (size_px * 0.5).max(1.0);
@@ -304,6 +316,11 @@ impl BrushTipEmitter {
                 let minor = base_r * (0.96 - 0.14 * tilt_factor).max(0.55);
                 (major, minor)
             }
+            ToolKind::MaskingFluid | ToolKind::MaskRemover => {
+                // Near-round contact: latex and rubber barely elongate under tilt.
+                let major = base_r * (1.0 + 0.12 * tilt_factor);
+                (major, base_r.max(0.5))
+            }
             ToolKind::Graphite2H
             | ToolKind::Graphite2B
             | ToolKind::Graphite6B
@@ -410,6 +427,12 @@ impl BrushTipEmitter {
         if effective_tool == ToolKind::WillowCharcoal {
             flags |= DAB_FLAG_CHARCOAL;
         }
+        if effective_tool == ToolKind::MaskingFluid {
+            flags |= DAB_FLAG_MASK_APPLY;
+        }
+        if effective_tool == ToolKind::MaskRemover {
+            flags |= DAB_FLAG_MASK_REMOVE;
+        }
 
         let clean_water = sanitize_finite(brush.water, profile.default_water).clamp(0.0, 1.0);
         let clean_load = sanitize_finite(brush.load, profile.default_load).clamp(0.0, 1.0);
@@ -431,7 +454,9 @@ impl BrushTipEmitter {
             | ToolKind::Graphite2B
             | ToolKind::Graphite6B
             | ToolKind::WillowCharcoal
-            | ToolKind::KneadedEraser => 0.0,
+            | ToolKind::KneadedEraser
+            | ToolKind::MaskingFluid
+            | ToolKind::MaskRemover => 0.0,
         };
         let mut pigment_load = match effective_tool {
             ToolKind::WatercolorRound
@@ -449,7 +474,11 @@ impl BrushTipEmitter {
             | ToolKind::Graphite2B
             | ToolKind::Graphite6B
             | ToolKind::WillowCharcoal => profile.default_load,
-            ToolKind::WaterBrush | ToolKind::AbsorbentSponge | ToolKind::KneadedEraser => 0.0,
+            ToolKind::WaterBrush
+            | ToolKind::AbsorbentSponge
+            | ToolKind::KneadedEraser
+            | ToolKind::MaskingFluid
+            | ToolKind::MaskRemover => 0.0,
         };
         if dynamics.flow < 0.999 {
             water_amount = (water_amount * dynamics.flow).clamp(0.0, 1.0);
@@ -968,6 +997,8 @@ mod tests {
                 ToolKind::SumiCalligraphy => DAB_FLAG_SUMI_INK,
                 ToolKind::DipPenInk => DAB_FLAG_DIP_PEN,
                 ToolKind::WillowCharcoal => DAB_FLAG_DRY_MEDIA | DAB_FLAG_CHARCOAL,
+                ToolKind::MaskingFluid => DAB_FLAG_MASK_APPLY,
+                ToolKind::MaskRemover => DAB_FLAG_MASK_REMOVE,
             }
         };
 

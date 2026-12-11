@@ -41,6 +41,7 @@ final class CanvasNSView: NSView {
     private static let waterRingCGColor = NSColor(srgbRed: 0.72, green: 0.92, blue: 1.0, alpha: 0.95).cgColor
     private static let graphiteRingCGColor = NSColor(srgbRed: 0.82, green: 0.82, blue: 0.84, alpha: 0.92).cgColor
     private static let defaultRingCGColor = NSColor.white.withAlphaComponent(0.92).cgColor
+    private static let maskingRingCGColor = NSColor(srgbRed: 0.96, green: 0.80, blue: 0.30, alpha: 0.95).cgColor
 
     private let model: StudioModel
 
@@ -1040,7 +1041,11 @@ final class CanvasNSView: NSView {
         cursorRingLayer.position = pos
         cursorShadowLayer.path = path
         cursorRingLayer.path = path
-        if stylusEraser || tool == .absorbentSponge || tool == .kneadedEraser {
+        if tool.isMasking {
+            // Latex reserve tools: warm yellow ring, dashed while lifting the mask.
+            cursorRingLayer.lineDashPattern = (stylusEraser || tool == .maskRemover) ? [4, 3] : nil
+            cursorRingLayer.strokeColor = Self.maskingRingCGColor
+        } else if stylusEraser || tool == .absorbentSponge || tool == .kneadedEraser {
             cursorRingLayer.lineDashPattern = [4, 3]
             cursorRingLayer.strokeColor = Self.eraserRingCGColor
         } else if tool == .waterBrush {

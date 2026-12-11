@@ -28,6 +28,8 @@ pub const fn expected_raw_tile_bytes(channel: SnapshotChannel) -> usize {
         SnapshotChannel::Graphite => 64 * 64 * 2 * 2,
         // 32x32 x RGBA16F = 8,192 bytes
         SnapshotChannel::FluidHalf => 32 * 32 * 4 * 2,
+        // 64x64 x R8 masking-fluid reserve = 4,096 bytes (ADR-0009)
+        SnapshotChannel::Mask => 64 * 64,
     }
 }
 

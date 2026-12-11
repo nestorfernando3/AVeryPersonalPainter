@@ -165,6 +165,8 @@ impl TryFrom<u32> for AvppToolKind {
             15 => Ok(Self::SumiCalligraphy),
             16 => Ok(Self::DipPenInk),
             17 => Ok(Self::WillowCharcoal),
+            18 => Ok(Self::MaskingFluid),
+            19 => Ok(Self::MaskRemover),
             other => Err(InvalidEnumValue {
                 type_name: "AvppToolKind",
                 value: other,
@@ -194,6 +196,8 @@ impl From<AvppToolKind> for ToolKind {
             AvppToolKind::SumiCalligraphy => Self::SumiCalligraphy,
             AvppToolKind::DipPenInk => Self::DipPenInk,
             AvppToolKind::WillowCharcoal => Self::WillowCharcoal,
+            AvppToolKind::MaskingFluid => Self::MaskingFluid,
+            AvppToolKind::MaskRemover => Self::MaskRemover,
         }
     }
 }
@@ -219,6 +223,8 @@ impl From<ToolKind> for AvppToolKind {
             ToolKind::SumiCalligraphy => Self::SumiCalligraphy,
             ToolKind::DipPenInk => Self::DipPenInk,
             ToolKind::WillowCharcoal => Self::WillowCharcoal,
+            ToolKind::MaskingFluid => Self::MaskingFluid,
+            ToolKind::MaskRemover => Self::MaskRemover,
         }
     }
 }

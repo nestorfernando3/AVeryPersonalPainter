@@ -62,6 +62,8 @@ pub enum TileChannelFamily {
     DryRt,
     /// Dry-media insoluble graphite channel (`RG16F`, density + burnish).
     Graphite,
+    /// Masking-fluid reserve coverage (`R8` packed, ADR-0009).
+    Mask,
 }
 
 /// Primary physical and optical medium family implemented behind [`MediumModule`] (ADR-0005).
