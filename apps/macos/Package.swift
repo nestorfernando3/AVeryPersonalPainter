@@ -51,6 +51,8 @@ let activeRustLibDir = resolvedRustLibDir()
 let engineLinkerSettings: [LinkerSetting] = [
     .unsafeFlags(["-L\(activeRustLibDir)", "-lavpp_engine"]),
     .linkedFramework("Metal"),
+    .linkedFramework("AVFoundation"),
+    .linkedFramework("CoreMedia"),
     .linkedFramework("QuartzCore"),
     .linkedFramework("AppKit"),
     .linkedFramework("CoreGraphics"),

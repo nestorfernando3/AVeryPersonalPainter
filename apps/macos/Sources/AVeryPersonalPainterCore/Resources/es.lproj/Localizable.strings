@@ -24,6 +24,7 @@
 "A4 V 300" = "A4 V 300";
 "A4 Vertical" = "A4 Vertical";
 "A4 Vertical · 300 ppp" = "A4 Vertical · 300 ppp";
+"AVFoundation no pudo escribir el vídeo: %@" = "AVFoundation no pudo escribir el vídeo: %@";
 "AVeryPersonalPainter — Estudio pictórico nativo bajo licencia Apache-2.0." = "AVeryPersonalPainter — Estudio pictórico nativo bajo licencia Apache-2.0.";
 "Abanico" = "Abanico";
 "Abre el nivel en Física del estudio para que la gravedad arrastre los lavados." = "Abre el nivel en Física del estudio para que la gravedad arrastre los lavados.";
@@ -214,6 +215,7 @@
 "Ej. Turquesa mineral" = "Ej. Turquesa mineral";
 "El archivo parece dañado o incompleto; el lienzo actual se ha conservado intacto." = "El archivo parece dañado o incompleto; el lienzo actual se ha conservado intacto.";
 "El dispositivo Metal/wgpu dejó de responder." = "El dispositivo Metal/wgpu dejó de responder.";
+"El historial no tiene pasos para el time-lapse." = "El historial no tiene pasos para el time-lapse.";
 "El motor Rust entró en estado envenenado tras un pánico capturado en FFI." = "El motor Rust entró en estado envenenado tras un pánico capturado en FFI.";
 "El motor gráfico encontró un error crítico" = "El motor gráfico encontró un error crítico";
 "El motor gráfico no está listo para completar «%@»." = "El motor gráfico no está listo para completar «%@».";
@@ -270,6 +272,7 @@
 "Exportar imagen PNG/JPEG Display P3…" = "Exportar imagen PNG/JPEG Display P3…";
 "Exportar imagen…" = "Exportar imagen…";
 "Exportar imagen… (⇧⌘E)" = "Exportar imagen… (⇧⌘E)";
+"Exportar time-lapse" = "Exportar time-lapse";
 "FORMATO DEL PLIEGO" = "FORMATO DEL PLIEGO";
 "Favorito tecla %lld" = "Favorito tecla %lld";
 "Fijada" = "Fijada";
@@ -461,6 +464,7 @@
 "No se pudo exportar «%@»" = "No se pudo exportar «%@»";
 "No se pudo fusionar la capa" = "No se pudo fusionar la capa";
 "No se pudo guardar «%@»" = "No se pudo guardar «%@»";
+"No se pudo leer el fotograma %@." = "No se pudo leer el fotograma %@.";
 "No se pudo restaurar la recuperación automática" = "No se pudo restaurar la recuperación automática";
 "No se pudo secar la capa" = "No se pudo secar la capa";
 "Nombre de capa" = "Nombre de capa";
@@ -485,6 +489,7 @@
 "Ocultar capa activa" = "Ocultar capa activa";
 "Opacidad / Cuerpo" = "Opacidad / Cuerpo";
 "Opacidad imagen" = "Opacidad imagen";
+"OpenRaster por capas" = "OpenRaster por capas";
 "Operación completada" = "Operación completada";
 "Oscuro neutro" = "Oscuro neutro";
 "Otras configuraciones" = "Otras configuraciones";
@@ -504,6 +509,7 @@
 "Panel flotante siempre visible" = "Panel flotante siempre visible";
 "Pantalla · Luz" = "Pantalla · Luz";
 "Papel de algodón" = "Papel de algodón";
+"Papel y una capa por PNG para Krita o GIMP; para seguir pintando, guarda en .avpp" = "Papel y una capa por PNG para Krita o GIMP; para seguir pintando, guarda en .avpp";
 "Parámetro inválido" = "Parámetro inválido";
 "Pausar secado" = "Pausar secado";
 "Pelo de ardilla · gran carga para cielos y lavados" = "Pelo de ardilla · gran carga para cielos y lavados";
@@ -658,6 +664,8 @@
 "Textura seca / grafito · alternar Lápiz 2B y Cerda Seca" = "Textura seca / grafito · alternar Lápiz 2B y Cerda Seca";
 "Textura seca o grafito" = "Textura seca o grafito";
 "Tienes %lld capas (%lld húmedas en pausa). Secar capas inactivas libera memoria de fluidos." = "Tienes %lld capas (%lld húmedas en pausa). Secar capas inactivas libera memoria de fluidos.";
+"Time-lapse del proceso" = "Time-lapse del proceso";
+"Time-lapse exportado" = "Time-lapse exportado";
 "Tinción alta" = "Tinción alta";
 "Tinta oriental · gran contraste y barrido seco veloz" = "Tinta oriental · gran contraste y barrido seco veloz";
 "Titanio" = "Titanio";
@@ -694,6 +702,7 @@
 "Volteo horizontal" = "Volteo horizontal";
 "Volver a %@" = "Volver a %@";
 "Volver a lo guardado" = "Volver a lo guardado";
+"Vídeo H.264 con cada paso del historial, sin tocar la obra abierta" = "Vídeo H.264 con cada paso del historial, sin tocar la obra abierta";
 "Ya hay una operación de archivo en curso. Espera a que termine antes de iniciar otra." = "Ya hay una operación de archivo en curso. Espera a que termine antes de iniciar otra.";
 "Zona muerta %lld%%" = "Zona muerta %lld%%";
 "Zona muerta inicial" = "Zona muerta inicial";

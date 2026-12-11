@@ -1,6 +1,7 @@
 //! Native `.avpp` save/load (atomic save + transactional load) and Display P3 / sRGB image export.
 
 use std::collections::BTreeMap;
+use std::io::BufWriter;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -13,7 +14,14 @@ use engine_media::{
     MIXING_TRAY_SIZE,
 };
 
+use crate::document::write_atomic_with;
 use crate::engine::LayerState;
+use crate::export::{
+    choose_ora_composite_op, derive_ora_filter_layer_rgba16be, encode_png_rgba16_srgb,
+    encode_png_rgba8_srgb_bytes, mapped_f16_p3_to_srgb_rgb16, opaque_rgb16_to_rgba16be,
+    ora_stack_xml, thumbnail_rgba8_from_rgb16, OraCompositeOp, OraExportReport, OraLayerEntry,
+    OraZipWriter, ORA_THUMBNAIL_MAX_SIDE,
+};
 use crate::layer_stack::LayerStack;
 use crate::snapshot::{
     AvppArchiveData, DocumentManifest, LayerTileArchive, MixingTraySnapshot, SnapshotChannel,
@@ -23,6 +31,13 @@ use crate::{EngineError, WatercolorEngine};
 
 impl WatercolorEngine {
     pub fn save_avpp(&mut self, path: &Path) -> Result<(), EngineError> {
+        let archive = self.capture_archive_data()?;
+        crate::document::save_avpp_atomic(path, &archive)
+    }
+
+    /// Capture the complete document (manifest, preview, tray, lossless layer tiles) in memory,
+    /// exactly as [`Self::save_avpp`] would write it.
+    pub(crate) fn capture_archive_data(&mut self) -> Result<AvppArchiveData, EngineError> {
         self.flush_pending_dabs_on_active();
         self.finalize_active_stroke_undo();
         self.commit_mixing_tray_stroke();
@@ -96,7 +111,7 @@ impl WatercolorEngine {
             mixing_tray,
             layer_archives,
         };
-        crate::document::save_avpp_atomic(path, &archive)
+        Ok(archive)
     }
 
     /// Transactionally load an `.avpp` document from `path`.
@@ -107,6 +122,14 @@ impl WatercolorEngine {
     /// history remain completely intact and renderable.
     pub fn load_avpp(&mut self, path: &Path) -> Result<(), EngineError> {
         let archive = crate::document::load_avpp_for_engine(path)?;
+        self.apply_archive_data(archive)
+    }
+
+    /// Transactionally replace the open document with an already decoded archive.
+    pub(crate) fn apply_archive_data(
+        &mut self,
+        archive: AvppArchiveData,
+    ) -> Result<(), EngineError> {
         let m = &archive.manifest;
 
         // 1. Strictly validate custom `+` pigments (slots 14..=15) without mutating `self`.
@@ -283,6 +306,9 @@ impl WatercolorEngine {
     }
 
     pub fn export_image(&mut self, path: &Path, format: ExportFormat) -> Result<(), EngineError> {
+        if format == ExportFormat::OpenRasterLayers {
+            return self.export_openraster(path).map(|_| ());
+        }
         self.flush_pending_dabs_on_active();
         self.flush_pending_async_undo_blocking();
         self.composite_active_dirty_internal(true);
@@ -293,5 +319,139 @@ impl WatercolorEngine {
                 crate::export::export_rgba16f_p3_image(path, cw, ch, bytes, padded_bpr, format)
             },
         )
+    }
+
+    /// Export the document as a layered OpenRaster archive (ADR-0008).
+    ///
+    /// Each layer is rendered alone over the real paper and stored as the filter that reproduces
+    /// that render under `svg:multiply` (or `svg:screen` for `ScreenLight` layers); the paper is the
+    /// opaque base layer and `mergedimage.png` is the true physical composite. Layer visibility is
+    /// toggled only transiently and restored before returning, so the open document, its undo
+    /// history and its on-screen composite are left untouched.
+    pub fn export_openraster(&mut self, path: &Path) -> Result<OraExportReport, EngineError> {
+        self.flush_pending_dabs_on_active();
+        self.flush_pending_async_undo_blocking();
+        self.composite_active_dirty_internal(true);
+
+        let original_visibility: Vec<bool> = (0..self.layers.len())
+            .map(|i| self.layers[i].visible)
+            .collect();
+        let mut report = OraExportReport::default();
+        let result = write_atomic_with(path, |file| {
+            let mut ora = OraZipWriter::new(BufWriter::with_capacity(256 * 1024, file))?;
+            report = self.write_openraster_entries(&mut ora, &original_visibility)?;
+            let buf = ora.finish()?;
+            buf.into_inner()
+                .map_err(|e| EngineError::Io(format!("ORA flush failed: {e}")))
+        });
+
+        // Restore the user's visibility and composite whatever happened above.
+        for (i, &visible) in original_visibility.iter().enumerate() {
+            if let Some(layer) = self.layers.get_mut(i) {
+                layer.visible = visible;
+            }
+        }
+        self.rebuild_caches_and_recomposite();
+        result?;
+        Ok(report)
+    }
+
+    fn read_composite_srgb_rgb16(&mut self) -> Result<(u32, u32, Vec<u16>), EngineError> {
+        self.compositor.with_composite_f16_mapped(
+            &self.gpu.device,
+            &self.gpu.queue,
+            |cw, ch, padded_bpr, bytes| {
+                Ok((
+                    cw,
+                    ch,
+                    mapped_f16_p3_to_srgb_rgb16(cw, ch, bytes, padded_bpr)?,
+                ))
+            },
+        )
+    }
+
+    /// Show the layers in `0..=upto` that are visible in `original` (plus `upto` itself when
+    /// `force_upto`), hide everything else, and recomposite. `None` shows the bare paper.
+    fn set_export_visibility(&mut self, original: &[bool], upto: Option<usize>, force_upto: bool) {
+        for i in 0..self.layers.len() {
+            let visible = match upto {
+                Some(u) if i < u => original.get(i).copied().unwrap_or(true),
+                Some(u) if i == u => force_upto || original.get(i).copied().unwrap_or(true),
+                _ => false,
+            };
+            if let Some(layer) = self.layers.get_mut(i) {
+                layer.visible = visible;
+            }
+        }
+        self.rebuild_caches_and_recomposite();
+    }
+
+    fn write_openraster_entries<W: std::io::Write + std::io::Seek>(
+        &mut self,
+        ora: &mut OraZipWriter<W>,
+        original_visibility: &[bool],
+    ) -> Result<OraExportReport, EngineError> {
+        let mut report = OraExportReport::default();
+
+        // 1. True physical composite (document state as the user sees it).
+        let (w, h, merged) = self.read_composite_srgb_rgb16()?;
+        ora.add(
+            "mergedimage.png",
+            &encode_png_rgba16_srgb(w, h, &opaque_rgb16_to_rgba16be(&merged))?,
+        )?;
+        let (tw, th, thumb) = thumbnail_rgba8_from_rgb16(w, h, &merged, ORA_THUMBNAIL_MAX_SIDE);
+        ora.add(
+            "Thumbnails/thumbnail.png",
+            &encode_png_rgba8_srgb_bytes(tw, th, &thumb)?,
+        )?;
+        drop(merged);
+
+        // 2. Bare paper: the opaque base and the first backdrop.
+        self.set_export_visibility(original_visibility, None, false);
+        let (_, _, mut backdrop) = self.read_composite_srgb_rgb16()?;
+        ora.add(
+            "data/paper.png",
+            &encode_png_rgba16_srgb(w, h, &opaque_rgb16_to_rgba16be(&backdrop))?,
+        )?;
+
+        // 3. Each layer as the change it makes over the visible stack below it, bottom to top.
+        //    Telescoping makes the recomposition of the visible stack exact up to quantization.
+        let mut entries = Vec::with_capacity(self.layers.len() + 1);
+        entries.push(OraLayerEntry {
+            name: "Paper".to_string(),
+            src: "data/paper.png".to_string(),
+            visible: true,
+            op: OraCompositeOp::SrcOver,
+            locked: true,
+        });
+        for i in 0..self.layers.len() {
+            let (name, id) = {
+                let layer = &self.layers[i];
+                (layer.name.clone(), layer.id)
+            };
+            let visible = original_visibility.get(i).copied().unwrap_or(true);
+            self.set_export_visibility(original_visibility, Some(i), true);
+            let (_, _, target) = self.read_composite_srgb_rgb16()?;
+            let op = choose_ora_composite_op(&backdrop, &target);
+            let (rgba16, clipped) = derive_ora_filter_layer_rgba16be(w, h, &backdrop, &target, op)?;
+            let src = format!("data/layer_{i:03}_{id}.png");
+            ora.add(&src, &encode_png_rgba16_srgb(w, h, &rgba16)?)?;
+            report.clipped_pixels += clipped;
+            report.layer_count += 1;
+            entries.push(OraLayerEntry {
+                name,
+                src,
+                visible,
+                op,
+                locked: false,
+            });
+            if visible {
+                backdrop = target;
+            }
+        }
+
+        entries.reverse();
+        ora.add("stack.xml", ora_stack_xml(w, h, &entries).as_bytes())?;
+        Ok(report)
     }
 }

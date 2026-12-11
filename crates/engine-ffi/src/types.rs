@@ -146,7 +146,27 @@ pub enum AvppExportFormat {
     Png8Srgb = 2,
     JpegDisplayP3 = 3,
     JpegSrgb = 4,
+    /// Layered OpenRaster (`.ora`): paper + one PNG per layer + physical merged image (ADR-0008).
+    OpenRasterLayers = 5,
 }
+
+/// Result of `engine_export_timelapse_frames` (time-lapse replay of the undo history).
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct AvppTimelapseResultC {
+    /// Chronological PNG frames written (`frame_00000.png` .. `frame_{n-1}.png`).
+    pub frame_count: u32,
+    pub width: u32,
+    pub height: u32,
+    /// `1` when the oldest steps had been evicted by the undo RAM budget.
+    pub starts_mid_history: u8,
+    pub _pad: [u8; 3],
+}
+
+/// Progress callback for long exports: `(user_ctx, done, total)`, return `false` to cancel.
+/// Invoked synchronously on the thread that called the export.
+pub type AvppProgressCallback =
+    Option<unsafe extern "C" fn(user_ctx: *mut core::ffi::c_void, done: u32, total: u32) -> bool>;
 
 /// Discrete 3-level optical covering level for custom `+` pigments (Issue #9).
 #[repr(u32)]

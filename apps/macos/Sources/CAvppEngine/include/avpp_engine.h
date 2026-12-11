@@ -342,6 +342,10 @@ enum AvppExportFormat
     AvppExportFormat_Png8Srgb = 2,
     AvppExportFormat_JpegDisplayP3 = 3,
     AvppExportFormat_JpegSrgb = 4,
+    /**
+     * Layered OpenRaster (`.ora`): paper + one PNG per layer + physical merged image (ADR-0008).
+     */
+    AvppExportFormat_OpenRasterLayers = 5,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
@@ -438,6 +442,29 @@ typedef struct AvppBrushDynamicsC {
     float spacing_scale;
     float jitter;
 } AvppBrushDynamicsC;
+
+/**
+ * Progress callback for long exports: `(user_ctx, done, total)`, return `false` to cancel.
+ * Invoked synchronously on the thread that called the export.
+ */
+typedef bool (*AvppProgressCallback)(void *user_ctx, uint32_t done, uint32_t total);
+
+/**
+ * Result of `engine_export_timelapse_frames` (time-lapse replay of the undo history).
+ */
+typedef struct AvppTimelapseResultC {
+    /**
+     * Chronological PNG frames written (`frame_00000.png` .. `frame_{n-1}.png`).
+     */
+    uint32_t frame_count;
+    uint32_t width;
+    uint32_t height;
+    /**
+     * `1` when the oldest steps had been evicted by the undo RAM budget.
+     */
+    uint8_t starts_mid_history;
+    uint8_t _pad[3];
+} AvppTimelapseResultC;
 
 /**
  * Fixed-size layer metadata snapshot for the Layers popover.
@@ -745,6 +772,26 @@ bool engine_load_avpp(struct AvppEngine *engine, const char *path_utf8);
  * `engine` must be valid and `path_utf8` must be null or a valid null-terminated UTF-8 path.
  */
 bool engine_export_image(struct AvppEngine *engine, const char *path_utf8, uint32_t format);
+
+/**
+ * Replay the undo history in an isolated headless engine and write chronological sRGB PNG frames
+ * (`frame_00000.png` = oldest retained state, last frame = current painting) into `dir_utf8`.
+ *
+ * `max_side` bounds the longest frame side (sides are rounded to even values for H.264). The open
+ * document, its composite and its undo/redo stacks are not modified. `progress` may be null; when
+ * it returns `false` the export stops with `AvppStatus::Io` ("cancelled") and returns `false`.
+ *
+ * # Safety
+ * `engine` must be valid; `dir_utf8` must be null or a valid NUL-terminated UTF-8 path;
+ * `out_result` must be null or point to writable `AvppTimelapseResultC`; `progress` (if non-null)
+ * must be safe to call with `user_ctx` for the duration of this call.
+ */
+bool engine_export_timelapse_frames(struct AvppEngine *engine,
+                                    const char *dir_utf8,
+                                    uint32_t max_side,
+                                    AvppProgressCallback progress,
+                                    void *user_ctx,
+                                    struct AvppTimelapseResultC *out_result);
 
 /**
  * Return the current number of layers in the document.

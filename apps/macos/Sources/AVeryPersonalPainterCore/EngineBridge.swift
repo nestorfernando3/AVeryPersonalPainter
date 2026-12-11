@@ -233,6 +233,53 @@ public typealias EngineFailure = EngineError
 
 /// Outcome of an off-main-thread serialized engine FFI file operation, capturing thread-local
 /// `engine_last_status()` / `engine_last_error_message()` on the exact worker thread that invoked Rust.
+/// Time-lapse export shared by the synchronous and background paths: the engine replays its undo
+/// history headlessly into PNG frames in a private temporary folder, then `TimelapseMovieWriter`
+/// encodes them to H.264. The open document is never modified.
+enum TimelapseExportRunner {
+    /// Longest side of the film (Full HD), kept small enough for fast encoding and sharing.
+    static let maxSide: UInt32 = 1920
+
+    struct Run {
+        let engineOK: Bool
+        let encodeError: EngineError?
+        let frameCount: Int
+    }
+
+    static func run(handle: OpaquePointer, movieURL: URL, maxSide: UInt32 = maxSide) -> Run {
+        let frames = FileManager.default.temporaryDirectory
+            .appendingPathComponent("avpp-timelapse-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: frames) }
+
+        var report = AvppTimelapseResultC()
+        let ok = frames.path.withCString { cDir in
+            engine_export_timelapse_frames(handle, cDir, maxSide, nil, nil, &report)
+        }
+        guard ok else {
+            return Run(engineOK: false, encodeError: nil, frameCount: 0)
+        }
+        do {
+            try TimelapseMovieWriter.encode(
+                frameDirectory: frames,
+                frameCount: Int(report.frame_count),
+                width: Int(report.width),
+                height: Int(report.height),
+                to: movieURL
+            )
+            return Run(engineOK: true, encodeError: nil, frameCount: Int(report.frame_count))
+        } catch {
+            return Run(
+                engineOK: true,
+                encodeError: EngineError(
+                    status: .ioError,
+                    diagnosticMessage: error.localizedDescription
+                ),
+                frameCount: Int(report.frame_count)
+            )
+        }
+    }
+}
+
 private struct EngineFileIOOutcome: Sendable {
     let result: Result<Void, EngineError>
     let isPoisoned: Bool
@@ -319,6 +366,27 @@ private actor EngineFileIOActor {
             engine_load_avpp(handle, cStr)
         }
         return Self.captureOutcome(ok: ok, handle: handle, fallbackContext: "engine_load_avpp")
+    }
+
+    func exportTimelapse(handleAddress: UInt, path: String) -> EngineFileIOOutcome {
+        guard let handle = OpaquePointer(bitPattern: handleAddress) else {
+            return EngineFileIOOutcome(
+                result: .failure(.engineNotAttached(operation: StudioL10n.string("Exportar time-lapse"))),
+                isPoisoned: false,
+                isDeviceLost: false,
+                gpuDiagnostic: nil
+            )
+        }
+        let run = TimelapseExportRunner.run(handle: handle, movieURL: URL(fileURLWithPath: path))
+        if let encodeError = run.encodeError {
+            return EngineFileIOOutcome(
+                result: .failure(encodeError),
+                isPoisoned: engine_is_poisoned(handle),
+                isDeviceLost: engine_is_device_lost(handle),
+                gpuDiagnostic: nil
+            )
+        }
+        return Self.captureOutcome(ok: run.engineOK, handle: handle, fallbackContext: "engine_export_timelapse_frames")
     }
 
     func exportImage(handleAddress: UInt, path: String, formatFFI: UInt32) -> EngineFileIOOutcome {
@@ -1632,6 +1700,14 @@ public final class EngineBridge {
             return .failure(error)
         }
         drainStrokeSamples()
+        if format.isTimelapse {
+            let run = TimelapseExportRunner.run(handle: handle, movieURL: URL(fileURLWithPath: path))
+            if let encodeError = run.encodeError {
+                lastError = encodeError
+                return .failure(encodeError)
+            }
+            return run.engineOK ? .success(()) : .failure(captureLastError(fallbackStatus: .ioError))
+        }
         let ok = path.withCString { cStr in
             engine_export_image(handle, cStr, format.ffiValue)
         }
@@ -1756,6 +1832,14 @@ public final class EngineBridge {
 
     /// Non-blocking off-main-thread PNG/JPEG Display P3/sRGB export returning structured Rust diagnostics.
     public func exportImageAsync(path: String, format: ExportFormatChoice) async -> Result<Void, EngineError> {
+        if format.isTimelapse {
+            return await performSerializedBackgroundIO(
+                operationName: StudioL10n.string("Exportar time-lapse"),
+                clearSamplesBeforeLease: false
+            ) { actor, handleAddress in
+                await actor.exportTimelapse(handleAddress: handleAddress, path: path)
+            }
+        }
         let formatFFI = format.ffiValue
         return await performSerializedBackgroundIO(
             operationName: StudioL10n.string("Exportar imagen"),

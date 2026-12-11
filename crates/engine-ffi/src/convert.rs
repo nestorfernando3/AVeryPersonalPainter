@@ -563,6 +563,7 @@ impl TryFrom<u32> for AvppExportFormat {
             2 => Ok(Self::Png8Srgb),
             3 => Ok(Self::JpegDisplayP3),
             4 => Ok(Self::JpegSrgb),
+            5 => Ok(Self::OpenRasterLayers),
             other => Err(InvalidEnumValue {
                 type_name: "AvppExportFormat",
                 value: other,
@@ -579,6 +580,7 @@ impl From<AvppExportFormat> for ExportFormat {
             AvppExportFormat::Png8Srgb => Self::Png8Srgb,
             AvppExportFormat::JpegDisplayP3 => Self::JpegDisplayP3,
             AvppExportFormat::JpegSrgb => Self::JpegSrgb,
+            AvppExportFormat::OpenRasterLayers => Self::OpenRasterLayers,
         }
     }
 }
@@ -591,6 +593,7 @@ impl From<ExportFormat> for AvppExportFormat {
             ExportFormat::Png8Srgb => Self::Png8Srgb,
             ExportFormat::JpegDisplayP3 => Self::JpegDisplayP3,
             ExportFormat::JpegSrgb => Self::JpegSrgb,
+            ExportFormat::OpenRasterLayers => Self::OpenRasterLayers,
         }
     }
 }
