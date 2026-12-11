@@ -332,67 +332,78 @@ fn apply_dab_tiles(@builtin(global_invocation_id) gid: vec3<u32>) {
     let paper_h = paper.x;
     let paper_abs = paper.y;
 
-    // Organic natural-hair bristle profile aligned along the stroke direction.
+    // Organic natural-hair bristle profile aligned along the stroke direction (only for tools that use it).
     let seed_phase = fract(dab_u.bristle_seed * 7.31) * 6.2831853;
-    let bristle_axis = select(local_y, local_x * 1.45, is_flat || is_fan || is_dry_bristle);
-    let bristle_coord = bristle_axis * (6.0 + 4.5 * dab_u.tilt_factor) + dab_u.bristle_seed * 0.43;
-    let bristle_noise = value_noise_2d(
-        vec2<f32>(local_x * 2.2 + dab_u.bristle_seed * 1.9, bristle_coord),
-        sim.paper_seed ^ 0x33A7u,
-    );
-    let bristle_wave = 0.5 + 0.5 * sin(bristle_coord * 5.2 + bristle_noise * 3.4 + seed_phase * 0.35);
-
-    var edge_jag_amp = 0.16;
-    if (is_liner || is_flat) {
-        edge_jag_amp = 0.08;
-    } else if (is_dip_pen) {
-        edge_jag_amp = 0.04;
-    } else if (is_gouache) {
-        edge_jag_amp = 0.09;
-    } else if (is_splatter) {
-        edge_jag_amp = 0.14;
+    var bristle_noise = 0.5;
+    var bristle_wave = 0.5;
+    if (!is_lifting && !is_gouache) {
+        let bristle_axis = select(local_y, local_x * 1.45, is_flat || is_fan || is_dry_bristle);
+        let bristle_coord = bristle_axis * (6.0 + 4.5 * dab_u.tilt_factor) + dab_u.bristle_seed * 0.43;
+        bristle_noise = value_noise_2d(
+            vec2<f32>(local_x * 2.2 + dab_u.bristle_seed * 1.9, bristle_coord),
+            sim.paper_seed ^ 0x33A7u,
+        );
+        bristle_wave = 0.5 + 0.5 * sin(bristle_coord * 5.2 + bristle_noise * 3.4 + seed_phase * 0.35);
     }
-    let edge_jag = (value_noise_2d(
-        vec2<f32>(atan2(local_y, local_x) * 3.8 + seed_phase * 0.2, dab_u.bristle_seed * 1.3),
-        sim.paper_seed ^ 0x9E41u,
-    ) - 0.5) * edge_jag_amp;
 
-    // Paper tooth organically breaks up the outer brush meniscus edge (never a rigid sterile capsule!).
-    var tooth_jag_scale = 0.19;
-    if (dab_u.tool_kind == TOOL_WATER_BRUSH) {
-        tooth_jag_scale = 0.28;
-    } else if (is_mop) {
-        tooth_jag_scale = 0.24;
-    } else if (is_filbert) {
-        tooth_jag_scale = 0.18;
-    } else if (is_liner) {
-        tooth_jag_scale = 0.07;
-    } else if (is_flat) {
-        tooth_jag_scale = 0.09;
-    } else if (is_gouache) {
-        tooth_jag_scale = 0.11;
-    } else if (is_dip_pen) {
-        tooth_jag_scale = 0.06;
-    } else if (is_sumi) {
-        tooth_jag_scale = 0.12;
-    } else if (is_splatter) {
-        tooth_jag_scale = 0.11;
+    var r_eff = dist;
+    if (!is_lifting && !is_fan && !is_dry_bristle) {
+        var edge_jag_amp = 0.16;
+        if (is_liner || is_flat) {
+            edge_jag_amp = 0.08;
+        } else if (is_dip_pen) {
+            edge_jag_amp = 0.04;
+        } else if (is_gouache) {
+            edge_jag_amp = 0.09;
+        } else if (is_splatter) {
+            edge_jag_amp = 0.14;
+        }
+        let edge_jag = (value_noise_2d(
+            vec2<f32>(atan2(local_y, local_x) * 3.8 + seed_phase * 0.2, dab_u.bristle_seed * 1.3),
+            sim.paper_seed ^ 0x9E41u,
+        ) - 0.5) * edge_jag_amp;
+
+        // Paper tooth organically breaks up the outer brush meniscus edge (never a rigid sterile capsule!).
+        var tooth_jag_scale = 0.19;
+        if (dab_u.tool_kind == TOOL_WATER_BRUSH) {
+            tooth_jag_scale = 0.28;
+        } else if (is_mop) {
+            tooth_jag_scale = 0.24;
+        } else if (is_filbert) {
+            tooth_jag_scale = 0.18;
+        } else if (is_liner) {
+            tooth_jag_scale = 0.07;
+        } else if (is_flat) {
+            tooth_jag_scale = 0.09;
+        } else if (is_gouache) {
+            tooth_jag_scale = 0.11;
+        } else if (is_dip_pen) {
+            tooth_jag_scale = 0.06;
+        } else if (is_sumi) {
+            tooth_jag_scale = 0.12;
+        } else if (is_splatter) {
+            tooth_jag_scale = 0.11;
+        }
+        let paper_edge_jag = (paper_h - 0.5) * tooth_jag_scale;
+        r_eff = dist + edge_jag * (0.45 + 0.55 * (1.0 - reservoir.water)) + paper_edge_jag;
     }
-    let paper_edge_jag = (paper_h - 0.5) * tooth_jag_scale;
-    let r_eff = dist + edge_jag * (0.45 + 0.55 * (1.0 - reservoir.water)) + paper_edge_jag;
 
-    // Stroke-coherent creamy fine-bristle ridges aligned along stroke direction (`local_y`) for GouacheOpaque.
-    let g_ridge_n = value_noise_2d(
-        vec2<f32>(local_y * 9.5 + 3.1, 1.7),
-        sim.paper_seed ^ 0x6D23u,
-    );
-    let g_ridge_along = value_noise_2d(
-        vec2<f32>(local_y * 5.0 + 1.3, dab_u.bristle_seed * 0.12),
-        sim.paper_seed ^ 0x92A5u,
-    );
-    let g_ridge_lo = 0.5 + 0.5 * sin(local_y * 24.0 + g_ridge_n * 4.4);
-    let g_ridge_hi = 0.5 + 0.5 * sin(local_y * 52.0 + g_ridge_n * 5.8 + g_ridge_along * 1.1);
-    let g_ridges = 0.68 + 0.52 * (g_ridge_lo * 0.60 + g_ridge_hi * 0.40);
+    // Stroke-coherent creamy fine-bristle ridges aligned along stroke direction (`local_y`) ONLY for GouacheOpaque.
+    var g_ridge_n = 0.5;
+    var g_ridges = 1.0;
+    if (is_gouache) {
+        g_ridge_n = value_noise_2d(
+            vec2<f32>(local_y * 9.5 + 3.1, 1.7),
+            sim.paper_seed ^ 0x6D23u,
+        );
+        let g_ridge_along = value_noise_2d(
+            vec2<f32>(local_y * 5.0 + 1.3, dab_u.bristle_seed * 0.12),
+            sim.paper_seed ^ 0x92A5u,
+        );
+        let g_ridge_lo = 0.5 + 0.5 * sin(local_y * 24.0 + g_ridge_n * 4.4);
+        let g_ridge_hi = 0.5 + 0.5 * sin(local_y * 52.0 + g_ridge_n * 5.8 + g_ridge_along * 1.1);
+        g_ridges = 0.68 + 0.52 * (g_ridge_lo * 0.60 + g_ridge_hi * 0.40);
+    }
 
     // Expressive Sumi flying-white ("feibai") speed factor for fast calligraphic sweeps!
     let sumi_vel_dry = select(0.0, smoothstep(200.0, 560.0, speed), is_sumi);

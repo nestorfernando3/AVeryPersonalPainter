@@ -190,15 +190,15 @@ fn sample_paper_support(
     aux_tex: texture_2d<f32>,
     samp: sampler,
 ) -> vec3<f32> {
-    let px_per_mm = support_u.phys_params.x;
-    let tile_mm = support_u.phys_params.y;
-    let mm = px / max(px_per_mm, 0.5);
+    let inv_px_per_mm = 1.0 / max(support_u.phys_params.x, 0.5);
+    let inv_tile_mm = 1.0 / max(support_u.phys_params.y, 4.0);
+    let mm = px * inv_px_per_mm;
 
-    let uv_main = mm / max(tile_mm, 4.0);
+    let uv_main = mm * inv_tile_mm;
     // Irrational-angle secondary octave completely eliminates periodic grid harmonics across 4K.
     let rot_mm = vec2<f32>(0.7986355 * mm.x - 0.6018150 * mm.y, 0.6018150 * mm.x + 0.7986355 * mm.y);
     let seed_off = vec2<f32>(support_u.grain_params.w * 0.37, support_u.grain_params.w * 0.71);
-    let uv_break = rot_mm / (max(tile_mm, 4.0) * 1.43) + seed_off;
+    let uv_break = rot_mm * (inv_tile_mm * 0.6993007) + seed_off;
 
     let raw_h_main = textureSampleLevel(height_tex, samp, uv_main, 0.0).r;
     let raw_h_break = textureSampleLevel(height_tex, samp, uv_break, 0.0).r;
@@ -214,6 +214,53 @@ fn sample_paper_support(
     let absorbency = clamp(aux_main.r + (0.5 - height) * 0.14 + (macro_var - 0.5) * 0.08, 0.10, 0.98);
     let micro_rough = clamp(aux_main.g * 0.85 + 0.15 * (1.0 - abs(height - 0.5) * 2.0), 0.0, 1.0);
     return vec3<f32>(height, absorbency, micro_rough);
+}
+
+// Height-only cotton support sample with precomputed `macro_var` and pre-rotated UV coordinates
+// (used for 5-tap raking-light normal stencils so `low_freq_sheet_variation` runs ONCE instead of 5x!).
+fn sample_paper_height_uv(
+    uv_main: vec2<f32>,
+    uv_break: vec2<f32>,
+    h_center: f32,
+    h_gain: f32,
+    macro_offset: f32,
+    height_tex: texture_2d<f32>,
+    samp: sampler,
+) -> f32 {
+    let raw_h_main = textureSampleLevel(height_tex, samp, uv_main, 0.0).r;
+    let raw_h_break = textureSampleLevel(height_tex, samp, uv_break, 0.0).r;
+    let cal_main = clamp(0.5 + (raw_h_main - h_center) * h_gain, 0.02, 0.98);
+    let cal_break = clamp(0.5 + (raw_h_break - h_center) * h_gain, 0.02, 0.98);
+    return clamp(cal_main * 0.80 + cal_break * 0.20 + macro_offset, 0.02, 0.98);
+}
+
+// Height-only cotton support sample (identical to `sample_paper_support().x`, skipping `aux_tex` lookup).
+fn sample_paper_height(
+    px: vec2<f32>,
+    support_u: SupportUniform,
+    paper_seed: u32,
+    height_tex: texture_2d<f32>,
+    samp: sampler,
+) -> f32 {
+    let inv_px_per_mm = 1.0 / max(support_u.phys_params.x, 0.5);
+    let inv_tile_mm = 1.0 / max(support_u.phys_params.y, 4.0);
+    let mm = px * inv_px_per_mm;
+
+    let uv_main = mm * inv_tile_mm;
+    let rot_mm = vec2<f32>(0.7986355 * mm.x - 0.6018150 * mm.y, 0.6018150 * mm.x + 0.7986355 * mm.y);
+    let seed_off = vec2<f32>(support_u.grain_params.w * 0.37, support_u.grain_params.w * 0.71);
+    let uv_break = rot_mm * (inv_tile_mm * 0.6993007) + seed_off;
+    let macro_var = low_freq_sheet_variation(mm, paper_seed);
+
+    return sample_paper_height_uv(
+        uv_main,
+        uv_break,
+        support_u.grain_params.x,
+        support_u.grain_params.y,
+        (macro_var - 0.5) * 0.18,
+        height_tex,
+        samp,
+    );
 }
 
 // Compute packed `u32` base offset for a full-res 64x64 tile pixel (2 u32s per pixel = 8192 u32s/tile).
@@ -253,11 +300,50 @@ fn km_band_rt(k_val: f32, s_val: f32) -> vec2<f32> {
         let denom = 1.0 + si;
         return vec2<f32>(clamp(si / denom, 0.0, 1.0), clamp(1.0 / denom, 0.0, 1.0));
     }
-    let e = exp(-2.0 * bs);
+    let e1 = exp(-bs);
+    let e = e1 * e1;
     let denom = max((a + b) - (a - b) * e, 1e-6);
-    let r = clamp((1.0 - e) / denom, 0.0, 1.0);
-    let t = clamp((2.0 * b * exp(-bs)) / denom, 0.0, 1.0);
+    let inv_denom = 1.0 / denom;
+    let r = clamp((1.0 - e) * inv_denom, 0.0, 1.0);
+    let t = clamp((2.0 * b * e1) * inv_denom, 0.0, 1.0);
     return vec2<f32>(r, t);
+}
+
+// Branchless 4-band vectorized Kubelka-Munk `(R, T)` returning `array(r_vec4, t_vec4)`.
+// Eliminates 24 scalar branches per pixel while preserving exact Beer-Lambert & conservative limits.
+fn km_vec4_rt(k_in: vec4<f32>, s_in: vec4<f32>) -> array<vec4<f32>, 2> {
+    let ki = max(k_in, vec4<f32>(0.0));
+    let si = max(s_in, vec4<f32>(0.0));
+    let si_safe = max(si, vec4<f32>(1e-5));
+    let a = vec4<f32>(1.0) + ki / si_safe;
+    let b = sqrt(max(a * a - vec4<f32>(1.0), vec4<f32>(0.0)));
+    let bs = b * si;
+    let e1 = exp(-bs);
+    let e = e1 * e1;
+    let inv_denom = vec4<f32>(1.0) / max((a + b) - (a - b) * e, vec4<f32>(1e-6));
+    var r = clamp((vec4<f32>(1.0) - e) * inv_denom, vec4<f32>(0.0), vec4<f32>(1.0));
+    var t = clamp((2.0 * b * e1) * inv_denom, vec4<f32>(0.0), vec4<f32>(1.0));
+
+    // Conservative pure-scattering limit (`b < 1e-4`).
+    let low_b = b < vec4<f32>(1e-4);
+    if (any(low_b)) {
+        let inv_1ps = vec4<f32>(1.0) / (vec4<f32>(1.0) + si);
+        r = select(r, clamp(si * inv_1ps, vec4<f32>(0.0), vec4<f32>(1.0)), low_b);
+        t = select(t, clamp(inv_1ps, vec4<f32>(0.0), vec4<f32>(1.0)), low_b);
+    }
+
+    // Pure Beer-Lambert limit (`si < 1e-5`): almost never triggered for physical pigments.
+    let low_s = si < vec4<f32>(1e-5);
+    if (any(low_s)) {
+        r = select(r, vec4<f32>(0.0), low_s);
+        t = select(t, clamp(exp(-ki), vec4<f32>(0.0), vec4<f32>(1.0)), low_s);
+    }
+
+    // Zero-mass identity (`ki + si < 1e-6`).
+    let zero_m = (ki + si) < vec4<f32>(1e-6);
+    r = select(r, vec4<f32>(0.0), zero_m);
+    t = select(t, vec4<f32>(1.0), zero_m);
+    return array<vec4<f32>, 2>(r, t);
 }
 
 // Evaluate 8-band Kubelka-Munk `(R, T)` for all 16 pigment slots (4 banks x 4 slots).
@@ -272,11 +358,11 @@ fn km_layer_from_conc16(
     let b1 = max(c1, vec4<f32>(0.0));
     let b2 = max(c2, vec4<f32>(0.0));
     let b3 = max(c3, vec4<f32>(0.0));
-    let total = (b0.x + b0.y + b0.z + b0.w)
-              + (b1.x + b1.y + b1.z + b1.w)
-              + (b2.x + b2.y + b2.z + b2.w)
-              + (b3.x + b3.y + b3.z + b3.w);
-    if (total < 1e-6) {
+    let s0 = b0.x + b0.y + b0.z + b0.w;
+    let s1 = b1.x + b1.y + b1.z + b1.w;
+    let s2 = b2.x + b2.y + b2.z + b2.w;
+    let s3 = b3.x + b3.y + b3.z + b3.w;
+    if (s0 + s1 + s2 + s3 < 1e-6) {
         return identity_spectral_pair();
     }
 
@@ -285,46 +371,34 @@ fn km_layer_from_conc16(
     var s_lo = vec4<f32>(0.0);
     var s_hi = vec4<f32>(0.0);
 
-    if (b0.x + b0.y + b0.z + b0.w > 1e-6) {
+    if (s0 > 1e-6) {
         k_lo += b0.x * pigments.slots[0].k_lo + b0.y * pigments.slots[1].k_lo + b0.z * pigments.slots[2].k_lo + b0.w * pigments.slots[3].k_lo;
         k_hi += b0.x * pigments.slots[0].k_hi + b0.y * pigments.slots[1].k_hi + b0.z * pigments.slots[2].k_hi + b0.w * pigments.slots[3].k_hi;
         s_lo += b0.x * pigments.slots[0].s_lo + b0.y * pigments.slots[1].s_lo + b0.z * pigments.slots[2].s_lo + b0.w * pigments.slots[3].s_lo;
         s_hi += b0.x * pigments.slots[0].s_hi + b0.y * pigments.slots[1].s_hi + b0.z * pigments.slots[2].s_hi + b0.w * pigments.slots[3].s_hi;
     }
-    if (b1.x + b1.y + b1.z + b1.w > 1e-6) {
+    if (s1 > 1e-6) {
         k_lo += b1.x * pigments.slots[4].k_lo + b1.y * pigments.slots[5].k_lo + b1.z * pigments.slots[6].k_lo + b1.w * pigments.slots[7].k_lo;
         k_hi += b1.x * pigments.slots[4].k_hi + b1.y * pigments.slots[5].k_hi + b1.z * pigments.slots[6].k_hi + b1.w * pigments.slots[7].k_hi;
         s_lo += b1.x * pigments.slots[4].s_lo + b1.y * pigments.slots[5].s_lo + b1.z * pigments.slots[6].s_lo + b1.w * pigments.slots[7].s_lo;
         s_hi += b1.x * pigments.slots[4].s_hi + b1.y * pigments.slots[5].s_hi + b1.z * pigments.slots[6].s_hi + b1.w * pigments.slots[7].s_hi;
     }
-    if (b2.x + b2.y + b2.z + b2.w > 1e-6) {
+    if (s2 > 1e-6) {
         k_lo += b2.x * pigments.slots[8].k_lo + b2.y * pigments.slots[9].k_lo + b2.z * pigments.slots[10].k_lo + b2.w * pigments.slots[11].k_lo;
         k_hi += b2.x * pigments.slots[8].k_hi + b2.y * pigments.slots[9].k_hi + b2.z * pigments.slots[10].k_hi + b2.w * pigments.slots[11].k_hi;
         s_lo += b2.x * pigments.slots[8].s_lo + b2.y * pigments.slots[9].s_lo + b2.z * pigments.slots[10].s_lo + b2.w * pigments.slots[11].s_lo;
         s_hi += b2.x * pigments.slots[8].s_hi + b2.y * pigments.slots[9].s_hi + b2.z * pigments.slots[10].s_hi + b2.w * pigments.slots[11].s_hi;
     }
-    if (b3.x + b3.y + b3.z + b3.w > 1e-6) {
+    if (s3 > 1e-6) {
         k_lo += b3.x * pigments.slots[12].k_lo + b3.y * pigments.slots[13].k_lo + b3.z * pigments.slots[14].k_lo + b3.w * pigments.slots[15].k_lo;
         k_hi += b3.x * pigments.slots[12].k_hi + b3.y * pigments.slots[13].k_hi + b3.z * pigments.slots[14].k_hi + b3.w * pigments.slots[15].k_hi;
         s_lo += b3.x * pigments.slots[12].s_lo + b3.y * pigments.slots[13].s_lo + b3.z * pigments.slots[14].s_lo + b3.w * pigments.slots[15].s_lo;
         s_hi += b3.x * pigments.slots[12].s_hi + b3.y * pigments.slots[13].s_hi + b3.z * pigments.slots[14].s_hi + b3.w * pigments.slots[15].s_hi;
     }
 
-    let r0 = km_band_rt(k_lo.x, s_lo.x);
-    let r1 = km_band_rt(k_lo.y, s_lo.y);
-    let r2 = km_band_rt(k_lo.z, s_lo.z);
-    let r3 = km_band_rt(k_lo.w, s_lo.w);
-    let r4 = km_band_rt(k_hi.x, s_hi.x);
-    let r5 = km_band_rt(k_hi.y, s_hi.y);
-    let r6 = km_band_rt(k_hi.z, s_hi.z);
-    let r7 = km_band_rt(k_hi.w, s_hi.w);
-
-    return SpectralPair8(
-        vec4<f32>(r0.x, r1.x, r2.x, r3.x),
-        vec4<f32>(r4.x, r5.x, r6.x, r7.x),
-        vec4<f32>(r0.y, r1.y, r2.y, r3.y),
-        vec4<f32>(r4.y, r5.y, r6.y, r7.y),
-    );
+    let rt_lo = km_vec4_rt(k_lo, s_lo);
+    let rt_hi = km_vec4_rt(k_hi, s_hi);
+    return SpectralPair8(rt_lo[0], rt_hi[0], rt_lo[1], rt_hi[1]);
 }
 
 // Neutral-warm observational graphite optical layer `(K_g, S_g)` seated directly on cotton fibers,
@@ -335,9 +409,6 @@ fn km_graphite_layer(density: f32, burnish: f32) -> SpectralPair8 {
         return identity_spectral_pair();
     }
     let b = clamp(burnish, 0.0, 1.0);
-    // Natural graphite/charcoal carbon spectrum: graphite builds crystalline platelet sheen
-    // with burnish (`bruñido`), while ultra-matte willow charcoal (`b ~ 0` at high density)
-    // stays deeply light-absorbing velvet carbon!
     let charcoal_matte = (1.0 - smoothstep(0.0, 0.12, b)) * smoothstep(1.2, 2.8, d);
     let k_lo = vec4<f32>(1.42, 1.35, 1.30, 1.26) * (d * (1.0 + 0.14 * charcoal_matte));
     let k_hi = vec4<f32>(1.24, 1.22, 1.20, 1.19) * (d * (1.0 + 0.14 * charcoal_matte));
@@ -345,21 +416,9 @@ fn km_graphite_layer(density: f32, burnish: f32) -> SpectralPair8 {
     let s_lo = vec4<f32>(s_base * 0.96, s_base * 0.98, s_base, s_base * 1.01);
     let s_hi = vec4<f32>(s_base * 1.02, s_base * 1.03, s_base * 1.03, s_base * 1.02);
 
-    let r0 = km_band_rt(k_lo.x, s_lo.x);
-    let r1 = km_band_rt(k_lo.y, s_lo.y);
-    let r2 = km_band_rt(k_lo.z, s_lo.z);
-    let r3 = km_band_rt(k_lo.w, s_lo.w);
-    let r4 = km_band_rt(k_hi.x, s_hi.x);
-    let r5 = km_band_rt(k_hi.y, s_hi.y);
-    let r6 = km_band_rt(k_hi.z, s_hi.z);
-    let r7 = km_band_rt(k_hi.w, s_hi.w);
-
-    return SpectralPair8(
-        vec4<f32>(r0.x, r1.x, r2.x, r3.x),
-        vec4<f32>(r4.x, r5.x, r6.x, r7.x),
-        vec4<f32>(r0.y, r1.y, r2.y, r3.y),
-        vec4<f32>(r4.y, r5.y, r6.y, r7.y),
-    );
+    let rt_lo = km_vec4_rt(k_lo, s_lo);
+    let rt_hi = km_vec4_rt(k_hi, s_hi);
+    return SpectralPair8(rt_lo[0], rt_hi[0], rt_lo[1], rt_hi[1]);
 }
 
 // Energy-conserving optical glaze intensity scaling (`opacity` in `[0, 1]`).

@@ -467,118 +467,123 @@ struct AquaKidneyPaletteView: View {
         let hasActivePigment = !model.activeRecipe.isCleanWater
 
         return ZStack {
-            // Layer A: Soft gossamer outer watercolor clouds overlapping delicately in the clear center
-            Canvas { context, size in
-                guard size.width > 1, size.height > 1 else { return }
+            // Static Layers A+B rasterized into one Display P3 offscreen Metal surface so SwiftUI
+            // does not re-evaluate 14 organic bezier washes + 2 Gaussian blurs on every hover/ripple frame.
+            ZStack {
+                // Layer A: Soft gossamer outer watercolor clouds overlapping delicately in the clear center
+                Canvas { context, size in
+                    guard size.width > 1, size.height > 1 else { return }
 
-                for well in wells {
-                    let recipe = Self.washRecipes[well.index % Self.washRecipes.count]
-                    let dx = terraceCenter.x - well.center.x
-                    let dy = terraceCenter.y - well.center.y
-                    let dist = max(hypot(dx, dy), 1)
-                    let vx = well.inwardUnit.dx
-                    let vy = well.inwardUnit.dy
-                    let px = -vy
-                    let py = vx
-                    let baseAngle = atan2(vy, vx)
+                    for well in wells {
+                        let recipe = Self.washRecipes[well.index % Self.washRecipes.count]
+                        let dx = terraceCenter.x - well.center.x
+                        let dy = terraceCenter.y - well.center.y
+                        let dist = max(hypot(dx, dy), 1)
+                        let vx = well.inwardUnit.dx
+                        let vy = well.inwardUnit.dy
+                        let px = -vy
+                        let py = vx
+                        let baseAngle = atan2(vy, vx)
 
-                    // Gossamer feathered tendril reaching into the central clear glass
-                    let tCenter = CGPoint(
-                        x: well.center.x + vx * (dist * recipe.tendrilReach) + px * recipe.tendrilLateral,
-                        y: well.center.y + vy * (dist * recipe.tendrilReach) + py * recipe.tendrilLateral
-                    )
-                    drawFeatheredEllipse(
-                        in: context,
-                        center: tCenter,
-                        width: recipe.tendrilSize.width,
-                        height: recipe.tendrilSize.height,
-                        angle: baseAngle + recipe.tendrilTiltDeg * .pi / 180.0,
-                        stops: [
-                            .init(color: well.pigment.swatchColor.opacity(dark ? 0.34 : 0.27), location: 0.0),
-                            .init(color: well.pigment.swatchHighlight.opacity(dark ? 0.16 : 0.13), location: 0.54),
-                            .init(color: Color.clear, location: 1.0),
-                        ]
-                    )
+                        // Gossamer feathered tendril reaching into the central clear glass
+                        let tCenter = CGPoint(
+                            x: well.center.x + vx * (dist * recipe.tendrilReach) + px * recipe.tendrilLateral,
+                            y: well.center.y + vy * (dist * recipe.tendrilReach) + py * recipe.tendrilLateral
+                        )
+                        drawFeatheredEllipse(
+                            in: context,
+                            center: tCenter,
+                            width: recipe.tendrilSize.width,
+                            height: recipe.tendrilSize.height,
+                            angle: baseAngle + recipe.tendrilTiltDeg * .pi / 180.0,
+                            stops: [
+                                .init(color: well.pigment.swatchColor.opacity(dark ? 0.34 : 0.27), location: 0.0),
+                                .init(color: well.pigment.swatchHighlight.opacity(dark ? 0.16 : 0.13), location: 0.54),
+                                .init(color: Color.clear, location: 1.0),
+                            ]
+                        )
 
-                    // Organic satellite capillary wash lobe breaking circular symmetry
-                    let sCenter = CGPoint(
-                        x: well.center.x + vx * (dist * recipe.sideReach) + px * recipe.sideLateral,
-                        y: well.center.y + vy * (dist * recipe.sideReach) + py * recipe.sideLateral
-                    )
-                    drawFeatheredEllipse(
-                        in: context,
-                        center: sCenter,
-                        width: recipe.sideSize.width,
-                        height: recipe.sideSize.height,
-                        angle: baseAngle - recipe.primaryTiltDeg * 0.75 * .pi / 180.0,
-                        stops: [
-                            .init(color: well.pigment.swatchColor.opacity(dark ? 0.32 : 0.26), location: 0.0),
-                            .init(color: well.pigment.swatchHighlight.opacity(dark ? 0.13 : 0.10), location: 0.58),
-                            .init(color: Color.clear, location: 1.0),
-                        ]
-                    )
+                        // Organic satellite capillary wash lobe breaking circular symmetry
+                        let sCenter = CGPoint(
+                            x: well.center.x + vx * (dist * recipe.sideReach) + px * recipe.sideLateral,
+                            y: well.center.y + vy * (dist * recipe.sideReach) + py * recipe.sideLateral
+                        )
+                        drawFeatheredEllipse(
+                            in: context,
+                            center: sCenter,
+                            width: recipe.sideSize.width,
+                            height: recipe.sideSize.height,
+                            angle: baseAngle - recipe.primaryTiltDeg * 0.75 * .pi / 180.0,
+                            stops: [
+                                .init(color: well.pigment.swatchColor.opacity(dark ? 0.32 : 0.26), location: 0.0),
+                                .init(color: well.pigment.swatchHighlight.opacity(dark ? 0.13 : 0.10), location: 0.58),
+                                .init(color: Color.clear, location: 1.0),
+                            ]
+                        )
+                    }
                 }
-            }
-            .blur(radius: 3.1)
+                .blur(radius: 3.1)
 
-            // Layer B: Crisp-feathered organic wet watercolor puddles & liquid spill channels
-            //          flowing directly out of each carved well with delicate capillary water edges
-            Canvas { context, size in
-                guard size.width > 1, size.height > 1 else { return }
+                // Layer B: Crisp-feathered organic wet watercolor puddles & liquid spill channels
+                //          flowing directly out of each carved well with delicate capillary water edges
+                Canvas { context, size in
+                    guard size.width > 1, size.height > 1 else { return }
 
-                for well in wells {
-                    let recipe = Self.washRecipes[well.index % Self.washRecipes.count]
-                    let dx = terraceCenter.x - well.center.x
-                    let dy = terraceCenter.y - well.center.y
-                    let dist = max(hypot(dx, dy), 1)
-                    let vx = well.inwardUnit.dx
-                    let vy = well.inwardUnit.dy
-                    let px = -vy
-                    let py = vx
-                    let baseAngle = atan2(vy, vx)
+                    for well in wells {
+                        let recipe = Self.washRecipes[well.index % Self.washRecipes.count]
+                        let dx = terraceCenter.x - well.center.x
+                        let dy = terraceCenter.y - well.center.y
+                        let dist = max(hypot(dx, dy), 1)
+                        let vx = well.inwardUnit.dx
+                        let vy = well.inwardUnit.dy
+                        let px = -vy
+                        let py = vx
+                        let baseAngle = atan2(vy, vx)
 
-                    // 1. Soft organic liquid flare bleeding across the inner concave bowl lip
-                    let neckCenter = CGPoint(
-                        x: well.center.x + vx * (dist * (recipe.neckReach * 0.88)) + px * recipe.neckLateral,
-                        y: well.center.y + vy * (dist * (recipe.neckReach * 0.88)) + py * recipe.neckLateral
-                    )
-                    drawOrganicWatercolorBlob(
-                        in: context,
-                        center: neckCenter,
-                        radiusX: dist * 0.175,
-                        radiusY: recipe.neckWidth * 0.68,
-                        angle: baseAngle + recipe.primaryTiltDeg * 0.85 * .pi / 180.0,
-                        phase: recipe.poolPhase,
-                        fillStops: [
-                            .init(color: well.pigment.swatchColor.opacity(dark ? 0.48 : 0.38), location: 0.0),
-                            .init(color: well.pigment.swatchHighlight.opacity(dark ? 0.28 : 0.22), location: 0.62),
-                            .init(color: well.pigment.swatchHighlight.opacity(0.0), location: 1.0),
-                        ],
-                        capillaryStrokeColor: well.pigment.swatchDeep.opacity(dark ? 0.14 : 0.10)
-                    )
+                        // 1. Soft organic liquid flare bleeding across the inner concave bowl lip
+                        let neckCenter = CGPoint(
+                            x: well.center.x + vx * (dist * (recipe.neckReach * 0.88)) + px * recipe.neckLateral,
+                            y: well.center.y + vy * (dist * (recipe.neckReach * 0.88)) + py * recipe.neckLateral
+                        )
+                        drawOrganicWatercolorBlob(
+                            in: context,
+                            center: neckCenter,
+                            radiusX: dist * 0.175,
+                            radiusY: recipe.neckWidth * 0.68,
+                            angle: baseAngle + recipe.primaryTiltDeg * 0.85 * .pi / 180.0,
+                            phase: recipe.poolPhase,
+                            fillStops: [
+                                .init(color: well.pigment.swatchColor.opacity(dark ? 0.48 : 0.38), location: 0.0),
+                                .init(color: well.pigment.swatchHighlight.opacity(dark ? 0.28 : 0.22), location: 0.62),
+                                .init(color: well.pigment.swatchHighlight.opacity(0.0), location: 1.0),
+                            ],
+                            capillaryStrokeColor: well.pigment.swatchDeep.opacity(dark ? 0.14 : 0.10)
+                        )
 
-                    // 2. Wider irregular feathered watercolor bloom mingling organically in the clear center
-                    let bloomCenter = CGPoint(
-                        x: well.center.x + vx * (dist * recipe.primaryReach) + px * (recipe.primaryLateral * 1.25),
-                        y: well.center.y + vy * (dist * recipe.primaryReach) + py * (recipe.primaryLateral * 1.25)
-                    )
-                    drawOrganicWatercolorBlob(
-                        in: context,
-                        center: bloomCenter,
-                        radiusX: recipe.primarySize.width * 0.56,
-                        radiusY: recipe.primarySize.height * 0.58,
-                        angle: baseAngle + recipe.primaryTiltDeg * 1.35 * .pi / 180.0,
-                        phase: recipe.poolPhase + 1.4,
-                        fillStops: [
-                            .init(color: well.pigment.swatchHighlight.opacity(dark ? 0.32 : 0.26), location: 0.0),
-                            .init(color: well.pigment.swatchColor.opacity(dark ? 0.26 : 0.21), location: 0.58),
-                            .init(color: well.pigment.swatchColor.opacity(0.0), location: 1.0),
-                        ],
-                        capillaryStrokeColor: well.pigment.swatchColor.opacity(dark ? 0.15 : 0.11)
-                    )
+                        // 2. Wider irregular feathered watercolor bloom mingling organically in the clear center
+                        let bloomCenter = CGPoint(
+                            x: well.center.x + vx * (dist * recipe.primaryReach) + px * (recipe.primaryLateral * 1.25),
+                            y: well.center.y + vy * (dist * recipe.primaryReach) + py * (recipe.primaryLateral * 1.25)
+                        )
+                        drawOrganicWatercolorBlob(
+                            in: context,
+                            center: bloomCenter,
+                            radiusX: recipe.primarySize.width * 0.56,
+                            radiusY: recipe.primarySize.height * 0.58,
+                            angle: baseAngle + recipe.primaryTiltDeg * 1.35 * .pi / 180.0,
+                            phase: recipe.poolPhase + 1.4,
+                            fillStops: [
+                                .init(color: well.pigment.swatchHighlight.opacity(dark ? 0.32 : 0.26), location: 0.0),
+                                .init(color: well.pigment.swatchColor.opacity(dark ? 0.26 : 0.21), location: 0.58),
+                                .init(color: well.pigment.swatchColor.opacity(0.0), location: 1.0),
+                            ],
+                            capillaryStrokeColor: well.pigment.swatchColor.opacity(dark ? 0.15 : 0.11)
+                        )
+                    }
                 }
+                .blur(radius: 1.95)
             }
-            .blur(radius: 1.95)
+            .drawingGroup(opaque: false, colorMode: .extendedLinear)
 
             // Layer C: Subtle living active-recipe watercolor shimmer blooming in the transparent center
             if hasActivePigment {

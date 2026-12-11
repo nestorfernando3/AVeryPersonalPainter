@@ -88,8 +88,16 @@ public final class StrokeSampleRingBuffer {
 public final class EngineBridge {
     private var handleBox: EngineHandleBox?
     private let sampleRing = StrokeSampleRingBuffer()
-    private var mixingTrayScratch = Data()
-    private let displayP3Space = CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
+    private nonisolated static let sharedDisplayP3ColorSpace: CGColorSpace =
+        CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
+
+    /// Invoked whenever any engine mutation invalidates the visible Metal canvas so
+    /// `CanvasNSView` wakes its demand-driven `CADisplayLink` immediately.
+    public var onCanvasNeedsRedraw: (() -> Void)?
+
+    public var hasQueuedStrokeSamples: Bool {
+        !sampleRing.isEmpty
+    }
 
     public static var mixingTrayDimension: Int {
         Int(max(engine_mixing_tray_size(), 64))
@@ -144,22 +152,26 @@ public final class EngineBridge {
     public func resizeSurface(width: UInt32, height: UInt32, scaleFactor: Float) {
         guard let handle = handleBox?.raw else { return }
         engine_resize_surface(handle, max(width, 1), max(height, 1), max(scaleFactor, 1.0))
+        onCanvasNeedsRedraw?()
     }
 
     public func setCanvasPreset(_ preset: CanvasPresetChoice) {
         guard let handle = handleBox?.raw else { return }
         sampleRing.clear()
         engine_set_canvas_preset(handle, preset.ffiValue)
+        onCanvasNeedsRedraw?()
     }
 
     public func setViewport(_ camera: ViewportCamera) {
         guard let handle = handleBox?.raw else { return }
         engine_set_viewport(handle, camera.ffiState)
+        onCanvasNeedsRedraw?()
     }
 
     public func setViewportSafeInsets(_ insets: ViewportSafeInsetsModel) {
         guard let handle = handleBox?.raw else { return }
         engine_set_viewport_safe_insets(handle, insets.ffiValue)
+        onCanvasNeedsRedraw?()
     }
 
     public func setBrushDynamics(_ dynamics: BrushDynamicsModel) {
@@ -186,6 +198,7 @@ public final class EngineBridge {
     public func setStudioTheme(_ theme: StudioThemeChoice) {
         guard let handle = handleBox?.raw else { return }
         engine_set_studio_theme(handle, theme.ffiValue)
+        onCanvasNeedsRedraw?()
     }
 
     public func setRenderMode(moistureMap: Bool) {
@@ -194,6 +207,7 @@ public final class EngineBridge {
             ? UInt32(AvppRenderMode_MoistureMap.rawValue)
             : UInt32(AvppRenderMode_StudioPaper.rawValue)
         engine_set_render_mode(handle, mode)
+        onCanvasNeedsRedraw?()
     }
 
     // MARK: - Tools, Pigments & Recipes
@@ -228,9 +242,11 @@ public final class EngineBridge {
         name: String
     ) -> Bool {
         guard let handle = handleBox?.raw else { return false }
-        return name.withCString { cStr in
+        let ok = name.withCString { cStr in
             engine_set_custom_pigment(handle, slot, r, g, b, opacity.ffiValue, cStr)
         }
+        if ok { onCanvasNeedsRedraw?() }
+        return ok
     }
 
     public func rinseBrush() {
@@ -280,6 +296,7 @@ public final class EngineBridge {
     public func setSupport(kind: SupportKindChoice, warmth: Float) {
         guard let handle = handleBox?.raw else { return }
         engine_set_support(handle, kind.ffiValue, warmth)
+        onCanvasNeedsRedraw?()
     }
 
     public func supportKind() -> SupportKindChoice {
@@ -295,16 +312,19 @@ public final class EngineBridge {
     public func setGravity(x: Float, y: Float) {
         guard let handle = handleBox?.raw else { return }
         engine_set_gravity(handle, x, y)
+        onCanvasNeedsRedraw?()
     }
 
     public func setDryingPaused(_ paused: Bool) {
         guard let handle = handleBox?.raw else { return }
         engine_set_drying_paused(handle, paused)
+        onCanvasNeedsRedraw?()
     }
 
     public func setDryingSpeed(_ speed: Float) {
         guard let handle = handleBox?.raw else { return }
         engine_set_drying_speed(handle, speed)
+        onCanvasNeedsRedraw?()
     }
 
     // MARK: - Stroke Samples & Canvas Actions
@@ -314,6 +334,7 @@ public final class EngineBridge {
             drainStrokeSamples()
         }
         sampleRing.append(sample)
+        onCanvasNeedsRedraw?()
     }
 
     public func drainStrokeSamples() {
@@ -329,17 +350,20 @@ public final class EngineBridge {
     public func wetEntireSupport(amount: Float) {
         guard let handle = handleBox?.raw else { return }
         engine_wet_entire_support(handle, amount)
+        onCanvasNeedsRedraw?()
     }
 
     public func dryInstantly() {
         guard let handle = handleBox?.raw else { return }
         engine_dry_instantly(handle)
+        onCanvasNeedsRedraw?()
     }
 
     public func clearCanvas() {
         guard let handle = handleBox?.raw else { return }
         sampleRing.clear()
         engine_clear_canvas(handle)
+        onCanvasNeedsRedraw?()
     }
 
     // MARK: - Layers
@@ -363,43 +387,55 @@ public final class EngineBridge {
     @discardableResult
     public func addLayer(name: String) -> UInt32 {
         guard let handle = handleBox?.raw else { return UInt32.max }
-        return name.withCString { cStr in
+        let idx = name.withCString { cStr in
             engine_add_layer(handle, cStr)
         }
+        onCanvasNeedsRedraw?()
+        return idx
     }
 
     @discardableResult
     public func duplicateLayer(at index: UInt32) -> Int32 {
         guard let handle = handleBox?.raw else { return -1 }
-        return engine_duplicate_layer(handle, index)
+        let idx = engine_duplicate_layer(handle, index)
+        if idx >= 0 { onCanvasNeedsRedraw?() }
+        return idx
     }
 
     @discardableResult
     public func deleteLayer(at index: UInt32) -> Bool {
         guard let handle = handleBox?.raw else { return false }
-        return engine_delete_layer(handle, index)
+        let ok = engine_delete_layer(handle, index)
+        if ok { onCanvasNeedsRedraw?() }
+        return ok
     }
 
     @discardableResult
     public func selectLayer(at index: UInt32) -> Bool {
         guard let handle = handleBox?.raw else { return false }
-        return engine_select_layer(handle, index)
+        let ok = engine_select_layer(handle, index)
+        if ok { onCanvasNeedsRedraw?() }
+        return ok
     }
 
     @discardableResult
     public func moveLayer(from: UInt32, to: UInt32) -> Bool {
         guard let handle = handleBox?.raw else { return false }
-        return engine_move_layer(handle, from, to)
+        let ok = engine_move_layer(handle, from, to)
+        if ok { onCanvasNeedsRedraw?() }
+        return ok
     }
 
     public func setLayerVisibility(at index: UInt32, visible: Bool) {
         guard let handle = handleBox?.raw else { return }
         engine_set_layer_visibility(handle, index, visible)
+        onCanvasNeedsRedraw?()
     }
 
     public func setLayerOpacity(at index: UInt32, opacity: Float) {
         guard let handle = handleBox?.raw else { return }
         engine_set_layer_opacity(handle, index, opacity)
+        onCanvasNeedsRedraw?()
     }
 
     public func setLayerLocked(at index: UInt32, locked: Bool) {
@@ -410,7 +446,9 @@ public final class EngineBridge {
     @discardableResult
     public func setLayerBlendMode(at index: UInt32, mode: LayerBlendModeChoice) -> Bool {
         guard let handle = handleBox?.raw else { return false }
-        return engine_set_layer_blend_mode(handle, index, mode.ffiValue)
+        let ok = engine_set_layer_blend_mode(handle, index, mode.ffiValue)
+        if ok { onCanvasNeedsRedraw?() }
+        return ok
     }
 
     public func renameLayer(at index: UInt32, name: String) {
@@ -423,7 +461,9 @@ public final class EngineBridge {
     @discardableResult
     public func mergeLayerDown(at index: UInt32) -> Bool {
         guard let handle = handleBox?.raw else { return false }
-        return engine_merge_layer_down(handle, index)
+        let ok = engine_merge_layer_down(handle, index)
+        if ok { onCanvasNeedsRedraw?() }
+        return ok
     }
 
     // MARK: - Mixing Tray, Brush Previews & Physical Sampling
@@ -510,7 +550,6 @@ public final class EngineBridge {
         height: Int
     ) -> CGImage? {
         guard width > 0, height > 0, rgba8Data.count >= width * height * 4 else { return nil }
-        let colorSpace = CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
         guard let provider = CGDataProvider(data: rgba8Data as CFData) else { return nil }
         return CGImage(
             width: width,
@@ -518,7 +557,7 @@ public final class EngineBridge {
             bitsPerComponent: 8,
             bitsPerPixel: 32,
             bytesPerRow: width * 4,
-            space: colorSpace,
+            space: sharedDisplayP3ColorSpace,
             bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
             provider: provider,
             decode: nil,
@@ -556,10 +595,10 @@ public final class EngineBridge {
         guard let handle = handleBox?.raw else { return nil }
         let dim = Self.mixingTrayDimension
         let expectedBytes = dim * dim * 4
-        if mixingTrayScratch.count != expectedBytes {
-            mixingTrayScratch = Data(count: expectedBytes)
-        }
-        let ok = mixingTrayScratch.withUnsafeMutableBytes { raw -> Bool in
+        // Write FFI pixels directly into a single `Data` owned by the `CGDataProvider`
+        // (eliminates the previous 1.8 MB scratch-to-copy `Data` duplication every frame).
+        var pixelData = Data(count: expectedBytes)
+        let ok = pixelData.withUnsafeMutableBytes { raw -> Bool in
             guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else {
                 return false
             }
@@ -567,15 +606,14 @@ public final class EngineBridge {
         }
         guard ok else { return nil }
 
-        let copy = Data(mixingTrayScratch)
-        guard let provider = CGDataProvider(data: copy as CFData) else { return nil }
+        guard let provider = CGDataProvider(data: pixelData as CFData) else { return nil }
         return CGImage(
             width: dim,
             height: dim,
             bitsPerComponent: 8,
             bitsPerPixel: 32,
             bytesPerRow: dim * 4,
-            space: displayP3Space,
+            space: Self.sharedDisplayP3ColorSpace,
             bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
             provider: provider,
             decode: nil,
@@ -596,19 +634,24 @@ public final class EngineBridge {
     @discardableResult
     public func undo() -> Bool {
         guard let handle = handleBox?.raw else { return false }
-        return engine_undo(handle)
+        let ok = engine_undo(handle)
+        if ok { onCanvasNeedsRedraw?() }
+        return ok
     }
 
     @discardableResult
     public func redo() -> Bool {
         guard let handle = handleBox?.raw else { return false }
-        return engine_redo(handle)
+        let ok = engine_redo(handle)
+        if ok { onCanvasNeedsRedraw?() }
+        return ok
     }
 
     public func newDocument(preset: CanvasPresetChoice, support: SupportKindChoice, warmth: Float) {
         guard let handle = handleBox?.raw else { return }
         sampleRing.clear()
         engine_new_document(handle, preset.ffiValue, support.ffiValue, warmth)
+        onCanvasNeedsRedraw?()
     }
 
     @discardableResult
@@ -623,9 +666,11 @@ public final class EngineBridge {
     public func loadAvpp(path: String) -> Bool {
         guard let handle = handleBox?.raw else { return false }
         sampleRing.clear()
-        return path.withCString { cStr in
+        let ok = path.withCString { cStr in
             engine_load_avpp(handle, cStr)
         }
+        if ok { onCanvasNeedsRedraw?() }
+        return ok
     }
 
     @discardableResult

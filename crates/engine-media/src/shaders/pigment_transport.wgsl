@@ -29,66 +29,118 @@ struct BankUniform {
 @group(0) @binding(14) var paper_sampler: sampler;
 
 var<workgroup> wg_has_pigment: atomic<u32>;
+var<workgroup> wg_any_work: atomic<u32>;
+var<workgroup> sh_ff: array<vec4<f32>, 100>;
+var<workgroup> sh_c: array<vec4<f32>, 100>;
+var<workgroup> sh_h: array<f32, 100>;
+var<workgroup> sh_vel: array<vec2<f32>, 36>;
 
-fn read_full(px: i32, py: i32) -> vec4<f32> {
+fn read_full_fast(
+    px: i32,
+    py: i32,
+    tile_px0: i32,
+    tile_py0: i32,
+    local_full_slot: u32,
+) -> vec4<f32> {
     if (px < 0 || py < 0 || px >= i32(sim.canvas_w) || py >= i32(sim.canvas_h)) {
         return vec4<f32>(0.0);
     }
-    let tx = u32(px) / TILE_SIZE;
-    let ty = u32(py) / TILE_SIZE;
-    let entry = tile_table[ty * sim.grid_w + tx];
-    if (entry.fluid_full_slot == UNALLOCATED_SLOT) {
-        return vec4<f32>(0.0);
-    }
-    let lx = u32(px) % TILE_SIZE;
-    let ly = u32(py) % TILE_SIZE;
-    let idx = full_tile_u32_idx(entry.fluid_full_slot, lx, ly);
-    return unpack_rgba16f(vec2<u32>(fluid_full_src[idx], fluid_full_src[idx + 1u]));
-}
-
-fn read_conc(px: i32, py: i32, bank: u32) -> vec4<f32> {
-    if (px < 0 || py < 0 || px >= i32(sim.canvas_w) || py >= i32(sim.canvas_h)) {
-        return vec4<f32>(0.0);
+    let lx = px - tile_px0;
+    let ly = py - tile_py0;
+    if (lx >= 0 && lx < i32(TILE_SIZE) && ly >= 0 && ly < i32(TILE_SIZE)) {
+        let idx = full_tile_u32_idx(local_full_slot, u32(lx), u32(ly));
+        let w0 = fluid_full_src[idx];
+        let w1 = fluid_full_src[idx + 1u];
+        if ((w0 | w1) == 0u) {
+            return vec4<f32>(0.0);
+        }
+        return unpack_rgba16f(vec2<u32>(w0, w1));
     }
     let tx = u32(px) / TILE_SIZE;
     let ty = u32(py) / TILE_SIZE;
-    let entry = tile_table[ty * sim.grid_w + tx];
-    let slot = entry.wet_conc_slots[bank];
+    let slot = tile_table[ty * sim.grid_w + tx].fluid_full_slot;
     if (slot == UNALLOCATED_SLOT) {
         return vec4<f32>(0.0);
     }
-    let lx = u32(px) % TILE_SIZE;
-    let ly = u32(py) % TILE_SIZE;
-    let idx = full_tile_u32_idx(slot, lx, ly);
-    return max(unpack_rgba16f(vec2<u32>(wet_conc_src[idx], wet_conc_src[idx + 1u])), vec4<f32>(0.0));
+    let idx = full_tile_u32_idx(slot, u32(px) % TILE_SIZE, u32(py) % TILE_SIZE);
+    let w0 = fluid_full_src[idx];
+    let w1 = fluid_full_src[idx + 1u];
+    if ((w0 | w1) == 0u) {
+        return vec4<f32>(0.0);
+    }
+    return unpack_rgba16f(vec2<u32>(w0, w1));
 }
 
-fn read_half_vel(gx: i32, gy: i32) -> vec2<f32> {
+fn read_conc_words_fast(
+    px: i32,
+    py: i32,
+    tile_px0: i32,
+    tile_py0: i32,
+    local_wet_slot: u32,
+    bank: u32,
+) -> vec2<u32> {
+    if (px < 0 || py < 0 || px >= i32(sim.canvas_w) || py >= i32(sim.canvas_h)) {
+        return vec2<u32>(0u, 0u);
+    }
+    let lx = px - tile_px0;
+    let ly = py - tile_py0;
+    if (lx >= 0 && lx < i32(TILE_SIZE) && ly >= 0 && ly < i32(TILE_SIZE)) {
+        let idx = full_tile_u32_idx(local_wet_slot, u32(lx), u32(ly));
+        return vec2<u32>(wet_conc_src[idx], wet_conc_src[idx + 1u]);
+    }
+    let tx = u32(px) / TILE_SIZE;
+    let ty = u32(py) / TILE_SIZE;
+    let slot = tile_table[ty * sim.grid_w + tx].wet_conc_slots[bank];
+    if (slot == UNALLOCATED_SLOT) {
+        return vec2<u32>(0u, 0u);
+    }
+    let idx = full_tile_u32_idx(slot, u32(px) % TILE_SIZE, u32(py) % TILE_SIZE);
+    return vec2<u32>(wet_conc_src[idx], wet_conc_src[idx + 1u]);
+}
+
+fn read_half_vel_fast(
+    gx: i32,
+    gy: i32,
+    tile_hx0: i32,
+    tile_hy0: i32,
+    local_half_slot: u32,
+) -> vec2<f32> {
     let half_w = i32(sim.grid_w * HALF_TILE_SIZE);
     let half_h = i32(sim.grid_h * HALF_TILE_SIZE);
     if (gx < 0 || gy < 0 || gx >= half_w || gy >= half_h) {
         return vec2<f32>(0.0);
     }
+    if (local_half_slot != UNALLOCATED_SLOT) {
+        let lhx = gx - tile_hx0;
+        let lhy = gy - tile_hy0;
+        if (lhx >= 0 && lhx < i32(HALF_TILE_SIZE) && lhy >= 0 && lhy < i32(HALF_TILE_SIZE)) {
+            let idx = half_tile_u32_idx(local_half_slot, u32(lhx), u32(lhy));
+            return unpack_rgba16f(vec2<u32>(fluid_half_src[idx], fluid_half_src[idx + 1u])).xy;
+        }
+    }
     let tx = u32(gx) / HALF_TILE_SIZE;
     let ty = u32(gy) / HALF_TILE_SIZE;
-    let entry = tile_table[ty * sim.grid_w + tx];
-    if (entry.fluid_half_slot == UNALLOCATED_SLOT) {
+    let slot = tile_table[ty * sim.grid_w + tx].fluid_half_slot;
+    if (slot == UNALLOCATED_SLOT) {
         return vec2<f32>(0.0);
     }
     let hx = u32(gx) % HALF_TILE_SIZE;
     let hy = u32(gy) % HALF_TILE_SIZE;
-    let idx = half_tile_u32_idx(entry.fluid_half_slot, hx, hy);
+    let idx = half_tile_u32_idx(slot, hx, hy);
     return unpack_rgba16f(vec2<u32>(fluid_half_src[idx], fluid_half_src[idx + 1u])).xy;
 }
 
-fn sample_vel(px: i32, py: i32) -> vec2<f32> {
+fn sample_vel_shared(px: i32, py: i32, base_hx: i32, base_hy: i32) -> vec2<f32> {
     let hp = vec2<f32>(f32(px) + 0.5, f32(py) + 0.5) * 0.5 - vec2<f32>(0.5);
     let i0 = vec2<i32>(floor(hp));
     let f = fract(hp);
-    let v00 = read_half_vel(i0.x, i0.y);
-    let v10 = read_half_vel(i0.x + 1, i0.y);
-    let v01 = read_half_vel(i0.x, i0.y + 1);
-    let v11 = read_half_vel(i0.x + 1, i0.y + 1);
+    let sx = u32(i0.x - base_hx);
+    let sy = u32(i0.y - base_hy);
+    let row0 = sy * 6u + sx;
+    let v00 = sh_vel[row0];
+    let v10 = sh_vel[row0 + 1u];
+    let v01 = sh_vel[row0 + 6u];
+    let v11 = sh_vel[row0 + 7u];
     return mix(mix(v00, v10, f.x), mix(v01, v11, f.x), f.y);
 }
 
@@ -104,6 +156,7 @@ fn pigment_face_flux(
     h_q: f32,
     v_face: f32,
     grav_align: f32,
+    grav_mag: f32,
     diff_rates: vec4<f32>,
     gran_drift_rates: vec4<f32>,
     is_outside_canvas: bool,
@@ -129,11 +182,11 @@ fn pigment_face_flux(
     let valley_mid = clamp(1.0 - h_mid, 0.0, 1.0);
     let v_grav_out = max(grav_align, 0.0) * (0.95 + 0.60 * valley_mid) * smoothstep(0.05, 0.24, ff_p.x);
     let v_grav_in = max(-grav_align, 0.0) * (0.95 + 0.60 * valley_mid) * smoothstep(0.05, 0.24, ff_q.x);
-    let v_slope = (h_p - h_q) * (0.28 * length(sim.gravity) * film_link);
+    let v_slope = (h_p - h_q) * (0.28 * grav_mag * film_link);
     let v_base = (v_face + v_edge + v_backrun + v_slope + v_grav_out - v_grav_in) * wet_link;
 
     let valley_slope = (h_p - h_q) * (0.34 * sim.granulation_strength * film_link * wet_link);
-    let is_tilted = length(sim.gravity) > 0.10;
+    let is_tilted = grav_mag > 0.10;
     let base_cap = select(0.185, 0.13, is_tilted);
     let cap_out = select(base_cap, 0.36, grav_align > 0.15);
     let cap_in = select(base_cap, 0.36, grav_align < -0.15);
@@ -157,171 +210,247 @@ fn pigment_face_flux(
 fn pigment_transport_step(
     @builtin(global_invocation_id) gid: vec3<u32>,
     @builtin(local_invocation_id) lid: vec3<u32>,
+    @builtin(workgroup_id) wid: vec3<u32>,
 ) {
     if (lid.x == 0u && lid.y == 0u) {
         atomicStore(&wg_has_pigment, 0u);
+        atomicStore(&wg_any_work, 0u);
     }
     workgroupBarrier();
 
     let bank = min(bank_u.bank_index, 3u);
     let p_base = bank * 4u;
+    let tid = lid.y * 8u + lid.x;
 
     var valid_tile = false;
     var tile_idx = 0u;
+    var wet_slot = UNALLOCATED_SLOT;
+    var full_slot = UNALLOCATED_SLOT;
+    var half_slot = UNALLOCATED_SLOT;
+    var settled_slot = UNALLOCATED_SLOT;
+    var tx = 0u;
+    var ty = 0u;
     if (gid.z < sim.active_count) {
         tile_idx = active_tiles[gid.z];
-        let entry = tile_table[tile_idx];
-        let wet_slot = entry.wet_conc_slots[bank];
-        if (wet_slot != UNALLOCATED_SLOT && entry.fluid_full_slot != UNALLOCATED_SLOT) {
+        wet_slot = tile_table[tile_idx].wet_conc_slots[bank];
+        full_slot = tile_table[tile_idx].fluid_full_slot;
+        if (wet_slot != UNALLOCATED_SLOT && full_slot != UNALLOCATED_SLOT) {
             valid_tile = true;
-            let tx = tile_idx % sim.grid_w;
-            let ty = tile_idx / sim.grid_w;
-            let lx = gid.x;
-            let ly = gid.y;
-            let px = i32(tx * TILE_SIZE + lx);
-            let py = i32(ty * TILE_SIZE + ly);
-            let dst_idx = full_tile_u32_idx(wet_slot, lx, ly);
+            half_slot = tile_table[tile_idx].fluid_half_slot;
+            settled_slot = tile_table[tile_idx].settled_slots[bank];
+            tx = tile_idx % sim.grid_w;
+            ty = tile_idx / sim.grid_w;
+        }
+    }
 
-            if (px >= i32(sim.canvas_w) || py >= i32(sim.canvas_h)) {
-                let z = pack_rgba16f(vec4<f32>(0.0));
-                wet_conc_dst[dst_idx] = z.x;
-                wet_conc_dst[dst_idx + 1u] = z.y;
-            } else {
-                let ff_c = read_full(px, py);
-                let ff_r = read_full(px + 1, py);
-                let ff_l = read_full(px - 1, py);
-                let ff_d = read_full(px, py + 1);
-                let ff_u = read_full(px, py - 1);
+    let tile_px0 = i32(tx * TILE_SIZE);
+    let tile_py0 = i32(ty * TILE_SIZE);
+    let wg_lx = wid.x * 8u;
+    let wg_ly = wid.y * 8u;
+    let base_px = tile_px0 + i32(wg_lx) - 1;
+    let base_py = tile_py0 + i32(wg_ly) - 1;
+    let lx = gid.x;
+    let ly = gid.y;
+    let px = tile_px0 + i32(lx);
+    let py = tile_py0 + i32(ly);
+    let has_settled = settled_slot != UNALLOCATED_SLOT;
 
-                let c_c = read_conc(px, py, bank);
-                let c_r = read_conc(px + 1, py, bank);
-                let c_l = read_conc(px - 1, py, bank);
-                let c_d = read_conc(px, py + 1, bank);
-                let c_u = read_conc(px, py - 1, bank);
+    var sc_idx = 0u;
+    var settled_words = vec2<u32>(0u, 0u);
 
-                let pxf = vec2<f32>(f32(px) + 0.5, f32(py) + 0.5);
-                let h_c = sample_paper_support(pxf, support_u, sim.paper_seed, paper_height_tex, paper_aux_tex, paper_sampler).x;
-                let h_r = sample_paper_support(pxf + vec2<f32>(1.0, 0.0), support_u, sim.paper_seed, paper_height_tex, paper_aux_tex, paper_sampler).x;
-                let h_l = sample_paper_support(pxf - vec2<f32>(1.0, 0.0), support_u, sim.paper_seed, paper_height_tex, paper_aux_tex, paper_sampler).x;
-                let h_d = sample_paper_support(pxf + vec2<f32>(0.0, 1.0), support_u, sim.paper_seed, paper_height_tex, paper_aux_tex, paper_sampler).x;
-                let h_u = sample_paper_support(pxf - vec2<f32>(0.0, 1.0), support_u, sim.paper_seed, paper_height_tex, paper_aux_tex, paper_sampler).x;
-
-                let vel_c = sample_vel(px, py);
-                let vel_r = sample_vel(px + 1, py);
-                let vel_l = sample_vel(px - 1, py);
-                let vel_d = sample_vel(px, py + 1);
-                let vel_u = sample_vel(px, py - 1);
-
-                let v_r = 0.5 * (vel_c.x + vel_r.x);
-                let v_l = -0.5 * (vel_c.x + vel_l.x);
-                let v_d = 0.5 * (vel_c.y + vel_d.y);
-                let v_u = -0.5 * (vel_c.y + vel_u.y);
-
-                let diff_rates = vec4<f32>(
-                    pigments.slots[p_base + 0u].phys_b.x,
-                    pigments.slots[p_base + 1u].phys_b.x,
-                    pigments.slots[p_base + 2u].phys_b.x,
-                    pigments.slots[p_base + 3u].phys_b.x,
-                );
-                let gran_vec = vec4<f32>(
-                    pigments.slots[p_base + 0u].phys_a.x,
-                    pigments.slots[p_base + 1u].phys_a.x,
-                    pigments.slots[p_base + 2u].phys_a.x,
-                    pigments.slots[p_base + 3u].phys_a.x,
-                );
-                let stain_vec = vec4<f32>(
-                    pigments.slots[p_base + 0u].phys_a.y,
-                    pigments.slots[p_base + 1u].phys_a.y,
-                    pigments.slots[p_base + 2u].phys_a.y,
-                    pigments.slots[p_base + 3u].phys_a.y,
-                );
-                let density_vec = vec4<f32>(
-                    pigments.slots[p_base + 0u].phys_a.w,
-                    pigments.slots[p_base + 1u].phys_a.w,
-                    pigments.slots[p_base + 2u].phys_a.w,
-                    pigments.slots[p_base + 3u].phys_a.w,
-                );
-                let gran_drift_rates = gran_vec * density_vec;
-
-                let f_r = pigment_face_flux(c_c, ff_c, h_c, c_r, ff_r, h_r, v_r, sim.gravity.x, diff_rates, gran_drift_rates, px + 1 >= i32(sim.canvas_w));
-                let f_l = pigment_face_flux(c_c, ff_c, h_c, c_l, ff_l, h_l, v_l, -sim.gravity.x, diff_rates, gran_drift_rates, px - 1 < 0);
-                let f_d = pigment_face_flux(c_c, ff_c, h_c, c_d, ff_d, h_d, v_d, sim.gravity.y, diff_rates, gran_drift_rates, py + 1 >= i32(sim.canvas_h));
-                let f_u = pigment_face_flux(c_c, ff_c, h_c, c_u, ff_u, h_u, v_u, -sim.gravity.y, diff_rates, gran_drift_rates, py - 1 < 0);
-
-                var conc = clamp(c_c - (f_r + f_l + f_d + f_u), vec4<f32>(0.0), vec4<f32>(5.0));
-
-                let settled_slot = entry.settled_slots[bank];
-                let has_settled = settled_slot != UNALLOCATED_SLOT;
-                var sc_idx = 0u;
-                var settled = vec4<f32>(0.0);
-                if (has_settled) {
-                    sc_idx = full_tile_u32_idx(settled_slot, lx, ly);
-                    settled = max(unpack_rgba16f(vec2<u32>(settled_conc[sc_idx], settled_conc[sc_idx + 1u])), vec4<f32>(0.0));
+    if (valid_tile) {
+        // Cooperatively load 10x10 `sh_c` (skipping unused 4 corners).
+        for (var idx = tid; idx < 100u; idx += 64u) {
+            let sx = idx % 10u;
+            let sy = idx / 10u;
+            let is_corner = (sx == 0u || sx == 9u) && (sy == 0u || sy == 9u);
+            if (!is_corner) {
+                let words = read_conc_words_fast(base_px + i32(sx), base_py + i32(sy), tile_px0, tile_py0, wet_slot, bank);
+                if ((words.x | words.y) != 0u) {
+                    sh_c[idx] = max(unpack_rgba16f(words), vec4<f32>(0.0));
+                    atomicStore(&wg_any_work, 1u);
+                } else {
+                    sh_c[idx] = vec4<f32>(0.0);
                 }
+            }
+        }
+        // Check if center pixel has settled pigment that could rewet.
+        if (has_settled && px < i32(sim.canvas_w) && py < i32(sim.canvas_h)) {
+            sc_idx = full_tile_u32_idx(settled_slot, lx, ly);
+            settled_words = vec2<u32>(settled_conc[sc_idx], settled_conc[sc_idx + 1u]);
+            if ((settled_words.x | settled_words.y) != 0u) {
+                atomicStore(&wg_any_work, 1u);
+            }
+        }
+    }
+    workgroupBarrier();
 
-                let dt = clamp(sim.dt_sec, 0.002, 0.05);
-                let free_w = ff_c.x;
-                let cap_w = ff_c.y;
-                let evap_e = ff_c.w;
+    let any_work = atomicLoad(&wg_any_work) != 0u;
+    let base_hx = i32((tx * TILE_SIZE + wg_lx) >> 1u) - 1;
+    let base_hy = i32((ty * TILE_SIZE + wg_ly) >> 1u) - 1;
 
-                let valley = pow(clamp(1.0 - h_c, 0.0, 1.0), 1.40);
-                let gran_bias = mix(vec4<f32>(1.0), vec4<f32>(0.14 + 2.45 * valley), clamp(gran_vec * sim.granulation_strength, vec4<f32>(0.0), vec4<f32>(1.0)));
+    if (valid_tile && any_work) {
+        // Cooperatively load 10x10 `sh_ff` & `sh_h` (height-only, ZERO aux_tex!) skipping 4 corners.
+        for (var idx = tid; idx < 100u; idx += 64u) {
+            let sx = idx % 10u;
+            let sy = idx / 10u;
+            let is_corner = (sx == 0u || sx == 9u) && (sy == 0u || sy == 9u);
+            if (!is_corner) {
+                let gx = base_px + i32(sx);
+                let gy = base_py + i32(sy);
+                sh_ff[idx] = read_full_fast(gx, gy, tile_px0, tile_py0, full_slot);
+                let pxc = vec2<f32>(f32(gx) + 0.5, f32(gy) + 0.5);
+                sh_h[idx] = sample_paper_height(pxc, support_u, sim.paper_seed, paper_height_tex, paper_sampler);
+            }
+        }
+        // Cooperatively load 6x6 half-res velocity tile (36 loads vs 1,280!).
+        if (tid < 36u) {
+            let tile_hx0 = i32(tx * HALF_TILE_SIZE);
+            let tile_hy0 = i32(ty * HALF_TILE_SIZE);
+            let vx = base_hx + i32(tid % 6u);
+            let vy = base_hy + i32(tid / 6u);
+            sh_vel[tid] = read_half_vel_fast(vx, vy, tile_hx0, tile_hy0, half_slot);
+        }
+    }
+    workgroupBarrier();
 
-                let grav_mag = length(sim.gravity);
-                let flow_keep_suspended = 1.0 - 0.80 * clamp(grav_mag, 0.0, 1.0) * smoothstep(0.05, 0.22, free_w);
+    if (valid_tile) {
+        let dst_idx = full_tile_u32_idx(wet_slot, lx, ly);
+        if (!any_work || px >= i32(sim.canvas_w) || py >= i32(sim.canvas_h)) {
+            wet_conc_dst[dst_idx] = 0u;
+            wet_conc_dst[dst_idx + 1u] = 0u;
+        } else {
+            let s_idx = (lid.y + 1u) * 10u + (lid.x + 1u);
+            let ff_c = sh_ff[s_idx];
+            let ff_r = sh_ff[s_idx + 1u];
+            let ff_l = sh_ff[s_idx - 1u];
+            let ff_d = sh_ff[s_idx + 10u];
+            let ff_u = sh_ff[s_idx - 10u];
 
-                let thin_factor = 1.0 - smoothstep(0.015, 0.26, free_w);
-                let thin_boost = 0.65 + 7.5 * thin_factor * thin_factor;
-                let edge_boost = 1.0 + 3.0 * evap_e * sim.edge_darkening_strength * flow_keep_suspended;
-                var settle_base = 0.080 * flow_keep_suspended;
-                if (sim.drying_mode == DRYING_INSTANT_BURST) {
-                    settle_base = 1.45;
-                } else if (sim.drying_mode == DRYING_PAUSED) {
-                    settle_base = 0.045 * flow_keep_suspended;
-                }
+            let c_c = sh_c[s_idx];
+            let c_r = sh_c[s_idx + 1u];
+            let c_l = sh_c[s_idx - 1u];
+            let c_d = sh_c[s_idx + 10u];
+            let c_u = sh_c[s_idx - 10u];
 
-                let settle_frac = clamp(
-                    gran_bias * density_vec * (settle_base * dt * thin_boost * edge_boost),
-                    vec4<f32>(0.0),
-                    vec4<f32>(0.85),
-                );
-                var delta_settle = conc * settle_frac;
+            let h_c = sh_h[s_idx];
+            let h_r = sh_h[s_idx + 1u];
+            let h_l = sh_h[s_idx - 1u];
+            let h_d = sh_h[s_idx + 10u];
+            let h_u = sh_h[s_idx - 10u];
 
-                if (free_w < 0.002 && cap_w < 0.002) {
-                    delta_settle = conc;
-                }
+            let vel_c = sample_vel_shared(px, py, base_hx, base_hy);
+            let vel_r = sample_vel_shared(px + 1, py, base_hx, base_hy);
+            let vel_l = sample_vel_shared(px - 1, py, base_hx, base_hy);
+            let vel_d = sample_vel_shared(px, py + 1, base_hx, base_hy);
+            let vel_u = sample_vel_shared(px, py - 1, base_hx, base_hy);
 
-                conc = max(conc - delta_settle, vec4<f32>(0.0));
-                settled = clamp(settled + delta_settle, vec4<f32>(0.0), vec4<f32>(5.0));
+            let v_r = 0.5 * (vel_c.x + vel_r.x);
+            let v_l = -0.5 * (vel_c.x + vel_l.x);
+            let v_d = 0.5 * (vel_c.y + vel_d.y);
+            let v_u = -0.5 * (vel_c.y + vel_u.y);
+            let grav_mag = length(sim.gravity);
 
-                if (has_settled && free_w > 0.14 && sim.drying_mode != DRYING_INSTANT_BURST) {
-                    let rewet_drive = smoothstep(0.14, 0.55, free_w) * sim.rewet_rate * 0.34 * dt;
-                    let lift_ability = clamp(vec4<f32>(1.0) - stain_vec, vec4<f32>(0.0), vec4<f32>(1.0));
-                    let rewet_frac = clamp(lift_ability * rewet_drive, vec4<f32>(0.0), vec4<f32>(0.28));
-                    let delta_rewet = settled * rewet_frac;
-                    settled = max(settled - delta_rewet, vec4<f32>(0.0));
-                    conc = clamp(conc + delta_rewet, vec4<f32>(0.0), vec4<f32>(5.0));
-                }
+            let diff_rates = vec4<f32>(
+                pigments.slots[p_base + 0u].phys_b.x,
+                pigments.slots[p_base + 1u].phys_b.x,
+                pigments.slots[p_base + 2u].phys_b.x,
+                pigments.slots[p_base + 3u].phys_b.x,
+            );
+            let gran_vec = vec4<f32>(
+                pigments.slots[p_base + 0u].phys_a.x,
+                pigments.slots[p_base + 1u].phys_a.x,
+                pigments.slots[p_base + 2u].phys_a.x,
+                pigments.slots[p_base + 3u].phys_a.x,
+            );
+            let stain_vec = vec4<f32>(
+                pigments.slots[p_base + 0u].phys_a.y,
+                pigments.slots[p_base + 1u].phys_a.y,
+                pigments.slots[p_base + 2u].phys_a.y,
+                pigments.slots[p_base + 3u].phys_a.y,
+            );
+            let density_vec = vec4<f32>(
+                pigments.slots[p_base + 0u].phys_a.w,
+                pigments.slots[p_base + 1u].phys_a.w,
+                pigments.slots[p_base + 2u].phys_a.w,
+                pigments.slots[p_base + 3u].phys_a.w,
+            );
+            let gran_drift_rates = gran_vec * density_vec;
 
-                let wc_packed = pack_rgba16f(conc);
-                wet_conc_dst[dst_idx] = wc_packed.x;
-                wet_conc_dst[dst_idx + 1u] = wc_packed.y;
+            let f_r = pigment_face_flux(c_c, ff_c, h_c, c_r, ff_r, h_r, v_r, sim.gravity.x, grav_mag, diff_rates, gran_drift_rates, px + 1 >= i32(sim.canvas_w));
+            let f_l = pigment_face_flux(c_c, ff_c, h_c, c_l, ff_l, h_l, v_l, -sim.gravity.x, grav_mag, diff_rates, gran_drift_rates, px - 1 < 0);
+            let f_d = pigment_face_flux(c_c, ff_c, h_c, c_d, ff_d, h_d, v_d, sim.gravity.y, grav_mag, diff_rates, gran_drift_rates, py + 1 >= i32(sim.canvas_h));
+            let f_u = pigment_face_flux(c_c, ff_c, h_c, c_u, ff_u, h_u, v_u, -sim.gravity.y, grav_mag, diff_rates, gran_drift_rates, py - 1 < 0);
 
-                if (has_settled) {
-                    let sc_packed = pack_rgba16f(settled);
-                    settled_conc[sc_idx] = sc_packed.x;
-                    settled_conc[sc_idx + 1u] = sc_packed.y;
-                }
+            var conc = clamp(c_c - (f_r + f_l + f_d + f_u), vec4<f32>(0.0), vec4<f32>(5.0));
 
-                if (conc.x + conc.y + conc.z + conc.w > 0.0005) {
-                    atomicStore(&wg_has_pigment, 1u);
-                }
+            var settled = vec4<f32>(0.0);
+            if (has_settled && (settled_words.x | settled_words.y) != 0u) {
+                settled = max(unpack_rgba16f(settled_words), vec4<f32>(0.0));
+            }
+            let settled_orig = settled;
+
+            let dt = clamp(sim.dt_sec, 0.002, 0.05);
+            let free_w = ff_c.x;
+            let cap_w = ff_c.y;
+            let evap_e = ff_c.w;
+
+            let valley = pow(clamp(1.0 - h_c, 0.0, 1.0), 1.40);
+            let gran_bias = mix(vec4<f32>(1.0), vec4<f32>(0.14 + 2.45 * valley), clamp(gran_vec * sim.granulation_strength, vec4<f32>(0.0), vec4<f32>(1.0)));
+
+            let flow_keep_suspended = 1.0 - 0.80 * clamp(grav_mag, 0.0, 1.0) * smoothstep(0.05, 0.22, free_w);
+
+            let thin_factor = 1.0 - smoothstep(0.015, 0.26, free_w);
+            let thin_boost = 0.65 + 7.5 * thin_factor * thin_factor;
+            let edge_boost = 1.0 + 3.0 * evap_e * sim.edge_darkening_strength * flow_keep_suspended;
+            var settle_base = 0.080 * flow_keep_suspended;
+            if (sim.drying_mode == DRYING_INSTANT_BURST) {
+                settle_base = 1.45;
+            } else if (sim.drying_mode == DRYING_PAUSED) {
+                settle_base = 0.045 * flow_keep_suspended;
+            }
+
+            let settle_frac = clamp(
+                gran_bias * density_vec * (settle_base * dt * thin_boost * edge_boost),
+                vec4<f32>(0.0),
+                vec4<f32>(0.85),
+            );
+            var delta_settle = conc * settle_frac;
+
+            if (free_w < 0.002 && cap_w < 0.002) {
+                delta_settle = conc;
+            }
+
+            conc = max(conc - delta_settle, vec4<f32>(0.0));
+            settled = clamp(settled + delta_settle, vec4<f32>(0.0), vec4<f32>(5.0));
+
+            if (has_settled && free_w > 0.14 && sim.drying_mode != DRYING_INSTANT_BURST) {
+                let rewet_drive = smoothstep(0.14, 0.55, free_w) * sim.rewet_rate * 0.34 * dt;
+                let lift_ability = clamp(vec4<f32>(1.0) - stain_vec, vec4<f32>(0.0), vec4<f32>(1.0));
+                let rewet_frac = clamp(lift_ability * rewet_drive, vec4<f32>(0.0), vec4<f32>(0.28));
+                let delta_rewet = settled * rewet_frac;
+                settled = max(settled - delta_rewet, vec4<f32>(0.0));
+                conc = clamp(conc + delta_rewet, vec4<f32>(0.0), vec4<f32>(5.0));
+            }
+
+            let wc_packed = pack_rgba16f(conc);
+            wet_conc_dst[dst_idx] = wc_packed.x;
+            wet_conc_dst[dst_idx + 1u] = wc_packed.y;
+
+            if (has_settled && any(settled != settled_orig)) {
+                let sc_packed = pack_rgba16f(settled);
+                settled_conc[sc_idx] = sc_packed.x;
+                settled_conc[sc_idx + 1u] = sc_packed.y;
+            }
+
+            if (conc.x + conc.y + conc.z + conc.w > 0.0005) {
+                atomicStore(&wg_has_pigment, 1u);
             }
         }
     }
 
     workgroupBarrier();
-    if (valid_tile && lid.x == 0u && lid.y == 0u) {
+    if (valid_tile && any_work && lid.x == 0u && lid.y == 0u) {
         if (atomicLoad(&wg_has_pigment) != 0u) {
             atomicOr(&tile_stats_flags[tile_idx], TILE_STAT_HAS_WET_PIGMENT);
         }

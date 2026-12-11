@@ -6,9 +6,11 @@ license.workspace = true
 
 [dependencies]
 bytemuck.workspace = true
+crc32fast.workspace = true
 engine-core.workspace = true
 engine-media.workspace = true
 engine-stroke.workspace = true
+flate2.workspace = true
 glam.workspace = true
 half.workspace = true
 jpeg-rusturbo.workspace = true
@@ -18,6 +20,16 @@ png.workspace = true
 pollster.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+simd-adler32.workspace = true
 thiserror.workspace = true
 wgpu.workspace = true
 zip.workspace = true
+
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+wgpu = { workspace = true, features = ["metal"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+wgpu = { workspace = true, features = ["dx12", "vulkan"] }
+
+[target.'cfg(all(not(target_os = "macos"), not(target_os = "ios"), not(target_os = "windows")))'.dependencies]
+wgpu = { workspace = true, features = ["vulkan", "gles"] }

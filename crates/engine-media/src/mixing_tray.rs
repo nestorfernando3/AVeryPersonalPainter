@@ -186,9 +186,14 @@ pub struct CeramicMixingTray {
     tray_buffers: [wgpu::Buffer; 2],
     read_idx: usize,
     rgba8_buffer: wgpu::Buffer,
+    _porcelain_static_buffer: wgpu::Buffer,
+    porcelain_baked: std::cell::Cell<bool>,
     sample_staging: wgpu::Buffer,
     rgba8_staging: wgpu::Buffer,
     bind_groups: [wgpu::BindGroup; 2],
+    precompute_bg0: wgpu::BindGroup,
+    precompute_bg1: wgpu::BindGroup,
+    precompute_pipeline: wgpu::ComputePipeline,
     stroke_pipeline: wgpu::ComputePipeline,
     relax_pipeline: wgpu::ComputePipeline,
     render_pipeline: wgpu::ComputePipeline,
@@ -223,6 +228,13 @@ impl CeramicMixingTray {
             label: Some("mixing_tray_rgba8_out"),
             size: TRAY_RGBA8_BYTES,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+
+        let porcelain_static_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("mixing_tray_porcelain_static"),
+            size: (MIXING_TRAY_SIZE as u64) * (MIXING_TRAY_SIZE as u64) * 16,
+            usage: wgpu::BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
 
@@ -299,7 +311,45 @@ impl CeramicMixingTray {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
+        });
+
+        let precompute_bgl0 = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("mixing_tray_precompute_bgl0"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+
+        let precompute_bgl1 = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("mixing_tray_precompute_bgl1"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: false },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
         });
 
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -307,6 +357,22 @@ impl CeramicMixingTray {
             bind_group_layouts: &[Some(&bgl)],
             immediate_size: 0,
         });
+
+        let precompute_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("mixing_tray_precompute_pl"),
+            bind_group_layouts: &[Some(&precompute_bgl0), Some(&precompute_bgl1)],
+            immediate_size: 0,
+        });
+
+        let precompute_pipeline =
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("tray_precompute_porcelain"),
+                layout: Some(&precompute_pl),
+                module: &module,
+                entry_point: Some("tray_precompute_porcelain"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                cache: None,
+            });
 
         let stroke_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("tray_stroke_pass"),
@@ -364,10 +430,30 @@ impl CeramicMixingTray {
                         binding: 4,
                         resource: rgba8_buffer.as_entire_binding(),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: porcelain_static_buffer.as_entire_binding(),
+                    },
                 ],
             })
         };
         let bind_groups = [make_bg(0), make_bg(1)];
+        let precompute_bg0 = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("mixing_tray_precompute_bg0"),
+            layout: &precompute_bgl0,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform_buffer.as_entire_binding(),
+            }],
+        });
+        let precompute_bg1 = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("mixing_tray_precompute_bg1"),
+            layout: &precompute_bgl1,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: porcelain_static_buffer.as_entire_binding(),
+            }],
+        });
 
         Self {
             _pigment_uniform_buffer: pigment_uniform_buffer,
@@ -375,9 +461,14 @@ impl CeramicMixingTray {
             tray_buffers,
             read_idx: 0,
             rgba8_buffer,
+            _porcelain_static_buffer: porcelain_static_buffer,
+            porcelain_baked: std::cell::Cell::new(false),
             sample_staging,
             rgba8_staging,
             bind_groups,
+            precompute_bg0,
+            precompute_bg1,
+            precompute_pipeline,
             stroke_pipeline,
             relax_pipeline,
             render_pipeline,
@@ -385,8 +476,25 @@ impl CeramicMixingTray {
         }
     }
 
+    fn ensure_porcelain_baked(&self, enc: &mut wgpu::CommandEncoder) {
+        if self.porcelain_baked.get() {
+            return;
+        }
+        let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("tray_precompute_porcelain"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(&self.precompute_pipeline);
+        pass.set_bind_group(0, &self.precompute_bg0, &[]);
+        pass.set_bind_group(1, &self.precompute_bg1, &[]);
+        pass.dispatch_workgroups(MIXING_TRAY_SIZE / 8, MIXING_TRAY_SIZE / 8, 1);
+        self.porcelain_baked.set(true);
+    }
+
     pub fn vram_bytes(&self) -> u64 {
-        TRAY_BUFFER_BYTES * 2 + TRAY_RGBA8_BYTES * 2
+        TRAY_BUFFER_BYTES * 2
+            + TRAY_RGBA8_BYTES * 2
+            + (MIXING_TRAY_SIZE as u64) * (MIXING_TRAY_SIZE as u64) * 16
     }
 
     fn build_uniform(
@@ -720,6 +828,7 @@ impl CeramicMixingTray {
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("mixing_tray_stroke_and_relax"),
         });
+        self.ensure_porcelain_baked(&mut enc);
 
         // Pass 1: stroke / water drop / sponge wipe
         {
@@ -823,6 +932,7 @@ impl CeramicMixingTray {
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("mixing_tray_render_rgba8"),
         });
+        self.ensure_porcelain_baked(&mut enc);
         {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("tray_render_rgba8"),

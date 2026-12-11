@@ -130,6 +130,7 @@ Las versiones publicadas desde etiquetas con firma **Developer ID + notarizació
 ## Documentación y licencia
 
 - **Licencia:** [Apache License 2.0](./LICENSE) — consulta las atribuciones y referencias físicas en [NOTICE](./NOTICE) y la política de dependencias en [ADR-0002](./docs/adr/0002-apache-2-license-and-permissive-oss-policy.md).
+- **Registro de cambios:** [CHANGELOG.md](./CHANGELOG.md)
 - **Vocabulario del dominio:** [GLOSSARY.md](./GLOSSARY.md)
 - **Decisiones de arquitectura:** [`docs/adr/`](./docs/adr/)
   - [ADR-0001 · Arquitectura híbrida Rust + `wgpu` y shell nativo macOS](./docs/adr/0001-hybrid-rust-wgpu-swift-macos-stack.md)

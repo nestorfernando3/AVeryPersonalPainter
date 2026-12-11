@@ -131,26 +131,52 @@ fn bake_level_cache(@builtin(global_invocation_id) gid: vec3<u32>) {
     let ly = py % TILE_SIZE;
     let entry = tile_table[ty * cache_u.grid_w + tx];
 
+    let tile_has_media = entry.graphite_slot != UNALLOCATED_SLOT
+        || (entry.dry_rt_slot != UNALLOCATED_SLOT && (entry.flags & TILE_FLAG_DRY_RT_NEEDS_INIT) == 0u)
+        || any(entry.wet_conc_slots != vec4<u32>(UNALLOCATED_SLOT))
+        || any(entry.settled_slots != vec4<u32>(UNALLOCATED_SLOT))
+        || entry.fluid_full_slot != UNALLOCATED_SLOT;
+
+    let op = clamp(cache_u.layer_opacity, 0.0, 1.0);
+    if (!tile_has_media || op <= 0.001) {
+        textureStore(out_cache_tex, pix_i, 0, bottom_rt.r_lo);
+        textureStore(out_cache_tex, pix_i, 1, bottom_rt.r_hi);
+        textureStore(out_cache_tex, pix_i, 2, bottom_rt.t_lo);
+        textureStore(out_cache_tex, pix_i, 3, bottom_rt.t_hi);
+        textureStore(out_cache_tex, pix_i, 4, bottom_aux);
+        return;
+    }
+
     var layer_rt = identity_spectral_pair();
     var layer_burnish = 0.0;
     var layer_wet_opt = 0.0;
-    let op = clamp(cache_u.layer_opacity, 0.0, 1.0);
 
     if (op > 0.001) {
         var base_rt = identity_spectral_pair();
+        var has_base = false;
         if (entry.graphite_slot != UNALLOCATED_SLOT) {
             let g_idx = graphite_tile_u32_idx(entry.graphite_slot, lx, ly);
-            let g = max(unpack_rg16f(graphite[g_idx]), vec2<f32>(0.0));
-            if (g.x > 1e-5) {
-                base_rt = km_graphite_layer(g.x, g.y);
-                layer_burnish = clamp(g.y, 0.0, 1.0) * op;
+            let gw = graphite[g_idx];
+            if (gw != 0u) {
+                let g = max(unpack_rg16f(gw), vec2<f32>(0.0));
+                if (g.x > 1e-5) {
+                    base_rt = km_graphite_layer(g.x, g.y);
+                    layer_burnish = clamp(g.y, 0.0, 1.0) * op;
+                    has_base = true;
+                }
             }
         }
         if (entry.dry_rt_slot != UNALLOCATED_SLOT && (entry.flags & TILE_FLAG_DRY_RT_NEEDS_INIT) == 0u) {
             let slab_idx = (entry.dry_rt_slot >> 24u) & 0xFFu;
             let local_slot = entry.dry_rt_slot & 0x00FFFFFFu;
             let dry_base = dry_rt_u32_idx(local_slot, lx, ly);
-            base_rt = kubelka_compose_8(base_rt, lc_read_dry_rt(slab_idx, dry_base));
+            let dry_rt = lc_read_dry_rt(slab_idx, dry_base);
+            if (has_base) {
+                base_rt = kubelka_compose_8(base_rt, dry_rt);
+            } else {
+                base_rt = dry_rt;
+            }
+            has_base = true;
         }
 
         let c0 = lc_read_wet(0u, entry.wet_conc_slots.x, lx, ly) + lc_read_settled(0u, entry.settled_slots.x, lx, ly);
@@ -158,13 +184,27 @@ fn bake_level_cache(@builtin(global_invocation_id) gid: vec3<u32>) {
         let c2 = lc_read_wet(2u, entry.wet_conc_slots.z, lx, ly) + lc_read_settled(2u, entry.settled_slots.z, lx, ly);
         let c3 = lc_read_wet(3u, entry.wet_conc_slots.w, lx, ly) + lc_read_settled(3u, entry.settled_slots.w, lx, ly);
 
-        let ws_rt = km_layer_from_conc16(c0, c1, c2, c3, pigments);
-        layer_rt = scale_spectral_pair_opacity(kubelka_compose_8(base_rt, ws_rt), op);
+        let has_ws = (c0.x + c0.y + c0.z + c0.w + c1.x + c1.y + c1.z + c1.w
+            + c2.x + c2.y + c2.z + c2.w + c3.x + c3.y + c3.z + c3.w) > 1e-6;
+        if (has_ws) {
+            let ws_rt = km_layer_from_conc16(c0, c1, c2, c3, pigments);
+            var composed = ws_rt;
+            if (has_base) {
+                composed = kubelka_compose_8(base_rt, ws_rt);
+            }
+            layer_rt = scale_spectral_pair_opacity(composed, op);
+        } else if (has_base) {
+            layer_rt = scale_spectral_pair_opacity(base_rt, op);
+        }
 
         if (entry.fluid_full_slot != UNALLOCATED_SLOT) {
             let ff_idx = full_tile_u32_idx(entry.fluid_full_slot, lx, ly);
-            let ff = max(unpack_rgba16f(vec2<u32>(fluid_full[ff_idx], fluid_full[ff_idx + 1u])), vec4<f32>(0.0));
-            layer_wet_opt = clamp((ff.x * 1.45 + ff.y * 0.45) * op, 0.0, 1.0);
+            let fw0 = fluid_full[ff_idx];
+            let fw1 = fluid_full[ff_idx + 1u];
+            if ((fw0 | fw1) != 0u) {
+                let ff = max(unpack_rgba16f(vec2<u32>(fw0, fw1)), vec4<f32>(0.0));
+                layer_wet_opt = clamp((ff.x * 1.45 + ff.y * 0.45) * op, 0.0, 1.0);
+            }
         }
     }
 

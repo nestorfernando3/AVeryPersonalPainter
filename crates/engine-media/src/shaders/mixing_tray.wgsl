@@ -2,6 +2,7 @@
 // Uses the exact same 16-slot 8-band Kubelka-Munk spectral model with:
 // - Strict per-pixel `well_id` containment (4 upper concave porcelain cups + 1 wide lower wash terrace;
 //   raised porcelain divider crests & outer rim = 255u stay gleaming spotless ceramic white!)
+// - Precomputed static porcelain surface cache (`porcelain_static`) eliminating 11.3M SDFs/frame
 // - Crisp organic surface-tension watercolor puddles with contact-ring pigment pooling
 // - Wet-only water-weighted leveling in `tray_relax_pass` (ZERO smearing onto dry bare porcelain!)
 // - Silky organic damp-sponge `CleanWipe` with zero jagged cutoff artifacts
@@ -13,6 +14,12 @@
 //   [4..5]: bank 2 (slots 8..11)  pack_rgba16f
 //   [6..7]: bank 3 (slots 12..15) pack_rgba16f
 //   [8..9]: water_aux = vec4(water_depth, contact_rim, 0.0, 0.0) pack_rgba16f
+//
+// Per-pixel packed layout in `porcelain_static` (`vec4<u32>` = 16 bytes per pixel):
+//   .x: bare_rgb8 (bits 0..23) | (well_here_nibble << 24) | (well_inner_nibble << 28)
+//   .y: pack2x16float(vec2(dish_lit, shadow_warm))
+//   .z: pack2x16float(vec2(n_porcelain.x, n_porcelain.y))
+//   .w: pack2x16float(vec2(glaze_base, wall_margin))
 
 const TRAY_SIZE: u32 = 672u;
 const TRAY_STRIDE_U32: u32 = 10u;
@@ -23,6 +30,7 @@ const TRAY_MODE_CLEAN_WIPE: u32 = 2u;
 const TRAY_MODE_SAMPLE_ONLY: u32 = 3u;
 
 const WELL_NONE: u32 = 255u;
+const WELL_NONE_NIBBLE: u32 = 15u;
 
 struct TrayStrokeUniform {
     pos: vec2<f32>,
@@ -55,6 +63,8 @@ struct TrayStrokeUniform {
 @group(0) @binding(2) var<storage, read> tray_src: array<u32>;
 @group(0) @binding(3) var<storage, read_write> tray_dst: array<u32>;
 @group(0) @binding(4) var<storage, read_write> out_rgba8: array<u32>;
+@group(0) @binding(5) var<storage, read> porcelain_static: array<vec4<u32>>;
+@group(1) @binding(0) var<storage, read_write> porcelain_static_out: array<vec4<u32>>;
 
 struct TrayPixel {
     c0: vec4<f32>,
@@ -68,6 +78,34 @@ fn tray_idx(x: u32, y: u32) -> u32 {
     return (y * TRAY_SIZE + x) * TRAY_STRIDE_U32;
 }
 
+fn copy_tray_px_raw(x: u32, y: u32) {
+    let base = tray_idx(x, y);
+    tray_dst[base + 0u] = tray_src[base + 0u];
+    tray_dst[base + 1u] = tray_src[base + 1u];
+    tray_dst[base + 2u] = tray_src[base + 2u];
+    tray_dst[base + 3u] = tray_src[base + 3u];
+    tray_dst[base + 4u] = tray_src[base + 4u];
+    tray_dst[base + 5u] = tray_src[base + 5u];
+    tray_dst[base + 6u] = tray_src[base + 6u];
+    tray_dst[base + 7u] = tray_src[base + 7u];
+    tray_dst[base + 8u] = tray_src[base + 8u];
+    tray_dst[base + 9u] = tray_src[base + 9u];
+}
+
+fn clear_tray_px_raw(x: u32, y: u32) {
+    let base = tray_idx(x, y);
+    tray_dst[base + 0u] = 0u;
+    tray_dst[base + 1u] = 0u;
+    tray_dst[base + 2u] = 0u;
+    tray_dst[base + 3u] = 0u;
+    tray_dst[base + 4u] = 0u;
+    tray_dst[base + 5u] = 0u;
+    tray_dst[base + 6u] = 0u;
+    tray_dst[base + 7u] = 0u;
+    tray_dst[base + 8u] = 0u;
+    tray_dst[base + 9u] = 0u;
+}
+
 fn read_tray_px(ix: i32, iy: i32) -> TrayPixel {
     let x = u32(clamp(ix, 0, i32(TRAY_SIZE) - 1));
     let y = u32(clamp(iy, 0, i32(TRAY_SIZE) - 1));
@@ -79,6 +117,17 @@ fn read_tray_px(ix: i32, iy: i32) -> TrayPixel {
         max(unpack_rgba16f(vec2<u32>(tray_src[base + 6u], tray_src[base + 7u])), vec4<f32>(0.0)),
         max(unpack_rgba16f(vec2<u32>(tray_src[base + 8u], tray_src[base + 9u])), vec4<f32>(0.0)),
     );
+}
+
+fn read_tray_water_only(ix: i32, iy: i32) -> f32 {
+    let x = u32(clamp(ix, 0, i32(TRAY_SIZE) - 1));
+    let y = u32(clamp(iy, 0, i32(TRAY_SIZE) - 1));
+    let base = tray_idx(x, y);
+    let w0 = tray_src[base + 8u];
+    if (w0 == 0u) {
+        return 0.0;
+    }
+    return max(unpack2x16float(w0).x, 0.0);
 }
 
 fn write_tray_px(x: u32, y: u32, p: TrayPixel) {
@@ -126,10 +175,6 @@ fn well_sdf(uv: vec2<f32>, id: u32) -> f32 {
     return 1.0;
 }
 
-// Strict per-pixel ceramic well partition:
-//   0u..3u = 4 upper rounded-square concave porcelain cups
-//   4u     = wide lower open porcelain wash terrace
-//   255u   = raised glossy porcelain divider walls & outer rim (NEVER holds paint!)
 fn well_id_at(uv: vec2<f32>) -> u32 {
     if (well_sdf(uv, 0u) <= -0.006) { return 0u; }
     if (well_sdf(uv, 1u) <= -0.006) { return 1u; }
@@ -139,8 +184,6 @@ fn well_id_at(uv: vec2<f32>) -> u32 {
     return WELL_NONE;
 }
 
-// Inner-wall reach partition for CleanWipe (`well_sdf <= 0.0`): reaches right up to the curved
-// porcelain rim wall without ever crossing the raised divider crest into a neighboring well.
 fn well_id_at_inner_wall(uv: vec2<f32>) -> u32 {
     if (well_sdf(uv, 0u) <= 0.0) { return 0u; }
     if (well_sdf(uv, 1u) <= 0.0) { return 1u; }
@@ -150,23 +193,24 @@ fn well_id_at_inner_wall(uv: vec2<f32>) -> u32 {
     return WELL_NONE;
 }
 
-fn well_id_at_px(ix: i32, iy: i32) -> u32 {
-    let x = f32(clamp(ix, 0, i32(TRAY_SIZE) - 1)) + 0.5;
-    let y = f32(clamp(iy, 0, i32(TRAY_SIZE) - 1)) + 0.5;
-    return well_id_at(vec2<f32>(x, y) / f32(TRAY_SIZE));
+fn decode_well_nibble(nibble: u32) -> u32 {
+    return select(nibble, WELL_NONE, nibble >= WELL_NONE_NIBBLE);
+}
+
+fn well_id_at_px_cached(ix: i32, iy: i32) -> u32 {
+    let x = u32(clamp(ix, 0, i32(TRAY_SIZE) - 1));
+    let y = u32(clamp(iy, 0, i32(TRAY_SIZE) - 1));
+    let w0 = porcelain_static[y * TRAY_SIZE + x].x;
+    return decode_well_nibble((w0 >> 24u) & 0xFu);
 }
 
 fn well_recess(uv: vec2<f32>, center: vec2<f32>, half_ext: vec2<f32>, corner_r: f32) -> f32 {
     let d = sd_rounded_box(uv - center, half_ext, corner_r);
-    // Smooth glazed porcelain cup slope dropping from rounded divider crest into basin floor.
     let wall = smoothstep(0.010, -0.038, d);
-    // Subtle concave floor dish so puddles naturally pool toward cup interior.
     let bowl = smoothstep(0.0, -0.120, d) * 0.22;
     return clamp(wall * 0.78 + bowl, 0.0, 1.0);
 }
 
-// Analytic sculpted porcelain mixing dish heightfield in normalized [0, 1]^2:
-// Returns height in [0.0, 1.0] where 0.0 = deepest concave cup floor, 1.0 = smooth glazed ridge crest.
 fn porcelain_surface(uv: vec2<f32>) -> f32 {
     let r0 = well_recess(uv, vec2<f32>(0.1425, 0.25), vec2<f32>(0.1025, 0.20), 0.042);
     let r1 = well_recess(uv, vec2<f32>(0.3725, 0.25), vec2<f32>(0.1025, 0.20), 0.042);
@@ -174,10 +218,95 @@ fn porcelain_surface(uv: vec2<f32>) -> f32 {
     let r3 = well_recess(uv, vec2<f32>(0.8575, 0.25), vec2<f32>(0.1025, 0.20), 0.042);
     let r_terrace = well_recess(uv, vec2<f32>(0.50, 0.73), vec2<f32>(0.46, 0.22), 0.048);
     let recess = max(max(r0, r1), max(r2, max(r3, r_terrace)));
-    // Soft ceramic rim bevel around the very perimeter of the porcelain dish.
     let outer_d = sd_rounded_box(uv - vec2<f32>(0.5, 0.5), vec2<f32>(0.486, 0.486), 0.056);
     let outer_lip = smoothstep(0.0, 0.018, outer_d) * 0.24;
     return clamp(1.0 - recess - outer_lip, 0.0, 1.0);
+}
+
+fn encode_p3_srgb_channel(v: f32) -> f32 {
+    let x = clamp(v, 0.0, 1.0);
+    if (x <= 0.0031308) {
+        return 12.92 * x;
+    }
+    return 1.055 * pow(x, 1.0 / 2.4) - 0.055;
+}
+
+fn saunderson_ceramic(r: vec4<f32>, k1: f32, k2: f32) -> vec4<f32> {
+    let rc = clamp(r, vec4<f32>(0.0), vec4<f32>(1.0));
+    let denom = max(vec4<f32>(1.0) - k2 * rc, vec4<f32>(1e-5));
+    return clamp(vec4<f32>(k1) + (1.0 - k1) * (1.0 - k2) * rc / denom, vec4<f32>(0.0), vec4<f32>(1.0));
+}
+
+// One-time static precomputation of sculpted glazed porcelain geometry, normals, AO, glaze,
+// well masks, and bare-porcelain Display P3 RGBA8.
+@compute @workgroup_size(8, 8, 1)
+fn tray_precompute_porcelain(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let x = gid.x;
+    let y = gid.y;
+    if (x >= TRAY_SIZE || y >= TRAY_SIZE) {
+        return;
+    }
+
+    let uv = vec2<f32>(f32(x) + 0.5, f32(y) + 0.5) / f32(TRAY_SIZE);
+    let well_here = well_id_at(uv);
+    let well_inner = well_id_at_inner_wall(uv);
+    let wall_margin = select(smoothstep(-0.006, -0.013, well_sdf(uv, well_here)), 0.0, well_here == WELL_NONE);
+
+    let h_c = porcelain_surface(uv);
+    let eps = 2.5 / f32(TRAY_SIZE);
+    let h_l = porcelain_surface(uv - vec2<f32>(eps, 0.0));
+    let h_r = porcelain_surface(uv + vec2<f32>(eps, 0.0));
+    let h_u = porcelain_surface(uv - vec2<f32>(0.0, eps));
+    let h_d = porcelain_surface(uv + vec2<f32>(0.0, eps));
+
+    let grad_x = (h_l - h_r) * 3.05;
+    let grad_y = (h_u - h_d) * 3.05;
+    let n_porcelain = normalize(vec3<f32>(grad_x, grad_y, 1.0));
+
+    let light_dir = normalize(vec3<f32>(-0.48, -0.52, 0.70));
+    let half_v = normalize(light_dir + vec3<f32>(0.0, 0.0, 1.0));
+    let ndl = dot(n_porcelain, light_dir);
+
+    let wall_curve = smoothstep(0.12, 0.44, h_c) * smoothstep(0.92, 0.46, h_c);
+    let well_ao = 1.0 - 0.032 * (1.0 - h_c) - 0.092 * wall_curve;
+    let slope_shade = clamp(1.0 + 0.36 * (ndl - 0.70), 0.72, 1.15);
+    let north_grad = 1.0 - 0.014 * ((uv.x - 0.5) * 0.6 + (uv.y - 0.5) * 0.7);
+    let dish_lit = well_ao * slope_shade * north_grad;
+    let shadow_warm = clamp((0.70 - ndl) * 1.4, 0.0, 1.0);
+
+    let ceramic_lo = vec4<f32>(0.938, 0.946, 0.954, 0.959) - vec4<f32>(0.018, 0.012, 0.005, 0.002) * shadow_warm;
+    let ceramic_hi = vec4<f32>(0.963, 0.965, 0.962, 0.956);
+    let porcelain_lo = clamp(ceramic_lo * dish_lit, vec4<f32>(0.0), vec4<f32>(1.0));
+    let porcelain_hi = clamp(ceramic_hi * dish_lit, vec4<f32>(0.0), vec4<f32>(1.0));
+
+    let ridge_crest = smoothstep(0.62, 0.96, h_c);
+    let ceramic_spec = pow(max(dot(n_porcelain, half_v), 0.0), 42.0);
+    let rim_catch = smoothstep(0.74, 0.94, ndl) * wall_curve;
+    let glaze_base = 0.105 * ceramic_spec * (0.35 + 0.65 * max(ridge_crest, wall_curve))
+                   + 0.056 * ridge_crest * smoothstep(0.56, 0.88, ndl)
+                   + 0.060 * rim_catch;
+
+    let refl_lo = saunderson_ceramic(porcelain_lo, 0.028, 0.08);
+    let refl_hi = saunderson_ceramic(porcelain_hi, 0.028, 0.08);
+    var lin_p3 = vec3<f32>(
+        dot(tray_u.p3_r_lo, refl_lo) + dot(tray_u.p3_r_hi, refl_hi),
+        dot(tray_u.p3_g_lo, refl_lo) + dot(tray_u.p3_g_hi, refl_hi),
+        dot(tray_u.p3_b_lo, refl_lo) + dot(tray_u.p3_b_hi, refl_hi),
+    );
+    lin_p3 = clamp(clamp(lin_p3, vec3<f32>(0.0), vec3<f32>(1.0)) + vec3<f32>(1.0, 0.997, 0.992) * glaze_base, vec3<f32>(0.0), vec3<f32>(1.0));
+
+    let r8 = u32(clamp(encode_p3_srgb_channel(lin_p3.r) * 255.0 + 0.5, 0.0, 255.0));
+    let g8 = u32(clamp(encode_p3_srgb_channel(lin_p3.g) * 255.0 + 0.5, 0.0, 255.0));
+    let b8 = u32(clamp(encode_p3_srgb_channel(lin_p3.b) * 255.0 + 0.5, 0.0, 255.0));
+
+    let wh_nib = select(well_here, WELL_NONE_NIBBLE, well_here == WELL_NONE);
+    let wi_nib = select(well_inner, WELL_NONE_NIBBLE, well_inner == WELL_NONE);
+    let w0 = r8 | (g8 << 8u) | (b8 << 16u) | ((wh_nib & 0xFu) << 24u) | ((wi_nib & 0xFu) << 28u);
+    let w1 = pack2x16float(vec2<f32>(dish_lit, shadow_warm));
+    let w2 = pack2x16float(vec2<f32>(n_porcelain.x, n_porcelain.y));
+    let w3 = pack2x16float(vec2<f32>(glaze_base, wall_margin));
+
+    porcelain_static_out[y * TRAY_SIZE + x] = vec4<u32>(w0, w1, w2, w3);
 }
 
 fn closest_point_on_segment(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
@@ -202,37 +331,30 @@ fn tray_stroke_pass(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
 
-    let ix = i32(x);
-    let iy = i32(y);
-    var cur = read_tray_px(ix, iy);
-
     if (tray_u.mode == TRAY_MODE_SAMPLE_ONLY) {
-        write_tray_px(x, y, cur);
+        copy_tray_px_raw(x, y);
         return;
     }
 
     let px = vec2<f32>(f32(x) + 0.5, f32(y) + 0.5);
-    let uv_here = px / f32(TRAY_SIZE);
-    let is_clean_wipe = tray_u.mode == TRAY_MODE_CLEAN_WIPE;
-    let well_here = select(well_id_at(uv_here), well_id_at_inner_wall(uv_here), is_clean_wipe);
-
-    // Glossy porcelain divider walls & outer rim stay spotless gleaming ceramic white.
-    if (well_here == WELL_NONE) {
-        cur.c0 = vec4<f32>(0.0);
-        cur.c1 = vec4<f32>(0.0);
-        cur.c2 = vec4<f32>(0.0);
-        cur.c3 = vec4<f32>(0.0);
-        cur.w = vec4<f32>(0.0);
-        write_tray_px(x, y, cur);
-        return;
-    }
-
     let r = max(tray_u.radius, 8.0);
     let closest = closest_point_on_segment(px, tray_u.prev_pos, tray_u.pos);
     let d_seg = length(px - closest);
 
+    // Fast ALU-only bounding reject: skip porcelain_static read on ~95% untouched pixels!
     if (d_seg > r * 1.35) {
-        write_tray_px(x, y, cur);
+        copy_tray_px_raw(x, y);
+        return;
+    }
+
+    let ps = porcelain_static[y * TRAY_SIZE + x];
+    let is_clean_wipe = tray_u.mode == TRAY_MODE_CLEAN_WIPE;
+    let well_nib = select((ps.x >> 24u) & 0xFu, (ps.x >> 28u) & 0xFu, is_clean_wipe);
+    let well_here = decode_well_nibble(well_nib);
+
+    // Glossy porcelain divider walls & outer rim stay spotless gleaming ceramic white.
+    if (well_here == WELL_NONE) {
+        clear_tray_px_raw(x, y);
         return;
     }
 
@@ -240,14 +362,15 @@ fn tray_stroke_pass(@builtin(global_invocation_id) gid: vec3<u32>) {
     let brush_uv = closest / f32(TRAY_SIZE);
     let brush_well = select(well_id_at(brush_uv), well_id_at_inner_wall(brush_uv), is_clean_wipe);
     if (brush_well == WELL_NONE || brush_well != well_here) {
-        write_tray_px(x, y, cur);
+        copy_tray_px_raw(x, y);
         return;
     }
 
+    let ix = i32(x);
+    let iy = i32(y);
+    var cur = read_tray_px(ix, iy);
     let press = clamp(tray_u.pressure, 0.10, 1.0);
-    let well_d = well_sdf(uv_here, well_here);
-    // Subtle 4.5px glazed wall meniscus so puddles hug curved ceramic bowls smoothly without aliasing.
-    let wall_margin = smoothstep(-0.006, -0.013, well_d);
+    let wall_margin = unpack2x16float(ps.w).y;
 
     if (is_clean_wipe) {
         // Silky organic damp-sponge wipe reaching cleanly to the inner basin wall (`well_sdf <= 0.0`)
@@ -255,15 +378,10 @@ fn tray_stroke_pass(@builtin(global_invocation_id) gid: vec3<u32>) {
         let soft_n = (value_noise_2d(px * 0.042, 0x3C71u) - 0.5) * (r * 0.14);
         let wipe_mask = smoothstep(r * 1.08, r * 0.22, d_seg + soft_n);
         let raw_clear = clamp(wipe_mask * (0.90 + 0.16 * press), 0.0, 1.0);
-        // Smooth C1 ramp into pure zero above 0.88 so wiped porcelain is spotless without hard teeth.
         let clean_snap = smoothstep(0.76, 0.88, raw_clear);
         let clear_f = mix(raw_clear, 1.0, clean_snap);
         if (raw_clear >= 0.88) {
-            cur.c0 = vec4<f32>(0.0);
-            cur.c1 = vec4<f32>(0.0);
-            cur.c2 = vec4<f32>(0.0);
-            cur.c3 = vec4<f32>(0.0);
-            cur.w = vec4<f32>(0.0);
+            clear_tray_px_raw(x, y);
         } else {
             let keep = max(1.0 - clear_f, 0.0);
             let water_keep = keep * (1.0 - smoothstep(0.50, 0.86, raw_clear));
@@ -274,8 +392,8 @@ fn tray_stroke_pass(@builtin(global_invocation_id) gid: vec3<u32>) {
             let next_w = max(cur.w.x * water_keep, 0.0);
             cur.w.x = select(next_w, 0.0, next_w < 0.022);
             cur.w.y = max(cur.w.y * water_keep * water_keep, 0.0);
+            write_tray_px(x, y, cur);
         }
-        write_tray_px(x, y, cur);
         return;
     }
 
@@ -286,13 +404,11 @@ fn tray_stroke_pass(@builtin(global_invocation_id) gid: vec3<u32>) {
     let d_org = d_seg + organic_wobble;
 
     if (tray_u.mode == TRAY_MODE_WATER_DROPPER) {
-        // Crystal-clear water bead: cohesive liquid edge, gentle core dilution, radial outward pigment push
-        // strictly contained inside `well_here`.
         let drop_mask = smoothstep(r * 1.12, r * 0.78, d_org) * wall_margin;
         let core_mask = smoothstep(r * 0.92, r * 0.22, d_org) * wall_margin;
         let drop_rim = smoothstep(r * 1.12, r * 0.94, d_org) * smoothstep(r * 0.72, r * 0.92, d_org) * wall_margin;
         if (drop_mask <= 0.001) {
-            write_tray_px(x, y, cur);
+            copy_tray_px_raw(x, y);
             return;
         }
 
@@ -304,7 +420,7 @@ fn tray_stroke_pass(@builtin(global_invocation_id) gid: vec3<u32>) {
                      * (3.2 + 3.4 * press);
         let src_x = i32(round(f32(x) - radial_dir.x * push_len));
         let src_y = i32(round(f32(y) - radial_dir.y * push_len));
-        if (well_id_at_px(src_x, src_y) == well_here) {
+        if (well_id_at_px_cached(src_x, src_y) == well_here) {
             let inner_px = read_tray_px(src_x, src_y);
             if (inner_px.w.x > 0.025) {
                 let ring_blend = smoothstep(r * 0.20, r * 0.72, dist_out)
@@ -333,7 +449,7 @@ fn tray_stroke_pass(@builtin(global_invocation_id) gid: vec3<u32>) {
     // --- TRAY_MODE_MIX_BRUSH (0): Crisp Surface-Tension Watercolor Puddles & Luminous Equilibrium ---
     let puddle_mask = smoothstep(r * 1.02, r * 0.74, d_org) * wall_margin;
     if (puddle_mask <= 0.001) {
-        write_tray_px(x, y, cur);
+        copy_tray_px_raw(x, y);
         return;
     }
     let meniscus_rim = smoothstep(r * 1.02, r * 0.86, d_org)
@@ -347,7 +463,7 @@ fn tray_stroke_pass(@builtin(global_invocation_id) gid: vec3<u32>) {
     let smear_off = clamp(drag_dir * min(drag_len * 0.40, 7.5), vec2<f32>(-7.5), vec2<f32>(7.5));
     let sm_x = i32(round(f32(x) - smear_off.x));
     let sm_y = i32(round(f32(y) - smear_off.y));
-    let sm_valid = well_id_at_px(sm_x, sm_y) == well_here;
+    let sm_valid = well_id_at_px_cached(sm_x, sm_y) == well_here;
     let smeared = read_tray_px(sm_x, sm_y);
 
     let offsets4 = array<vec2<i32>, 4>(
@@ -365,7 +481,7 @@ fn tray_stroke_pass(@builtin(global_invocation_id) gid: vec3<u32>) {
     for (var i = 0u; i < 4u; i = i + 1u) {
         let nx = ix + offsets4[i].x;
         let ny = iy + offsets4[i].y;
-        if (well_id_at_px(nx, ny) == well_here) {
+        if (well_id_at_px_cached(nx, ny) == well_here) {
             let nb = read_tray_px(nx, ny);
             if (nb.w.x > 0.025) {
                 let k = nb.w.x;
@@ -413,14 +529,12 @@ fn tray_stroke_pass(@builtin(global_invocation_id) gid: vec3<u32>) {
     let water = clamp(tray_u.water, 0.05, 1.0);
 
     if (load > 0.01) {
-        // Luminous watercolor wash equilibrium preserving exact pigment ratios (capped <= 1.18 total).
         let target_total = clamp(0.24 + 0.72 * load * (1.12 - 0.42 * water), 0.16, 1.04);
         let target0 = tray_u.recipe0 * target_total;
         let target1 = tray_u.recipe1 * target_total;
         let target2 = tray_u.recipe2 * target_total;
         let target3 = tray_u.recipe3 * target_total;
 
-        // Fresh dollop onto dry porcelain lands rich & crisp; mixing into wet puddle blends silkily!
         let dry_boost = select(0.0, 0.28, cur.w.x < 0.04);
         let dep_blend = clamp(
             puddle_mask * (0.34 + 0.30 * press + dry_boost) * (0.40 + 0.60 * load),
@@ -443,7 +557,6 @@ fn tray_stroke_pass(@builtin(global_invocation_id) gid: vec3<u32>) {
 
         let w_cap = clamp(0.36 + 0.66 * water, 0.30, 1.02);
         let w_target = w_cap * puddle_mask;
-        // Keep interior water level mirror-smooth across overlapping dabs (zero concentric stamp rings!).
         cur.w.x = max(sw_w, w_target);
         cur.w.y = select(
             cur.w.y * 0.35,
@@ -451,7 +564,6 @@ fn tray_stroke_pass(@builtin(global_invocation_id) gid: vec3<u32>) {
             cur.w.x < 0.28,
         );
     } else {
-        // Clean wet brush (load == 0): gently dilutes and swirls porcelain washes.
         let dil = clamp(puddle_mask * 0.26 * press, 0.0, 0.46);
         cur.c0 = max(sw_c0 * (1.0 - dil), vec4<f32>(0.0));
         cur.c1 = max(sw_c1 * (1.0 - dil), vec4<f32>(0.0));
@@ -477,42 +589,42 @@ fn tray_relax_pass(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
 
-    let ix = i32(x);
-    let iy = i32(y);
-    var cur = read_tray_px(ix, iy);
-
-    let px = vec2<f32>(f32(x) + 0.5, f32(y) + 0.5);
-    let well_here = well_id_at(px / f32(TRAY_SIZE));
-
-    // Any trace pigment on porcelain divider crests or outer rim drains cleanly off to zero!
-    if (well_here == WELL_NONE) {
-        cur.c0 = vec4<f32>(0.0);
-        cur.c1 = vec4<f32>(0.0);
-        cur.c2 = vec4<f32>(0.0);
-        cur.c3 = vec4<f32>(0.0);
-        cur.w = vec4<f32>(0.0);
-        write_tray_px(x, y, cur);
-        return;
-    }
-
     if (tray_u.mode == TRAY_MODE_SAMPLE_ONLY || tray_u.mode == TRAY_MODE_CLEAN_WIPE) {
-        write_tray_px(x, y, cur);
+        copy_tray_px_raw(x, y);
         return;
     }
 
-    // Dry bare porcelain stays strictly dry — ZERO blurry diffusion halo outside wet puddle boundaries!
-    if (cur.w.x <= 0.025) {
-        write_tray_px(x, y, cur);
-        return;
-    }
-
+    // Fast ALU-only bounding reject before reading porcelain_static or tray water!
+    let px = vec2<f32>(f32(x) + 0.5, f32(y) + 0.5);
     let r = max(tray_u.radius, 10.0);
     let d_seg = dist_to_segment(px, tray_u.prev_pos, tray_u.pos);
     let relax_r = r * 2.10;
     if (d_seg > relax_r) {
-        write_tray_px(x, y, cur);
+        copy_tray_px_raw(x, y);
         return;
     }
+
+    // Fast raw water check before unpacking all 10 u32s.
+    let base = tray_idx(x, y);
+    let w0_raw = tray_src[base + 8u];
+    let w_here = select(max(unpack2x16float(w0_raw).x, 0.0), 0.0, w0_raw == 0u);
+    if (w_here <= 0.025) {
+        copy_tray_px_raw(x, y);
+        return;
+    }
+
+    let ps = porcelain_static[y * TRAY_SIZE + x];
+    let well_here = decode_well_nibble((ps.x >> 24u) & 0xFu);
+
+    // Any trace pigment on porcelain divider crests or outer rim drains cleanly off to zero!
+    if (well_here == WELL_NONE) {
+        clear_tray_px_raw(x, y);
+        return;
+    }
+
+    let ix = i32(x);
+    let iy = i32(y);
+    var cur = read_tray_px(ix, iy);
 
     let offsets = array<vec2<i32>, 8>(
         vec2<i32>(-1, 0),
@@ -537,10 +649,11 @@ fn tray_relax_pass(@builtin(global_invocation_id) gid: vec3<u32>) {
     for (var i = 0u; i < 8u; i = i + 1u) {
         let nx = ix + offsets[i].x;
         let ny = iy + offsets[i].y;
-        let well_nb = well_id_at_px(nx, ny);
+        let well_nb = well_id_at_px_cached(nx, ny);
         if (well_nb == well_here) {
-            let nb = read_tray_px(nx, ny);
-            if (nb.w.x > 0.025) {
+            let nb_w = read_tray_water_only(nx, ny);
+            if (nb_w > 0.025) {
+                let nb = read_tray_px(nx, ny);
                 let k = base_w[i] * nb.w.x;
                 acc_c0 += nb.c0 * k;
                 acc_c1 += nb.c1 * k;
@@ -557,7 +670,7 @@ fn tray_relax_pass(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     if (w_total < 1e-4) {
-        write_tray_px(x, y, cur);
+        copy_tray_px_raw(x, y);
         return;
     }
 
@@ -583,7 +696,6 @@ fn tray_relax_pass(@builtin(global_invocation_id) gid: vec3<u32>) {
     cur.c3 = max(mix(cur.c3, avg_c3, strength), vec4<f32>(0.0));
     cur.w.x = max(mix(cur.w.x, avg_w, clamp(strength * 1.15, 0.0, 0.78)), 0.026);
 
-    // Contact-rim indicator strictly tracks TRUE outer puddle boundaries (dissolves cleanly to 0 in deep interiors!).
     let edge_cue = clamp(dry_neighbors * 0.38, 0.0, 1.0);
     let shallow_band = smoothstep(0.03, 0.14, cur.w.x) * smoothstep(0.28, 0.14, cur.w.x);
     let target_rim = max(edge_cue, shallow_band);
@@ -601,20 +713,6 @@ fn tray_relax_pass(@builtin(global_invocation_id) gid: vec3<u32>) {
     write_tray_px(x, y, cur);
 }
 
-fn encode_p3_srgb_channel(v: f32) -> f32 {
-    let x = clamp(v, 0.0, 1.0);
-    if (x <= 0.0031308) {
-        return 12.92 * x;
-    }
-    return 1.055 * pow(x, 1.0 / 2.4) - 0.055;
-}
-
-fn saunderson_ceramic(r: vec4<f32>, k1: f32, k2: f32) -> vec4<f32> {
-    let rc = clamp(r, vec4<f32>(0.0), vec4<f32>(1.0));
-    let denom = max(vec4<f32>(1.0) - k2 * rc, vec4<f32>(1e-5));
-    return clamp(vec4<f32>(k1) + (1.0 - k1) * (1.0 - k2) * rc / denom, vec4<f32>(0.0), vec4<f32>(1.0));
-}
-
 @compute @workgroup_size(8, 8, 1)
 fn tray_render_rgba8(@builtin(global_invocation_id) gid: vec3<u32>) {
     let x = gid.x;
@@ -623,70 +721,62 @@ fn tray_render_rgba8(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
 
+    let pix_idx = y * TRAY_SIZE + x;
+    let ps = porcelain_static[pix_idx];
+    let well_here = decode_well_nibble((ps.x >> 24u) & 0xFu);
+
+    // Fast path for divider crests / outer rim OR completely empty dry porcelain pixels!
+    let base = pix_idx * TRAY_STRIDE_U32;
+    let any_raw = tray_src[base + 0u] | tray_src[base + 1u] | tray_src[base + 2u] | tray_src[base + 3u]
+                | tray_src[base + 4u] | tray_src[base + 5u] | tray_src[base + 6u] | tray_src[base + 7u]
+                | tray_src[base + 8u] | tray_src[base + 9u];
+    if (well_here == WELL_NONE || any_raw == 0u) {
+        out_rgba8[pix_idx] = (ps.x & 0x00FFFFFFu) | 0xFF000000u;
+        return;
+    }
+
     let ix = i32(x);
     let iy = i32(y);
     let px_data = read_tray_px(ix, iy);
+    let w_here = px_data.w.x;
+    let total_c = sum_conc16(px_data.c0, px_data.c1, px_data.c2, px_data.c3);
+    if (w_here <= 1e-6 && total_c <= 1e-6) {
+        out_rgba8[pix_idx] = (ps.x & 0x00FFFFFFu) | 0xFF000000u;
+        return;
+    }
 
-    let uv = vec2<f32>(f32(x) + 0.5, f32(y) + 0.5) / f32(TRAY_SIZE);
-    let well_here = well_id_at(uv);
-    let h_c = porcelain_surface(uv);
-    let eps = 2.5 / f32(TRAY_SIZE);
-    let h_l = porcelain_surface(uv - vec2<f32>(eps, 0.0));
-    let h_r = porcelain_surface(uv + vec2<f32>(eps, 0.0));
-    let h_u = porcelain_surface(uv - vec2<f32>(0.0, eps));
-    let h_d = porcelain_surface(uv + vec2<f32>(0.0, eps));
+    let lit_sw = unpack2x16float(ps.y);
+    let dish_lit = lit_sw.x;
+    let shadow_warm = lit_sw.y;
+    let n_xy = unpack2x16float(ps.z);
+    let n_porcelain = vec3<f32>(n_xy.x, n_xy.y, sqrt(max(1.0 - dot(n_xy, n_xy), 0.0)));
+    let glaze_base = unpack2x16float(ps.w).x;
 
-    // Smooth sculpted glazed-porcelain surface normal catching north-west atelier skylight.
-    let grad_x = (h_l - h_r) * 3.05;
-    let grad_y = (h_u - h_d) * 3.05;
-    let n_porcelain = normalize(vec3<f32>(grad_x, grad_y, 1.0));
-
-    let light_dir = normalize(vec3<f32>(-0.48, -0.52, 0.70));
-    let half_v = normalize(light_dir + vec3<f32>(0.0, 0.0, 1.0));
-    let ndl = dot(n_porcelain, light_dir);
-
-    // Tactile sculpted ceramic bowl depth + crisp glazed divider ridge relief:
-    // - Curved concave cup walls catch a graceful warm-stone NW shadow (~212..226 sRGB)
-    // - Flat cup floors stay bright luminous warm-white (~244..248 sRGB) so pigment mixes read true!
-    // - Rounded porcelain divider crests stay gleaming white glazed ceramic (~252..255 sRGB).
-    let wall_curve = smoothstep(0.12, 0.44, h_c) * smoothstep(0.92, 0.46, h_c);
-    let well_ao = 1.0 - 0.032 * (1.0 - h_c) - 0.092 * wall_curve;
-    let slope_shade = clamp(1.0 + 0.36 * (ndl - 0.70), 0.72, 1.15);
-    let north_grad = 1.0 - 0.014 * ((uv.x - 0.5) * 0.6 + (uv.y - 0.5) * 0.7);
-    let dish_lit = well_ao * slope_shade * north_grad;
-
-    // Warm glazed studio ceramic body reflectance.
-    let shadow_warm = clamp((0.70 - ndl) * 1.4, 0.0, 1.0);
     let ceramic_lo = vec4<f32>(0.938, 0.946, 0.954, 0.959) - vec4<f32>(0.018, 0.012, 0.005, 0.002) * shadow_warm;
     let ceramic_hi = vec4<f32>(0.963, 0.965, 0.962, 0.956);
     let porcelain_lo = clamp(ceramic_lo * dish_lit, vec4<f32>(0.0), vec4<f32>(1.0));
     let porcelain_hi = clamp(ceramic_hi * dish_lit, vec4<f32>(0.0), vec4<f32>(1.0));
 
-    // Strictly mask any pigment/water rendering off divider ridges (well_id == 255u stays pristine ceramic!).
-    let w_here = select(px_data.w.x, 0.0, well_here == WELL_NONE);
-    let c0_raw = select(px_data.c0, vec4<f32>(0.0), well_here == WELL_NONE);
-    let c1_raw = select(px_data.c1, vec4<f32>(0.0), well_here == WELL_NONE);
-    let c2_raw = select(px_data.c2, vec4<f32>(0.0), well_here == WELL_NONE);
-    let c3_raw = select(px_data.c3, vec4<f32>(0.0), well_here == WELL_NONE);
-
-    // Delicate contact-ring pigment pooling (+12% optical concentration strictly along outer wet puddle edges `0.04..0.28`)!
     let ring_depth = smoothstep(0.04, 0.13, w_here) * smoothstep(0.28, 0.14, w_here);
     let contact_ring = max(ring_depth, px_data.w.y * 0.45 * smoothstep(0.34, 0.12, w_here) * smoothstep(0.03, 0.10, w_here));
     let ring_boost = 1.0 + 0.12 * contact_ring;
 
-    let layer_rt = km_layer_from_conc16(
-        c0_raw * ring_boost,
-        c1_raw * ring_boost,
-        c2_raw * ring_boost,
-        c3_raw * ring_boost,
-        pigments,
-    );
-    let d_lo = max(vec4<f32>(1.0) - porcelain_lo * layer_rt.r_lo, vec4<f32>(1e-5));
-    let d_hi = max(vec4<f32>(1.0) - porcelain_hi * layer_rt.r_hi, vec4<f32>(1e-5));
-    let refl_lo_in = clamp(layer_rt.r_lo + (layer_rt.t_lo * layer_rt.t_lo * porcelain_lo) / d_lo, vec4<f32>(0.0), vec4<f32>(1.0));
-    let refl_hi_in = clamp(layer_rt.r_hi + (layer_rt.t_hi * layer_rt.t_hi * porcelain_hi) / d_hi, vec4<f32>(0.0), vec4<f32>(1.0));
+    var refl_lo_in = porcelain_lo;
+    var refl_hi_in = porcelain_hi;
+    if (total_c > 1e-6) {
+        let layer_rt = km_layer_from_conc16(
+            px_data.c0 * ring_boost,
+            px_data.c1 * ring_boost,
+            px_data.c2 * ring_boost,
+            px_data.c3 * ring_boost,
+            pigments,
+        );
+        let d_lo = max(vec4<f32>(1.0) - porcelain_lo * layer_rt.r_lo, vec4<f32>(1e-5));
+        let d_hi = max(vec4<f32>(1.0) - porcelain_hi * layer_rt.r_hi, vec4<f32>(1e-5));
+        refl_lo_in = clamp(layer_rt.r_lo + (layer_rt.t_lo * layer_rt.t_lo * porcelain_lo) / d_lo, vec4<f32>(0.0), vec4<f32>(1.0));
+        refl_hi_in = clamp(layer_rt.r_hi + (layer_rt.t_hi * layer_rt.t_hi * porcelain_hi) / d_hi, vec4<f32>(0.0), vec4<f32>(1.0));
+    }
 
-    let total_c = sum_conc16(c0_raw, c1_raw, c2_raw, c3_raw);
     let k2 = mix(0.08, 0.24, smoothstep(0.0, 0.55, w_here));
     let refl_lo = saunderson_ceramic(refl_lo_in, 0.028, k2);
     let refl_hi = saunderson_ceramic(refl_hi_in, 0.028, k2);
@@ -698,25 +788,19 @@ fn tray_render_rgba8(@builtin(global_invocation_id) gid: vec3<u32>) {
     );
     lin_p3 = clamp(lin_p3, vec3<f32>(0.0), vec3<f32>(1.0));
 
-    // Crisp glazed porcelain ridge crest & ceramic micro-specular sheen!
-    let ridge_crest = smoothstep(0.62, 0.96, h_c);
-    let ceramic_spec = pow(max(dot(n_porcelain, half_v), 0.0), 42.0);
-    let rim_catch = smoothstep(0.74, 0.94, ndl) * wall_curve;
-    let glaze_boost = (0.105 * ceramic_spec * (0.35 + 0.65 * max(ridge_crest, wall_curve))
-                     + 0.056 * ridge_crest * smoothstep(0.56, 0.88, ndl)
-                     + 0.060 * rim_catch)
-                    * (1.0 - 0.55 * smoothstep(0.04, 0.40, total_c));
+    let glaze_boost = glaze_base * (1.0 - 0.55 * smoothstep(0.04, 0.40, total_c));
     lin_p3 = clamp(lin_p3 + vec3<f32>(1.0, 0.997, 0.992) * glaze_boost, vec3<f32>(0.0), vec3<f32>(1.0));
 
     // Sharp glossy north-west ceramic liquid meniscus specular highlight & clear-water refraction cue!
     if (w_here > 0.025) {
-        let wr = read_tray_px(ix + 3, iy).w.x;
-        let wl = read_tray_px(ix - 3, iy).w.x;
-        let wd = read_tray_px(ix, iy + 3).w.x;
-        let wu = read_tray_px(ix, iy - 3).w.x;
+        let light_dir = normalize(vec3<f32>(-0.48, -0.52, 0.70));
+        let half_v = normalize(light_dir + vec3<f32>(0.0, 0.0, 1.0));
+        let wr = read_tray_water_only(ix + 3, iy);
+        let wl = read_tray_water_only(ix - 3, iy);
+        let wd = read_tray_water_only(ix, iy + 3);
+        let wu = read_tray_water_only(ix, iy - 3);
         let grad_liq = vec2<f32>(wl - wr, wu - wd);
         let meniscus_slope = length(grad_liq);
-        // Suppress tiny internal height ripples so puddles read as mirror-smooth liquid glass with crisp outer rims!
         let slope_gate = smoothstep(0.05, 0.22, meniscus_slope);
         let n_meniscus = normalize(vec3<f32>(grad_liq.x * 2.15 * slope_gate, grad_liq.y * 2.15 * slope_gate, 1.0));
         let n_liquid = normalize(mix(n_porcelain, n_meniscus, smoothstep(0.03, 0.26, w_here)));
@@ -725,12 +809,10 @@ fn tray_render_rgba8(@builtin(global_invocation_id) gid: vec3<u32>) {
         let spec_sharp = pow(max(dot(n_liquid, half_v), 0.0), 84.0) * (0.18 + 0.82 * slope_gate);
         let spec_broad = pow(max(dot(n_liquid, half_v), 0.0), 24.0);
 
-        // Subtle shadow drop right on the south-east rim of a raised water bead for 3D depth!
         let se_shadow = clamp(dot(grad_liq, vec2<f32>(0.68, 0.73)), 0.0, 0.6)
                       * 0.15 * dome_fade * slope_gate;
         lin_p3 *= (1.0 - se_shadow);
 
-        // Cool luminous refractive rim for crystal-clear water beads on bare white porcelain.
         let clear_water = smoothstep(0.08, 0.50, w_here) * (1.0 - smoothstep(0.01, 0.12, total_c));
         let rim_glint = smoothstep(0.05, 0.24, meniscus_slope) * 0.055 * clear_water;
         lin_p3 = mix(lin_p3, lin_p3 * vec3<f32>(0.952, 0.976, 0.996), clear_water * 0.38);
@@ -744,5 +826,5 @@ fn tray_render_rgba8(@builtin(global_invocation_id) gid: vec3<u32>) {
     let r8 = u32(clamp(encode_p3_srgb_channel(lin_p3.r) * 255.0 + 0.5, 0.0, 255.0));
     let g8 = u32(clamp(encode_p3_srgb_channel(lin_p3.g) * 255.0 + 0.5, 0.0, 255.0));
     let b8 = u32(clamp(encode_p3_srgb_channel(lin_p3.b) * 255.0 + 0.5, 0.0, 255.0));
-    out_rgba8[y * TRAY_SIZE + x] = r8 | (g8 << 8u) | (b8 << 16u) | (255u << 24u);
+    out_rgba8[pix_idx] = r8 | (g8 << 8u) | (b8 << 16u) | (255u << 24u);
 }

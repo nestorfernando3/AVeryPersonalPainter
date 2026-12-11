@@ -27,7 +27,7 @@ pub struct SupportGpuResources {
     pub aux_view: wgpu::TextureView,
     pub sampler: wgpu::Sampler,
     pub uniform_buffer: wgpu::Buffer,
-    pub descriptor: SupportDescriptor,
+    descriptor: std::sync::RwLock<SupportDescriptor>,
     height_bias: f32,
     height_gain: f32,
     pub vram_bytes: u64,
@@ -73,14 +73,15 @@ impl SupportGpuResources {
             texture_binding_view_dimension: None,
         });
 
-        let height_bytes: Vec<u8> = if use_r16_unorm {
-            bytemuck::cast_slice(heights).to_vec()
+        let height_f16_owned: Vec<u16>;
+        let height_bytes: &[u8] = if use_r16_unorm {
+            bytemuck::cast_slice(heights)
         } else {
-            let f16_data: Vec<u16> = heights
+            height_f16_owned = heights
                 .iter()
                 .map(|&v| f16::from_f32(v as f32 / 65535.0).to_bits())
                 .collect();
-            bytemuck::cast_slice(&f16_data).to_vec()
+            bytemuck::cast_slice(&height_f16_owned)
         };
 
         queue.write_texture(
@@ -90,7 +91,7 @@ impl SupportGpuResources {
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            &height_bytes,
+            height_bytes,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(w * 2),
@@ -183,23 +184,40 @@ impl SupportGpuResources {
             aux_view,
             sampler,
             uniform_buffer,
-            descriptor: desc,
+            descriptor: std::sync::RwLock::new(desc),
             height_bias,
             height_gain,
             vram_bytes,
         }
     }
 
-    /// Update only the GPU uniform buffer (e.g., live warmth slider) without re-uploading 1024² maps.
+    /// Snapshot the current calibrated [`SupportDescriptor`] (interior-mutable so shared `Arc`s
+    /// update live paper warmth without regenerating 1024² maps).
+    pub fn descriptor(&self) -> SupportDescriptor {
+        self.descriptor
+            .read()
+            .expect("support descriptor lock")
+            .clone()
+    }
+
+    /// Update only the GPU uniform buffer and cached descriptor (e.g., live warmth slider)
+    /// without re-uploading 1024² maps or recreating BindGroups.
     pub fn write_descriptor_uniform(&self, queue: &wgpu::Queue, desc: &SupportDescriptor) {
+        if let Ok(mut guard) = self.descriptor.write() {
+            *guard = desc.clone();
+        }
         let uniform = Self::build_uniform(desc, self.height_bias, self.height_gain);
         queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniform));
     }
 
-    pub fn update_scale_and_seed(&mut self, queue: &wgpu::Queue, px_per_mm: f32, seed: u64) {
-        self.descriptor.px_per_mm = px_per_mm;
-        self.descriptor.seed = seed;
-        let uniform = Self::build_uniform(&self.descriptor, self.height_bias, self.height_gain);
+    pub fn update_scale_and_seed(&self, queue: &wgpu::Queue, px_per_mm: f32, seed: u64) {
+        let desc = {
+            let mut guard = self.descriptor.write().expect("support descriptor lock");
+            guard.px_per_mm = px_per_mm;
+            guard.seed = seed;
+            guard.clone()
+        };
+        let uniform = Self::build_uniform(&desc, self.height_bias, self.height_gain);
         queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniform));
     }
 

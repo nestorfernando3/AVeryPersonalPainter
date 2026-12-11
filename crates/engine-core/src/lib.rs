@@ -20,10 +20,11 @@ pub use pigment::{
 };
 pub use spectral::{
     gamut_map_linear_p3_oklch, kubelka_compose_layers, kubelka_munk_layer,
-    linear_p3_encode_transfer, linear_p3_to_oklch, linear_p3_to_srgb_u8, mix_kubelka_munk_ks,
-    oklch_to_linear_p3, saunderson_apply, saunderson_k2_for_water, spectral_to_linear_p3,
-    spectral_to_linear_p3_matrix, spectral_to_xyz_matrix, ColorP3, Oklch, Spectral8, SpectralPair,
-    BAND_WAVELENGTHS_NM, CANONICAL_BAND_COUNT,
+    linear_p3_encode_transfer, linear_p3_to_oklab, linear_p3_to_oklch, linear_p3_to_srgb_u8,
+    mix_kubelka_munk_ks, oklab_to_linear_p3, oklch_to_linear_p3, saunderson_apply,
+    saunderson_k2_for_water, spectral_to_linear_p3, spectral_to_linear_p3_matrix,
+    spectral_to_xyz_matrix, ColorP3, Oklch, Spectral8, SpectralPair, BAND_WAVELENGTHS_NM,
+    CANONICAL_BAND_COUNT,
 };
 pub use support::{
     paper_reflectance_for_warmth, Cc0SupportMap, ProceduralColdPressSupport,

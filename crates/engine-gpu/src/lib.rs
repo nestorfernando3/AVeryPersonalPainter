@@ -16,9 +16,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use engine_core::{
-    kubelka_compose_layers, linear_p3_encode_transfer, nnls_match_pigments, recipe_preview_p3,
-    saunderson_apply, saunderson_k2_for_water, BrushConfig, BrushDynamics, CanvasSizePreset,
-    ColorP3, CustomOpacityLevel, CustomPigmentEntry, EngineTelemetry, ExportFormat, LayerBlendMode,
+    kubelka_compose_layers, nnls_match_pigments, recipe_preview_p3, saunderson_apply,
+    saunderson_k2_for_water, BrushConfig, BrushDynamics, CanvasSizePreset, ColorP3,
+    CustomOpacityLevel, CustomPigmentEntry, EngineTelemetry, ExportFormat, LayerBlendMode,
     LayerInfo, LayerWetState, MixingTrayToolMode, PigmentCatalog, PigmentGpuData, PigmentId,
     PigmentRecipe, PigmentSetKind, ProceduralColdPressSupport, SampledRecipeResult, Spectral8,
     SpectralPair, StudioTheme, SupportDescriptor, SupportKind, ToolKind, ViewportSafeInsets,
@@ -199,11 +199,59 @@ impl LayerState {
     }
 }
 
+struct PendingTileCapture {
+    staging: wgpu::Buffer,
+    entries: Vec<(TileChannelKey, u64, u64)>,
+}
+
 struct ActiveStrokeUndo {
     layer_id: u64,
     label: String,
+    dry_media_only: bool,
     captured_tiles: std::collections::HashSet<u32>,
     before_tiles: BTreeMap<TileChannelKey, CompressedTilePayload>,
+    pending_before_captures: Vec<PendingTileCapture>,
+}
+
+const GRAPHITE_ONLY_CHANNELS: [TileChannelKind; 1] = [TileChannelKind::Graphite];
+
+impl ActiveStrokeUndo {
+    fn channels(&self) -> &'static [TileChannelKind] {
+        if self.dry_media_only {
+            &GRAPHITE_ONLY_CHANNELS
+        } else {
+            &ALL_TILE_CHANNELS
+        }
+    }
+}
+
+struct BrushPreviewScratch {
+    width: u32,
+    height: u32,
+    support_ptr: usize,
+    medium: WatercolorMedium,
+}
+
+type RecipePreviewCacheKey = ([u32; MAX_PIGMENT_SLOTS], u32, u32, u32, u32, u64);
+
+fn recipe_preview_cache_key(
+    recipe: &PigmentRecipe,
+    support_kind: SupportKind,
+    support_warmth: f32,
+    custom_pigment_gen: u64,
+) -> RecipePreviewCacheKey {
+    let mut slot_bits = [0u32; MAX_PIGMENT_SLOTS];
+    for (dst, &v) in slot_bits.iter_mut().zip(recipe.slots.iter()) {
+        *dst = v.to_bits();
+    }
+    (
+        slot_bits,
+        recipe.water.to_bits(),
+        recipe.load.to_bits(),
+        support_kind as u32,
+        support_warmth.to_bits(),
+        custom_pigment_gen,
+    )
 }
 
 const ALL_TILE_CHANNELS: [TileChannelKind; 12] = [
@@ -271,8 +319,13 @@ pub struct WatercolorEngine {
     queue: wgpu::Queue,
     surface_ctx: Option<SurfaceContext>,
     support_gpu: Arc<SupportGpuResources>,
+    support_cache: HashMap<(SupportKind, u64), Arc<SupportGpuResources>>,
     pigment_uniform_buffer: Arc<wgpu::Buffer>,
     pipelines: Arc<WatercolorPipelines>,
+    preview_scratch: std::cell::RefCell<Option<BrushPreviewScratch>>,
+    custom_pigment_gen: u64,
+    cached_recipe_preview_key: RecipePreviewCacheKey,
+    cached_recipe_preview_p3: ColorP3,
 
     // Multi-layer stack (bottom = 0 .. top = len-1), single active simulation invariant (ADR-0003)
     layers: Vec<LayerState>,
@@ -319,6 +372,19 @@ impl WatercolorEngine {
         config.surface_width = config.surface_width.max(1);
         config.surface_height = config.surface_height.max(1);
         config.scale_factor = config.scale_factor.max(1.0);
+
+        // Kick off CPU procedural paper generation immediately on a background thread so its
+        // ~21 ms synthesis overlaps 100% with wgpu/Metal adapter, device, and pipeline compilation!
+        let (cw, ch) = config.canvas_preset.dimensions();
+        let px_per_mm = config.canvas_preset.px_per_mm();
+        let support_kind = SupportKind::ColdPressCotton;
+        let support_warmth = support_kind.default_warmth();
+        let support_desc =
+            SupportDescriptor::for_kind(support_kind, px_per_mm, support_warmth, config.paper_seed);
+        let paper_desc = support_desc.clone();
+        let paper_thread = std::thread::spawn(move || {
+            ProceduralColdPressSupport::generate(SUPPORT_TEXTURE_SIZE, paper_desc)
+        });
 
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
 
@@ -425,19 +491,40 @@ impl WatercolorEngine {
             None
         };
 
-        let (cw, ch) = config.canvas_preset.dimensions();
-        let px_per_mm = config.canvas_preset.px_per_mm();
-        let support_kind = SupportKind::ColdPressCotton;
-        let support_warmth = support_kind.default_warmth();
-        let support_desc =
-            SupportDescriptor::for_kind(support_kind, px_per_mm, support_warmth, config.paper_seed);
-        let support_map = ProceduralColdPressSupport::generate(SUPPORT_TEXTURE_SIZE, support_desc);
-        let support_gpu = Arc::new(SupportGpuResources::upload(&device, &queue, &support_map));
-
         let catalog = PigmentCatalog::v1_full();
         let gpu_slots = catalog.to_gpu_slot_table();
         let pigment_uniform_buffer = create_pigment_table_buffer(&device, &queue, &gpu_slots);
-        let pipelines = Arc::new(WatercolorPipelines::new(&device, &queue));
+        let surface_format = surface_ctx
+            .as_ref()
+            .map(|c| c.config.format)
+            .unwrap_or(wgpu::TextureFormat::Bgra8UnormSrgb);
+
+        // Compile independent WGSL/Metal pipeline groups in parallel across threads while the
+        // background paper thread finishes synthesizing the 1024x1024 cotton sheet!
+        let (pipelines, mut compositor, viewport_renderer, mixing_tray) =
+            std::thread::scope(|scope| {
+                let comp_handle = scope.spawn(|| {
+                    let comp = SpectralCompositor::new(&device, cw, ch);
+                    let mut vp = ViewportRenderer::new(&device, surface_format);
+                    vp.bind_composite(&device, comp.composite_view());
+                    (comp, vp)
+                });
+                let tray_buf = Arc::clone(&pigment_uniform_buffer);
+                let tray_handle = scope.spawn(|| CeramicMixingTray::new(&device, tray_buf));
+                let pipes = Arc::new(WatercolorPipelines::new(&device, &queue));
+                let (comp, vp) = comp_handle.join().expect("compositor init thread panicked");
+                let tray = tray_handle
+                    .join()
+                    .expect("mixing tray init thread panicked");
+                (pipes, comp, vp, tray)
+            });
+
+        let support_map = paper_thread.join().unwrap_or_else(|_| {
+            ProceduralColdPressSupport::generate(SUPPORT_TEXTURE_SIZE, support_desc)
+        });
+        let support_gpu = Arc::new(SupportGpuResources::upload(&device, &queue, &support_map));
+        let mut support_cache = HashMap::with_capacity(4);
+        support_cache.insert((support_kind, config.paper_seed), Arc::clone(&support_gpu));
 
         let sim_params = WatercolorSimParams {
             paper_px_per_mm: px_per_mm,
@@ -459,16 +546,6 @@ impl WatercolorEngine {
         layer0_medium.set_active_recipe(Some(brush.recipe));
         layer0_medium.set_active_dynamics(brush.dynamics);
 
-        let mixing_tray = CeramicMixingTray::new(&device, Arc::clone(&pigment_uniform_buffer));
-        let mut compositor = SpectralCompositor::new(&device, cw, ch);
-
-        let surface_format = surface_ctx
-            .as_ref()
-            .map(|c| c.config.format)
-            .unwrap_or(wgpu::TextureFormat::Bgra8UnormSrgb);
-        let mut viewport_renderer = ViewportRenderer::new(&device, surface_format);
-        viewport_renderer.bind_composite(&device, compositor.composite_view());
-
         {
             let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("initial_paper_composite"),
@@ -483,7 +560,7 @@ impl WatercolorEngine {
                 LayerBlendMode::Normal,
                 RenderMode::StudioPaper,
             );
-            compositor.ensure_mipmaps_fresh(&mut enc);
+            compositor.ensure_mipmaps_fresh(&queue, &mut enc);
             queue.submit(Some(enc.finish()));
         }
 
@@ -515,8 +592,10 @@ impl WatercolorEngine {
             &brush.recipe,
             &catalog,
             &[],
-            &support_gpu.descriptor.paper_reflectance,
+            &support_gpu.descriptor().paper_reflectance,
         );
+        let cached_recipe_preview_key =
+            recipe_preview_cache_key(&brush.recipe, support_kind, support_warmth, 0);
 
         Ok(Self {
             config,
@@ -560,8 +639,13 @@ impl WatercolorEngine {
             queue,
             surface_ctx,
             support_gpu,
+            support_cache,
             pigment_uniform_buffer,
             pipelines,
+            preview_scratch: std::cell::RefCell::new(None),
+            custom_pigment_gen: 0,
+            cached_recipe_preview_key,
+            cached_recipe_preview_p3: active_recipe_p3,
             layers,
             active_layer_index: 0,
             next_layer_id: 2,
@@ -725,7 +809,7 @@ impl WatercolorEngine {
             render_mode,
         );
         if force_mipmaps || eff_scale < 0.88 {
-            self.compositor.ensure_mipmaps_fresh(&mut enc);
+            self.compositor.ensure_mipmaps_fresh(&self.queue, &mut enc);
         }
         self.queue.submit(Some(enc.finish()));
     }
@@ -846,11 +930,19 @@ impl WatercolorEngine {
         out
     }
 
-    fn capture_before_tiles_for_active_stroke(&mut self, tile_indices: &[u32]) {
+    /// Zero-stall async CoW before-tile capture: encodes GPU->staging copies directly into the
+    /// active frame's `CommandEncoder` BEFORE `apply_dabs` / `step_simulation`, with ZERO
+    /// `device.poll` stalls during painting! Unallocated channels are recorded as empty immediately.
+    fn encode_before_tiles_for_active_stroke(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        tile_indices: &[u32],
+    ) {
         let Some(active_undo) = self.active_stroke_undo.as_ref() else {
             return;
         };
         let target_layer_id = active_undo.layer_id;
+        let tracked_channels = active_undo.channels();
         let Some(layer_idx) = self.layers.iter().position(|l| l.id == target_layer_id) else {
             return;
         };
@@ -866,13 +958,58 @@ impl WatercolorEngine {
         new_tiles.sort_unstable();
         new_tiles.dedup();
 
-        let captured = self.capture_layer_tiles_compressed(layer_idx, &new_tiles);
+        let tiles = self.layers[layer_idx].medium.tiles();
+        let mut copy_plan: Vec<(TileChannelKey, u32, TileChannelKind, u64, u64)> = Vec::new();
+        let mut empty_keys: Vec<TileChannelKey> = Vec::new();
+        let mut total_bytes = 0u64;
+
+        for &ti in &new_tiles {
+            for &ch in tracked_channels {
+                let key = TileChannelKey {
+                    layer_id: target_layer_id,
+                    tile_idx: ti,
+                    channel: to_snapshot_channel(ch),
+                };
+                if let Some((_, _, len)) = tiles.locate_channel_buffer(ti, ch) {
+                    copy_plan.push((key, ti, ch, total_bytes, len));
+                    total_bytes += len;
+                } else {
+                    empty_keys.push(key);
+                }
+            }
+        }
+
+        let pending_capture = if total_bytes > 0 {
+            let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("cow_before_tile_staging"),
+                size: total_bytes,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut entries = Vec::with_capacity(copy_plan.len());
+            for (key, ti, ch, dst_off, len) in copy_plan {
+                if let Some((src_buf, src_off, _)) = tiles.locate_channel_buffer(ti, ch) {
+                    encoder.copy_buffer_to_buffer(src_buf, src_off, &staging, dst_off, len);
+                    entries.push((key, dst_off, len));
+                }
+            }
+            Some(PendingTileCapture { staging, entries })
+        } else {
+            None
+        };
+
         if let Some(active_undo) = self.active_stroke_undo.as_mut() {
             for ti in new_tiles {
                 active_undo.captured_tiles.insert(ti);
             }
-            for (k, v) in captured {
-                active_undo.before_tiles.entry(k).or_insert(v);
+            for key in empty_keys {
+                active_undo
+                    .before_tiles
+                    .entry(key)
+                    .or_insert_with(CompressedTilePayload::empty);
+            }
+            if let Some(cap) = pending_capture {
+                active_undo.pending_before_captures.push(cap);
             }
         }
     }
@@ -883,13 +1020,13 @@ impl WatercolorEngine {
         }
         let dabs = core::mem::take(&mut self.pending_dabs);
         let touched = self.active_layer().medium.predict_touched_tiles(&dabs);
-        self.capture_before_tiles_for_active_stroke(&touched);
 
         let mut enc = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("flush_pending_dabs"),
             });
+        self.encode_before_tiles_for_active_stroke(&mut enc, &touched);
         self.layers[self.active_layer_index].medium.apply_dabs(
             &self.device,
             &self.queue,
@@ -913,23 +1050,215 @@ impl WatercolorEngine {
         else {
             return;
         };
-        let mut tiles: Vec<u32> = active_undo.captured_tiles.into_iter().collect();
-        tiles.sort_unstable();
-        let after_tiles = self.capture_layer_tiles_compressed(layer_idx, &tiles);
+        let tracked_channels = active_undo.channels();
+        let mut tiles_list: Vec<u32> = active_undo.captured_tiles.into_iter().collect();
+        tiles_list.sort_unstable();
 
-        // Trim unchanged empty-to-empty pairs to keep CoW LZ4 memory super lean!
-        let mut trimmed_before = BTreeMap::new();
-        let mut trimmed_after = BTreeMap::new();
-        for (key, b_val) in active_undo.before_tiles {
-            let a_val = after_tiles
-                .get(&key)
-                .cloned()
-                .unwrap_or_else(CompressedTilePayload::empty);
-            if b_val != a_val {
-                trimmed_before.insert(key, b_val);
-                trimmed_after.insert(key, a_val);
+        // Encode after-state capture into a single staging buffer, then wait for BOTH
+        // pending before-captures and after-capture in ONE single `device.poll`!
+        let layer_tiles = self.layers[layer_idx].medium.tiles();
+        let mut after_plan: Vec<(TileChannelKey, u32, TileChannelKind, u64, u64)> = Vec::new();
+        let mut after_total_bytes = 0u64;
+        for &ti in &tiles_list {
+            for &ch in tracked_channels {
+                if let Some((_, _, len)) = layer_tiles.locate_channel_buffer(ti, ch) {
+                    let key = TileChannelKey {
+                        layer_id: active_undo.layer_id,
+                        tile_idx: ti,
+                        channel: to_snapshot_channel(ch),
+                    };
+                    after_plan.push((key, ti, ch, after_total_bytes, len));
+                    after_total_bytes += len;
+                }
             }
         }
+
+        let after_capture = if after_total_bytes > 0 {
+            let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("cow_after_tile_staging"),
+                size: after_total_bytes,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut enc = self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("cow_after_tile_capture"),
+                });
+            let mut entries = Vec::with_capacity(after_plan.len());
+            for (key, ti, ch, dst_off, len) in after_plan {
+                if let Some((src_buf, src_off, _)) = layer_tiles.locate_channel_buffer(ti, ch) {
+                    enc.copy_buffer_to_buffer(src_buf, src_off, &staging, dst_off, len);
+                    entries.push((key, dst_off, len));
+                }
+            }
+            self.queue.submit(Some(enc.finish()));
+            Some(PendingTileCapture { staging, entries })
+        } else {
+            None
+        };
+
+        // Arm `map_async` on ALL pending before buffers + after buffer simultaneously, then ONE poll!
+        let mut receivers = Vec::with_capacity(
+            active_undo.pending_before_captures.len() + usize::from(after_capture.is_some()),
+        );
+        for cap in &active_undo.pending_before_captures {
+            let (tx, rx) = std::sync::mpsc::channel();
+            cap.staging
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, move |r| {
+                    let _ = tx.send(r);
+                });
+            receivers.push(rx);
+        }
+        if let Some(cap) = after_capture.as_ref() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            cap.staging
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, move |r| {
+                    let _ = tx.send(r);
+                });
+            receivers.push(rx);
+        }
+
+        if receivers.is_empty() {
+            return;
+        }
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        let all_ok = receivers
+            .into_iter()
+            .all(|rx| matches!(rx.recv(), Ok(Ok(()))));
+        if !all_ok {
+            for cap in &active_undo.pending_before_captures {
+                cap.staging.unmap();
+            }
+            if let Some(cap) = after_capture.as_ref() {
+                cap.staging.unmap();
+            }
+            return;
+        }
+
+        // Compare raw mapped byte slices BEFORE LZ4 compression so unchanged halo/dry/settled
+        // channels skip LZ4 completely while producing the exact same CoW delta!
+        let mut trimmed_before = BTreeMap::new();
+        let mut trimmed_after = BTreeMap::new();
+        {
+            let before_views: Vec<_> = active_undo
+                .pending_before_captures
+                .iter()
+                .filter_map(|c| {
+                    c.staging
+                        .slice(..)
+                        .get_mapped_range()
+                        .ok()
+                        .map(|view| (view, &c.entries))
+                })
+                .collect();
+            let after_view = after_capture.as_ref().and_then(|c| {
+                c.staging
+                    .slice(..)
+                    .get_mapped_range()
+                    .ok()
+                    .map(|view| (view, &c.entries))
+            });
+
+            let mut before_raw: HashMap<TileChannelKey, Option<&[u8]>> = HashMap::with_capacity(
+                active_undo.before_tiles.len()
+                    + active_undo
+                        .pending_before_captures
+                        .iter()
+                        .map(|c| c.entries.len())
+                        .sum::<usize>(),
+            );
+            for &key in active_undo.before_tiles.keys() {
+                before_raw.insert(key, None);
+            }
+            for (view, entries) in &before_views {
+                let slice: &[u8] = view;
+                for &(key, off, len) in *entries {
+                    let s = off as usize;
+                    before_raw
+                        .entry(key)
+                        .or_insert(Some(&slice[s..s + len as usize]));
+                }
+            }
+
+            let mut after_raw: HashMap<TileChannelKey, &[u8]> =
+                HashMap::with_capacity(after_view.as_ref().map_or(0, |(_, e)| e.len()));
+            if let Some((view, entries)) = after_view.as_ref() {
+                let slice: &[u8] = view;
+                for &(key, off, len) in *entries {
+                    let s = off as usize;
+                    after_raw.insert(key, &slice[s..s + len as usize]);
+                }
+            }
+
+            type RawTileDiff<'a> = (TileChannelKey, Option<&'a [u8]>, Option<&'a [u8]>);
+            let mut changed: Vec<RawTileDiff<'_>> = Vec::new();
+            for (key, b_opt) in before_raw {
+                let a_opt = after_raw.get(&key).copied();
+                if b_opt != a_opt {
+                    changed.push((key, b_opt, a_opt));
+                }
+            }
+
+            if changed.len() < 8 {
+                for (key, b_opt, a_opt) in changed {
+                    let b_val = b_opt
+                        .map(CompressedTilePayload::from_raw)
+                        .unwrap_or_else(CompressedTilePayload::empty);
+                    let a_val = a_opt
+                        .map(CompressedTilePayload::from_raw)
+                        .unwrap_or_else(CompressedTilePayload::empty);
+                    trimmed_before.insert(key, b_val);
+                    trimmed_after.insert(key, a_val);
+                }
+            } else {
+                let threads = std::thread::available_parallelism()
+                    .map(|n| n.get())
+                    .unwrap_or(4)
+                    .min(8)
+                    .min(changed.len());
+                let chunk_size = changed.len().div_ceil(threads);
+                std::thread::scope(|scope| {
+                    let handles: Vec<_> = changed
+                        .chunks(chunk_size)
+                        .map(|chunk| {
+                            scope.spawn(move || {
+                                chunk
+                                    .iter()
+                                    .map(|&(key, b_opt, a_opt)| {
+                                        let b_val = b_opt
+                                            .map(CompressedTilePayload::from_raw)
+                                            .unwrap_or_else(CompressedTilePayload::empty);
+                                        let a_val = a_opt
+                                            .map(CompressedTilePayload::from_raw)
+                                            .unwrap_or_else(CompressedTilePayload::empty);
+                                        (key, b_val, a_val)
+                                    })
+                                    .collect::<Vec<_>>()
+                            })
+                        })
+                        .collect();
+                    for h in handles {
+                        if let Ok(part) = h.join() {
+                            for (key, b_val, a_val) in part {
+                                trimmed_before.insert(key, b_val);
+                                trimmed_after.insert(key, a_val);
+                            }
+                        }
+                    }
+                });
+            }
+        }
+
+        for cap in &active_undo.pending_before_captures {
+            cap.staging.unmap();
+        }
+        if let Some(cap) = after_capture.as_ref() {
+            cap.staging.unmap();
+        }
+
         if !trimmed_before.is_empty() {
             self.undo_history.push(UndoDelta {
                 label: active_undo.label,
@@ -971,7 +1300,7 @@ impl WatercolorEngine {
         );
     }
 
-    fn reset_document_internal(
+    fn reset_document_headers_without_layers(
         &mut self,
         preset: CanvasSizePreset,
         support: SupportKind,
@@ -987,12 +1316,7 @@ impl WatercolorEngine {
         let px_per_mm = preset.px_per_mm();
         let support_desc =
             SupportDescriptor::for_kind(self.support_kind, px_per_mm, self.support_warmth, seed);
-        let support_map = ProceduralColdPressSupport::generate(SUPPORT_TEXTURE_SIZE, support_desc);
-        self.support_gpu = Arc::new(SupportGpuResources::upload(
-            &self.device,
-            &self.queue,
-            &support_map,
-        ));
+        self.support_gpu = self.get_or_upload_support_gpu(support_desc);
 
         self.pending_dabs.clear();
         self.stroke_pipeline.reset();
@@ -1002,15 +1326,25 @@ impl WatercolorEngine {
         self.sim_accumulator = 0.0;
 
         self.layers.clear();
+        self.compositor.resize_canvas(&self.device, cw, ch);
+        self.viewport_renderer
+            .bind_composite(&self.device, self.compositor.composite_view());
+    }
+
+    fn reset_document_internal(
+        &mut self,
+        preset: CanvasSizePreset,
+        support: SupportKind,
+        warmth: f32,
+        seed: u64,
+    ) {
+        self.reset_document_headers_without_layers(preset, support, warmth, seed);
+
         self.next_layer_id = 2;
         self.active_layer_index = 0;
         let layer0 = self.create_fresh_layer(1, "Capa 1".to_string());
         self.layers.push(layer0);
         self.sync_active_layer_controls();
-
-        self.compositor.resize_canvas(&self.device, cw, ch);
-        self.viewport_renderer
-            .bind_composite(&self.device, self.compositor.composite_view());
 
         self.rebuild_caches_and_recomposite();
         self.refresh_telemetry(60.0);
@@ -1196,11 +1530,15 @@ impl WatercolorEngine {
                     } else {
                         format!("Pincelada {}", self.brush.tool.profile().name)
                     };
+                    let dry_media_only = self.brush.tool.is_dry_media()
+                        && self.active_layer().medium.active_tile_count() == 0;
                     self.active_stroke_undo = Some(ActiveStrokeUndo {
                         layer_id: self.active_layer().id,
                         label,
+                        dry_media_only,
                         captured_tiles: std::collections::HashSet::new(),
                         before_tiles: BTreeMap::new(),
+                        pending_before_captures: Vec::new(),
                     });
                     self.stroke_pipeline.process_samples(
                         &[*sample],
@@ -1210,11 +1548,15 @@ impl WatercolorEngine {
                 }
                 StrokePhase::Move => {
                     if self.active_stroke_undo.is_none() {
+                        let dry_media_only = self.brush.tool.is_dry_media()
+                            && self.active_layer().medium.active_tile_count() == 0;
                         self.active_stroke_undo = Some(ActiveStrokeUndo {
                             layer_id: self.active_layer().id,
                             label: "Trazo".to_string(),
+                            dry_media_only,
                             captured_tiles: std::collections::HashSet::new(),
                             before_tiles: BTreeMap::new(),
+                            pending_before_captures: Vec::new(),
                         });
                     }
                     self.stroke_pipeline.process_samples(
@@ -1385,23 +1727,6 @@ impl WatercolorEngine {
             .medium
             .poll_async_readback(&self.device, &self.queue);
 
-        // If a stroke is active in-flight, capture pre-stroke tiles before mutating GPU pools!
-        if self.active_stroke_undo.is_some() {
-            if !self.pending_dabs.is_empty() {
-                let touched = self
-                    .active_layer()
-                    .medium
-                    .predict_touched_tiles(&self.pending_dabs);
-                let halo = self.expand_tiles_with_halo(&touched);
-                self.capture_before_tiles_for_active_stroke(&halo);
-            }
-            let active_count = self.active_layer().medium.active_tile_count();
-            if active_count > 0 && active_count <= 64 {
-                let active_list = self.active_layer().medium.tiles().active_tiles().to_vec();
-                self.capture_before_tiles_for_active_stroke(&active_list);
-            }
-        }
-
         let sim_hz = self.target_sim_hz();
         let step_dt = 1.0 / sim_hz;
 
@@ -1410,6 +1735,30 @@ impl WatercolorEngine {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("watercolor_frame_encoder"),
             });
+
+        // If a stroke is active in-flight, encode pre-stroke CoW tile copies directly into this
+        // frame's CommandEncoder BEFORE mutating GPU pools (ZERO mid-stroke `device.poll` stalls!).
+        if let Some(dry_media_only) = self.active_stroke_undo.as_ref().map(|u| u.dry_media_only) {
+            if !self.pending_dabs.is_empty() {
+                let touched = self
+                    .active_layer()
+                    .medium
+                    .predict_touched_tiles(&self.pending_dabs);
+                if dry_media_only {
+                    self.encode_before_tiles_for_active_stroke(&mut encoder, &touched);
+                } else {
+                    let halo = self.expand_tiles_with_halo(&touched);
+                    self.encode_before_tiles_for_active_stroke(&mut encoder, &halo);
+                }
+            }
+            if !dry_media_only {
+                let active_count = self.active_layer().medium.active_tile_count();
+                if active_count > 0 && active_count <= 64 {
+                    let active_list = self.active_layer().medium.tiles().active_tiles().to_vec();
+                    self.encode_before_tiles_for_active_stroke(&mut encoder, &active_list);
+                }
+            }
+        }
 
         // 2. Apply queued brush dabs into sparse pools + live GPU brush reservoir.
         if !self.pending_dabs.is_empty() {
@@ -1426,16 +1775,18 @@ impl WatercolorEngine {
         let mut stepped = false;
         if self.active_layer().medium.active_tile_count() > 0 {
             self.sim_accumulator = (self.sim_accumulator + dt_clamped).min(step_dt * 3.0);
-            let mut substeps = 0u32;
-            while self.sim_accumulator >= step_dt && substeps < 3 {
-                self.layers[self.active_layer_index].medium.step_simulation(
-                    &self.device,
-                    &self.queue,
-                    &mut encoder,
-                    step_dt,
-                );
-                self.sim_accumulator -= step_dt;
-                substeps += 1;
+            let substeps = ((self.sim_accumulator / step_dt).floor() as u32).min(3);
+            if substeps > 0 {
+                self.layers[self.active_layer_index]
+                    .medium
+                    .step_simulation_batch(
+                        &self.device,
+                        &self.queue,
+                        &mut encoder,
+                        substeps,
+                        step_dt,
+                    );
+                self.sim_accumulator -= step_dt * (substeps as f32);
                 stepped = true;
             }
         } else {
@@ -1472,7 +1823,8 @@ impl WatercolorEngine {
         // Lazy mipmap pyramid update: ONLY regenerate when viewport actually minifies (`eff_scale < 0.88`),
         // avoiding wasted full-4K mip dispatches while painting zoomed-in at 120 Hz!
         if eff_scale < 0.88 {
-            self.compositor.ensure_mipmaps_fresh(&mut encoder);
+            self.compositor
+                .ensure_mipmaps_fresh(&self.queue, &mut encoder);
         }
 
         // 5. Present O(1) viewport quad if attached to a live `CAMetalLayer` surface.
@@ -1570,14 +1922,9 @@ impl WatercolorEngine {
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("headless_sim_batch"),
                 });
-            for _ in 0..batch {
-                self.layers[self.active_layer_index].medium.step_simulation(
-                    &self.device,
-                    &self.queue,
-                    &mut enc,
-                    step_dt,
-                );
-            }
+            self.layers[self.active_layer_index]
+                .medium
+                .step_simulation_batch(&self.device, &self.queue, &mut enc, batch, step_dt);
             self.queue.submit(Some(enc.finish()));
             self.layers[self.active_layer_index]
                 .medium
@@ -1648,7 +1995,8 @@ impl WatercolorEngine {
             active_blend,
             self.render_mode,
         );
-        self.compositor.ensure_mipmaps_fresh(&mut encoder);
+        self.compositor
+            .ensure_mipmaps_fresh(&self.queue, &mut encoder);
 
         let target_tex = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("offscreen_export_rgba8_srgb"),
@@ -1762,6 +2110,27 @@ impl WatercolorEngine {
     }
 
     fn refresh_telemetry(&mut self, sim_hz: f32) {
+        let preview_key = recipe_preview_cache_key(
+            &self.brush.recipe,
+            self.support_kind,
+            self.support_warmth,
+            self.custom_pigment_gen,
+        );
+        let active_recipe_p3 = if preview_key == self.cached_recipe_preview_key {
+            self.cached_recipe_preview_p3
+        } else {
+            let custom = self.custom_gpu_slots();
+            let computed = recipe_preview_p3(
+                &self.brush.recipe,
+                &self.catalog,
+                &custom,
+                &self.support_gpu.descriptor().paper_reflectance,
+            );
+            self.cached_recipe_preview_key = preview_key;
+            self.cached_recipe_preview_p3 = computed;
+            computed
+        };
+
         let active = self.active_layer();
         let (cw, ch) = active.medium.tiles().canvas_dims();
         let res = active.medium.reservoir_state();
@@ -1774,13 +2143,6 @@ impl WatercolorEngine {
             + self.support_gpu.vram_bytes
             + self.compositor.vram_bytes()
             + self.mixing_tray.vram_bytes();
-        let custom = self.custom_gpu_slots();
-        let active_recipe_p3 = recipe_preview_p3(
-            &self.brush.recipe,
-            &self.catalog,
-            &custom,
-            &self.support_gpu.descriptor.paper_reflectance,
-        );
 
         self.telemetry = EngineTelemetry {
             fps: self.ema_fps,
@@ -1853,6 +2215,7 @@ impl WatercolorEngine {
         };
         let gpu_data = entry.to_gpu_data();
         self.custom_pigments[target_slot - 14] = Some(entry);
+        self.custom_pigment_gen = self.custom_pigment_gen.wrapping_add(1);
         self.upload_pigment_table();
 
         // Automatically load the newly created custom pigment into the active brush recipe!
@@ -1933,44 +2296,45 @@ impl WatercolorEngine {
         self.refresh_telemetry(self.telemetry.sim_hz.max(30.0));
     }
 
+    fn get_or_upload_support_gpu(&mut self, desc: SupportDescriptor) -> Arc<SupportGpuResources> {
+        let key = (desc.kind, desc.seed);
+        if let Some(cached) = self.support_cache.get(&key) {
+            cached.write_descriptor_uniform(&self.queue, &desc);
+            return Arc::clone(cached);
+        }
+        let support_map = ProceduralColdPressSupport::generate(SUPPORT_TEXTURE_SIZE, desc);
+        let uploaded = Arc::new(SupportGpuResources::upload(
+            &self.device,
+            &self.queue,
+            &support_map,
+        ));
+        if self.support_cache.len() >= 8 {
+            self.support_cache.clear();
+        }
+        self.support_cache.insert(key, Arc::clone(&uploaded));
+        uploaded
+    }
+
     fn apply_support_internal(&mut self, kind: SupportKind, warmth: f32) {
         let w = warmth.clamp(0.0, 1.0);
         let px_per_mm = self.config.canvas_preset.px_per_mm();
         let desc = SupportDescriptor::for_kind(kind, px_per_mm, w, self.config.paper_seed);
 
         if kind == self.support_kind {
-            // Fast live warmth slider update: rewrites uniform buffer in <0.01ms without regenerating 1024² maps!
+            // Live warmth slider fast path: rewrites the shared 64-byte uniform buffer and
+            // interior-mutable descriptor in <0.01ms without regenerating 1024² maps or BindGroups!
             self.support_warmth = w;
             self.support_gpu
                 .write_descriptor_uniform(&self.queue, &desc);
-            if let Some(mut_gpu) = Arc::get_mut(&mut self.support_gpu) {
-                mut_gpu.descriptor = desc;
-            } else {
-                // Shared Arc across layers: upload lightweight descriptor mirror cleanly when multi-layer.
-                let support_map = ProceduralColdPressSupport::generate(SUPPORT_TEXTURE_SIZE, desc);
-                self.support_gpu = Arc::new(SupportGpuResources::upload(
-                    &self.device,
-                    &self.queue,
-                    &support_map,
-                ));
-                for layer in &mut self.layers {
-                    layer.medium.set_support_gpu(Arc::clone(&self.support_gpu));
-                }
-            }
         } else {
             self.support_kind = kind;
             self.support_warmth = w;
-            let support_map = ProceduralColdPressSupport::generate(SUPPORT_TEXTURE_SIZE, desc);
-            self.support_gpu = Arc::new(SupportGpuResources::upload(
-                &self.device,
-                &self.queue,
-                &support_map,
-            ));
+            self.support_gpu = self.get_or_upload_support_gpu(desc);
             for layer in &mut self.layers {
                 layer.medium.set_support_gpu(Arc::clone(&self.support_gpu));
             }
+            self.compositor.invalidate_bind_group();
         }
-        self.compositor.invalidate_bind_group();
         self.active_layer_mut().medium.mark_all_tiles_dirty();
         self.composite_active_dirty_now();
     }
@@ -2377,24 +2741,42 @@ impl WatercolorEngine {
         let sy = preview_h as f32 / 64.0;
         let size_scale = sy;
 
-        let sim_params = WatercolorSimParams {
-            drying_rate: 1.0,
-            gravity: [0.0, 0.0],
-            paper_px_per_mm: self.support_gpu.descriptor.px_per_mm,
-            paper_seed: self.config.paper_seed as u32,
-            ..WatercolorSimParams::default()
+        let support_ptr = Arc::as_ptr(&self.support_gpu) as usize;
+        let mut scratch = self.preview_scratch.borrow_mut().take();
+        let needs_new = scratch
+            .as_ref()
+            .is_none_or(|s| s.width != preview_w || s.height != preview_h);
+        let mut enc = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("brush_preview_fused"),
+            });
+        let mut medium = if needs_new {
+            let sim_params = WatercolorSimParams {
+                drying_rate: 1.0,
+                gravity: [0.0, 0.0],
+                paper_px_per_mm: self.support_gpu.descriptor().px_per_mm,
+                paper_seed: self.config.paper_seed as u32,
+                ..WatercolorSimParams::default()
+            };
+            WatercolorMedium::new_shared(
+                &self.device,
+                &self.queue,
+                preview_w,
+                preview_h,
+                Arc::clone(&self.support_gpu),
+                Arc::clone(&self.pigment_uniform_buffer),
+                Arc::clone(&self.pipelines),
+                sim_params,
+            )
+        } else {
+            let mut s = scratch.take().unwrap();
+            s.medium.clear_preserving_pools(&mut enc, &self.queue);
+            if s.support_ptr != support_ptr {
+                s.medium.set_support_gpu(Arc::clone(&self.support_gpu));
+            }
+            s.medium
         };
-
-        let mut medium = WatercolorMedium::new_shared(
-            &self.device,
-            &self.queue,
-            preview_w,
-            preview_h,
-            Arc::clone(&self.support_gpu),
-            Arc::clone(&self.pigment_uniform_buffer),
-            Arc::clone(&self.pipelines),
-            sim_params,
-        );
 
         let mut stroke_pipe = StrokePipeline::new(StrokePipelineConfig {
             stabilization: StabilizationMode::DirectOneEuro,
@@ -2402,29 +2784,31 @@ impl WatercolorEngine {
             dab_spacing_ratio: 0.16,
         });
 
-        let apply_and_step = |med: &mut WatercolorMedium,
-                              pipe: &mut StrokePipeline,
-                              brush: &BrushConfig,
-                              samples: &[StrokeSample],
-                              sim_steps: u32| {
-            pipe.reset();
-            let mut dabs = Vec::with_capacity(samples.len() * 3);
-            pipe.process_samples(samples, brush, &mut dabs);
-            med.set_active_recipe(Some(brush.recipe));
-            med.set_active_dynamics(brush.dynamics);
-            let mut enc = self
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("brush_preview_stroke_and_sim"),
-                });
-            if !dabs.is_empty() {
-                med.apply_dabs(&self.device, &self.queue, &mut enc, &dabs);
-            }
-            for _ in 0..sim_steps {
-                med.step_simulation(&self.device, &self.queue, &mut enc, 1.0 / 60.0);
-            }
-            self.queue.submit(Some(enc.finish()));
-        };
+        let encode_stroke_and_sim =
+            |med: &mut WatercolorMedium,
+             pipe: &mut StrokePipeline,
+             brush: &BrushConfig,
+             samples: &[StrokeSample],
+             sim_steps: u32,
+             encoder: &mut wgpu::CommandEncoder| {
+                pipe.reset();
+                let mut dabs = Vec::with_capacity(samples.len() * 3);
+                pipe.process_samples(samples, brush, &mut dabs);
+                med.set_active_recipe(Some(brush.recipe));
+                med.set_active_dynamics(brush.dynamics);
+                if !dabs.is_empty() {
+                    med.apply_dabs(&self.device, &self.queue, encoder, &dabs);
+                }
+                if sim_steps > 0 {
+                    med.step_simulation_batch(
+                        &self.device,
+                        &self.queue,
+                        encoder,
+                        sim_steps,
+                        1.0 / 60.0,
+                    );
+                }
+            };
 
         #[allow(clippy::too_many_arguments)]
         let build_s_curve = |x0: f32,
@@ -2566,7 +2950,7 @@ impl WatercolorEngine {
                     24.0, 232.0, 32.0, 13.0, 36, 0.22, 0.95, 0.18, 1.32, 1.15, None, 0.012, 0.012,
                     &mut t,
                 );
-                apply_and_step(&mut medium, &mut stroke_pipe, &b, &s, 10);
+                encode_stroke_and_sim(&mut medium, &mut stroke_pipe, &b, &s, 10, &mut enc);
             }
             ToolKind::WatercolorMop => {
                 let b = make_brush(tool, PigmentId::CobaltBlue, 36.0, 0.86, 0.70, true);
@@ -2574,7 +2958,7 @@ impl WatercolorEngine {
                     24.0, 232.0, 32.0, 10.0, 34, 0.30, 0.94, 0.24, 1.28, 1.18, None, 0.014, 0.014,
                     &mut t,
                 );
-                apply_and_step(&mut medium, &mut stroke_pipe, &b, &s, 12);
+                encode_stroke_and_sim(&mut medium, &mut stroke_pipe, &b, &s, 12, &mut enc);
             }
             ToolKind::WatercolorFlat => {
                 let b = make_brush(tool, PigmentId::ViridianGreen, 28.0, 0.62, 0.86, true);
@@ -2594,7 +2978,7 @@ impl WatercolorEngine {
                     0.012,
                     &mut t,
                 );
-                apply_and_step(&mut medium, &mut stroke_pipe, &b, &s, 8);
+                encode_stroke_and_sim(&mut medium, &mut stroke_pipe, &b, &s, 8, &mut enc);
             }
             ToolKind::WatercolorLiner => {
                 let b = make_brush(tool, PigmentId::BurntSienna, 12.0, 0.56, 0.92, true);
@@ -2602,7 +2986,7 @@ impl WatercolorEngine {
                     22.0, 234.0, 32.0, 15.0, 44, 0.18, 0.95, 0.14, 1.44, 1.38, None, 0.010, 0.010,
                     &mut t,
                 );
-                apply_and_step(&mut medium, &mut stroke_pipe, &b, &s, 8);
+                encode_stroke_and_sim(&mut medium, &mut stroke_pipe, &b, &s, 8, &mut enc);
             }
             ToolKind::WatercolorFilbert => {
                 let b = make_brush(tool, PigmentId::AlizarinCrimson, 28.0, 0.70, 0.82, true);
@@ -2610,7 +2994,7 @@ impl WatercolorEngine {
                     24.0, 232.0, 32.0, 12.5, 36, 0.26, 0.95, 0.20, 1.24, 1.05, None, 0.012, 0.012,
                     &mut t,
                 );
-                apply_and_step(&mut medium, &mut stroke_pipe, &b, &s, 10);
+                encode_stroke_and_sim(&mut medium, &mut stroke_pipe, &b, &s, 10, &mut enc);
             }
             ToolKind::WatercolorFan => {
                 let b = make_brush(tool, PigmentId::ViridianGreen, 44.0, 0.44, 0.88, true);
@@ -2618,7 +3002,7 @@ impl WatercolorEngine {
                     22.0, 234.0, 32.0, 10.5, 38, 0.46, 0.96, 0.42, 1.30, 1.25, None, 0.012, 0.012,
                     &mut t,
                 );
-                apply_and_step(&mut medium, &mut stroke_pipe, &b, &s, 6);
+                encode_stroke_and_sim(&mut medium, &mut stroke_pipe, &b, &s, 6, &mut enc);
             }
             ToolKind::WatercolorDryBristle => {
                 let b = make_brush(tool, PigmentId::BurntUmber, 34.0, 0.12, 0.92, true);
@@ -2626,7 +3010,7 @@ impl WatercolorEngine {
                     22.0, 234.0, 32.0, 10.5, 38, 0.42, 0.92, 0.34, 0.92, 0.78, None, 0.010, 0.010,
                     &mut t,
                 );
-                apply_and_step(&mut medium, &mut stroke_pipe, &b, &s, 4);
+                encode_stroke_and_sim(&mut medium, &mut stroke_pipe, &b, &s, 4, &mut enc);
             }
             ToolKind::WatercolorSplatter => {
                 let b = make_brush(tool, PigmentId::PyrrolRed, 42.0, 0.84, 0.88, true);
@@ -2634,7 +3018,7 @@ impl WatercolorEngine {
                     34.0, 222.0, 32.0, 9.0, 24, 0.42, 0.95, 0.38, 1.35, 1.25, None, 0.014, 0.014,
                     &mut t,
                 );
-                apply_and_step(&mut medium, &mut stroke_pipe, &b, &s, 10);
+                encode_stroke_and_sim(&mut medium, &mut stroke_pipe, &b, &s, 10, &mut enc);
             }
             ToolKind::WaterBrush => {
                 // Iconic contrast setup: semi-wet Ultramarine wash -> luminous WaterBrush bloom!
@@ -2647,7 +3031,20 @@ impl WatercolorEngine {
                     false,
                 );
                 let wash_s = build_band(20.0, 236.0, 32.0, 32.0, 26, 0.88, 1.30, None, &mut t);
-                apply_and_step(&mut medium, &mut stroke_pipe, &wash_b, &wash_s, 28);
+                encode_stroke_and_sim(
+                    &mut medium,
+                    &mut stroke_pipe,
+                    &wash_b,
+                    &wash_s,
+                    28,
+                    &mut enc,
+                );
+                self.queue.submit(Some(enc.finish()));
+                enc = self
+                    .device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("brush_preview_waterbrush_pass2"),
+                    });
 
                 let wb = make_brush(
                     ToolKind::WaterBrush,
@@ -2661,7 +3058,7 @@ impl WatercolorEngine {
                     54.0, 202.0, 32.0, 7.0, 32, 0.85, 1.0, 0.78, 1.28, 1.20, None, 0.012, 0.012,
                     &mut t,
                 );
-                apply_and_step(&mut medium, &mut stroke_pipe, &wb, &ws, 24);
+                encode_stroke_and_sim(&mut medium, &mut stroke_pipe, &wb, &ws, 24, &mut enc);
             }
             ToolKind::AbsorbentSponge => {
                 // Iconic contrast setup: rich Ultramarine wash -> porous sea-sponge lift!
@@ -2674,7 +3071,13 @@ impl WatercolorEngine {
                     false,
                 );
                 let wash_s = build_band(20.0, 236.0, 32.0, 32.0, 28, 0.88, 1.30, None, &mut t);
-                apply_and_step(&mut medium, &mut stroke_pipe, &wash_b, &wash_s, 8);
+                encode_stroke_and_sim(&mut medium, &mut stroke_pipe, &wash_b, &wash_s, 8, &mut enc);
+                self.queue.submit(Some(enc.finish()));
+                enc = self
+                    .device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("brush_preview_sponge_pass2"),
+                    });
 
                 let sb = make_brush(
                     ToolKind::AbsorbentSponge,
@@ -2688,7 +3091,7 @@ impl WatercolorEngine {
                     52.0, 204.0, 32.0, 8.0, 22, 0.68, 0.94, 0.62, 1.25, 1.25, None, 0.016, 0.016,
                     &mut t,
                 );
-                apply_and_step(&mut medium, &mut stroke_pipe, &sb, &ss, 4);
+                encode_stroke_and_sim(&mut medium, &mut stroke_pipe, &sb, &ss, 4, &mut enc);
             }
             ToolKind::GouacheOpaque => {
                 // Pick contrasting dried underwash so active-tinted gouache always reads clearly!
@@ -2707,8 +3110,21 @@ impl WatercolorEngine {
                     false,
                 );
                 let under_s = build_band(22.0, 142.0, 32.0, 32.0, 20, 0.88, 1.30, None, &mut t);
-                apply_and_step(&mut medium, &mut stroke_pipe, &under_b, &under_s, 8);
+                encode_stroke_and_sim(
+                    &mut medium,
+                    &mut stroke_pipe,
+                    &under_b,
+                    &under_s,
+                    8,
+                    &mut enc,
+                );
+                self.queue.submit(Some(enc.finish()));
                 medium.dry_instantly(&self.device, &self.queue);
+                enc = self
+                    .device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("brush_preview_gouache_pass2"),
+                    });
 
                 let gb = make_brush(
                     ToolKind::GouacheOpaque,
@@ -2722,7 +3138,7 @@ impl WatercolorEngine {
                     24.0, 232.0, 32.0, 11.0, 38, 0.48, 0.96, 0.40, 1.25, 1.15, None, 0.012, 0.012,
                     &mut t,
                 );
-                apply_and_step(&mut medium, &mut stroke_pipe, &gb, &gs, 6);
+                encode_stroke_and_sim(&mut medium, &mut stroke_pipe, &gb, &gs, 6, &mut enc);
             }
             ToolKind::SumiCalligraphy => {
                 // Expressive Eastern ink: plush dark slow start -> fast flying-white ("feibai") split across right half!
@@ -2731,7 +3147,7 @@ impl WatercolorEngine {
                     24.0, 234.0, 32.0, 13.0, 34, 0.28, 0.98, 0.48, 1.36, 1.02, None, 0.036, 0.0018,
                     &mut t,
                 );
-                apply_and_step(&mut medium, &mut stroke_pipe, &b, &s, 6);
+                encode_stroke_and_sim(&mut medium, &mut stroke_pipe, &b, &s, 6, &mut enc);
             }
             ToolKind::DipPenInk => {
                 let b = make_brush(tool, PigmentId::PaynesGrey, 7.5, 0.34, 0.98, false);
@@ -2739,7 +3155,7 @@ impl WatercolorEngine {
                     22.0, 234.0, 32.0, 15.0, 48, 0.24, 0.92, 0.20, 1.46, 1.42, None, 0.010, 0.010,
                     &mut t,
                 );
-                apply_and_step(&mut medium, &mut stroke_pipe, &b, &s, 4);
+                encode_stroke_and_sim(&mut medium, &mut stroke_pipe, &b, &s, 4, &mut enc);
             }
             ToolKind::Graphite2H => {
                 let b = make_brush(tool, PigmentId::PaynesGrey, 9.0, 0.0, 0.52, false);
@@ -2747,7 +3163,7 @@ impl WatercolorEngine {
                     22.0, 234.0, 32.0, 14.0, 44, 0.28, 0.88, 0.22, 1.42, 1.32, None, 0.010, 0.010,
                     &mut t,
                 );
-                apply_and_step(&mut medium, &mut stroke_pipe, &b, &s, 0);
+                encode_stroke_and_sim(&mut medium, &mut stroke_pipe, &b, &s, 0, &mut enc);
             }
             ToolKind::Graphite2B => {
                 let b = make_brush(tool, PigmentId::PaynesGrey, 14.0, 0.0, 0.74, false);
@@ -2755,7 +3171,7 @@ impl WatercolorEngine {
                     22.0, 234.0, 32.0, 13.5, 42, 0.26, 0.92, 0.22, 1.32, 0.72, None, 0.010, 0.010,
                     &mut t,
                 );
-                apply_and_step(&mut medium, &mut stroke_pipe, &b, &s, 0);
+                encode_stroke_and_sim(&mut medium, &mut stroke_pipe, &b, &s, 0, &mut enc);
             }
             ToolKind::Graphite6B => {
                 let b = make_brush(tool, PigmentId::PaynesGrey, 22.0, 0.0, 0.92, false);
@@ -2763,13 +3179,21 @@ impl WatercolorEngine {
                     22.0, 234.0, 32.0, 12.0, 42, 0.30, 0.98, 0.24, 1.18, 0.38, None, 0.010, 0.010,
                     &mut t,
                 );
-                apply_and_step(&mut medium, &mut stroke_pipe, &b, &s1, 0);
                 // Second burnished core pass for authentic satin 6B lead sheen
                 let s2 = build_s_curve(
                     44.0, 198.0, 32.0, 10.5, 30, 0.50, 0.98, 0.40, 1.15, 0.55, None, 0.010, 0.010,
                     &mut t,
                 );
-                apply_and_step(&mut medium, &mut stroke_pipe, &b, &s2, 0);
+                let mut dabs = Vec::with_capacity((s1.len() + s2.len()) * 3);
+                stroke_pipe.reset();
+                stroke_pipe.process_samples(&s1, &b, &mut dabs);
+                stroke_pipe.reset();
+                stroke_pipe.process_samples(&s2, &b, &mut dabs);
+                medium.set_active_recipe(Some(b.recipe));
+                medium.set_active_dynamics(b.dynamics);
+                if !dabs.is_empty() {
+                    medium.apply_dabs(&self.device, &self.queue, &mut enc, &dabs);
+                }
             }
             ToolKind::WillowCharcoal => {
                 let b = make_brush(tool, PigmentId::PaynesGrey, 26.0, 0.0, 0.98, false);
@@ -2777,7 +3201,7 @@ impl WatercolorEngine {
                     22.0, 234.0, 32.0, 11.5, 42, 0.36, 0.96, 0.28, 0.68, 0.44, None, 0.010, 0.010,
                     &mut t,
                 );
-                apply_and_step(&mut medium, &mut stroke_pipe, &b, &s, 0);
+                encode_stroke_and_sim(&mut medium, &mut stroke_pipe, &b, &s, 0, &mut enc);
             }
             ToolKind::KneadedEraser => {
                 // Broad tilted 6B graphite shading band -> tactile kneaded eraser lifts soft cotton diagonal!
@@ -2789,6 +3213,15 @@ impl WatercolorEngine {
                     0.92,
                     false,
                 );
+                let eb = make_brush(
+                    ToolKind::KneadedEraser,
+                    PigmentId::PaynesGrey,
+                    28.0,
+                    0.0,
+                    0.0,
+                    false,
+                );
+                let mut dabs = Vec::with_capacity(400);
                 for pass_y in [24.0f32, 32.0, 40.0] {
                     let gs = build_band(
                         22.0,
@@ -2801,90 +3234,38 @@ impl WatercolorEngine {
                         Some(0.28),
                         &mut t,
                     );
-                    apply_and_step(&mut medium, &mut stroke_pipe, &g6, &gs, 0);
+                    stroke_pipe.reset();
+                    stroke_pipe.process_samples(&gs, &g6, &mut dabs);
                 }
-                let eb = make_brush(
-                    ToolKind::KneadedEraser,
-                    PigmentId::PaynesGrey,
-                    28.0,
-                    0.0,
-                    0.0,
-                    false,
-                );
                 for _ in 0..2 {
                     let es = build_band(54.0, 202.0, 46.0, 18.0, 24, 0.78, 1.30, None, &mut t);
-                    apply_and_step(&mut medium, &mut stroke_pipe, &eb, &es, 0);
+                    stroke_pipe.reset();
+                    stroke_pipe.process_samples(&es, &eb, &mut dabs);
+                }
+                medium.set_active_recipe(Some(eb.recipe));
+                medium.set_active_dynamics(eb.dynamics);
+                if !dabs.is_empty() {
+                    medium.apply_dabs(&self.device, &self.queue, &mut enc, &dabs);
                 }
             }
         }
 
-        let linear_p3 = self.compositor.render_standalone_medium_linear_p3(
+        self.compositor.encode_standalone_medium_composite_and_copy(
             &self.device,
             &self.queue,
+            &mut enc,
             &mut medium,
             RenderMode::StudioPaper,
-        )?;
-
-        let mut rgba = vec![0u8; (out_w as usize) * (out_h as usize) * 4];
-        if out_w == preview_w && out_h == preview_h {
-            for (dst, src) in rgba
-                .as_chunks_mut::<4>()
-                .0
-                .iter_mut()
-                .zip(linear_p3.as_chunks::<4>().0.iter())
-            {
-                let enc = linear_p3_encode_transfer(ColorP3 {
-                    r: src[0],
-                    g: src[1],
-                    b: src[2],
-                });
-                dst[0] = (enc[0].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                dst[1] = (enc[1].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                dst[2] = (enc[2].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                dst[3] = 255;
-            }
-        } else {
-            // Colorimetrically exact bilinear resampling in linear Display P3 space!
-            let src_w = preview_w as usize;
-            let src_h = preview_h as usize;
-            let sx_scale = src_w as f32 / out_w as f32;
-            let sy_scale = src_h as f32 / out_h as f32;
-            for oy in 0..out_h as usize {
-                let fy = ((oy as f32 + 0.5) * sy_scale - 0.5).clamp(0.0, (src_h - 1) as f32);
-                let y0 = fy.floor() as usize;
-                let y1 = (y0 + 1).min(src_h - 1);
-                let wy = fy - y0 as f32;
-                for ox in 0..out_w as usize {
-                    let fx = ((ox as f32 + 0.5) * sx_scale - 0.5).clamp(0.0, (src_w - 1) as f32);
-                    let x0 = fx.floor() as usize;
-                    let x1 = (x0 + 1).min(src_w - 1);
-                    let wx = fx - x0 as f32;
-
-                    let i00 = (y0 * src_w + x0) * 4;
-                    let i10 = (y0 * src_w + x1) * 4;
-                    let i01 = (y1 * src_w + x0) * 4;
-                    let i11 = (y1 * src_w + x1) * 4;
-
-                    let mut c = [0.0f32; 3];
-                    for ch in 0..3 {
-                        let top = linear_p3[i00 + ch] * (1.0 - wx) + linear_p3[i10 + ch] * wx;
-                        let bot = linear_p3[i01 + ch] * (1.0 - wx) + linear_p3[i11 + ch] * wx;
-                        c[ch] = top * (1.0 - wy) + bot * wy;
-                    }
-                    let enc = linear_p3_encode_transfer(ColorP3 {
-                        r: c[0],
-                        g: c[1],
-                        b: c[2],
-                    });
-                    let dst_idx = (oy * (out_w as usize) + ox) * 4;
-                    rgba[dst_idx] = (enc[0].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                    rgba[dst_idx + 1] = (enc[1].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                    rgba[dst_idx + 2] = (enc[2].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                    rgba[dst_idx + 3] = 255;
-                }
-            }
-        }
-        Ok(rgba)
+        );
+        self.queue.submit(Some(enc.finish()));
+        *self.preview_scratch.borrow_mut() = Some(BrushPreviewScratch {
+            width: preview_w,
+            height: preview_h,
+            support_ptr,
+            medium,
+        });
+        self.compositor
+            .finish_standalone_preview_rgba8(&self.device, out_w, out_h)
     }
 
     pub fn sample_mixing_tray(&mut self, x: f32, y: f32) -> PigmentRecipe {
@@ -2932,7 +3313,7 @@ impl WatercolorEngine {
             ch / 2
         };
 
-        let paper_refl = self.support_gpu.descriptor.paper_reflectance;
+        let paper_refl = self.support_gpu.descriptor().paper_reflectance;
         let custom_slots = self.custom_gpu_slots();
 
         // 1. Check active layer first for exact wet or liftable settled pigment concentrations!
@@ -3158,14 +3539,54 @@ impl WatercolorEngine {
             rebuild_caches = true;
         }
 
-        // Group tile payloads by `layer_id` and batch-restore each affected layer!
+        // Group tile payloads by `layer_id` and batch-restore each affected layer (parallel LZ4 decompress)!
         let mut per_layer: BTreeMap<u64, Vec<engine_media::CapturedTileEntry>> = BTreeMap::new();
-        for (key, payload) in target_tiles {
-            if let Ok(decompressed) = payload.decompress() {
+        if target_tiles.len() >= 16 {
+            let work: Vec<(TileChannelKey, &CompressedTilePayload)> =
+                target_tiles.iter().map(|(&k, v)| (k, v)).collect();
+            let threads = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(4)
+                .min(8)
+                .min(work.len());
+            let chunk_size = work.len().div_ceil(threads);
+            let mut decoded_all: Vec<(TileChannelKey, Option<Vec<u8>>)> =
+                Vec::with_capacity(work.len());
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = work
+                    .chunks(chunk_size)
+                    .map(|chunk| {
+                        scope.spawn(move || {
+                            let mut local = Vec::with_capacity(chunk.len());
+                            for &(k, payload) in chunk {
+                                if let Ok(decompressed) = payload.decompress() {
+                                    local.push((k, decompressed));
+                                }
+                            }
+                            local
+                        })
+                    })
+                    .collect();
+                for h in handles {
+                    if let Ok(part) = h.join() {
+                        decoded_all.extend(part);
+                    }
+                }
+            });
+            for (key, decompressed) in decoded_all {
                 per_layer.entry(key.layer_id).or_default().push((
                     (key.tile_idx, from_snapshot_channel(key.channel)),
                     decompressed,
                 ));
+            }
+        } else {
+            for (key, payload) in target_tiles {
+                if let Ok(decompressed) = payload.decompress() {
+                    per_layer.entry(key.layer_id).or_default().push((
+                        (key.tile_idx, from_snapshot_channel(key.channel)),
+                        decompressed,
+                    ));
+                }
             }
         }
         for (layer_id, entries) in per_layer {
@@ -3274,16 +3695,13 @@ impl WatercolorEngine {
 
         let mut layer_archives = Vec::with_capacity(self.layers.len());
         for layer in &self.layers {
-            let raw_tiles = layer
+            let lz4_tiles = layer
                 .medium
                 .tiles()
-                .capture_layer_tile_bytes(&self.device, &self.queue);
+                .capture_layer_tile_lz4(&self.device, &self.queue);
             let mut tiles = BTreeMap::new();
-            for ((ti, ch), raw) in raw_tiles {
-                tiles.insert(
-                    (ti, to_snapshot_channel(ch)),
-                    lz4_flex::compress_prepend_size(&raw),
-                );
+            for ((ti, ch), lz4_bytes) in lz4_tiles {
+                tiles.insert((ti, to_snapshot_channel(ch)), lz4_bytes);
             }
             layer_archives.push(LayerTileArchive {
                 info: layer.info(),
@@ -3303,10 +3721,10 @@ impl WatercolorEngine {
     }
 
     pub fn load_avpp(&mut self, path: &Path) -> Result<(), EngineError> {
-        let archive = crate::document::load_avpp(path)?;
+        let archive = crate::document::load_avpp_for_engine(path)?;
         let m = &archive.manifest;
 
-        self.reset_document_internal(
+        self.reset_document_headers_without_layers(
             m.canvas_preset,
             m.support_kind,
             m.support_warmth,
@@ -3325,13 +3743,12 @@ impl WatercolorEngine {
         }
         self.upload_pigment_table();
 
-        // Restore 512x512 ceramic mixing tray & active recipe.
+        // Restore 512x512 ceramic mixing tray.
         self.mixing_tray
             .restore_lz4_snapshot(&self.device, &self.queue, &archive.mixing_tray.tray_lz4)
             .map_err(EngineError::Io)?;
-        self.set_pigment_recipe(archive.mixing_tray.active_recipe);
 
-        // Restore full multi-layer stack & sparse LZ4 tile payloads.
+        // Restore full multi-layer stack & sparse LZ4 tile payloads directly into GPU staging.
         let mut restored_layers = Vec::with_capacity(archive.layer_archives.len().max(1));
         let mut max_id = 0u64;
         for la in &archive.layer_archives {
@@ -3342,16 +3759,16 @@ impl WatercolorEngine {
             layer.locked = la.info.locked;
             layer.blend_mode = la.info.blend_mode;
 
-            let mut decoded = Vec::with_capacity(la.tiles.len());
-            for (&(ti, ch), lz4_bytes) in &la.tiles {
-                let raw = lz4_flex::decompress_size_prepended(lz4_bytes)
-                    .map_err(|e| EngineError::Io(format!("layer tile lz4 decompress: {e}")))?;
-                decoded.push(((ti, from_snapshot_channel(ch)), raw));
-            }
+            let work: Vec<((u32, TileChannelKind), &[u8])> = la
+                .tiles
+                .iter()
+                .map(|(&(ti, ch), v)| ((ti, from_snapshot_channel(ch)), v.as_slice()))
+                .collect();
             layer
                 .medium
                 .tiles_mut()
-                .restore_layer_tile_bytes(&self.device, &self.queue, &decoded);
+                .restore_layer_tile_lz4(&self.device, &self.queue, &work)
+                .map_err(EngineError::Io)?;
             layer.medium.refresh_wet_state();
             restored_layers.push(layer);
         }
@@ -3364,6 +3781,7 @@ impl WatercolorEngine {
         self.next_layer_id = max_id + 1;
         self.active_layer_index = m.active_layer_index.min(self.layers.len() - 1);
         self.sync_active_layer_controls();
+        self.set_pigment_recipe(archive.mixing_tray.active_recipe);
         self.undo_history.clear();
         self.rebuild_caches_and_recomposite();
         self.refresh_telemetry(self.target_sim_hz());
@@ -3373,11 +3791,13 @@ impl WatercolorEngine {
     pub fn export_image(&mut self, path: &Path, format: ExportFormat) -> Result<(), EngineError> {
         self.flush_pending_dabs_on_active();
         self.composite_active_dirty_internal(true);
-        let (cw, ch) = self.config.canvas_preset.dimensions();
-        let linear_p3 = self
-            .compositor
-            .readback_linear_p3_f32(&self.device, &self.queue)?;
-        crate::document::export_linear_p3_image(path, cw, ch, &linear_p3, format)
+        self.compositor.with_composite_f16_mapped(
+            &self.device,
+            &self.queue,
+            |cw, ch, padded_bpr, bytes| {
+                crate::document::export_rgba16f_p3_image(path, cw, ch, bytes, padded_bpr, format)
+            },
+        )
     }
 
     pub fn new_document(&mut self, preset: CanvasSizePreset, support: SupportKind, warmth: f32) {

@@ -195,7 +195,12 @@ pub fn kubelka_munk_layer(k: &Spectral8, s: &Spectral8, thickness: f32) -> Spect
                 let a = 1.0 + u;
                 let b = (u * (u + 2.0)).sqrt();
                 let bsd = b * si * d;
-                let one_minus_e = -(-2.0 * bsd).exp_m1();
+                let (one_minus_e, exp_neg_bsd) = if bsd > 1e-4 {
+                    let e1 = (-bsd).exp();
+                    (1.0 - e1 * e1, e1)
+                } else {
+                    (-(-2.0 * bsd).exp_m1(), (-bsd).exp())
+                };
                 let denom = a * one_minus_e + b * (2.0 - one_minus_e);
                 let r_val = if denom > 0.0 {
                     one_minus_e / denom
@@ -203,7 +208,7 @@ pub fn kubelka_munk_layer(k: &Spectral8, s: &Spectral8, thickness: f32) -> Spect
                     0.0
                 };
                 let t_val = if denom > 0.0 {
-                    (2.0 * b * (-bsd).exp()) / denom
+                    (2.0 * b * exp_neg_bsd) / denom
                 } else {
                     1.0
                 };
@@ -282,7 +287,7 @@ pub fn saunderson_apply(r_internal: &Spectral8, k1: f32, k2: f32) -> Spectral8 {
 /// under ISO 11664-1 CIE 1931 2° standard observer & CIE D65 illuminant directly to
 /// CIE XYZ (`Y_white = 1.0`, D65 chromaticity `x = 0.3127, y = 0.3290`).
 #[allow(clippy::excessive_precision)]
-pub fn spectral_to_xyz_matrix() -> [[f32; CANONICAL_BAND_COUNT]; 3] {
+pub const fn spectral_to_xyz_matrix() -> [[f32; CANONICAL_BAND_COUNT]; 3] {
     // Integrated from ISO 11664-1 CIE 1931 2° 5 nm CMFs * CIE 015:2004 D65 SPD across
     // the 8 uniform 37.5 nm bands spanning [400, 700] nm, normalized to exact Display P3 D65 white
     // (X = 0.95045593, Y = 1.00000000, Z = 1.08905775) to compensate the <0.3% out-of-band tail.
@@ -302,10 +307,9 @@ pub fn spectral_to_xyz_matrix() -> [[f32; CANONICAL_BAND_COUNT]; 3] {
     ]
 }
 
-/// Preintegrated 3x8 matrix mapping 8 canonical spectral bands directly to Linear Display P3.
-pub fn spectral_to_linear_p3_matrix() -> [[f32; CANONICAL_BAND_COUNT]; 3] {
+#[allow(clippy::excessive_precision)]
+const fn compute_spectral_to_linear_p3_matrix() -> [[f32; CANONICAL_BAND_COUNT]; 3] {
     // Exact CIE XYZ (D65) -> Linear Display P3 matrix (SMPTE EG 432-1 / Apple Display P3).
-    #[allow(clippy::excessive_precision)]
     const XYZ_TO_P3: [[f64; 3]; 3] = [
         [2.493496911941425, -0.9313836179191239, -0.40271078445071684],
         [
@@ -321,15 +325,28 @@ pub fn spectral_to_linear_p3_matrix() -> [[f32; CANONICAL_BAND_COUNT]; 3] {
     ];
     let xyz = spectral_to_xyz_matrix();
     let mut out = [[0.0f32; CANONICAL_BAND_COUNT]; 3];
-    for row in 0..3 {
-        for col in 0..CANONICAL_BAND_COUNT {
+    let mut row = 0;
+    while row < 3 {
+        let mut col = 0;
+        while col < CANONICAL_BAND_COUNT {
             let v = XYZ_TO_P3[row][0] * (xyz[0][col] as f64)
                 + XYZ_TO_P3[row][1] * (xyz[1][col] as f64)
                 + XYZ_TO_P3[row][2] * (xyz[2][col] as f64);
             out[row][col] = v as f32;
+            col += 1;
         }
+        row += 1;
     }
     out
+}
+
+const SPECTRAL_TO_LINEAR_P3: [[f32; CANONICAL_BAND_COUNT]; 3] =
+    compute_spectral_to_linear_p3_matrix();
+
+/// Preintegrated 3x8 matrix mapping 8 canonical spectral bands directly to Linear Display P3.
+#[inline]
+pub const fn spectral_to_linear_p3_matrix() -> [[f32; CANONICAL_BAND_COUNT]; 3] {
+    SPECTRAL_TO_LINEAR_P3
 }
 
 /// Convert 8-band reflectance to Linear Display P3 with perceptual OKLCh gamut mapping.
@@ -355,9 +372,10 @@ pub fn spectral_to_linear_p3(r: &Spectral8) -> ColorP3 {
     })
 }
 
-/// Convert Linear Display P3 to perceptual OKLCh (Björn Ottosson OKLab via Display P3 -> LMS).
+/// Convert Linear Display P3 to Cartesian perceptual OKLab `[L, a, b]`.
+#[inline]
 #[allow(clippy::excessive_precision)]
-pub fn linear_p3_to_oklch(c: ColorP3) -> Oklch {
+pub fn linear_p3_to_oklab(c: ColorP3) -> [f32; 3] {
     let r = if c.r.is_finite() { c.r } else { 0.0 };
     let g = if c.g.is_finite() { c.g } else { 0.0 };
     let b = if c.b.is_finite() { c.b } else { 0.0 };
@@ -375,24 +393,13 @@ pub fn linear_p3_to_oklch(c: ColorP3) -> Oklch {
     let okl = 0.2104542553 * l_ + 0.7936177850 * m_ - 0.0040720468 * s_;
     let oka = 1.9779984951 * l_ - 2.4285922050 * m_ + 0.4505937099 * s_;
     let okb = 0.0259040371 * l_ + 0.7827717662 * m_ - 0.8086757660 * s_;
-
-    Oklch {
-        l: okl,
-        c: oka.hypot(okb),
-        h: okb.atan2(oka),
-    }
+    [okl, oka, okb]
 }
 
-/// Convert perceptual OKLCh back to Linear Display P3.
+/// Convert Cartesian perceptual OKLab `(L, a, b)` back to Linear Display P3.
+#[inline]
 #[allow(clippy::excessive_precision)]
-pub fn oklch_to_linear_p3(c: Oklch) -> ColorP3 {
-    let l_in = if c.l.is_finite() { c.l } else { 0.0 };
-    let c_in = if c.c.is_finite() { c.c.max(0.0) } else { 0.0 };
-    let h_in = if c.h.is_finite() { c.h } else { 0.0 };
-
-    let oka = c_in * h_in.cos();
-    let okb = c_in * h_in.sin();
-
+pub fn oklab_to_linear_p3(l_in: f32, oka: f32, okb: f32) -> ColorP3 {
     let l_ = l_in + 0.3963377922 * oka + 0.2158037581 * okb;
     let m_ = l_in - 0.1055613423 * oka - 0.0638541748 * okb;
     let s_ = l_in - 0.0894841821 * oka - 1.2914855379 * okb;
@@ -409,21 +416,37 @@ pub fn oklch_to_linear_p3(c: Oklch) -> ColorP3 {
     }
 }
 
+/// Convert Linear Display P3 to perceptual OKLCh (Björn Ottosson OKLab via Display P3 -> LMS).
+#[inline]
+pub fn linear_p3_to_oklch(c: ColorP3) -> Oklch {
+    let [okl, oka, okb] = linear_p3_to_oklab(c);
+    Oklch {
+        l: okl,
+        c: oka.hypot(okb),
+        h: okb.atan2(oka),
+    }
+}
+
+/// Convert perceptual OKLCh back to Linear Display P3.
+#[inline]
+pub fn oklch_to_linear_p3(c: Oklch) -> ColorP3 {
+    let l_in = if c.l.is_finite() { c.l } else { 0.0 };
+    let c_in = if c.c.is_finite() { c.c.max(0.0) } else { 0.0 };
+    let h_in = if c.h.is_finite() { c.h } else { 0.0 };
+
+    let oka = c_in * h_in.cos();
+    let okb = c_in * h_in.sin();
+    oklab_to_linear_p3(l_in, oka, okb)
+}
+
 #[inline]
 fn in_unit_p3_gamut(c: ColorP3) -> bool {
-    c.r.is_finite()
-        && c.g.is_finite()
-        && c.b.is_finite()
-        && c.r >= 0.0
-        && c.g >= 0.0
-        && c.b >= 0.0
-        && c.r <= 1.0
-        && c.g <= 1.0
-        && c.b <= 1.0
+    c.r >= 0.0 && c.g >= 0.0 && c.b >= 0.0 && c.r <= 1.0 && c.g <= 1.0 && c.b <= 1.0
 }
 
 /// Perceptual chroma-preserving gamut mapping into Linear Display P3 `[0, 1]^3`,
 /// preserving OKLCh lightness and hue while reducing chroma strictly to the P3 boundary.
+#[allow(clippy::excessive_precision)]
 pub fn gamut_map_linear_p3_oklch(c: ColorP3) -> ColorP3 {
     if !c.r.is_finite() || !c.g.is_finite() || !c.b.is_finite() {
         return ColorP3::default();
@@ -432,13 +455,13 @@ pub fn gamut_map_linear_p3_oklch(c: ColorP3) -> ColorP3 {
         return c;
     }
 
-    // Convert unclamped linear P3 directly to OKLCh so hue and lightness are not distorted
-    // by premature per-channel RGB clipping.
-    let lch = linear_p3_to_oklch(c);
-    if !lch.l.is_finite() || lch.l <= 0.0 {
+    // Convert unclamped linear P3 directly to Cartesian OKLab and bisect chroma scale `alpha in [0, 1]`,
+    // preserving exact OKLCh lightness L and hue h with zero hypot/atan2/sin/cos transcendentals.
+    let [okl, oka, okb] = linear_p3_to_oklab(c);
+    if !okl.is_finite() || okl <= 0.0 {
         return ColorP3::default();
     }
-    if lch.l >= 1.0 {
+    if okl >= 1.0 {
         return ColorP3 {
             r: 1.0,
             g: 1.0,
@@ -446,15 +469,25 @@ pub fn gamut_map_linear_p3_oklch(c: ColorP3) -> ColorP3 {
         };
     }
 
+    let dl = 0.3963377922 * oka + 0.2158037581 * okb;
+    let dm = -0.1055613423 * oka - 0.0638541748 * okb;
+    let ds = -0.0894841821 * oka - 1.2914855379 * okb;
+
     let mut lo = 0.0f32;
-    let mut hi = lch.c.max(0.0);
+    let mut hi = 1.0f32;
     for _ in 0..16 {
         let mid = 0.5 * (lo + hi);
-        let probe = oklch_to_linear_p3(Oklch {
-            l: lch.l,
-            c: mid,
-            h: lch.h,
-        });
+        let l_ = okl + mid * dl;
+        let m_ = okl + mid * dm;
+        let s_ = okl + mid * ds;
+        let l = l_ * l_ * l_;
+        let m = m_ * m_ * m_;
+        let s = s_ * s_ * s_;
+        let probe = ColorP3 {
+            r: 3.1277689573 * l - 2.2571357663 * m + 0.1293668090 * s,
+            g: -1.0910090160 * l + 2.4133317135 * m - 0.3223226975 * s,
+            b: -0.0260108092 * l - 0.5080413222 * m + 1.5340521314 * s,
+        };
         if in_unit_p3_gamut(probe) {
             lo = mid;
         } else {
@@ -462,15 +495,16 @@ pub fn gamut_map_linear_p3_oklch(c: ColorP3) -> ColorP3 {
         }
     }
 
-    let mapped = oklch_to_linear_p3(Oklch {
-        l: lch.l,
-        c: lo,
-        h: lch.h,
-    });
+    let l_ = okl + lo * dl;
+    let m_ = okl + lo * dm;
+    let s_ = okl + lo * ds;
+    let l = l_ * l_ * l_;
+    let m = m_ * m_ * m_;
+    let s = s_ * s_ * s_;
     ColorP3 {
-        r: mapped.r.clamp(0.0, 1.0),
-        g: mapped.g.clamp(0.0, 1.0),
-        b: mapped.b.clamp(0.0, 1.0),
+        r: (3.1277689573 * l - 2.2571357663 * m + 0.1293668090 * s).clamp(0.0, 1.0),
+        g: (-1.0910090160 * l + 2.4133317135 * m - 0.3223226975 * s).clamp(0.0, 1.0),
+        b: (-0.0260108092 * l - 0.5080413222 * m + 1.5340521314 * s).clamp(0.0, 1.0),
     }
 }
 

@@ -102,10 +102,16 @@ fn read_wet_ro(bank: u32, slot: u32, lx: u32, ly: u32) -> vec4<f32> {
         return vec4<f32>(0.0);
     }
     let idx = full_tile_u32_idx(slot, lx, ly);
-    if (bank == 0u) { return max(unpack_rgba16f(vec2<u32>(wet_conc0[idx], wet_conc0[idx + 1u])), vec4<f32>(0.0)); }
-    if (bank == 1u) { return max(unpack_rgba16f(vec2<u32>(wet_conc1[idx], wet_conc1[idx + 1u])), vec4<f32>(0.0)); }
-    if (bank == 2u) { return max(unpack_rgba16f(vec2<u32>(wet_conc2[idx], wet_conc2[idx + 1u])), vec4<f32>(0.0)); }
-    return max(unpack_rgba16f(vec2<u32>(wet_conc3[idx], wet_conc3[idx + 1u])), vec4<f32>(0.0));
+    var w0 = 0u;
+    var w1 = 0u;
+    if (bank == 0u) { w0 = wet_conc0[idx]; w1 = wet_conc0[idx + 1u]; }
+    else if (bank == 1u) { w0 = wet_conc1[idx]; w1 = wet_conc1[idx + 1u]; }
+    else if (bank == 2u) { w0 = wet_conc2[idx]; w1 = wet_conc2[idx + 1u]; }
+    else { w0 = wet_conc3[idx]; w1 = wet_conc3[idx + 1u]; }
+    if ((w0 | w1) == 0u) {
+        return vec4<f32>(0.0);
+    }
+    return max(unpack_rgba16f(vec2<u32>(w0, w1)), vec4<f32>(0.0));
 }
 
 fn read_settled_ro(bank: u32, slot: u32, lx: u32, ly: u32) -> vec4<f32> {
@@ -113,26 +119,38 @@ fn read_settled_ro(bank: u32, slot: u32, lx: u32, ly: u32) -> vec4<f32> {
         return vec4<f32>(0.0);
     }
     let idx = full_tile_u32_idx(slot, lx, ly);
-    if (bank == 0u) { return max(unpack_rgba16f(vec2<u32>(settled_conc0[idx], settled_conc0[idx + 1u])), vec4<f32>(0.0)); }
-    if (bank == 1u) { return max(unpack_rgba16f(vec2<u32>(settled_conc1[idx], settled_conc1[idx + 1u])), vec4<f32>(0.0)); }
-    if (bank == 2u) { return max(unpack_rgba16f(vec2<u32>(settled_conc2[idx], settled_conc2[idx + 1u])), vec4<f32>(0.0)); }
-    return max(unpack_rgba16f(vec2<u32>(settled_conc3[idx], settled_conc3[idx + 1u])), vec4<f32>(0.0));
+    var w0 = 0u;
+    var w1 = 0u;
+    if (bank == 0u) { w0 = settled_conc0[idx]; w1 = settled_conc0[idx + 1u]; }
+    else if (bank == 1u) { w0 = settled_conc1[idx]; w1 = settled_conc1[idx + 1u]; }
+    else if (bank == 2u) { w0 = settled_conc2[idx]; w1 = settled_conc2[idx + 1u]; }
+    else { w0 = settled_conc3[idx]; w1 = settled_conc3[idx + 1u]; }
+    if ((w0 | w1) == 0u) {
+        return vec4<f32>(0.0);
+    }
+    return max(unpack_rgba16f(vec2<u32>(w0, w1)), vec4<f32>(0.0));
 }
 
-fn read_free_water_neighbor(px: i32, py: i32) -> f32 {
+fn read_free_water_neighbor(px: i32, py: i32, tile_px0: i32, tile_py0: i32, local_full_slot: u32) -> f32 {
     if (px < 0 || py < 0 || px >= i32(comp_u.canvas_w) || py >= i32(comp_u.canvas_h)) {
         return 0.0;
     }
+    let lx = px - tile_px0;
+    let ly = py - tile_py0;
+    if (local_full_slot != UNALLOCATED_SLOT && lx >= 0 && lx < i32(TILE_SIZE) && ly >= 0 && ly < i32(TILE_SIZE)) {
+        let idx = full_tile_u32_idx(local_full_slot, u32(lx), u32(ly));
+        let w0 = fluid_full[idx];
+        return select(max(unpack2x16float(w0).x, 0.0), 0.0, w0 == 0u);
+    }
     let tx = u32(px) / TILE_SIZE;
     let ty = u32(py) / TILE_SIZE;
-    let entry = tile_table[ty * comp_u.grid_w + tx];
-    if (entry.fluid_full_slot == UNALLOCATED_SLOT) {
+    let slot = tile_table[ty * comp_u.grid_w + tx].fluid_full_slot;
+    if (slot == UNALLOCATED_SLOT) {
         return 0.0;
     }
-    let lx = u32(px) % TILE_SIZE;
-    let ly = u32(py) % TILE_SIZE;
-    let idx = full_tile_u32_idx(entry.fluid_full_slot, lx, ly);
-    return max(unpack_rgba16f(vec2<u32>(fluid_full[idx], fluid_full[idx + 1u])).x, 0.0);
+    let idx = full_tile_u32_idx(slot, u32(px) % TILE_SIZE, u32(py) % TILE_SIZE);
+    let w0 = fluid_full[idx];
+    return select(max(unpack2x16float(w0).x, 0.0), 0.0, w0 == 0u);
 }
 
 fn saunderson_k2_for_water(w: f32) -> f32 {
@@ -151,7 +169,7 @@ fn signed_cbrt(x: f32) -> f32 {
     return select(-pow(-x, 1.0 / 3.0), pow(x, 1.0 / 3.0), x >= 0.0);
 }
 
-fn linear_p3_to_oklch(c: vec3<f32>) -> vec3<f32> {
+fn linear_p3_to_oklab(c: vec3<f32>) -> vec3<f32> {
     let l = 0.4813798551 * c.r + 0.4621183723 * c.g + 0.0565017725 * c.b;
     let m = 0.2288319424 * c.r + 0.6532168190 * c.g + 0.1179512386 * c.b;
     let s = 0.0839457536 * c.r + 0.2241652693 * c.g + 0.6918889771 * c.b;
@@ -163,51 +181,61 @@ fn linear_p3_to_oklch(c: vec3<f32>) -> vec3<f32> {
     let okl = 0.2104542553 * l_ + 0.7936177850 * m_ - 0.0040720468 * s_;
     let oka = 1.9779984951 * l_ - 2.4285922050 * m_ + 0.4505937099 * s_;
     let okb = 0.0259040371 * l_ + 0.7827717662 * m_ - 0.8086757660 * s_;
-    return vec3<f32>(okl, sqrt(oka * oka + okb * okb), atan2(okb, oka));
+    return vec3<f32>(okl, oka, okb);
 }
 
-fn oklch_to_linear_p3(lch: vec3<f32>) -> vec3<f32> {
-    let oka = lch.y * cos(lch.z);
-    let okb = lch.y * sin(lch.z);
-
-    let l_ = lch.x + 0.3963377922 * oka + 0.2158037581 * okb;
-    let m_ = lch.x - 0.1055613423 * oka - 0.0638541748 * okb;
-    let s_ = lch.x - 0.0894841821 * oka - 1.2914855379 * okb;
-
-    let l = l_ * l_ * l_;
-    let m = m_ * m_ * m_;
-    let s = s_ * s_ * s_;
-
-    return vec3<f32>(
-        3.1277689573 * l - 2.2571357663 * m + 0.1293668090 * s,
-        -1.0910090160 * l + 2.4133317135 * m - 0.3223226975 * s,
-        -0.0260108092 * l - 0.5080413222 * m + 1.5340521314 * s,
-    );
-}
-
+// Zero-trig Cartesian OKLab chroma bisection (eliminates sqrt, atan2, cos, sin while preserving exact OKLCh L & h!).
 fn gamut_map_linear_p3_oklch(c: vec3<f32>) -> vec3<f32> {
     if (c.r >= 0.0 && c.g >= 0.0 && c.b >= 0.0 && c.r <= 1.0 && c.g <= 1.0 && c.b <= 1.0) {
         return c;
     }
-    let lch = linear_p3_to_oklch(c);
-    if (lch.x <= 0.0) {
+    let lab = linear_p3_to_oklab(c);
+    let okl = lab.x;
+    if (okl <= 0.0) {
         return vec3<f32>(0.0);
     }
-    if (lch.x >= 1.0) {
+    if (okl >= 1.0) {
         return vec3<f32>(1.0);
     }
+    let dl = 0.3963377922 * lab.y + 0.2158037581 * lab.z;
+    let dm = -0.1055613423 * lab.y - 0.0638541748 * lab.z;
+    let ds = -0.0894841821 * lab.y - 1.2914855379 * lab.z;
     var lo = 0.0;
-    var hi = lch.y;
+    var hi = 1.0;
     for (var i = 0; i < 12; i = i + 1) {
         let mid = 0.5 * (lo + hi);
-        let probe = oklch_to_linear_p3(vec3<f32>(lch.x, mid, lch.z));
+        let l_ = okl + mid * dl;
+        let m_ = okl + mid * dm;
+        let s_ = okl + mid * ds;
+        let l = l_ * l_ * l_;
+        let m = m_ * m_ * m_;
+        let s = s_ * s_ * s_;
+        let probe = vec3<f32>(
+            3.1277689573 * l - 2.2571357663 * m + 0.1293668090 * s,
+            -1.0910090160 * l + 2.4133317135 * m - 0.3223226975 * s,
+            -0.0260108092 * l - 0.5080413222 * m + 1.5340521314 * s,
+        );
         if (probe.r >= 0.0 && probe.g >= 0.0 && probe.b >= 0.0 && probe.r <= 1.0 && probe.g <= 1.0 && probe.b <= 1.0) {
             lo = mid;
         } else {
             hi = mid;
         }
     }
-    return clamp(oklch_to_linear_p3(vec3<f32>(lch.x, lo, lch.z)), vec3<f32>(0.0), vec3<f32>(1.0));
+    let l_ = okl + lo * dl;
+    let m_ = okl + lo * dm;
+    let s_ = okl + lo * ds;
+    let l = l_ * l_ * l_;
+    let m = m_ * m_ * m_;
+    let s = s_ * s_ * s_;
+    return clamp(
+        vec3<f32>(
+            3.1277689573 * l - 2.2571357663 * m + 0.1293668090 * s,
+            -1.0910090160 * l + 2.4133317135 * m - 0.3223226975 * s,
+            -0.0260108092 * l - 0.5080413222 * m + 1.5340521314 * s,
+        ),
+        vec3<f32>(0.0),
+        vec3<f32>(1.0),
+    );
 }
 
 fn compose_three_levels_over_paper(
@@ -229,19 +257,83 @@ fn compose_three_levels_over_paper(
     return array<vec4<f32>, 2>(refl_lo, refl_hi);
 }
 
+var<workgroup> sh_fw: array<f32, 100>;
+var<workgroup> wg_any_free_w: atomic<u32>;
+
 @compute @workgroup_size(8, 8, 1)
-fn composite_dirty_tiles(@builtin(global_invocation_id) gid: vec3<u32>) {
-    if (gid.z >= comp_u.dirty_count) {
-        return;
+fn composite_dirty_tiles(
+    @builtin(global_invocation_id) gid: vec3<u32>,
+    @builtin(local_invocation_id) lid: vec3<u32>,
+    @builtin(workgroup_id) wid: vec3<u32>,
+) {
+    let tid = lid.y * 8u + lid.x;
+    if (tid == 0u) {
+        atomicStore(&wg_any_free_w, 0u);
     }
-    let tile_idx = dirty_tiles[gid.z];
-    let tx = tile_idx % comp_u.grid_w;
-    let ty = tile_idx / comp_u.grid_w;
+    workgroupBarrier();
+
+    var valid_px = false;
+    var tile_idx = 0u;
+    var tx = 0u;
+    var ty = 0u;
+    var px_u = 0u;
+    var py_u = 0u;
+    var full_slot = UNALLOCATED_SLOT;
+    var ff = vec4<f32>(0.0);
+    var free_w = 0.0;
     let lx = gid.x;
     let ly = gid.y;
-    let px_u = tx * TILE_SIZE + lx;
-    let py_u = ty * TILE_SIZE + ly;
-    if (px_u >= comp_u.canvas_w || py_u >= comp_u.canvas_h) {
+    let active_op = clamp(comp_u.active_opacity, 0.0, 1.0);
+    let s_idx = (lid.y + 1u) * 10u + (lid.x + 1u);
+
+    if (gid.z < comp_u.dirty_count) {
+        tile_idx = dirty_tiles[gid.z];
+        tx = tile_idx % comp_u.grid_w;
+        ty = tile_idx / comp_u.grid_w;
+        px_u = tx * TILE_SIZE + lx;
+        py_u = ty * TILE_SIZE + ly;
+        if (px_u < comp_u.canvas_w && py_u < comp_u.canvas_h) {
+            valid_px = true;
+            full_slot = tile_table[tile_idx].fluid_full_slot;
+            if (full_slot != UNALLOCATED_SLOT) {
+                let ff_idx = full_tile_u32_idx(full_slot, lx, ly);
+                let w0 = fluid_full[ff_idx];
+                let w1 = fluid_full[ff_idx + 1u];
+                if ((w0 | w1) != 0u) {
+                    ff = max(unpack_rgba16f(vec2<u32>(w0, w1)), vec4<f32>(0.0));
+                    free_w = ff.x * active_op;
+                    if (free_w > 0.02) {
+                        atomicStore(&wg_any_free_w, 1u);
+                    }
+                }
+            }
+            sh_fw[s_idx] = ff.x;
+        }
+    }
+    workgroupBarrier();
+
+    // Populate 1-pixel halo of `sh_fw` ONLY when at least one pixel in the 8x8 block has wet sheen!
+    if (atomicLoad(&wg_any_free_w) != 0u && valid_px) {
+        let px_i = i32(px_u);
+        let py_i = i32(py_u);
+        let tile_px0 = i32(tx * TILE_SIZE);
+        let tile_py0 = i32(ty * TILE_SIZE);
+        if (lid.x == 0u) {
+            sh_fw[s_idx - 1u] = read_free_water_neighbor(px_i - 1, py_i, tile_px0, tile_py0, full_slot);
+        }
+        if (lid.x == 7u) {
+            sh_fw[s_idx + 1u] = read_free_water_neighbor(px_i + 1, py_i, tile_px0, tile_py0, full_slot);
+        }
+        if (lid.y == 0u) {
+            sh_fw[s_idx - 10u] = read_free_water_neighbor(px_i, py_i - 1, tile_px0, tile_py0, full_slot);
+        }
+        if (lid.y == 7u) {
+            sh_fw[s_idx + 10u] = read_free_water_neighbor(px_i, py_i + 1, tile_px0, tile_py0, full_slot);
+        }
+    }
+    workgroupBarrier();
+
+    if (!valid_px) {
         return;
     }
 
@@ -249,14 +341,33 @@ fn composite_dirty_tiles(@builtin(global_invocation_id) gid: vec3<u32>) {
     let entry = tile_table[tile_idx];
     let pxf = vec2<f32>(f32(px_u) + 0.5, f32(py_u) + 0.5);
 
-    // Physical-scale cotton paper sampling + oblique micro-relief normal in mm space.
-    let paper = sample_paper_support(pxf, support_u, comp_u.paper_seed, paper_height_tex, paper_aux_tex, paper_sampler);
-    let paper_h = paper.x;
+    // Physical-scale cotton paper sampling + oblique micro-relief normal in mm space:
+    // evaluates `low_freq_sheet_variation` ONCE per pixel (down from 5x -> saves 48 hash21/px!)
+    // and derives all 4 normal-tap UVs by cheap linear offsets!
+    let inv_px_per_mm = 1.0 / max(support_u.phys_params.x, 0.5);
+    let inv_tile_mm = 1.0 / max(support_u.phys_params.y, 4.0);
+    let mm = pxf * inv_px_per_mm;
+    let uv_main = mm * inv_tile_mm;
+    let break_scale = inv_tile_mm * 0.6993007;
+    let seed_off = vec2<f32>(support_u.grain_params.w * 0.37, support_u.grain_params.w * 0.71);
+    let uv_break = vec2<f32>(0.7986355 * mm.x - 0.6018150 * mm.y, 0.6018150 * mm.x + 0.7986355 * mm.y) * break_scale + seed_off;
+
+    let h_center = support_u.grain_params.x;
+    let h_gain = support_u.grain_params.y;
+    let macro_var = low_freq_sheet_variation(mm, comp_u.paper_seed);
+    let macro_off = (macro_var - 0.5) * 0.18;
+
     let step_px = max(0.24 * support_u.phys_params.x, 1.0);
-    let h_r = sample_paper_support(pxf + vec2<f32>(step_px, 0.0), support_u, comp_u.paper_seed, paper_height_tex, paper_aux_tex, paper_sampler).x;
-    let h_l = sample_paper_support(pxf - vec2<f32>(step_px, 0.0), support_u, comp_u.paper_seed, paper_height_tex, paper_aux_tex, paper_sampler).x;
-    let h_d = sample_paper_support(pxf + vec2<f32>(0.0, step_px), support_u, comp_u.paper_seed, paper_height_tex, paper_aux_tex, paper_sampler).x;
-    let h_u = sample_paper_support(pxf - vec2<f32>(0.0, step_px), support_u, comp_u.paper_seed, paper_height_tex, paper_aux_tex, paper_sampler).x;
+    let step_mm = step_px * inv_px_per_mm;
+    let du_main = step_mm * inv_tile_mm;
+    let duv_bx = vec2<f32>(0.7986355, 0.6018150) * (step_mm * break_scale);
+    let duv_by = vec2<f32>(-0.6018150, 0.7986355) * (step_mm * break_scale);
+
+    let paper_h = sample_paper_height_uv(uv_main, uv_break, h_center, h_gain, macro_off, paper_height_tex, paper_sampler);
+    let h_r = sample_paper_height_uv(uv_main + vec2<f32>(du_main, 0.0), uv_break + duv_bx, h_center, h_gain, macro_off, paper_height_tex, paper_sampler);
+    let h_l = sample_paper_height_uv(uv_main - vec2<f32>(du_main, 0.0), uv_break - duv_bx, h_center, h_gain, macro_off, paper_height_tex, paper_sampler);
+    let h_d = sample_paper_height_uv(uv_main + vec2<f32>(0.0, du_main), uv_break + duv_by, h_center, h_gain, macro_off, paper_height_tex, paper_sampler);
+    let h_u = sample_paper_height_uv(uv_main - vec2<f32>(0.0, du_main), uv_break - duv_by, h_center, h_gain, macro_off, paper_height_tex, paper_sampler);
     let n_paper = normalize(vec3<f32>((h_l - h_r) * 1.45, (h_u - h_d) * 1.45, 1.0));
 
     // Level 1: Pre-baked `below_cache_RT` (all visible layers strictly below active layer).
@@ -286,23 +397,26 @@ fn composite_dirty_tiles(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     // Level 2: Active layer (graphite -> dry_RT -> settled[0..16] -> wet[0..16], scaled by opacity).
-    var ff = vec4<f32>(0.0);
-    if (entry.fluid_full_slot != UNALLOCATED_SLOT) {
-        let ff_idx = full_tile_u32_idx(entry.fluid_full_slot, lx, ly);
-        ff = max(unpack_rgba16f(vec2<u32>(fluid_full[ff_idx], fluid_full[ff_idx + 1u])), vec4<f32>(0.0));
-    }
-
     var active_rt = identity_spectral_pair();
     var active_burnish = 0.0;
-    let active_op = clamp(comp_u.active_opacity, 0.0, 1.0);
-    if (active_op > 0.001) {
+    var active_has_media = false;
+    let tile_has_any_media = entry.graphite_slot != UNALLOCATED_SLOT
+        || (entry.dry_rt_slot != UNALLOCATED_SLOT && (entry.flags & TILE_FLAG_DRY_RT_NEEDS_INIT) == 0u)
+        || any(entry.wet_conc_slots != vec4<u32>(UNALLOCATED_SLOT))
+        || any(entry.settled_slots != vec4<u32>(UNALLOCATED_SLOT));
+    if (active_op > 0.001 && tile_has_any_media) {
         var base_rt = identity_spectral_pair();
+        var has_base = false;
         if (entry.graphite_slot != UNALLOCATED_SLOT) {
             let g_idx = graphite_tile_u32_idx(entry.graphite_slot, lx, ly);
-            let g = max(unpack_rg16f(graphite[g_idx]), vec2<f32>(0.0));
-            if (g.x > 1e-5) {
-                base_rt = km_graphite_layer(g.x, g.y);
-                active_burnish = clamp(g.y, 0.0, 1.0) * active_op;
+            let gw = graphite[g_idx];
+            if (gw != 0u) {
+                let g = max(unpack_rg16f(gw), vec2<f32>(0.0));
+                if (g.x > 1e-5) {
+                    base_rt = km_graphite_layer(g.x, g.y);
+                    active_burnish = clamp(g.y, 0.0, 1.0) * active_op;
+                    has_base = true;
+                }
             }
         }
 
@@ -311,7 +425,12 @@ fn composite_dirty_tiles(@builtin(global_invocation_id) gid: vec3<u32>) {
             let local_slot = entry.dry_rt_slot & 0x00FFFFFFu;
             let dry_base = dry_rt_u32_idx(local_slot, lx, ly);
             let dry_rt = read_dry_rt_ro(slab_idx, dry_base);
-            base_rt = kubelka_compose_8(base_rt, dry_rt);
+            if (has_base) {
+                base_rt = kubelka_compose_8(base_rt, dry_rt);
+            } else {
+                base_rt = dry_rt;
+            }
+            has_base = true;
         }
 
         let c0 = read_wet_ro(0u, entry.wet_conc_slots.x, lx, ly) + read_settled_ro(0u, entry.settled_slots.x, lx, ly);
@@ -319,12 +438,22 @@ fn composite_dirty_tiles(@builtin(global_invocation_id) gid: vec3<u32>) {
         let c2 = read_wet_ro(2u, entry.wet_conc_slots.z, lx, ly) + read_settled_ro(2u, entry.settled_slots.z, lx, ly);
         let c3 = read_wet_ro(3u, entry.wet_conc_slots.w, lx, ly) + read_settled_ro(3u, entry.settled_slots.w, lx, ly);
 
-        let ws_rt = km_layer_from_conc16(c0, c1, c2, c3, pigments);
-        let composed_active = kubelka_compose_8(base_rt, ws_rt);
-        active_rt = scale_spectral_pair_opacity(composed_active, active_op);
+        let has_ws = (c0.x + c0.y + c0.z + c0.w + c1.x + c1.y + c1.z + c1.w
+            + c2.x + c2.y + c2.z + c2.w + c3.x + c3.y + c3.z + c3.w) > 1e-6;
+        if (has_ws) {
+            let ws_rt = km_layer_from_conc16(c0, c1, c2, c3, pigments);
+            var composed_active = ws_rt;
+            if (has_base) {
+                composed_active = kubelka_compose_8(base_rt, ws_rt);
+            }
+            active_rt = scale_spectral_pair_opacity(composed_active, active_op);
+            active_has_media = true;
+        } else if (has_base) {
+            active_rt = scale_spectral_pair_opacity(base_rt, active_op);
+            active_has_media = true;
+        }
     }
 
-    let free_w = ff.x * active_op;
     let cap_w = ff.y * active_op;
     let evap_e = ff.w * active_op;
     let active_wet_opt = clamp(free_w * 1.45 + cap_w * 0.45, 0.0, 1.0);
@@ -332,20 +461,22 @@ fn composite_dirty_tiles(@builtin(global_invocation_id) gid: vec3<u32>) {
     let total_burnish = clamp(max(active_burnish, max(below_aux.y, above_aux.y)), 0.0, 1.0);
 
     // Warm natural cotton paper spectrum with subtle wet-fiber darkening & deterministic macro feel.
-    let mm = pxf / max(support_u.phys_params.x, 0.5);
     let sheet_tone = 1.0 + (low_freq_sheet_variation(mm, comp_u.paper_seed ^ 0x7712u) - 0.5) * 0.022;
     let wet_paper_darken = 1.0 - 0.048 * smoothstep(0.0, 0.55, max(free_w + cap_w, wet_optical * 0.45));
     let paper_lo = clamp(support_u.paper_refl_lo * (sheet_tone * wet_paper_darken), vec4<f32>(0.0), vec4<f32>(1.0));
     let paper_hi = clamp(support_u.paper_refl_hi * (sheet_tone * wet_paper_darken), vec4<f32>(0.0), vec4<f32>(1.0));
 
-    let refl_internal = compose_three_levels_over_paper(
-        paper_lo,
-        paper_hi,
-        below_rt,
-        active_rt,
-        above_rt,
-        comp_u.active_blend_mode,
-    );
+    var refl_internal = array<vec4<f32>, 2>(paper_lo, paper_hi);
+    if (comp_u.has_below != 0u || comp_u.has_above != 0u || active_has_media) {
+        refl_internal = compose_three_levels_over_paper(
+            paper_lo,
+            paper_hi,
+            below_rt,
+            active_rt,
+            above_rt,
+            comp_u.active_blend_mode,
+        );
+    }
 
     // Continuous Saunderson boundary shift `k2(w)` (smooth matte-to-satin wet darkening, zero dry pop!).
     let k1 = 0.026;
@@ -384,12 +515,10 @@ fn composite_dirty_tiles(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     // Subtle wet specular sheen modulated by fluid meniscus normal, oblique light & gravity tilt.
     if (free_w > 0.02) {
-        let px_i = i32(px_u);
-        let py_i = i32(py_u);
-        let wr = read_free_water_neighbor(px_i + 1, py_i);
-        let wl = read_free_water_neighbor(px_i - 1, py_i);
-        let wd = read_free_water_neighbor(px_i, py_i + 1);
-        let wu = read_free_water_neighbor(px_i, py_i - 1);
+        let wr = sh_fw[s_idx + 1u];
+        let wl = sh_fw[s_idx - 1u];
+        let wd = sh_fw[s_idx + 10u];
+        let wu = sh_fw[s_idx - 10u];
         let n_meniscus = normalize(vec3<f32>(
             (wl - wr) * 1.9 - comp_u.gravity.x * 0.14,
             (wu - wd) * 1.9 - comp_u.gravity.y * 0.14,

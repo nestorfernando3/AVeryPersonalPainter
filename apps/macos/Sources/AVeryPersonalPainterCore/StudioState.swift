@@ -2296,6 +2296,9 @@ public final class StudioModel {
     public var showTelemetryHUD: Bool {
         didSet {
             userDefaults.set(showTelemetryHUD, forKey: "avpp.showTelemetryHUD")
+            if showTelemetryHUD {
+                engineBridge.onCanvasNeedsRedraw?()
+            }
         }
     }
 
@@ -2324,7 +2327,13 @@ public final class StudioModel {
     public var isLayersPopoverOpen: Bool = false
     public var isSupportPopoverOpen: Bool = false
     public var isPreferencesPopoverOpen: Bool = false
-    public var isBrushDynamicsPopoverOpen: Bool = false
+    public var isBrushDynamicsPopoverOpen: Bool = false {
+        didSet {
+            if !isBrushDynamicsPopoverOpen && liveStylusPressure != 0.0 {
+                liveStylusPressure = 0.0
+            }
+        }
+    }
     public var isNewDocumentSheetOpen: Bool = false
     public var isExportImageSheetOpen: Bool = false
     public var isCustomPigmentPopoverOpen: Bool = false
@@ -2826,8 +2835,9 @@ public final class StudioModel {
                     self.brushPreviewRenderedGeneration[tool] = generation
                 }
 
-                // Yield cleanly between cards so 120 Hz Metal presentation stays butter-smooth.
-                try? await Task.sleep(for: .milliseconds(6))
+                // Yield cleanly between cards so 120 Hz Metal presentation stays butter-smooth
+                // while taking advantage of ~5 ms single-encoder GPU brush previews.
+                try? await Task.sleep(for: .milliseconds(2))
             }
         }
     }

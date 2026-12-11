@@ -58,12 +58,43 @@ final class MixingTrayNSView: NSView {
     private var snappedDropWellID: UInt32 = 255
     private var dropPreviewColor: NSColor?
 
+    // 100% GPU-composited CoreAnimation sublayers (eliminates 240 Hz software CGContext redraws
+    // of the 672×672 porcelain CGImage on hover/drag!).
+    private let porcelainImageLayer = CALayer()
+    private let innerHighlightLayer = CAShapeLayer()
+    private let outerRimLayer = CAShapeLayer()
+
+    private let dropOverlayLayer = CALayer()
+    private let dropWellFillLayer = CAShapeLayer()
+    private let dropWellWhiteStrokeLayer = CAShapeLayer()
+    private let dropWellTintStrokeLayer = CAShapeLayer()
+    private let dropTetherLayer = CAShapeLayer()
+    private let dropHaloLayer = CAShapeLayer()
+    private let dropFillLayer = CAShapeLayer()
+    private let dropWhiteRingLayer = CAShapeLayer()
+    private let dropTintRingLayer = CAShapeLayer()
+    private let dropPipLayer = CAShapeLayer()
+
+    private let cursorContainerLayer = CALayer()
+    private let cursorOuterHaloLayer = CAShapeLayer()
+    private let cursorMainRingLayer = CAShapeLayer()
+    private let cursorDetailLayer = CAShapeLayer()
+    private let cursorCenterDotLayer = CAShapeLayer()
+
+    private var cachedLayoutSize: CGSize = .zero
+    private var cachedCursorMode: MixingTrayModeChoice?
+    private var cachedCursorRadiusQ: Int = -1
+    private var cachedCursorTintSignature: UInt64 = 0
+    private var cachedCursorCleanWater: Bool = false
+    private var cachedDropWellID: UInt32 = 255
+    private var cachedDropBounds: CGSize = .zero
+
     init(model: StudioModel) {
         self.model = model
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = 13
-        layer?.masksToBounds = true
+        layerContentsRedrawPolicy = .never
+        setupCompositedLayers()
         registerForDraggedTypes([
             .string,
             NSPasteboard.PasteboardType("public.utf8-plain-text"),
@@ -77,17 +108,187 @@ final class MixingTrayNSView: NSView {
 
     override var isFlipped: Bool { true }
 
+    private func setupCompositedLayers() {
+        guard let root = layer else { return }
+        root.backgroundColor = NSColor(displayP3Red: 0.976, green: 0.972, blue: 0.960, alpha: 1.0).cgColor
+        root.cornerRadius = 13
+        root.masksToBounds = true
+
+        porcelainImageLayer.contentsGravity = .resize
+        porcelainImageLayer.minificationFilter = .trilinear
+        porcelainImageLayer.magnificationFilter = .linear
+        porcelainImageLayer.actions = Self.disabledLayerActions
+        root.addSublayer(porcelainImageLayer)
+
+        innerHighlightLayer.fillColor = nil
+        innerHighlightLayer.strokeColor = NSColor.white.withAlphaComponent(0.60).cgColor
+        innerHighlightLayer.lineWidth = 0.8
+        innerHighlightLayer.actions = Self.disabledLayerActions
+        root.addSublayer(innerHighlightLayer)
+
+        outerRimLayer.fillColor = nil
+        outerRimLayer.strokeColor = NSColor.black.withAlphaComponent(0.11).cgColor
+        outerRimLayer.lineWidth = 1.0
+        outerRimLayer.actions = Self.disabledLayerActions
+        root.addSublayer(outerRimLayer)
+
+        dropOverlayLayer.isHidden = true
+        dropOverlayLayer.actions = Self.disabledLayerActions
+        for shape in [
+            dropWellFillLayer,
+            dropWellWhiteStrokeLayer,
+            dropWellTintStrokeLayer,
+            dropTetherLayer,
+            dropHaloLayer,
+            dropFillLayer,
+            dropWhiteRingLayer,
+            dropTintRingLayer,
+            dropPipLayer,
+        ] {
+            shape.actions = Self.disabledLayerActions
+            dropOverlayLayer.addSublayer(shape)
+        }
+        dropWellWhiteStrokeLayer.fillColor = nil
+        dropWellWhiteStrokeLayer.strokeColor = NSColor.white.withAlphaComponent(0.86).cgColor
+        dropWellWhiteStrokeLayer.lineWidth = 3.0
+
+        dropWellTintStrokeLayer.fillColor = nil
+        dropWellTintStrokeLayer.lineWidth = 1.45
+
+        dropTetherLayer.fillColor = nil
+        dropTetherLayer.lineWidth = 1.1
+        dropTetherLayer.lineDashPattern = [3.0, 2.5]
+
+        dropWhiteRingLayer.fillColor = nil
+        dropWhiteRingLayer.strokeColor = NSColor.white.withAlphaComponent(0.92).cgColor
+        dropWhiteRingLayer.lineWidth = 2.6
+
+        dropTintRingLayer.fillColor = nil
+        dropTintRingLayer.lineWidth = 1.55
+
+        dropPipLayer.fillColor = NSColor.white.withAlphaComponent(0.82).cgColor
+        root.addSublayer(dropOverlayLayer)
+
+        cursorContainerLayer.isHidden = true
+        cursorContainerLayer.bounds = .zero
+        cursorContainerLayer.actions = Self.disabledLayerActions
+        for shape in [
+            cursorOuterHaloLayer,
+            cursorMainRingLayer,
+            cursorDetailLayer,
+            cursorCenterDotLayer,
+        ] {
+            shape.actions = Self.disabledLayerActions
+            cursorContainerLayer.addSublayer(shape)
+        }
+        root.addSublayer(cursorContainerLayer)
+        applyBackingScale(NSScreen.main?.backingScaleFactor ?? 2.0)
+    }
+
+    private static let disabledLayerActions: [String: CAAction] = [
+        "position": NSNull(),
+        "bounds": NSNull(),
+        "frame": NSNull(),
+        "path": NSNull(),
+        "contents": NSNull(),
+        "hidden": NSNull(),
+        "strokeColor": NSNull(),
+        "fillColor": NSNull(),
+        "lineWidth": NSNull(),
+        "lineDashPattern": NSNull(),
+    ]
+
+    private func applyBackingScale(_ scale: CGFloat) {
+        let s = max(scale, 1.0)
+        porcelainImageLayer.contentsScale = s
+        for shape in [
+            innerHighlightLayer,
+            outerRimLayer,
+            dropWellFillLayer,
+            dropWellWhiteStrokeLayer,
+            dropWellTintStrokeLayer,
+            dropTetherLayer,
+            dropHaloLayer,
+            dropFillLayer,
+            dropWhiteRingLayer,
+            dropTintRingLayer,
+            dropPipLayer,
+            cursorOuterHaloLayer,
+            cursorMainRingLayer,
+            cursorDetailLayer,
+            cursorCenterDotLayer,
+        ] {
+            shape.contentsScale = s
+        }
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        if let scale = window?.backingScaleFactor {
+            applyBackingScale(scale)
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        guard bounds.size != cachedLayoutSize else { return }
+        cachedLayoutSize = bounds.size
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        porcelainImageLayer.frame = bounds
+        dropOverlayLayer.frame = bounds
+
+        let rimRect = bounds.insetBy(dx: 0.5, dy: 0.5)
+        outerRimLayer.frame = bounds
+        outerRimLayer.path = CGPath(
+            roundedRect: rimRect,
+            cornerWidth: 12.5,
+            cornerHeight: 12.5,
+            transform: nil
+        )
+
+        let innerHighlight = bounds.insetBy(dx: 1.5, dy: 1.5)
+        innerHighlightLayer.frame = bounds
+        innerHighlightLayer.path = CGPath(
+            roundedRect: innerHighlight,
+            cornerWidth: 11.5,
+            cornerHeight: 11.5,
+            transform: nil
+        )
+        CATransaction.commit()
+
+        if isDropTargeted {
+            updateDropOverlayLayers()
+        } else if isPointerInside {
+            updateHoverCursorLayers(forceRebuild: true)
+        }
+    }
+
+    private func syncPorcelainContents(_ image: CGImage?) {
+        if currentImage !== image {
+            currentImage = image
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            porcelainImageLayer.contents = image
+            CATransaction.commit()
+        }
+    }
+
     func updateState(
         image: CGImage?,
         mode: MixingTrayModeChoice,
         tint: NSColor,
         isCleanWater: Bool
     ) {
-        self.currentImage = image
+        syncPorcelainContents(image)
         self.activeMode = mode
         self.activeTint = tint
         self.isCleanWater = isCleanWater
-        needsDisplay = true
+        if isDropTargeted {
+            updateDropOverlayLayers()
+        } else if isPointerInside {
+            updateHoverCursorLayers(forceRebuild: false)
+        }
     }
 
     override func updateTrackingAreas() {
@@ -143,7 +344,8 @@ final class MixingTrayNSView: NSView {
         } else {
             dropPreviewColor = activeTint
         }
-        needsDisplay = true
+        updateRimAndOverlayVisibility()
+        updateDropOverlayLayers()
         return .copy
     }
 
@@ -153,7 +355,8 @@ final class MixingTrayNSView: NSView {
         }
         isDropTargeted = true
         updateSnappedDropTarget(forViewPoint: convert(sender.draggingLocation, from: nil))
-        needsDisplay = true
+        updateRimAndOverlayVisibility()
+        updateDropOverlayLayers()
         return .copy
     }
 
@@ -161,7 +364,7 @@ final class MixingTrayNSView: NSView {
         isDropTargeted = false
         snappedDropWellID = 255
         dropPreviewColor = nil
-        needsDisplay = true
+        updateRimAndOverlayVisibility()
     }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
@@ -169,7 +372,7 @@ final class MixingTrayNSView: NSView {
             isDropTargeted = false
             snappedDropWellID = 255
             dropPreviewColor = nil
-            needsDisplay = true
+            updateRimAndOverlayVisibility()
         }
         guard let slot = parseDraggedPigmentSlot(from: sender) else { return false }
         let ptView = convert(sender.draggingLocation, from: nil)
@@ -177,11 +380,11 @@ final class MixingTrayNSView: NSView {
         let snapped = model.snapMixingTrayPoint(x: Float(logical.x), y: Float(logical.y))
         NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
         model.depositPigmentOnTray(slot: slot, x: snapped.x, y: snapped.y)
-        currentImage = model.mixingTrayImage
+        syncPorcelainContents(model.mixingTrayImage)
         return true
     }
 
-    // MARK: - Porcelain Surface & Live Mode Cursor Drawing
+    // MARK: - GPU-Composited Cursor & Drop-Preview Overlays
 
     private func syncedCursorRadius(for mode: MixingTrayModeChoice) -> CGFloat {
         let effectivePressure: Float = isStroking ? lastPressure : 0.68
@@ -190,48 +393,16 @@ final class MixingTrayNSView: NSView {
         return min(max(CGFloat(norm) * baseWidth, 6.0), baseWidth * 0.28)
     }
 
-    override func draw(_ dirtyRect: NSRect) {
-        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
-
-        // Warm glazed porcelain base
-        let porcelain = NSColor(displayP3Red: 0.976, green: 0.972, blue: 0.960, alpha: 1.0)
-        ctx.setFillColor(porcelain.cgColor)
-        ctx.fill(bounds)
-
-        if let image = currentImage {
-            ctx.saveGState()
-            ctx.interpolationQuality = .high
-            // `isFlipped == true` flips the coordinate space; undo Y flip so row 0 renders at top.
-            ctx.translateBy(x: 0, y: bounds.height)
-            ctx.scaleBy(x: 1, y: -1)
-            ctx.draw(image, in: bounds)
-            ctx.restoreGState()
-        }
-
-        // Glazed ceramic inner highlight & subtle bevel rim
-        let rimRect = bounds.insetBy(dx: 0.5, dy: 0.5)
-        let rimPath = CGPath(roundedRect: rimRect, cornerWidth: 12.5, cornerHeight: 12.5, transform: nil)
-        ctx.addPath(rimPath)
-        ctx.setStrokeColor(
-            isDropTargeted
-                ? NSColor.controlAccentColor.withAlphaComponent(0.82).cgColor
-                : NSColor.black.withAlphaComponent(0.11).cgColor
-        )
-        ctx.setLineWidth(isDropTargeted ? 2.2 : 1.0)
-        ctx.strokePath()
-
-        let innerHighlight = bounds.insetBy(dx: 1.5, dy: 1.5)
-        let highlightPath = CGPath(roundedRect: innerHighlight, cornerWidth: 11.5, cornerHeight: 11.5, transform: nil)
-        ctx.addPath(highlightPath)
-        ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.60).cgColor)
-        ctx.setLineWidth(0.8)
-        ctx.strokePath()
-
-        if isDropTargeted {
-            drawDropPreview(in: ctx, at: snappedDropPointView, rawPoint: dropHoverPointView, wellID: snappedDropWellID)
-        } else if isPointerInside {
-            drawHoverCursor(in: ctx, at: hoverPointView)
-        }
+    private func updateRimAndOverlayVisibility() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        outerRimLayer.strokeColor = isDropTargeted
+            ? NSColor.controlAccentColor.withAlphaComponent(0.82).cgColor
+            : NSColor.black.withAlphaComponent(0.11).cgColor
+        outerRimLayer.lineWidth = isDropTargeted ? 2.2 : 1.0
+        dropOverlayLayer.isHidden = !isDropTargeted
+        cursorContainerLayer.isHidden = isDropTargeted || !isPointerInside
+        CATransaction.commit()
     }
 
     private func wellContourPath(for wellID: UInt32) -> CGPath? {
@@ -256,193 +427,226 @@ final class MixingTrayNSView: NSView {
         return CGPath(roundedRect: rect, cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil)
     }
 
-    private func drawDropPreview(in ctx: CGContext, at snappedPoint: CGPoint, rawPoint: CGPoint, wellID: UInt32) {
-        ctx.saveGState()
-        ctx.setShouldAntialias(true)
+    private func updateDropOverlayLayers() {
         let tint = dropPreviewColor ?? activeTint
+        let snappedPoint = snappedDropPointView
+        let rawPoint = dropHoverPointView
+        let radius = syncedCursorRadius(for: .mixBrush)
 
-        // 1. Delicate luminous porcelain highlight contour tracing the snapped target well (`0..3` cups or `4` lower terrace)
-        if let wellPath = wellContourPath(for: wellID) {
-            ctx.saveGState()
-            ctx.addPath(wellPath)
-            ctx.setFillColor(tint.withAlphaComponent(0.075).cgColor)
-            ctx.fillPath()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
 
-            ctx.addPath(wellPath)
-            ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.86).cgColor)
-            ctx.setLineWidth(3.0)
-            ctx.strokePath()
-
-            ctx.addPath(wellPath)
-            ctx.setStrokeColor(tint.withAlphaComponent(0.72).cgColor)
-            ctx.setLineWidth(1.45)
-            ctx.strokePath()
-            ctx.restoreGState()
+        if cachedDropWellID != snappedDropWellID || cachedDropBounds != bounds.size {
+            cachedDropWellID = snappedDropWellID
+            cachedDropBounds = bounds.size
+            let wellPath = wellContourPath(for: snappedDropWellID)
+            dropWellFillLayer.path = wellPath
+            dropWellWhiteStrokeLayer.path = wellPath
+            dropWellTintStrokeLayer.path = wellPath
         }
+        let hasWell = dropWellFillLayer.path != nil
+        dropWellFillLayer.isHidden = !hasWell
+        dropWellWhiteStrokeLayer.isHidden = !hasWell
+        dropWellTintStrokeLayer.isHidden = !hasWell
+        dropWellFillLayer.fillColor = tint.withAlphaComponent(0.075).cgColor
+        dropWellTintStrokeLayer.strokeColor = tint.withAlphaComponent(0.72).cgColor
 
-        // Whisper-subtle snap tether when hovering over a porcelain divider crest
         let snapDist = hypot(rawPoint.x - snappedPoint.x, rawPoint.y - snappedPoint.y)
         if snapDist > 4.5 {
-            ctx.saveGState()
-            ctx.setLineDash(phase: 0, lengths: [3.0, 2.5])
-            ctx.setStrokeColor(tint.withAlphaComponent(0.40).cgColor)
-            ctx.setLineWidth(1.1)
-            ctx.beginPath()
-            ctx.move(to: rawPoint)
-            ctx.addLine(to: snappedPoint)
-            ctx.strokePath()
-            ctx.restoreGState()
+            let tether = CGMutablePath()
+            tether.move(to: rawPoint)
+            tether.addLine(to: snappedPoint)
+            dropTetherLayer.path = tether
+            dropTetherLayer.strokeColor = tint.withAlphaComponent(0.40).cgColor
+            dropTetherLayer.isHidden = false
+        } else {
+            dropTetherLayer.isHidden = true
         }
 
-        // 2. Glowing pigment dollop preview ring positioned cleanly at the snapped interior coordinate
-        let radius = syncedCursorRadius(for: .mixBrush)
         let haloRadius = radius * 1.24
-        let haloRect = CGRect(
-            x: snappedPoint.x - haloRadius,
-            y: snappedPoint.y - haloRadius,
-            width: haloRadius * 2,
-            height: haloRadius * 2
+        let haloPath = CGPath(
+            ellipseIn: CGRect(
+                x: snappedPoint.x - haloRadius,
+                y: snappedPoint.y - haloRadius,
+                width: haloRadius * 2,
+                height: haloRadius * 2
+            ),
+            transform: nil
         )
-        ctx.setFillColor(tint.withAlphaComponent(0.13).cgColor)
-        ctx.fillEllipse(in: haloRect)
+        dropHaloLayer.path = haloPath
+        dropHaloLayer.fillColor = tint.withAlphaComponent(0.13).cgColor
 
-        let rect = CGRect(
-            x: snappedPoint.x - radius,
-            y: snappedPoint.y - radius,
-            width: radius * 2,
-            height: radius * 2
+        let ringPath = CGPath(
+            ellipseIn: CGRect(
+                x: snappedPoint.x - radius,
+                y: snappedPoint.y - radius,
+                width: radius * 2,
+                height: radius * 2
+            ),
+            transform: nil
         )
-        ctx.setFillColor(tint.withAlphaComponent(0.32).cgColor)
-        ctx.fillEllipse(in: rect)
+        dropFillLayer.path = ringPath
+        dropFillLayer.fillColor = tint.withAlphaComponent(0.32).cgColor
+        dropWhiteRingLayer.path = ringPath
+        dropTintRingLayer.path = ringPath
+        dropTintRingLayer.strokeColor = tint.withAlphaComponent(0.96).cgColor
 
-        ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.92).cgColor)
-        ctx.setLineWidth(2.6)
-        ctx.strokeEllipse(in: rect)
+        dropPipLayer.path = CGPath(
+            ellipseIn: CGRect(x: snappedPoint.x - 2.3, y: snappedPoint.y - 2.3, width: 4.6, height: 4.6),
+            transform: nil
+        )
 
-        ctx.setStrokeColor(tint.withAlphaComponent(0.96).cgColor)
-        ctx.setLineWidth(1.55)
-        ctx.strokeEllipse(in: rect)
-
-        // Crisp specular center droplet pip
-        let pipRect = CGRect(x: snappedPoint.x - 2.3, y: snappedPoint.y - 2.3, width: 4.6, height: 4.6)
-        ctx.setFillColor(NSColor.white.withAlphaComponent(0.82).cgColor)
-        ctx.fillEllipse(in: pipRect)
-
-        ctx.restoreGState()
+        CATransaction.commit()
     }
 
-    private func drawHoverCursor(in ctx: CGContext, at point: CGPoint) {
-        ctx.saveGState()
-        ctx.setShouldAntialias(true)
+    private static func tintSignature(for color: NSColor) -> UInt64 {
+        guard let p3 = color.usingColorSpace(.displayP3) else { return 0 }
+        let r = UInt64((min(max(p3.redComponent, 0), 1) * 1023.0).rounded())
+        let g = UInt64((min(max(p3.greenComponent, 0), 1) * 1023.0).rounded())
+        let b = UInt64((min(max(p3.blueComponent, 0), 1) * 1023.0).rounded())
+        let a = UInt64((min(max(p3.alphaComponent, 0), 1) * 255.0).rounded())
+        return (r << 30) | (g << 20) | (b << 10) | a
+    }
+
+    private func updateHoverCursorLayers(forceRebuild: Bool) {
+        let shouldShow = isPointerInside && !isDropTargeted
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+
+        cursorContainerLayer.isHidden = !shouldShow
+        guard shouldShow else {
+            CATransaction.commit()
+            return
+        }
+
+        // Fast 240 Hz hover path: only move the GPU container transform!
+        cursorContainerLayer.position = hoverPointView
+
         let radius = syncedCursorRadius(for: activeMode)
+        let radiusQ = Int((radius * 4.0).rounded())
+        let tintSig = activeMode == .mixBrush ? Self.tintSignature(for: activeTint) : 0
+        let cleanFlag = activeMode == .mixBrush ? isCleanWater : false
+
+        if !forceRebuild
+            && cachedCursorMode == activeMode
+            && cachedCursorRadiusQ == radiusQ
+            && cachedCursorTintSignature == tintSig
+            && cachedCursorCleanWater == cleanFlag
+        {
+            CATransaction.commit()
+            return
+        }
+
+        cachedCursorMode = activeMode
+        cachedCursorRadiusQ = radiusQ
+        cachedCursorTintSignature = tintSig
+        cachedCursorCleanWater = cleanFlag
+
+        let ringPath = CGPath(
+            ellipseIn: CGRect(x: -radius, y: -radius, width: radius * 2.0, height: radius * 2.0),
+            transform: nil
+        )
+
+        cursorOuterHaloLayer.fillColor = nil
+        cursorMainRingLayer.fillColor = nil
+        cursorMainRingLayer.lineDashPattern = nil
+        cursorDetailLayer.fillColor = nil
+        cursorDetailLayer.strokeColor = nil
+        cursorCenterDotLayer.isHidden = true
 
         switch activeMode {
         case .mixBrush:
-            let ringRect = CGRect(
-                x: point.x - radius,
-                y: point.y - radius,
-                width: radius * 2.0,
-                height: radius * 2.0
-            )
-            // Soft contrast halo
-            ctx.setStrokeColor(NSColor.black.withAlphaComponent(0.28).cgColor)
-            ctx.setLineWidth(2.6)
-            ctx.strokeEllipse(in: ringRect)
-
-            // Active pigment or aqua ring
             let ringColor = isCleanWater
                 ? NSColor(displayP3Red: 0.16, green: 0.58, blue: 0.89, alpha: 0.95)
                 : activeTint.withAlphaComponent(0.95)
-            ctx.setStrokeColor(ringColor.cgColor)
-            ctx.setLineWidth(1.6)
-            ctx.strokeEllipse(in: ringRect)
 
-            // Subtle pigment center pip
-            let pipRect = CGRect(x: point.x - 2.2, y: point.y - 2.2, width: 4.4, height: 4.4)
-            ctx.setFillColor(ringColor.withAlphaComponent(0.75).cgColor)
-            ctx.fillEllipse(in: pipRect)
+            cursorOuterHaloLayer.path = ringPath
+            cursorOuterHaloLayer.strokeColor = NSColor.black.withAlphaComponent(0.28).cgColor
+            cursorOuterHaloLayer.lineWidth = 2.6
+
+            cursorMainRingLayer.path = ringPath
+            cursorMainRingLayer.strokeColor = ringColor.cgColor
+            cursorMainRingLayer.lineWidth = 1.6
+
+            cursorDetailLayer.isHidden = false
+            cursorDetailLayer.path = CGPath(
+                ellipseIn: CGRect(x: -2.2, y: -2.2, width: 4.4, height: 4.4),
+                transform: nil
+            )
+            cursorDetailLayer.fillColor = ringColor.withAlphaComponent(0.75).cgColor
 
         case .waterDropper:
-            let outerRect = CGRect(
-                x: point.x - radius,
-                y: point.y - radius,
-                width: radius * 2.0,
-                height: radius * 2.0
-            )
             let aqua = NSColor(displayP3Red: 0.14, green: 0.60, blue: 0.94, alpha: 0.96)
             let aquaLight = NSColor(displayP3Red: 0.45, green: 0.82, blue: 0.99, alpha: 0.85)
 
-            ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.80).cgColor)
-            ctx.setLineWidth(2.8)
-            ctx.strokeEllipse(in: outerRect)
+            cursorOuterHaloLayer.path = ringPath
+            cursorOuterHaloLayer.strokeColor = NSColor.white.withAlphaComponent(0.80).cgColor
+            cursorOuterHaloLayer.lineWidth = 2.8
 
-            ctx.setStrokeColor(aqua.cgColor)
-            ctx.setLineWidth(1.5)
-            ctx.strokeEllipse(in: outerRect)
+            cursorMainRingLayer.path = ringPath
+            cursorMainRingLayer.strokeColor = aqua.cgColor
+            cursorMainRingLayer.lineWidth = 1.5
 
-            // Concentric water ripple ring
             let innerRadius = max(radius * 0.52, 4.5)
-            let innerRect = CGRect(
-                x: point.x - innerRadius,
-                y: point.y - innerRadius,
-                width: innerRadius * 2.0,
-                height: innerRadius * 2.0
+            cursorDetailLayer.isHidden = false
+            cursorDetailLayer.path = CGPath(
+                ellipseIn: CGRect(
+                    x: -innerRadius,
+                    y: -innerRadius,
+                    width: innerRadius * 2.0,
+                    height: innerRadius * 2.0
+                ),
+                transform: nil
             )
-            ctx.setStrokeColor(aquaLight.cgColor)
-            ctx.setLineWidth(1.0)
-            ctx.strokeEllipse(in: innerRect)
+            cursorDetailLayer.strokeColor = aquaLight.cgColor
+            cursorDetailLayer.lineWidth = 1.0
 
         case .cleanWipe:
-            let ringRect = CGRect(
-                x: point.x - radius,
-                y: point.y - radius,
-                width: radius * 2.0,
-                height: radius * 2.0
-            )
-            ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.85).cgColor)
-            ctx.setLineWidth(2.6)
-            ctx.strokeEllipse(in: ringRect)
+            cursorOuterHaloLayer.path = ringPath
+            cursorOuterHaloLayer.strokeColor = NSColor.white.withAlphaComponent(0.85).cgColor
+            cursorOuterHaloLayer.lineWidth = 2.6
 
-            ctx.setLineDash(phase: 0, lengths: [4.0, 3.0])
-            ctx.setStrokeColor(NSColor(displayP3Red: 0.52, green: 0.44, blue: 0.34, alpha: 0.95).cgColor)
-            ctx.setLineWidth(1.5)
-            ctx.strokeEllipse(in: ringRect)
+            cursorMainRingLayer.path = ringPath
+            cursorMainRingLayer.lineDashPattern = [4.0, 3.0]
+            cursorMainRingLayer.strokeColor = NSColor(displayP3Red: 0.52, green: 0.44, blue: 0.34, alpha: 0.95).cgColor
+            cursorMainRingLayer.lineWidth = 1.5
+
+            cursorDetailLayer.isHidden = true
 
         case .sampleOnly:
-            let ringRect = CGRect(
-                x: point.x - radius,
-                y: point.y - radius,
-                width: radius * 2.0,
-                height: radius * 2.0
-            )
-            ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.90).cgColor)
-            ctx.setLineWidth(2.6)
-            ctx.strokeEllipse(in: ringRect)
+            cursorOuterHaloLayer.path = ringPath
+            cursorOuterHaloLayer.strokeColor = NSColor.white.withAlphaComponent(0.90).cgColor
+            cursorOuterHaloLayer.lineWidth = 2.6
 
-            ctx.setStrokeColor(NSColor.black.withAlphaComponent(0.75).cgColor)
-            ctx.setLineWidth(1.2)
-            ctx.strokeEllipse(in: ringRect)
+            cursorMainRingLayer.path = ringPath
+            cursorMainRingLayer.strokeColor = NSColor.black.withAlphaComponent(0.75).cgColor
+            cursorMainRingLayer.lineWidth = 1.2
 
-            // Precision loupe crosshairs
             let innerGap: CGFloat = 3.5
             let outerTick: CGFloat = radius + 4.5
-            ctx.beginPath()
-            ctx.move(to: CGPoint(x: point.x - outerTick, y: point.y))
-            ctx.addLine(to: CGPoint(x: point.x - innerGap, y: point.y))
-            ctx.move(to: CGPoint(x: point.x + innerGap, y: point.y))
-            ctx.addLine(to: CGPoint(x: point.x + outerTick, y: point.y))
-            ctx.move(to: CGPoint(x: point.x, y: point.y - outerTick))
-            ctx.addLine(to: CGPoint(x: point.x, y: point.y - innerGap))
-            ctx.move(to: CGPoint(x: point.x, y: point.y + innerGap))
-            ctx.addLine(to: CGPoint(x: point.x, y: point.y + outerTick))
-            ctx.strokePath()
+            let cross = CGMutablePath()
+            cross.move(to: CGPoint(x: -outerTick, y: 0))
+            cross.addLine(to: CGPoint(x: -innerGap, y: 0))
+            cross.move(to: CGPoint(x: innerGap, y: 0))
+            cross.addLine(to: CGPoint(x: outerTick, y: 0))
+            cross.move(to: CGPoint(x: 0, y: -outerTick))
+            cross.addLine(to: CGPoint(x: 0, y: -innerGap))
+            cross.move(to: CGPoint(x: 0, y: innerGap))
+            cross.addLine(to: CGPoint(x: 0, y: outerTick))
+            cursorDetailLayer.isHidden = false
+            cursorDetailLayer.path = cross
+            cursorDetailLayer.strokeColor = NSColor.black.withAlphaComponent(0.75).cgColor
+            cursorDetailLayer.lineWidth = 1.2
 
-            let dotRect = CGRect(x: point.x - 1.5, y: point.y - 1.5, width: 3.0, height: 3.0)
-            ctx.setFillColor(NSColor.black.withAlphaComponent(0.85).cgColor)
-            ctx.fillEllipse(in: dotRect)
+            cursorCenterDotLayer.isHidden = false
+            cursorCenterDotLayer.path = CGPath(
+                ellipseIn: CGRect(x: -1.5, y: -1.5, width: 3.0, height: 3.0),
+                transform: nil
+            )
+            cursorCenterDotLayer.fillColor = NSColor.black.withAlphaComponent(0.85).cgColor
         }
 
-        ctx.restoreGState()
+        CATransaction.commit()
     }
 
     // MARK: - Pointer & Tablet Handling
@@ -481,7 +685,7 @@ final class MixingTrayNSView: NSView {
 
         if activeStrokeMode != .sampleOnly {
             model.refreshMixingTrayImage()
-            currentImage = model.mixingTrayImage
+            syncPorcelainContents(model.mixingTrayImage)
         }
 
         if syncRecipe && (activeStrokeMode == .mixBrush || activeStrokeMode == .sampleOnly) && model.engineBridge.isAttached {
@@ -490,24 +694,24 @@ final class MixingTrayNSView: NSView {
                 model.applyRecipe(updated)
             }
         }
-        needsDisplay = true
+        updateHoverCursorLayers(forceRebuild: false)
     }
 
     override func mouseEntered(with event: NSEvent) {
         isPointerInside = true
         hoverPointView = convert(event.locationInWindow, from: nil)
-        needsDisplay = true
+        updateHoverCursorLayers(forceRebuild: false)
     }
 
     override func mouseMoved(with event: NSEvent) {
         isPointerInside = true
         hoverPointView = convert(event.locationInWindow, from: nil)
-        needsDisplay = true
+        updateHoverCursorLayers(forceRebuild: false)
     }
 
     override func mouseExited(with event: NSEvent) {
         isPointerInside = false
-        needsDisplay = true
+        updateHoverCursorLayers(forceRebuild: false)
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -519,7 +723,7 @@ final class MixingTrayNSView: NSView {
             model.sampleMixingTrayOnly(x: Float(pt.x), y: Float(pt.y))
             isStroking = false
             lastTrayPoint = nil
-            needsDisplay = true
+            updateHoverCursorLayers(forceRebuild: false)
             return
         }
 
@@ -540,15 +744,15 @@ final class MixingTrayNSView: NSView {
             mode: activeStrokeMode
         )
         lastRefreshTimestamp = CACurrentMediaTime()
-        currentImage = model.mixingTrayImage
-        needsDisplay = true
+        syncPorcelainContents(model.mixingTrayImage)
+        updateHoverCursorLayers(forceRebuild: false)
     }
 
     override func mouseDragged(with event: NSEvent) {
         isPointerInside = true
         hoverPointView = convert(event.locationInWindow, from: nil)
         guard isStroking else {
-            needsDisplay = true
+            updateHoverCursorLayers(forceRebuild: false)
             return
         }
 
@@ -573,8 +777,8 @@ final class MixingTrayNSView: NSView {
             lastRefreshTimestamp = now
             hasUnflushedStrokeSinceRefresh = false
             pendingCoalescedRefresh = false
-            currentImage = model.mixingTrayImage
-            needsDisplay = true
+            syncPorcelainContents(model.mixingTrayImage)
+            updateHoverCursorLayers(forceRebuild: false)
             return
         }
 
@@ -604,7 +808,7 @@ final class MixingTrayNSView: NSView {
                 }
             }
         }
-        needsDisplay = true
+        updateHoverCursorLayers(forceRebuild: false)
     }
 
     override func mouseUp(with event: NSEvent) {
@@ -623,7 +827,7 @@ final class MixingTrayNSView: NSView {
         if wasStroking {
             if finishedMode != .sampleOnly {
                 model.refreshMixingTrayImage()
-                currentImage = model.mixingTrayImage
+                syncPorcelainContents(model.mixingTrayImage)
                 model.commitMixingTrayStroke()
             }
             if hadPending && (finishedMode == .mixBrush || finishedMode == .sampleOnly) && model.engineBridge.isAttached {
@@ -633,7 +837,7 @@ final class MixingTrayNSView: NSView {
                 }
             }
         }
-        needsDisplay = true
+        updateHoverCursorLayers(forceRebuild: false)
     }
 
     override func rightMouseDown(with event: NSEvent) {
@@ -641,7 +845,7 @@ final class MixingTrayNSView: NSView {
         hoverPointView = convert(event.locationInWindow, from: nil)
         let pt = trayPoint(from: event)
         model.sampleMixingTrayOnly(x: Float(pt.x), y: Float(pt.y))
-        needsDisplay = true
+        updateHoverCursorLayers(forceRebuild: false)
     }
 }
 

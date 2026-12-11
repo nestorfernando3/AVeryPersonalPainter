@@ -69,6 +69,34 @@ impl TileChannelKind {
     }
 }
 
+#[derive(Default)]
+struct ChannelRestoreCounts {
+    dry_rt: u32,
+    graphite: u32,
+    fluid_half: u32,
+    fluid_full: u32,
+    wet: [u32; MAX_SLOT_BANKS],
+    settled: [u32; MAX_SLOT_BANKS],
+}
+
+impl ChannelRestoreCounts {
+    fn add(&mut self, ch: TileChannelKind) {
+        match ch {
+            TileChannelKind::DryRt => self.dry_rt += 1,
+            TileChannelKind::Graphite => self.graphite += 1,
+            TileChannelKind::FluidHalf => self.fluid_half += 1,
+            TileChannelKind::FluidFull => self.fluid_full += 1,
+            TileChannelKind::WetBank(b) if (b as usize) < MAX_SLOT_BANKS => {
+                self.wet[b as usize] += 1;
+            }
+            TileChannelKind::SettledBank(b) if (b as usize) < MAX_SLOT_BANKS => {
+                self.settled[b as usize] += 1;
+            }
+            _ => {}
+        }
+    }
+}
+
 /// GPU-resident tile indirection table entry (`64` bytes, 16-byte aligned).
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Pod, Zeroable)]
@@ -216,19 +244,13 @@ impl SingleSlabPool {
         })
     }
 
-    /// Allocate a tile slot, growing the GPU buffer if needed.
-    /// Returns `(slot_index, buffer_reallocated)`.
-    pub fn allocate(
+    /// Allocate a tile slot without zero-clearing (caller guarantees immediate full overwrite).
+    pub fn allocate_uninitialized(
         &mut self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
     ) -> (u32, bool) {
         if let Some(slot) = self.free_list.pop() {
-            encoder.clear_buffer(
-                &self.buffer,
-                slot as u64 * self.tile_bytes,
-                Some(self.tile_bytes),
-            );
             return (slot, false);
         }
 
@@ -253,6 +275,53 @@ impl SingleSlabPool {
 
         let slot = self.next_fresh;
         self.next_fresh += 1;
+        (slot, reallocated)
+    }
+
+    /// Pre-grow capacity in one allocation so batch restores never double repeatedly.
+    pub fn reserve_additional(
+        &mut self,
+        additional: u32,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> bool {
+        let fresh_needed = additional.saturating_sub(self.free_list.len() as u32);
+        let target = self
+            .next_fresh
+            .saturating_add(fresh_needed)
+            .min(self.max_tiles);
+        if target <= self.capacity {
+            return false;
+        }
+        let new_cap = target.next_power_of_two().min(self.max_tiles).max(target);
+        let new_buf = Self::create_buffer(device, self.label, new_cap as u64 * self.tile_bytes);
+        let copy_bytes = self.next_fresh as u64 * self.tile_bytes;
+        if copy_bytes > 0 {
+            encoder.copy_buffer_to_buffer(&self.buffer, 0, &new_buf, 0, copy_bytes);
+        }
+        self.buffer = new_buf;
+        self.capacity = new_cap;
+        true
+    }
+
+    /// Clear logical allocations while keeping the existing GPU buffer handle alive (zero realloc).
+    pub fn clear_preserving_capacity(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        let used = self.next_fresh as u64 * self.tile_bytes;
+        if used > 0 {
+            encoder.clear_buffer(&self.buffer, 0, Some(used));
+        }
+        self.next_fresh = 0;
+        self.free_list.clear();
+    }
+
+    /// Allocate a tile slot, growing the GPU buffer if needed.
+    /// Returns `(slot_index, buffer_reallocated)`.
+    pub fn allocate(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> (u32, bool) {
+        let (slot, reallocated) = self.allocate_uninitialized(device, encoder);
         encoder.clear_buffer(
             &self.buffer,
             slot as u64 * self.tile_bytes,
@@ -365,15 +434,12 @@ impl PingPongSlabPool {
         }
     }
 
-    pub fn allocate(
+    pub fn allocate_uninitialized(
         &mut self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
     ) -> (u32, bool) {
         if let Some(slot) = self.free_list.pop() {
-            let offset = slot as u64 * self.tile_bytes;
-            encoder.clear_buffer(&self.buffers[0], offset, Some(self.tile_bytes));
-            encoder.clear_buffer(&self.buffers[1], offset, Some(self.tile_bytes));
             return (slot, false);
         }
 
@@ -401,6 +467,54 @@ impl PingPongSlabPool {
 
         let slot = self.next_fresh;
         self.next_fresh += 1;
+        (slot, reallocated)
+    }
+
+    pub fn reserve_additional(
+        &mut self,
+        additional: u32,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> bool {
+        let fresh_needed = additional.saturating_sub(self.free_list.len() as u32);
+        let target = self
+            .next_fresh
+            .saturating_add(fresh_needed)
+            .min(self.max_tiles);
+        if target <= self.capacity {
+            return false;
+        }
+        let new_cap = target.next_power_of_two().min(self.max_tiles).max(target);
+        let size = new_cap as u64 * self.tile_bytes;
+        let new_a = SingleSlabPool::create_buffer(device, self.label_a, size);
+        let new_b = SingleSlabPool::create_buffer(device, self.label_b, size);
+        let copy_bytes = self.next_fresh as u64 * self.tile_bytes;
+        if copy_bytes > 0 {
+            encoder.copy_buffer_to_buffer(&self.buffers[0], 0, &new_a, 0, copy_bytes);
+            encoder.copy_buffer_to_buffer(&self.buffers[1], 0, &new_b, 0, copy_bytes);
+        }
+        self.buffers = [new_a, new_b];
+        self.capacity = new_cap;
+        true
+    }
+
+    pub fn clear_preserving_capacity(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        let used = self.next_fresh as u64 * self.tile_bytes;
+        if used > 0 {
+            encoder.clear_buffer(&self.buffers[0], 0, Some(used));
+            encoder.clear_buffer(&self.buffers[1], 0, Some(used));
+        }
+        self.next_fresh = 0;
+        self.free_list.clear();
+        self.read_idx = 0;
+    }
+
+    pub fn allocate(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> (u32, bool) {
+        let (slot, reallocated) = self.allocate_uninitialized(device, encoder);
         let offset = slot as u64 * self.tile_bytes;
         encoder.clear_buffer(&self.buffers[0], offset, Some(self.tile_bytes));
         encoder.clear_buffer(&self.buffers[1], offset, Some(self.tile_bytes));
@@ -517,9 +631,8 @@ impl DryRtMultiSlabPool {
         }
     }
 
-    /// Lazily allocate a `DryRt` tile slot across slabs `0..4`.
-    /// Returns `(encoded_handle, any_buffer_reallocated)`.
-    pub fn allocate(
+    /// Lazily allocate a `DryRt` tile slot across slabs `0..4` without zero-clearing.
+    pub fn allocate_uninitialized(
         &mut self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
@@ -534,7 +647,7 @@ impl DryRtMultiSlabPool {
         for (slab_idx, slot_opt) in self.slabs.iter_mut().enumerate() {
             if let Some(pool) = slot_opt.as_mut() {
                 if !pool.free_list.is_empty() || pool.next_fresh < pool.max_tiles {
-                    let (local, realloc) = pool.allocate(device, encoder);
+                    let (local, realloc) = pool.allocate_uninitialized(device, encoder);
                     return (encode_slab_slot(slab_idx as u32, local), realloc);
                 }
             } else {
@@ -545,12 +658,83 @@ impl DryRtMultiSlabPool {
                     16,
                     MAX_TILES_PER_DRY_SLAB,
                 );
-                let (local, _) = pool.allocate(device, encoder);
+                let (local, _) = pool.allocate_uninitialized(device, encoder);
                 *slot_opt = Some(pool);
                 return (encode_slab_slot(slab_idx as u32, local), true);
             }
         }
         panic!("DryRtMultiSlabPool exhausted all {MAX_DRY_RT_SLABS} slabs");
+    }
+
+    pub fn reserve_additional(
+        &mut self,
+        mut additional: u32,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> bool {
+        const LABELS: [&str; MAX_DRY_RT_SLABS] = [
+            "dry_rt_slab_0",
+            "dry_rt_slab_1",
+            "dry_rt_slab_2",
+            "dry_rt_slab_3",
+        ];
+        let mut realloc = false;
+        for (slab_idx, slot_opt) in self.slabs.iter_mut().enumerate() {
+            if additional == 0 {
+                break;
+            }
+            if let Some(pool) = slot_opt.as_mut() {
+                let can_hold =
+                    pool.free_list.len() as u32 + pool.max_tiles.saturating_sub(pool.next_fresh);
+                let take = additional.min(can_hold);
+                if take > 0 {
+                    realloc |= pool.reserve_additional(take, device, encoder);
+                    additional -= take;
+                }
+            } else {
+                let take = additional.min(MAX_TILES_PER_DRY_SLAB);
+                let cap = take
+                    .max(16)
+                    .next_power_of_two()
+                    .min(MAX_TILES_PER_DRY_SLAB)
+                    .max(take);
+                *slot_opt = Some(SingleSlabPool::new(
+                    device,
+                    LABELS[slab_idx],
+                    DRY_RT_TILE_BYTES,
+                    cap,
+                    MAX_TILES_PER_DRY_SLAB,
+                ));
+                realloc = true;
+                additional -= take;
+            }
+        }
+        realloc
+    }
+
+    pub fn clear_preserving_capacity(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        for pool in self.slabs.iter_mut().flatten() {
+            pool.clear_preserving_capacity(encoder);
+        }
+    }
+
+    /// Lazily allocate a `DryRt` tile slot across slabs `0..4`.
+    /// Returns `(encoded_handle, any_buffer_reallocated)`.
+    pub fn allocate(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> (u32, bool) {
+        let (handle, realloc) = self.allocate_uninitialized(device, encoder);
+        let (slab_idx, local) = decode_slab_slot(handle);
+        if let Some(Some(pool)) = self.slabs.get(slab_idx as usize) {
+            encoder.clear_buffer(
+                pool.buffer(),
+                local as u64 * DRY_RT_TILE_BYTES,
+                Some(DRY_RT_TILE_BYTES),
+            );
+        }
+        (handle, realloc)
     }
 
     pub fn free(&mut self, handle: u32) {
@@ -661,6 +845,7 @@ pub struct SparseTileManager {
     active_tiles_dirty: bool,
 
     dirty_tiles: HashSet<u32>,
+    dirty_tiles_scratch: Vec<u32>,
     dirty_tiles_buffer: wgpu::Buffer,
 
     /// Incremented whenever any backing slab buffer is reallocated (signals bind-group rebuild).
@@ -754,6 +939,7 @@ impl SparseTileManager {
             active_tiles_buffer,
             active_tiles_dirty: true,
             dirty_tiles,
+            dirty_tiles_scratch: Vec::with_capacity(total.min(512)),
             dirty_tiles_buffer,
             pool_generation: 1,
         }
@@ -1336,13 +1522,49 @@ impl SparseTileManager {
 
     /// Drain dirty tiles into the GPU `dirty_tiles_buffer` and return count to dispatch.
     pub fn flush_dirty_tiles_to_gpu(&mut self, queue: &wgpu::Queue) -> u32 {
+        self.flush_dirty_tiles_to_gpu_with_bounds(queue).0
+    }
+
+    /// Drain dirty tiles into the GPU `dirty_tiles_buffer` and return `(count, [min_x, min_y, max_x, max_y])`
+    /// pixel bounding rect (half-open) so downstream mipmap regeneration only updates dirty regions!
+    pub fn flush_dirty_tiles_to_gpu_with_bounds(&mut self, queue: &wgpu::Queue) -> (u32, [u32; 4]) {
         if self.dirty_tiles.is_empty() {
-            return 0;
+            return (0, [0, 0, 0, 0]);
         }
-        let mut list: Vec<u32> = self.dirty_tiles.drain().collect();
-        list.sort_unstable();
-        queue.write_buffer(&self.dirty_tiles_buffer, 0, bytemuck::cast_slice(&list));
-        list.len() as u32
+        self.dirty_tiles_scratch.clear();
+        let gw = self.grid_w.max(1);
+        let mut min_tx = u32::MAX;
+        let mut min_ty = u32::MAX;
+        let mut max_tx = 0u32;
+        let mut max_ty = 0u32;
+        for ti in self.dirty_tiles.drain() {
+            let tx = ti % gw;
+            let ty = ti / gw;
+            if tx < min_tx {
+                min_tx = tx;
+            }
+            if ty < min_ty {
+                min_ty = ty;
+            }
+            if tx > max_tx {
+                max_tx = tx;
+            }
+            if ty > max_ty {
+                max_ty = ty;
+            }
+            self.dirty_tiles_scratch.push(ti);
+        }
+        self.dirty_tiles_scratch.sort_unstable();
+        queue.write_buffer(
+            &self.dirty_tiles_buffer,
+            0,
+            bytemuck::cast_slice(&self.dirty_tiles_scratch),
+        );
+        let x0 = (min_tx * TILE_SIZE).min(self.canvas_width);
+        let y0 = (min_ty * TILE_SIZE).min(self.canvas_height);
+        let x1 = ((max_tx + 1) * TILE_SIZE).min(self.canvas_width);
+        let y1 = ((max_ty + 1) * TILE_SIZE).min(self.canvas_height);
+        (self.dirty_tiles_scratch.len() as u32, [x0, y0, x1, y1])
     }
 
     /// List all tile indices that currently hold any `settled_conc` or `wet_conc` pigment.
@@ -1487,6 +1709,15 @@ impl SparseTileManager {
         }
     }
 
+    /// Locate the backing GPU buffer, byte offset, and byte size for a `(tile_idx, TileChannelKind)`.
+    pub fn locate_channel_buffer(
+        &self,
+        tile_idx: u32,
+        kind: TileChannelKind,
+    ) -> Option<(&wgpu::Buffer, u64, u64)> {
+        self.locate_channel(tile_idx, kind)
+    }
+
     /// Batched GPU->CPU staging readback for a list of `(tile_idx, TileChannelKind)` keys.
     /// Executes in ONE single command buffer submit + ONE `map_async`!
     pub fn capture_tiles_bytes(
@@ -1563,106 +1794,524 @@ impl SparseTileManager {
             .collect()
     }
 
-    /// Restore specific `(tile_idx, channel)` payloads (`Some(bytes)` restores, `None` frees slot).
-    pub fn restore_tiles_bytes(
-        &mut self,
+    /// Capture ALL allocated tile channels of this layer and LZ4-compress directly out of the
+    /// mapped GPU staging buffer in parallel (zero intermediate `Vec<u8>` raw tile copies).
+    pub fn capture_layer_tile_lz4(
+        &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        tiles: &[RestoreTileEntry<'_>],
-    ) {
-        if tiles.is_empty() {
-            return;
+    ) -> Vec<((u32, TileChannelKind), Vec<u8>)> {
+        let reqs = self.allocated_tile_channels();
+        if reqs.is_empty() {
+            return Vec::new();
         }
-        let mut alloc_enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("restore_tiles_alloc"),
+        let mut plan: Vec<((u32, TileChannelKind), u64, u64)> = Vec::with_capacity(reqs.len());
+        let mut total_bytes = 0u64;
+        for &(tile_idx, ch) in &reqs {
+            if let Some((_, _, len)) = self.locate_channel(tile_idx, ch) {
+                plan.push(((tile_idx, ch), total_bytes, len));
+                total_bytes += len;
+            }
+        }
+        if total_bytes == 0 {
+            return Vec::new();
+        }
+
+        let staging = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("layer_tile_lz4_capture_staging"),
+            size: total_bytes,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
         });
 
-        let mut touched_tiles: Vec<u32> = Vec::new();
-        for &((tile_idx, ch), payload_opt) in tiles {
-            if (tile_idx as usize) >= self.entries.len() {
-                continue;
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("capture_layer_tile_lz4"),
+        });
+        for &((tile_idx, ch), dst_off, len) in &plan {
+            if let Some((src_buf, src_off, _)) = self.locate_channel(tile_idx, ch) {
+                encoder.copy_buffer_to_buffer(src_buf, src_off, &staging, dst_off, len);
             }
-            touched_tiles.push(tile_idx);
-            match payload_opt {
-                Some(_) => {
-                    let family = match ch {
-                        TileChannelKind::DryRt => TileChannelFamily::DryRt,
-                        TileChannelKind::SettledBank(b) => TileChannelFamily::SettledConcBank(b),
-                        TileChannelKind::Graphite => TileChannelFamily::Graphite,
-                        TileChannelKind::FluidHalf => TileChannelFamily::FluidHalf,
-                        TileChannelKind::FluidFull => TileChannelFamily::FluidFull,
-                        TileChannelKind::WetBank(b) => TileChannelFamily::WetConcBank(b),
-                    };
-                    self.ensure_channel_family(tile_idx, family, device, &mut alloc_enc);
-                }
-                None => {
-                    self.free_single_channel(tile_idx, ch);
+        }
+        queue.submit(Some(encoder.finish()));
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        staging.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        if !matches!(rx.recv(), Ok(Ok(()))) {
+            return Vec::new();
+        }
+
+        let mut out = Vec::with_capacity(plan.len());
+        if let Ok(mapped) = staging.slice(..).get_mapped_range() {
+            let mapped_slice: &[u8] = &mapped;
+            if plan.len() >= 16 {
+                let threads = std::thread::available_parallelism()
+                    .map(|n| n.get())
+                    .unwrap_or(4)
+                    .min(8)
+                    .min(plan.len());
+                let chunk_size = plan.len().div_ceil(threads);
+                std::thread::scope(|scope| {
+                    let handles: Vec<_> = plan
+                        .chunks(chunk_size)
+                        .map(|chunk| {
+                            scope.spawn(move || {
+                                chunk
+                                    .iter()
+                                    .map(|&(key, off, len)| {
+                                        let s = off as usize;
+                                        let e = s + len as usize;
+                                        (key, lz4_flex::compress_prepend_size(&mapped_slice[s..e]))
+                                    })
+                                    .collect::<Vec<_>>()
+                            })
+                        })
+                        .collect();
+                    for h in handles {
+                        if let Ok(part) = h.join() {
+                            out.extend(part);
+                        }
+                    }
+                });
+            } else {
+                for &(key, off, len) in &plan {
+                    let s = off as usize;
+                    let e = s + len as usize;
+                    out.push((key, lz4_flex::compress_prepend_size(&mapped_slice[s..e])));
                 }
             }
         }
-        // Submit allocations/clears before `queue.write_buffer` so restored bytes win!
-        queue.submit(Some(alloc_enc.finish()));
+        staging.unmap();
+        out
+    }
 
-        for &((tile_idx, ch), payload_opt) in tiles {
-            let Some(raw) = payload_opt else {
-                continue;
-            };
-            if raw.len() != ch.raw_byte_len() || (tile_idx as usize) >= self.entries.len() {
-                continue;
+    fn pre_reserve_channels_for_restore(
+        &mut self,
+        counts: &ChannelRestoreCounts,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+    ) {
+        let mut realloc = false;
+        if counts.fluid_half > 0 {
+            if let Some(pool) = self.fluid_half.as_mut() {
+                realloc |= pool.reserve_additional(counts.fluid_half, device, encoder);
+            } else {
+                let cap = counts
+                    .fluid_half
+                    .max(32)
+                    .next_power_of_two()
+                    .min(MAX_TILES_PER_8K_SLAB)
+                    .max(counts.fluid_half.min(MAX_TILES_PER_8K_SLAB));
+                self.fluid_half = Some(PingPongSlabPool::new(
+                    device,
+                    "fluid_half_a",
+                    "fluid_half_b",
+                    FLUID_HALF_TILE_BYTES,
+                    cap,
+                    MAX_TILES_PER_8K_SLAB,
+                ));
+                realloc = true;
             }
-            let e = &mut self.entries[tile_idx as usize];
-            match ch {
-                TileChannelKind::DryRt => {
-                    if e.dry_rt_slot != UNALLOCATED_SLOT {
-                        self.dry_rt.write_handle_bytes(queue, e.dry_rt_slot, raw);
+        }
+        if counts.fluid_full > 0 {
+            if let Some(pool) = self.fluid_full.as_mut() {
+                realloc |= pool.reserve_additional(counts.fluid_full, device, encoder);
+            } else {
+                let cap = counts
+                    .fluid_full
+                    .max(32)
+                    .next_power_of_two()
+                    .min(MAX_TILES_PER_32K_SLAB)
+                    .max(counts.fluid_full.min(MAX_TILES_PER_32K_SLAB));
+                self.fluid_full = Some(PingPongSlabPool::new(
+                    device,
+                    "fluid_full_a",
+                    "fluid_full_b",
+                    FLUID_FULL_TILE_BYTES,
+                    cap,
+                    MAX_TILES_PER_32K_SLAB,
+                ));
+                realloc = true;
+            }
+        }
+        const WET_LABELS_A: [&str; MAX_SLOT_BANKS] = [
+            "wet_conc_bank0_a",
+            "wet_conc_bank1_a",
+            "wet_conc_bank2_a",
+            "wet_conc_bank3_a",
+        ];
+        const WET_LABELS_B: [&str; MAX_SLOT_BANKS] = [
+            "wet_conc_bank0_b",
+            "wet_conc_bank1_b",
+            "wet_conc_bank2_b",
+            "wet_conc_bank3_b",
+        ];
+        const SETTLED_LABELS: [&str; MAX_SLOT_BANKS] = [
+            "settled_conc_bank0",
+            "settled_conc_bank1",
+            "settled_conc_bank2",
+            "settled_conc_bank3",
+        ];
+        for b in 0..MAX_SLOT_BANKS {
+            if counts.wet[b] > 0 {
+                if let Some(pool) = self.wet_conc_banks[b].as_mut() {
+                    realloc |= pool.reserve_additional(counts.wet[b], device, encoder);
+                } else {
+                    let cap = counts.wet[b]
+                        .max(32)
+                        .next_power_of_two()
+                        .min(MAX_TILES_PER_32K_SLAB)
+                        .max(counts.wet[b].min(MAX_TILES_PER_32K_SLAB));
+                    self.wet_conc_banks[b] = Some(PingPongSlabPool::new(
+                        device,
+                        WET_LABELS_A[b],
+                        WET_LABELS_B[b],
+                        CONC_BANK_TILE_BYTES,
+                        cap,
+                        MAX_TILES_PER_32K_SLAB,
+                    ));
+                    realloc = true;
+                }
+            }
+            if counts.settled[b] > 0 {
+                if let Some(pool) = self.settled_conc_banks[b].as_mut() {
+                    realloc |= pool.reserve_additional(counts.settled[b], device, encoder);
+                } else {
+                    let cap = counts.settled[b]
+                        .max(32)
+                        .next_power_of_two()
+                        .min(MAX_TILES_PER_32K_SLAB)
+                        .max(counts.settled[b].min(MAX_TILES_PER_32K_SLAB));
+                    self.settled_conc_banks[b] = Some(SingleSlabPool::new(
+                        device,
+                        SETTLED_LABELS[b],
+                        CONC_BANK_TILE_BYTES,
+                        cap,
+                        MAX_TILES_PER_32K_SLAB,
+                    ));
+                    realloc = true;
+                }
+            }
+        }
+        if counts.dry_rt > 0 {
+            realloc |= self
+                .dry_rt
+                .reserve_additional(counts.dry_rt, device, encoder);
+        }
+        if counts.graphite > 0 {
+            if let Some(pool) = self.graphite.as_mut() {
+                realloc |= pool.reserve_additional(counts.graphite, device, encoder);
+            } else {
+                let cap = counts
+                    .graphite
+                    .max(32)
+                    .next_power_of_two()
+                    .min(MAX_TILES_PER_16K_SLAB)
+                    .max(counts.graphite.min(MAX_TILES_PER_16K_SLAB));
+                self.graphite = Some(SingleSlabPool::new(
+                    device,
+                    "graphite_rg16f",
+                    GRAPHITE_TILE_BYTES,
+                    cap,
+                    MAX_TILES_PER_16K_SLAB,
+                ));
+                realloc = true;
+            }
+        }
+        if realloc {
+            self.pool_generation = self.pool_generation.wrapping_add(1);
+        }
+    }
+
+    fn ensure_channel_uninitialized_for_restore(
+        &mut self,
+        tile_idx: u32,
+        ch: TileChannelKind,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+    ) {
+        if (tile_idx as usize) >= self.entries.len() {
+            return;
+        }
+        let mut realloc = false;
+        match ch {
+            TileChannelKind::FluidHalf => {
+                if self.entries[tile_idx as usize].fluid_half_slot == UNALLOCATED_SLOT {
+                    if self.fluid_half.is_none() {
+                        self.fluid_half = Some(PingPongSlabPool::new(
+                            device,
+                            "fluid_half_a",
+                            "fluid_half_b",
+                            FLUID_HALF_TILE_BYTES,
+                            32,
+                            MAX_TILES_PER_8K_SLAB,
+                        ));
+                        realloc = true;
+                    }
+                    let (slot, r) = self
+                        .fluid_half
+                        .as_mut()
+                        .unwrap()
+                        .allocate_uninitialized(device, encoder);
+                    self.entries[tile_idx as usize].fluid_half_slot = slot;
+                    realloc |= r;
+                    self.tile_table_dirty = true;
+                }
+            }
+            TileChannelKind::FluidFull => {
+                if self.entries[tile_idx as usize].fluid_full_slot == UNALLOCATED_SLOT {
+                    if self.fluid_full.is_none() {
+                        self.fluid_full = Some(PingPongSlabPool::new(
+                            device,
+                            "fluid_full_a",
+                            "fluid_full_b",
+                            FLUID_FULL_TILE_BYTES,
+                            32,
+                            MAX_TILES_PER_32K_SLAB,
+                        ));
+                        realloc = true;
+                    }
+                    let (slot, r) = self
+                        .fluid_full
+                        .as_mut()
+                        .unwrap()
+                        .allocate_uninitialized(device, encoder);
+                    self.entries[tile_idx as usize].fluid_full_slot = slot;
+                    realloc |= r;
+                    self.tile_table_dirty = true;
+                }
+            }
+            TileChannelKind::WetBank(bank) if (bank as usize) < MAX_SLOT_BANKS => {
+                const LABELS_A: [&str; MAX_SLOT_BANKS] = [
+                    "wet_conc_bank0_a",
+                    "wet_conc_bank1_a",
+                    "wet_conc_bank2_a",
+                    "wet_conc_bank3_a",
+                ];
+                const LABELS_B: [&str; MAX_SLOT_BANKS] = [
+                    "wet_conc_bank0_b",
+                    "wet_conc_bank1_b",
+                    "wet_conc_bank2_b",
+                    "wet_conc_bank3_b",
+                ];
+                let b = bank as usize;
+                if self.entries[tile_idx as usize].wet_conc_slots[b] == UNALLOCATED_SLOT {
+                    if self.wet_conc_banks[b].is_none() {
+                        self.wet_conc_banks[b] = Some(PingPongSlabPool::new(
+                            device,
+                            LABELS_A[b],
+                            LABELS_B[b],
+                            CONC_BANK_TILE_BYTES,
+                            32,
+                            MAX_TILES_PER_32K_SLAB,
+                        ));
+                        realloc = true;
+                    }
+                    let (slot, r) = self.wet_conc_banks[b]
+                        .as_mut()
+                        .unwrap()
+                        .allocate_uninitialized(device, encoder);
+                    self.entries[tile_idx as usize].wet_conc_slots[b] = slot;
+                    realloc |= r;
+                    self.tile_table_dirty = true;
+                }
+            }
+            TileChannelKind::SettledBank(bank) if (bank as usize) < MAX_SLOT_BANKS => {
+                const LABELS: [&str; MAX_SLOT_BANKS] = [
+                    "settled_conc_bank0",
+                    "settled_conc_bank1",
+                    "settled_conc_bank2",
+                    "settled_conc_bank3",
+                ];
+                let b = bank as usize;
+                if self.entries[tile_idx as usize].settled_slots[b] == UNALLOCATED_SLOT {
+                    if self.settled_conc_banks[b].is_none() {
+                        self.settled_conc_banks[b] = Some(SingleSlabPool::new(
+                            device,
+                            LABELS[b],
+                            CONC_BANK_TILE_BYTES,
+                            32,
+                            MAX_TILES_PER_32K_SLAB,
+                        ));
+                        realloc = true;
+                    }
+                    let (slot, r) = self.settled_conc_banks[b]
+                        .as_mut()
+                        .unwrap()
+                        .allocate_uninitialized(device, encoder);
+                    self.entries[tile_idx as usize].settled_slots[b] = slot;
+                    realloc |= r;
+                    self.tile_table_dirty = true;
+                }
+            }
+            TileChannelKind::DryRt => {
+                if self.entries[tile_idx as usize].dry_rt_slot == UNALLOCATED_SLOT {
+                    let (handle, r) = self.dry_rt.allocate_uninitialized(device, encoder);
+                    let entry = &mut self.entries[tile_idx as usize];
+                    entry.dry_rt_slot = handle;
+                    entry.flags |= TILE_FLAG_DRY_RT_NEEDS_INIT | TILE_FLAG_HAS_DRY_PAINT;
+                    realloc |= r;
+                    self.tile_table_dirty = true;
+                }
+            }
+            TileChannelKind::Graphite
+                if self.entries[tile_idx as usize].graphite_slot == UNALLOCATED_SLOT =>
+            {
+                if self.graphite.is_none() {
+                    self.graphite = Some(SingleSlabPool::new(
+                        device,
+                        "graphite_rg16f",
+                        GRAPHITE_TILE_BYTES,
+                        32,
+                        MAX_TILES_PER_16K_SLAB,
+                    ));
+                    realloc = true;
+                }
+                let (slot, r) = self
+                    .graphite
+                    .as_mut()
+                    .unwrap()
+                    .allocate_uninitialized(device, encoder);
+                let entry = &mut self.entries[tile_idx as usize];
+                entry.graphite_slot = slot;
+                entry.flags |= TILE_FLAG_HAS_GRAPHITE | TILE_FLAG_DIRTY_COMPOSITE;
+                realloc |= r;
+                self.tile_table_dirty = true;
+            }
+            _ => {}
+        }
+        if realloc {
+            self.pool_generation = self.pool_generation.wrapping_add(1);
+        }
+    }
+
+    fn copy_staged_slot_to_pool(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        staging: &wgpu::Buffer,
+        src_off: u64,
+        tile_idx: u32,
+        ch: TileChannelKind,
+    ) {
+        let len = ch.raw_byte_len() as u64;
+        let e = &mut self.entries[tile_idx as usize];
+        match ch {
+            TileChannelKind::DryRt => {
+                if e.dry_rt_slot != UNALLOCATED_SLOT {
+                    let (slab_idx, local) = decode_slab_slot(e.dry_rt_slot);
+                    if let Some(Some(pool)) = self.dry_rt.slabs.get(slab_idx as usize) {
+                        encoder.copy_buffer_to_buffer(
+                            staging,
+                            src_off,
+                            pool.buffer(),
+                            local as u64 * DRY_RT_TILE_BYTES,
+                            len,
+                        );
                         e.flags &= !TILE_FLAG_DRY_RT_NEEDS_INIT;
                         e.flags |= TILE_FLAG_HAS_DRY_PAINT;
                         self.tile_table_dirty = true;
                     }
                 }
-                TileChannelKind::SettledBank(b) => {
-                    let bi = b as usize;
-                    if bi < MAX_SLOT_BANKS && e.settled_slots[bi] != UNALLOCATED_SLOT {
-                        if let Some(pool) = self.settled_conc_banks[bi].as_ref() {
-                            pool.write_slot_bytes(queue, e.settled_slots[bi], raw);
-                        }
+            }
+            TileChannelKind::SettledBank(b) => {
+                let bi = b as usize;
+                if bi < MAX_SLOT_BANKS && e.settled_slots[bi] != UNALLOCATED_SLOT {
+                    if let Some(pool) = self.settled_conc_banks[bi].as_ref() {
+                        encoder.copy_buffer_to_buffer(
+                            staging,
+                            src_off,
+                            pool.buffer(),
+                            e.settled_slots[bi] as u64 * CONC_BANK_TILE_BYTES,
+                            len,
+                        );
                     }
                 }
-                TileChannelKind::Graphite => {
-                    if e.graphite_slot != UNALLOCATED_SLOT {
-                        if let Some(pool) = self.graphite.as_ref() {
-                            pool.write_slot_bytes(queue, e.graphite_slot, raw);
-                            e.flags |= TILE_FLAG_HAS_GRAPHITE;
-                            self.tile_table_dirty = true;
-                        }
+            }
+            TileChannelKind::Graphite => {
+                if e.graphite_slot != UNALLOCATED_SLOT {
+                    if let Some(pool) = self.graphite.as_ref() {
+                        encoder.copy_buffer_to_buffer(
+                            staging,
+                            src_off,
+                            pool.buffer(),
+                            e.graphite_slot as u64 * GRAPHITE_TILE_BYTES,
+                            len,
+                        );
+                        e.flags |= TILE_FLAG_HAS_GRAPHITE;
+                        self.tile_table_dirty = true;
                     }
                 }
-                TileChannelKind::FluidHalf => {
-                    if e.fluid_half_slot != UNALLOCATED_SLOT {
-                        if let Some(pool) = self.fluid_half.as_ref() {
-                            pool.write_slot_bytes(queue, e.fluid_half_slot, raw);
-                        }
+            }
+            TileChannelKind::FluidHalf => {
+                if e.fluid_half_slot != UNALLOCATED_SLOT {
+                    if let Some(pool) = self.fluid_half.as_ref() {
+                        let dst_off = e.fluid_half_slot as u64 * FLUID_HALF_TILE_BYTES;
+                        encoder.copy_buffer_to_buffer(
+                            staging,
+                            src_off,
+                            pool.read_buffer(),
+                            dst_off,
+                            len,
+                        );
+                        encoder.copy_buffer_to_buffer(
+                            staging,
+                            src_off,
+                            pool.write_buffer(),
+                            dst_off,
+                            len,
+                        );
                     }
                 }
-                TileChannelKind::FluidFull => {
-                    if e.fluid_full_slot != UNALLOCATED_SLOT {
-                        if let Some(pool) = self.fluid_full.as_ref() {
-                            pool.write_slot_bytes(queue, e.fluid_full_slot, raw);
-                        }
+            }
+            TileChannelKind::FluidFull => {
+                if e.fluid_full_slot != UNALLOCATED_SLOT {
+                    if let Some(pool) = self.fluid_full.as_ref() {
+                        let dst_off = e.fluid_full_slot as u64 * FLUID_FULL_TILE_BYTES;
+                        encoder.copy_buffer_to_buffer(
+                            staging,
+                            src_off,
+                            pool.read_buffer(),
+                            dst_off,
+                            len,
+                        );
+                        encoder.copy_buffer_to_buffer(
+                            staging,
+                            src_off,
+                            pool.write_buffer(),
+                            dst_off,
+                            len,
+                        );
                     }
                 }
-                TileChannelKind::WetBank(b) => {
-                    let bi = b as usize;
-                    if bi < MAX_SLOT_BANKS && e.wet_conc_slots[bi] != UNALLOCATED_SLOT {
-                        if let Some(pool) = self.wet_conc_banks[bi].as_ref() {
-                            pool.write_slot_bytes(queue, e.wet_conc_slots[bi], raw);
-                        }
+            }
+            TileChannelKind::WetBank(b) => {
+                let bi = b as usize;
+                if bi < MAX_SLOT_BANKS && e.wet_conc_slots[bi] != UNALLOCATED_SLOT {
+                    if let Some(pool) = self.wet_conc_banks[bi].as_ref() {
+                        let dst_off = e.wet_conc_slots[bi] as u64 * CONC_BANK_TILE_BYTES;
+                        encoder.copy_buffer_to_buffer(
+                            staging,
+                            src_off,
+                            pool.read_buffer(),
+                            dst_off,
+                            len,
+                        );
+                        encoder.copy_buffer_to_buffer(
+                            staging,
+                            src_off,
+                            pool.write_buffer(),
+                            dst_off,
+                            len,
+                        );
                     }
                 }
             }
         }
+    }
 
-        // Reconcile active_tiles set & flags for every touched tile.
+    fn reconcile_restored_tiles(&mut self, queue: &wgpu::Queue, mut touched_tiles: Vec<u32>) {
         touched_tiles.sort_unstable();
         touched_tiles.dedup();
         for tile_idx in touched_tiles {
@@ -1691,6 +2340,258 @@ impl SparseTileManager {
         }
 
         self.sync_gpu_metadata(queue);
+    }
+
+    /// Restore specific `(tile_idx, channel)` payloads (`Some(bytes)` restores, `None` frees slot)
+    /// using ONE pre-reserved GPU command encoder and ONE `mapped_at_creation` staging upload.
+    pub fn restore_tiles_bytes(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        tiles: &[RestoreTileEntry<'_>],
+    ) {
+        if tiles.is_empty() {
+            return;
+        }
+        let mut counts = ChannelRestoreCounts::default();
+        let mut upload_plan: Vec<(u32, TileChannelKind, &[u8], u64)> = Vec::new();
+        let mut total_bytes = 0u64;
+        for &((tile_idx, ch), payload_opt) in tiles {
+            if (tile_idx as usize) >= self.entries.len() {
+                continue;
+            }
+            if let Some(raw) = payload_opt {
+                if raw.len() != ch.raw_byte_len() {
+                    continue;
+                }
+                if !self.is_channel_allocated(tile_idx, ch) {
+                    counts.add(ch);
+                }
+                upload_plan.push((tile_idx, ch, raw, total_bytes));
+                total_bytes += raw.len() as u64;
+            }
+        }
+
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("restore_tiles_batched"),
+        });
+        self.pre_reserve_channels_for_restore(&counts, device, &mut encoder);
+
+        let mut touched_tiles: Vec<u32> = Vec::with_capacity(tiles.len());
+        for &((tile_idx, ch), payload_opt) in tiles {
+            if (tile_idx as usize) >= self.entries.len() {
+                continue;
+            }
+            touched_tiles.push(tile_idx);
+            match payload_opt {
+                Some(raw) if raw.len() == ch.raw_byte_len() => {
+                    self.ensure_channel_uninitialized_for_restore(
+                        tile_idx,
+                        ch,
+                        device,
+                        &mut encoder,
+                    );
+                }
+                Some(_) => {}
+                None => {
+                    self.free_single_channel(tile_idx, ch);
+                }
+            }
+        }
+
+        if total_bytes > 0 {
+            let staging = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("restore_tiles_staging"),
+                size: total_bytes,
+                usage: wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: true,
+            });
+            {
+                let mut mapped = staging
+                    .slice(..)
+                    .get_mapped_range_mut()
+                    .expect("mapped_at_creation");
+                for &(_, _, raw, off) in &upload_plan {
+                    let s = off as usize;
+                    mapped.slice(s..s + raw.len()).copy_from_slice(raw);
+                }
+            }
+            staging.unmap();
+            for &(tile_idx, ch, _, off) in &upload_plan {
+                self.copy_staged_slot_to_pool(&mut encoder, &staging, off, tile_idx, ch);
+            }
+        }
+
+        queue.submit(Some(encoder.finish()));
+        self.reconcile_restored_tiles(queue, touched_tiles);
+    }
+
+    fn is_channel_allocated(&self, tile_idx: u32, ch: TileChannelKind) -> bool {
+        let Some(e) = self.entries.get(tile_idx as usize) else {
+            return false;
+        };
+        match ch {
+            TileChannelKind::DryRt => e.dry_rt_slot != UNALLOCATED_SLOT,
+            TileChannelKind::SettledBank(b) => {
+                (b as usize) < MAX_SLOT_BANKS && e.settled_slots[b as usize] != UNALLOCATED_SLOT
+            }
+            TileChannelKind::Graphite => e.graphite_slot != UNALLOCATED_SLOT,
+            TileChannelKind::FluidHalf => e.fluid_half_slot != UNALLOCATED_SLOT,
+            TileChannelKind::FluidFull => e.fluid_full_slot != UNALLOCATED_SLOT,
+            TileChannelKind::WetBank(b) => {
+                (b as usize) < MAX_SLOT_BANKS && e.wet_conc_slots[b as usize] != UNALLOCATED_SLOT
+            }
+        }
+    }
+
+    /// Clear this layer and restore LZ4-compressed `.avpp` tiles by decompressing directly in
+    /// parallel into a single `mapped_at_creation` GPU staging buffer (zero intermediate `Vec<u8>`
+    /// allocations, zero repeated pool doublings, ONE `CommandEncoder`).
+    pub fn restore_layer_tile_lz4(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        tiles: &[((u32, TileChannelKind), &[u8])],
+    ) -> Result<(), String> {
+        self.clear_all(device, queue);
+        if tiles.is_empty() {
+            return Ok(());
+        }
+
+        let mut counts = ChannelRestoreCounts::default();
+        let mut plan: Vec<(u32, TileChannelKind, &[u8], u64, usize)> =
+            Vec::with_capacity(tiles.len());
+        let mut total_bytes = 0u64;
+        for &((tile_idx, ch), lz4_bytes) in tiles {
+            if lz4_bytes.len() < 4 {
+                return Err("truncated LZ4 tile payload (< 4 byte length prefix)".to_string());
+            }
+            let declared_len =
+                u32::from_le_bytes([lz4_bytes[0], lz4_bytes[1], lz4_bytes[2], lz4_bytes[3]])
+                    as usize;
+            let expected_len = ch.raw_byte_len();
+            if declared_len != expected_len {
+                return Err(format!(
+                    "LZ4 tile size mismatch for ({tile_idx}, {ch:?}): declared {declared_len}, expected {expected_len}"
+                ));
+            }
+            if (tile_idx as usize) >= self.entries.len() {
+                continue;
+            }
+            counts.add(ch);
+            plan.push((tile_idx, ch, &lz4_bytes[4..], total_bytes, expected_len));
+            total_bytes += expected_len as u64;
+        }
+        if plan.is_empty() {
+            return Ok(());
+        }
+
+        let staging = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("restore_layer_lz4_staging"),
+            size: total_bytes,
+            usage: wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: true,
+        });
+
+        {
+            let mut mapped = staging
+                .slice(..)
+                .get_mapped_range_mut()
+                .map_err(|e| format!("staging map failed: {e}"))?;
+            let mapped_wo = mapped.slice(..);
+
+            if plan.len() >= 16 {
+                let threads = std::thread::available_parallelism()
+                    .map(|n| n.get())
+                    .unwrap_or(4)
+                    .min(8)
+                    .min(plan.len());
+                let chunk_size = plan.len().div_ceil(threads);
+
+                // Split the write-only staging view into disjoint contiguous ranges per thread.
+                type Lz4PlanItem<'a> = (u32, TileChannelKind, &'a [u8], u64, usize);
+                type Lz4ThreadChunk<'a, 'b> = (&'a [Lz4PlanItem<'a>], wgpu::WriteOnly<'b, [u8]>);
+                let mut chunks_with_dst: Vec<Lz4ThreadChunk<'_, '_>> = Vec::with_capacity(threads);
+                let mut rest = mapped_wo;
+                for plan_chunk in plan.chunks(chunk_size) {
+                    let chunk_bytes: usize = plan_chunk.iter().map(|e| e.4).sum();
+                    let (head, tail) = rest.split_at(chunk_bytes);
+                    chunks_with_dst.push((plan_chunk, head));
+                    rest = tail;
+                }
+
+                std::thread::scope(|scope| -> Result<(), String> {
+                    let handles: Vec<_> = chunks_with_dst
+                        .into_iter()
+                        .map(|(plan_chunk, mut dst_wo)| {
+                            scope.spawn(move || -> Result<(), String> {
+                                // Reusable L1-cache-resident scratch buffer so LZ4 back-reference
+                                // reads never touch write-combining GPU memory.
+                                let mut scratch = vec![0u8; DRY_RT_TILE_BYTES as usize];
+                                for &(tile_idx, ch, compressed, _, expected_len) in plan_chunk {
+                                    let written = lz4_flex::block::decompress_into(
+                                        compressed,
+                                        &mut scratch[..expected_len],
+                                    )
+                                    .map_err(|e| {
+                                        format!("layer tile ({tile_idx}, {ch:?}) lz4 decompress: {e}")
+                                    })?;
+                                    if written != expected_len {
+                                        return Err(format!(
+                                            "layer tile ({tile_idx}, {ch:?}) decompressed {written} bytes, expected {expected_len}"
+                                        ));
+                                    }
+                                    let (mut tile_dst, tail) = dst_wo.split_at(expected_len);
+                                    tile_dst.copy_from_slice(&scratch[..expected_len]);
+                                    dst_wo = tail;
+                                }
+                                Ok(())
+                            })
+                        })
+                        .collect();
+                    for h in handles {
+                        h.join()
+                            .map_err(|_| "lz4 decompress thread panicked".to_string())??;
+                    }
+                    Ok(())
+                })?;
+            } else {
+                let mut scratch = vec![0u8; DRY_RT_TILE_BYTES as usize];
+                let mut dst_wo = mapped_wo;
+                for &(tile_idx, ch, compressed, _, expected_len) in &plan {
+                    let written =
+                        lz4_flex::block::decompress_into(compressed, &mut scratch[..expected_len])
+                            .map_err(|e| {
+                                format!("layer tile ({tile_idx}, {ch:?}) lz4 decompress: {e}")
+                            })?;
+                    if written != expected_len {
+                        return Err(format!(
+                            "layer tile ({tile_idx}, {ch:?}) decompressed {written} bytes, expected {expected_len}"
+                        ));
+                    }
+                    let (mut tile_dst, tail) = dst_wo.split_at(expected_len);
+                    tile_dst.copy_from_slice(&scratch[..expected_len]);
+                    dst_wo = tail;
+                }
+            }
+        }
+        staging.unmap();
+
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("restore_layer_tile_lz4"),
+        });
+        self.pre_reserve_channels_for_restore(&counts, device, &mut encoder);
+
+        let mut touched_tiles = Vec::with_capacity(plan.len());
+        for &(tile_idx, ch, _, off, _) in &plan {
+            touched_tiles.push(tile_idx);
+            self.ensure_channel_uninitialized_for_restore(tile_idx, ch, device, &mut encoder);
+            self.copy_staged_slot_to_pool(&mut encoder, &staging, off, tile_idx, ch);
+        }
+
+        queue.submit(Some(encoder.finish()));
+        self.reconcile_restored_tiles(queue, touched_tiles);
+        Ok(())
     }
 
     fn free_single_channel(&mut self, tile_idx: u32, ch: TileChannelKind) {
@@ -2018,6 +2919,42 @@ impl SparseTileManager {
         }
         staging.unmap();
         out
+    }
+
+    /// Clear all wet, settled, dry, and graphite tile state while preserving existing GPU pool
+    /// buffer handles and `pool_generation` so BindGroup caches remain 100% hot across reusable
+    /// scratch canvases (e.g. brush gallery preview rendering).
+    pub fn clear_preserving_pools(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        queue: &wgpu::Queue,
+    ) {
+        if let Some(p) = self.fluid_half.as_mut() {
+            p.clear_preserving_capacity(encoder);
+        }
+        if let Some(p) = self.fluid_full.as_mut() {
+            p.clear_preserving_capacity(encoder);
+        }
+        for bank in self.wet_conc_banks.iter_mut().flatten() {
+            bank.clear_preserving_capacity(encoder);
+        }
+        for bank in self.settled_conc_banks.iter_mut().flatten() {
+            bank.clear_preserving_capacity(encoder);
+        }
+        self.dry_rt.clear_preserving_capacity(encoder);
+        if let Some(p) = self.graphite.as_mut() {
+            p.clear_preserving_capacity(encoder);
+        }
+
+        for entry in &mut self.entries {
+            *entry = GpuTileEntry::default();
+        }
+        self.active_tiles.clear();
+        self.active_set.clear();
+        self.tile_table_dirty = true;
+        self.active_tiles_dirty = true;
+        self.mark_all_tiles_dirty();
+        self.sync_gpu_metadata(queue);
     }
 
     /// Clear all wet, settled, dry, and graphite tile state, dropping pools back to lazy None.

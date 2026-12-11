@@ -51,10 +51,14 @@ done
 "$ROOT_DIR/scripts/build-rust.sh" "$RUST_ARG"
 
 SWIFT_SCRATCH="${TMPDIR:-/tmp}/avpp-swift-build-${CONFIG}"
+SWIFT_EXTRA_FLAGS=()
+if [[ "$CONFIG" == "release" ]]; then
+    SWIFT_EXTRA_FLAGS+=(-Xlinker -dead_strip)
+fi
 echo "==> Building SwiftPM macOS app ($CONFIG)..."
-AVPP_RUST_PROFILE="$CONFIG" swift build -c "$CONFIG" --scratch-path "$SWIFT_SCRATCH" --package-path "$ROOT_DIR/apps/macos"
+AVPP_RUST_PROFILE="$CONFIG" swift build -c "$CONFIG" ${SWIFT_EXTRA_FLAGS[@]+"${SWIFT_EXTRA_FLAGS[@]}"} --scratch-path "$SWIFT_SCRATCH" --package-path "$ROOT_DIR/apps/macos"
 
-BIN_DIR="$(AVPP_RUST_PROFILE="$CONFIG" swift build -c "$CONFIG" --scratch-path "$SWIFT_SCRATCH" --package-path "$ROOT_DIR/apps/macos" --show-bin-path)"
+BIN_DIR="$(AVPP_RUST_PROFILE="$CONFIG" swift build -c "$CONFIG" ${SWIFT_EXTRA_FLAGS[@]+"${SWIFT_EXTRA_FLAGS[@]}"} --scratch-path "$SWIFT_SCRATCH" --package-path "$ROOT_DIR/apps/macos" --show-bin-path)"
 EXECUTABLE="$BIN_DIR/AVeryPersonalPainter"
 if [[ ! -f "$EXECUTABLE" ]]; then
     echo "Error: Swift executable not found at $EXECUTABLE" >&2
@@ -80,6 +84,9 @@ echo "==> Assembling $APP_DIR..."
 mkdir -p "$DIST_DIR" "$MACOS_DIR" "$RESOURCES_DIR"
 
 cp -X "$EXECUTABLE" "$MACOS_DIR/AVeryPersonalPainter"
+if [[ "$CONFIG" == "release" ]]; then
+    strip -x "$MACOS_DIR/AVeryPersonalPainter"
+fi
 chmod +x "$MACOS_DIR/AVeryPersonalPainter"
 cp -X "$ROOT_DIR/apps/macos/Resources/Info.plist" "$CONTENTS_DIR/Info.plist"
 printf 'APPL????' > "$CONTENTS_DIR/PkgInfo"
@@ -149,6 +156,7 @@ if [[ "$BUILD_DMG" -eq 1 ]]; then
         -srcfolder "$DMG_STAGE" \
         -ov \
         -format UDZO \
+        -imagekey zlib-level=9 \
         "$STAGED_DMG"
 
     if [[ -n "$SIGN_IDENTITY" ]]; then
