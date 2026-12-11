@@ -24,6 +24,7 @@
 "A4 V 300" = "A4 P 300";
 "A4 Vertical" = "A4 Portrait";
 "A4 Vertical · 300 ppp" = "A4 Portrait · 300 ppi";
+"AVFoundation no pudo escribir el vídeo: %@" = "AVFoundation could not write the video: %@";
 "AVeryPersonalPainter — Estudio pictórico nativo bajo licencia Apache-2.0." = "AVeryPersonalPainter — Native painting studio under the Apache-2.0 license.";
 "Abanico" = "Fan";
 "Abre el nivel en Física del estudio para que la gravedad arrastre los lavados." = "Open the level in Studio Physics so gravity pulls your washes.";
@@ -215,6 +216,7 @@
 "Ej. Turquesa mineral" = "e.g., Mineral Turquoise";
 "El archivo parece dañado o incompleto; el lienzo actual se ha conservado intacto." = "The file appears corrupted or incomplete; the current canvas has been kept intact.";
 "El dispositivo Metal/wgpu dejó de responder." = "The Metal/wgpu graphics device stopped responding.";
+"El historial no tiene pasos para el time-lapse." = "The history has no steps for a time-lapse.";
 "El motor Rust entró en estado envenenado tras un pánico capturado en FFI." = "The Rust engine entered a poisoned state after a caught panic across FFI.";
 "El motor gráfico encontró un error crítico" = "The graphics engine encountered a critical error";
 "El motor gráfico no está listo para completar «%@»." = "The graphics engine is not ready to complete “%@”.";
@@ -272,6 +274,7 @@
 "Exportar imagen PNG/JPEG Display P3…" = "Export Display P3 PNG/JPEG image…";
 "Exportar imagen…" = "Export Image…";
 "Exportar imagen… (⇧⌘E)" = "Export Image… (⇧⌘E)";
+"Exportar time-lapse" = "Export Time-lapse";
 "FORMATO DEL PLIEGO" = "SHEET FORMAT";
 "Favorito tecla %lld" = "Favorite key %lld";
 "Fijada" = "Pinned";
@@ -467,6 +470,7 @@
 "No se pudo exportar «%@»" = "Could not export “%@”";
 "No se pudo fusionar la capa" = "Could not merge the layer";
 "No se pudo guardar «%@»" = "Could not save “%@”";
+"No se pudo leer el fotograma %@." = "Could not read frame %@.";
 "No se pudo restaurar la recuperación automática" = "Could not restore autosave recovery";
 "No se pudo secar la capa" = "Could not dry the layer";
 "Nombre de capa" = "Layer name";
@@ -491,6 +495,7 @@
 "Ocultar capa activa" = "Hide active layer";
 "Opacidad / Cuerpo" = "Opacity / Body";
 "Opacidad imagen" = "Image Opacity";
+"OpenRaster por capas" = "Layered OpenRaster";
 "Operación completada" = "Operation completed";
 "Oscuro neutro" = "Neutral Dark";
 "Otras configuraciones" = "Other settings";
@@ -510,6 +515,7 @@
 "Panel flotante siempre visible" = "Floating panel always on top";
 "Pantalla · Luz" = "Screen · Light";
 "Papel de algodón" = "Cotton Paper";
+"Papel y una capa por PNG para Krita o GIMP; para seguir pintando, guarda en .avpp" = "Paper plus one PNG per layer for Krita or GIMP; to keep painting, save as .avpp";
 "Parámetro inválido" = "Invalid argument";
 "Pausar secado" = "Pause Drying";
 "Pelo de ardilla · gran carga para cielos y lavados" = "Squirrel hair · heavy water load for skies and washes";
@@ -665,6 +671,8 @@
 "Textura seca / grafito · alternar Lápiz 2B y Cerda Seca" = "Dry texture / graphite · toggle 2B Pencil and Dry Bristle";
 "Textura seca o grafito" = "Dry texture or graphite";
 "Tienes %lld capas (%lld húmedas en pausa). Secar capas inactivas libera memoria de fluidos." = "You have %lld layers (%lld paused wet). Drying inactive layers frees fluid memory.";
+"Time-lapse del proceso" = "Process Time-lapse";
+"Time-lapse exportado" = "Time-lapse exported";
 "Tinción alta" = "High staining";
 "Tinta oriental · gran contraste y barrido seco veloz" = "East Asian ink · high contrast and swift dry-brush sweep";
 "Titanio" = "Titanium";
@@ -701,6 +709,7 @@
 "Volteo horizontal" = "Horizontal flip";
 "Volver a %@" = "Return to %@";
 "Volver a lo guardado" = "Revert to Saved";
+"Vídeo H.264 con cada paso del historial, sin tocar la obra abierta" = "H.264 video of every history step, leaving the open painting untouched";
 "Ya hay una operación de archivo en curso. Espera a que termine antes de iniciar otra." = "A file operation is already in progress. Wait for it to finish before starting another.";
 "Zona muerta %lld%%" = "Deadzone %lld%%";
 "Zona muerta inicial" = "Initial Deadzone";

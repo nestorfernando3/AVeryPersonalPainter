@@ -1,3 +1,4 @@
+import AVFoundation
 import CAvppEngine
 import CoreGraphics
 import Foundation
@@ -973,5 +974,105 @@ struct EngineHeadlessRoundtripTests {
         #expect(bridge.tickAndRender(dtSec: 1.0 / 60.0))
         #expect(!bridge.isPoisoned)
         #expect(!bridge.isDeviceLost)
+    }
+
+    // MARK: - Layered OpenRaster & Time-lapse Movie Export
+
+    @Test("Layered OpenRaster and time-lapse movie export run in the background and leave the open document untouched")
+    func openRasterAndTimelapseExportFromSwift() async throws {
+        let tempDir = try makeTempDirectory(prefix: "layers-timelapse")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let bridge = try await makeHeadlessBridge(preset: .preset2K)
+        defer { bridge.shutdown() }
+
+        bridge.setTool(.watercolorRound)
+        bridge.setBrushSize(96.0)
+        bridge.setBrushWater(0.72)
+        bridge.setBrushLoad(0.9)
+        bridge.setPigmentIndex(UInt32(AvppPigmentId_UltramarineBlue.rawValue))
+        await paintWetWatercolorStroke(
+            on: bridge,
+            from: CGPoint(x: 500, y: 900),
+            to: CGPoint(x: 1500, y: 900),
+            startTime: 1.0
+        )
+        _ = await waitForUndoReady(on: bridge)
+        _ = bridge.addLayer(name: "Veladura")
+        bridge.setPigmentIndex(UInt32(AvppPigmentId_IndianYellow.rawValue))
+        await paintWetWatercolorStroke(
+            on: bridge,
+            from: CGPoint(x: 500, y: 1050),
+            to: CGPoint(x: 1500, y: 1050),
+            startTime: 3.0
+        )
+        _ = await waitForUndoReady(on: bridge)
+
+        // OpenRaster: a ZIP whose first, stored entry is `mimetype` = `image/openraster`.
+        let oraURL = tempDir.appendingPathComponent("obra.ora")
+        switch await bridge.exportImageAsync(path: oraURL.path, format: .openRasterLayers) {
+        case .success:
+            break
+        case .failure(let error):
+            Issue.record("OpenRaster export failed: \(error.userFacingDiagnosticDetail)")
+            return
+        }
+        let ora = try Data(contentsOf: oraURL)
+        #expect(ora.prefix(4) == Data([0x50, 0x4B, 0x03, 0x04]))
+        #expect(String(decoding: ora[30..<38], as: UTF8.self) == "mimetype")
+        #expect(String(decoding: ora[38..<54], as: UTF8.self) == "image/openraster")
+        #expect(ExportFormatChoice.openRasterLayers.fileExtension == "ora")
+
+        // Quick Look: the thumbnail extension's reader finds `preview.png` in a saved document.
+        let avppURL = tempDir.appendingPathComponent("obra.avpp")
+        switch await bridge.saveAvppAsync(path: avppURL.path) {
+        case .success:
+            break
+        case .failure(let error):
+            Issue.record("Save failed: \(error.userFacingDiagnosticDetail)")
+            return
+        }
+        let preview = try AvppPreviewReader.previewImage(at: avppURL)
+        #expect(preview.width == 512 && preview.height == 512)
+
+        let before = bridge.pollTelemetry()
+
+        // Time-lapse: H.264 movie, one frame per history step plus a 2 s hold of the final state.
+        let movieURL = tempDir.appendingPathComponent("proceso.mov")
+        switch await bridge.exportImageAsync(path: movieURL.path, format: .timelapseMovie) {
+        case .success:
+            break
+        case .failure(let error):
+            Issue.record("Time-lapse export failed: \(error.userFacingDiagnosticDetail)")
+            return
+        }
+        #expect(bridge.tickAndRender(dtSec: 1.0 / 60.0))
+        let after = bridge.pollTelemetry()
+        #expect(after.undoSteps == before.undoSteps, "time-lapse must not consume the live history")
+        #expect(after.redoSteps == 0)
+        #expect(after.undoSteps >= 2)
+        #expect(!bridge.isPoisoned)
+
+        let asset = AVURLAsset(url: movieURL)
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        #expect(tracks.count == 1)
+        let track = try #require(tracks.first)
+        let size = try await track.load(.naturalSize)
+        #expect(max(size.width, size.height) == CGFloat(TimelapseExportRunner.maxSide))
+        let options = TimelapseMovieWriter.Options()
+        let expectedFrames = Double(after.undoSteps + 1)
+            + options.holdFinalFrameSeconds * Double(options.framesPerSecond)
+        let duration = try await asset.load(.duration).seconds
+        #expect(abs(duration - expectedFrames / Double(options.framesPerSecond)) < 0.2)
+
+        // Every history frame is in the file (the encoder may add samples to cover the hold).
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+        reader.add(output)
+        #expect(reader.startReading())
+        var samples = 0
+        while output.copyNextSampleBuffer() != nil {
+            samples += 1
+        }
+        #expect(samples >= Int(after.undoSteps) + 1, "samples=\(samples) undoSteps=\(after.undoSteps)")
     }
 }

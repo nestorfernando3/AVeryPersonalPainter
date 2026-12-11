@@ -10,7 +10,7 @@ pub mod support;
 
 use serde::{Deserialize, Serialize};
 
-pub use icc::display_p3_icc_profile;
+pub use icc::{display_p3_icc_profile, srgb_icc_profile};
 pub use nnls::{
     nnls_match_pigments, recipe_preview_p3, upsample_p3_to_pigment_ks, SampledRecipeResult,
 };
@@ -832,6 +832,9 @@ pub enum ExportFormat {
     Png8Srgb = 2,
     JpegDisplayP3 = 3,
     JpegSrgb = 4,
+    /// Layered OpenRaster (`.ora`) archive: one sRGB PNG per layer derived as a multiplicative
+    /// (or screen) filter over the real paper, plus the physical merged image (ADR-0008).
+    OpenRasterLayers = 5,
 }
 
 impl ExportFormat {
@@ -841,6 +844,7 @@ impl ExportFormat {
             2 => Self::Png8Srgb,
             3 => Self::JpegDisplayP3,
             4 => Self::JpegSrgb,
+            5 => Self::OpenRasterLayers,
             _ => Self::Png8DisplayP3,
         }
     }

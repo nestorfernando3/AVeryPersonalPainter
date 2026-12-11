@@ -1,11 +1,44 @@
-//! Embedded Display P3 ICC v2.4.0 profile builder for PNG/JPEG export and `.avpp` previews
-//! (pure Rust, Apache-2.0, zero external assets required).
+//! Embedded Display P3 and sRGB ICC v2.4.0 profile builders for PNG/JPEG export, `.avpp`
+//! previews and OpenRaster layers (pure Rust, Apache-2.0, zero external assets required).
 
 /// Construct a standards-compliant ICC v2.4.0 Display P3 RGB color profile
 /// (D65 media white point, Bradford D65→D50 chromatic adaptation matrix `chad`,
 /// D50-adapted Display P3 primaries summing bit-exactly to ICC D50 PCS illuminant,
 /// and shared 1024-entry 16-bit sRGB transfer curve `curv` tags).
 pub fn display_p3_icc_profile() -> Vec<u8> {
+    // Bradford-adapted Display P3 primaries (SMPTE EG 432-1: R=(0.680,0.320), G=(0.265,0.690),
+    // B=(0.150,0.060), D65=(0.3127,0.3290) -> ICC D50) summing bit-exactly to D50_FIXED.
+    build_matrix_trc_profile(
+        "Display P3",
+        (33759, 15807, -69),
+        (19135, 45367, 2745),
+        (10296, 4362, 51385),
+    )
+}
+
+/// Construct an ICC v2.4.0 sRGB (IEC 61966-2.1) profile with the same structure as
+/// [`display_p3_icc_profile`]: Bradford D50-adapted Rec.709 primaries summing bit-exactly to the
+/// ICC D50 PCS illuminant and the shared sRGB transfer curve.
+///
+/// Used instead of the PNG `sRGB` chunk on 16-bit OpenRaster layers: some readers (Krita 5)
+/// block on a 16-bit PNG carrying an `sRGB` chunk and treat an untagged one as linear light.
+pub fn srgb_icc_profile() -> Vec<u8> {
+    build_matrix_trc_profile(
+        "sRGB IEC61966-2.1",
+        (28576, 14581, 912),
+        (25239, 46983, 6361),
+        (9375, 3972, 46788),
+    )
+}
+
+/// Matrix/TRC RGB display profile with D65 media white, Bradford `chad`, the given D50-adapted
+/// colorant columns (s15Fixed16) and an sRGB transfer curve.
+fn build_matrix_trc_profile(
+    description: &str,
+    r_col: (i32, i32, i32),
+    g_col: (i32, i32, i32),
+    b_col: (i32, i32, i32),
+) -> Vec<u8> {
     fn write_u16(buf: &mut Vec<u8>, v: u16) {
         buf.extend_from_slice(&v.to_be_bytes());
     }
@@ -99,11 +132,9 @@ pub fn display_p3_icc_profile() -> Vec<u8> {
     const D50_Y_FIXED: i32 = 0x0001_0000; // 65536
     const D50_Z_FIXED: i32 = 0x0000_D32D; // 54061
 
-    // Bradford-adapted Display P3 primaries (SMPTE EG 432-1: R=(0.680,0.320), G=(0.265,0.690),
-    // B=(0.150,0.060), D65=(0.3127,0.3290) -> ICC D50) summing bit-exactly to D50_FIXED.
-    let r_xyz = xyz_tag_raw(33759, 15807, -69);
-    let g_xyz = xyz_tag_raw(19135, 45367, 2745);
-    let b_xyz = xyz_tag_raw(10296, 4362, 51385);
+    let r_xyz = xyz_tag_raw(r_col.0, r_col.1, r_col.2);
+    let g_xyz = xyz_tag_raw(g_col.0, g_col.1, g_col.2);
+    let b_xyz = xyz_tag_raw(b_col.0, b_col.1, b_col.2);
     let wtpt = xyz_tag(0.95045593, 1.00000000, 1.08905775);
     let chad = sf32_tag(&[
         1.04788743,
@@ -117,7 +148,7 @@ pub fn display_p3_icc_profile() -> Vec<u8> {
         0.75168332,
     ]);
     let trc = srgb_curv_tag();
-    let desc = desc_tag("Display P3");
+    let desc = desc_tag(description);
     let cprt = text_tag("AVeryPersonalPainter Apache-2.0");
 
     let tags: [([u8; 4], &[u8]); 10] = [
@@ -408,5 +439,32 @@ mod tests {
                 d65[1] / s
             );
         }
+    }
+
+    #[test]
+    fn srgb_profile_shares_structure_and_its_colorants_sum_to_d50() {
+        let p = srgb_icc_profile();
+        assert_eq!(
+            u32::from_be_bytes(p[0..4].try_into().unwrap()) as usize,
+            p.len()
+        );
+        assert_eq!(&p[36..40], b"acsp");
+        let tag_count = u32::from_be_bytes(p[128..132].try_into().unwrap()) as usize;
+        let mut cols = Vec::new();
+        for i in 0..tag_count {
+            let e = 132 + i * 12;
+            let sig = &p[e..e + 4];
+            if sig == b"rXYZ" || sig == b"gXYZ" || sig == b"bXYZ" {
+                let off = u32::from_be_bytes(p[e + 4..e + 8].try_into().unwrap()) as usize;
+                let read = |k: usize| {
+                    i32::from_be_bytes(p[off + 8 + k * 4..off + 12 + k * 4].try_into().unwrap())
+                };
+                cols.push([read(0), read(1), read(2)]);
+            }
+        }
+        assert_eq!(cols.len(), 3);
+        let sum = |k: usize| cols.iter().map(|c| c[k]).sum::<i32>();
+        assert_eq!((sum(0), sum(1), sum(2)), (0xF6D6, 0x1_0000, 0xD32D));
+        assert_ne!(p, display_p3_icc_profile());
     }
 }

@@ -285,6 +285,16 @@ impl WatercolorEngine {
         true
     }
 
+    /// Committed undo steps currently retained (excludes a stroke still being staged).
+    pub fn undo_step_count(&self) -> usize {
+        self.undo_history.undo_len()
+    }
+
+    /// Committed redo steps currently retained.
+    pub fn redo_step_count(&self) -> usize {
+        self.undo_history.redo_len()
+    }
+
     pub fn can_undo(&self) -> bool {
         self.undo_history.can_undo() || self.stroke_undo.pending_count() > 0
     }

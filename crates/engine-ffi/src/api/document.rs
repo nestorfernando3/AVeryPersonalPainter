@@ -1,13 +1,15 @@
 //! Document lifecycle, paper support, undo/redo, `.avpp` I/O, and image export FFI entry points.
 
-use core::ffi::c_char;
+use core::ffi::{c_char, c_void};
 
 use engine_core::{CanvasSizePreset, ExportFormat, SupportKind};
 
 use crate::convert::{parse_enum, read_c_path, sanitize_f32};
 use crate::guard::{with_engine_mut, with_engine_ref, AvppEngine, AvppEngineBody};
 use crate::status::{record_engine_error, set_last_error, AvppStatus};
-use crate::types::{AvppCanvasPreset, AvppExportFormat, AvppSupportKind};
+use crate::types::{
+    AvppCanvasPreset, AvppExportFormat, AvppProgressCallback, AvppSupportKind, AvppTimelapseResultC,
+};
 
 /// Switch physical cotton paper support and paper warmth (`0.0..1.0`).
 ///
@@ -214,4 +216,69 @@ pub unsafe extern "C" fn engine_export_image(
     };
     // SAFETY: Caller guarantees `engine` is null or a valid live `AvppEngine` pointer.
     unsafe { with_engine_mut("engine_export_image", engine, false, body) }
+}
+
+/// Replay the undo history in an isolated headless engine and write chronological sRGB PNG frames
+/// (`frame_00000.png` = oldest retained state, last frame = current painting) into `dir_utf8`.
+///
+/// `max_side` bounds the longest frame side (sides are rounded to even values for H.264). The open
+/// document, its composite and its undo/redo stacks are not modified. `progress` may be null; when
+/// it returns `false` the export stops with `AvppStatus::Io` ("cancelled") and returns `false`.
+///
+/// # Safety
+/// `engine` must be valid; `dir_utf8` must be null or a valid NUL-terminated UTF-8 path;
+/// `out_result` must be null or point to writable `AvppTimelapseResultC`; `progress` (if non-null)
+/// must be safe to call with `user_ctx` for the duration of this call.
+#[no_mangle]
+pub unsafe extern "C" fn engine_export_timelapse_frames(
+    engine: *mut AvppEngine,
+    dir_utf8: *const c_char,
+    max_side: u32,
+    progress: AvppProgressCallback,
+    user_ctx: *mut c_void,
+    out_result: *mut AvppTimelapseResultC,
+) -> bool {
+    let body = |eng: &mut AvppEngineBody| {
+        // SAFETY: Caller contract guarantees `dir_utf8` is null or a valid NUL-terminated C string.
+        let Some(dir) = (unsafe { read_c_path(dir_utf8) }) else {
+            set_last_error(
+                AvppStatus::InvalidArgument,
+                "engine_export_timelapse_frames: null or empty directory",
+            );
+            return false;
+        };
+        let report = eng
+            .inner
+            .export_timelapse_frames(&dir, max_side, |done, total| {
+                match progress {
+                    // SAFETY: Caller guarantees the callback is callable with `user_ctx` during this call.
+                    Some(cb) => unsafe { cb(user_ctx, done, total) },
+                    None => true,
+                }
+            });
+        match report {
+            Ok(report) => {
+                if !out_result.is_null() {
+                    // SAFETY: Caller guarantees non-null `out_result` points to writable storage.
+                    unsafe {
+                        out_result.write(AvppTimelapseResultC {
+                            frame_count: report.frame_count,
+                            width: report.width,
+                            height: report.height,
+                            starts_mid_history: u8::from(report.starts_mid_history),
+                            _pad: [0; 3],
+                        });
+                    }
+                }
+                true
+            }
+            Err(err) => {
+                let context = format!("engine_export_timelapse_frames into `{}`", dir.display());
+                record_engine_error(&context, &eng.inner, &err, false);
+                false
+            }
+        }
+    };
+    // SAFETY: Caller guarantees `engine` is null or a valid live `AvppEngine` pointer.
+    unsafe { with_engine_mut("engine_export_timelapse_frames", engine, false, body) }
 }
