@@ -15,7 +15,7 @@ El riesgo se ha desplazado. Ya no está en la integridad de datos sino en tres s
 2. **Densidad y legibilidad de la interfaz.** Cuatro zonas de cromo permanentes, tipografía base de 11,5 pt con textos de hasta 6,8 pt y 13 tamaños distintos por debajo de 12 pt, en contradicción con el principio de *ligereza*.
 3. **Funciones de producto que un acuarelista echa en falta**: reserva de blancos (fluido de enmascarar), tamaños de pliego libres, exportación por capas y un primer arranque guiado.
 
-> **Estado (2026-12-11, segunda ronda):** ver la tabla de cierre del §0.1. El fluido de enmascarar quedó cerrado después ([ADR-0009](./adr/0009-masking-fluid-reserve-channel.md)). Quedan abiertos la exportación por capas, el sistema de color semántico con la unificación de paletas y la miniatura de Quick Look.
+> **Estado (2026-12-11, tercera ronda):** ver la tabla de cierre del §0.1. Solo quedan abiertos el sistema de color semántico y la unificación de paletas, en una rama aparte a la espera de capturas.
 
 ### 0.1 Tabla de cierre
 
@@ -40,9 +40,9 @@ El riesgo se ha desplazado. Ya no está en la integridad de datos sino en tres s
 | Regresión de simulación sin documentar (P2) | Corregido | Sección «Regresiones conocidas» en el CHANGELOG. |
 | `CFBundleShortVersionString` (P2) | Corregido | `0.2.0`. |
 | Fluido de enmascarar (P1) | Corregido | Útiles «Fluido de Enmascarar» y «Goma de Enmascarar» con canal de reserva por capa, paredes de flujo cero, película solo en el *viewport*, `.avpp` v2 y deshacer: [ADR-0009](./adr/0009-masking-fluid-reserve-channel.md). |
-| Exportación por capas y *time-lapse* (P2) | Pendiente | En un modelo sustractivo una capa no tiene alfa propio: hay que definir antes cómo extraerlo. |
-| Color semántico (288 literales) (P1) | Pendiente | Refactor amplio con riesgo visual; conviene hacerlo con capturas de referencia. |
-| Miniatura Quick Look (P2) | Pendiente | Necesita un *target* de extensión que SwiftPM no compila; requiere cambiar el empaquetado. |
+| Exportación por capas y *time-lapse* (P2) | Corregido | OpenRaster (`.ora`) con cada capa calculada en contexto; al recomponerla la diferencia media es ΔE2000 ≤ 0,02 ([ADR-0008](./adr/0008-layered-openraster-export-in-context-layer-filters.md)). *Time-lapse* `.mov` reproducido desde el historial sin tocar el documento abierto. |
+| Color semántico (186 literales reales) (P1) | En curso | Tokens semánticos con variantes de tema y contraste, en una rama aparte; falta revisar capturas antes de integrarlo. |
+| Miniatura Quick Look (P2) | Corregido | `AvppThumbnail.appex`, compilado y firmado por `package-macos.sh --release`. Probado con Quick Look en este equipo, aún no en Finder con la app instalada. |
 
 ### Los 10 hallazgos de mayor impacto
 
