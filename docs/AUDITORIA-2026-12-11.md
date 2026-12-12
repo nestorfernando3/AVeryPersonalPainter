@@ -15,7 +15,7 @@ El riesgo se ha desplazado. Ya no está en la integridad de datos sino en tres s
 2. **Densidad y legibilidad de la interfaz.** Cuatro zonas de cromo permanentes, tipografía base de 11,5 pt con textos de hasta 6,8 pt y 13 tamaños distintos por debajo de 12 pt, en contradicción con el principio de *ligereza*.
 3. **Funciones de producto que un acuarelista echa en falta**: reserva de blancos (fluido de enmascarar), tamaños de pliego libres, exportación por capas y un primer arranque guiado.
 
-> **Estado (2026-12-11, tercera ronda):** ver la tabla de cierre del §0.1. El sistema de color semántico y la unificación de paletas están hechos en la rama `claude/friendly-hypatia-74e5c9`, pendiente de fusionar.
+> **Estado (2026-12-11, tercera ronda):** ver la tabla de cierre del §0.1. El sistema de color semántico y la unificación de paletas también están hechos.
 
 ### 0.1 Tabla de cierre
 
