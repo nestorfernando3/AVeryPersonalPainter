@@ -18,7 +18,7 @@ private final class RibbonScrubTierTracker {
 /// Houses the exact 8-item AQUA • Atelier rhythm across 3 harmonious clusters:
 /// 1. 3 lush 3D mercury-crystal size spheres (`12pt`, `18pt`, `26pt`) supporting tap-snap & 1:1 horizontal drag scrub,
 /// 2. Large glossy 3D crystal Water Drop toggle + 3D crystal Water Tumbler rinse (`W`; `⌥+clic` dries instantly),
-/// 3. 3 large dimensional calligraphic stroke icons (Fluid Wash, Dry Texture / Graphite, 18-Tool Gallery `B`).
+/// 3. 3 large dimensional calligraphic stroke icons (Fluid Wash, Dry Texture / Graphite, 20-Tool Gallery `B`).
 struct AquaBottomRibbonView: View {
     @Bindable var model: StudioModel
 
@@ -341,8 +341,8 @@ struct AquaBottomRibbonView: View {
                 width: 44,
                 isActive: activeID == "strokeGallery",
                 usesMatchedStrokeCushion: true,
-                help: StudioL10n.string("Galería de 18 útiles (B)"),
-                accessibilityLabel: StudioL10n.string("Galería de 18 útiles")
+                help: StudioL10n.string("Galería de 20 útiles (B)"),
+                accessibilityLabel: StudioL10n.string("Galería de 20 útiles")
             ) {
                 model.selectQuickStrokeStyle(2)
             } icon: { active in

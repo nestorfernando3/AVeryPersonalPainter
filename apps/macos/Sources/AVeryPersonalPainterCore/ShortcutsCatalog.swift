@@ -193,7 +193,7 @@ public enum ShortcutsCatalog {
                 category: .brushesAndStroke,
                 displayKeys: "B",
                 menuTitle: StudioL10n.string("Galería de útiles (B)"),
-                guideLabel: StudioL10n.string("Abrir o cerrar la Galería de 18 útiles"),
+                guideLabel: StudioL10n.string("Abrir o cerrar la Galería de 20 útiles"),
                 canvasBinding: .singleCharacter("b")
             ),
             StudioShortcutEntry(

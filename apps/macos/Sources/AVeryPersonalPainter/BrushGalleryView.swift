@@ -218,7 +218,7 @@ struct BrushGalleryView: View {
                     .font(LiquidGlassTokens.Typography.sectionHeader)
                     .tracking(0.9)
                     .foregroundStyle(colorScheme == .dark ? Color.primary.opacity(0.76) : Color.secondary)
-                Text(StudioL10n.string("18 instrumentos físicos · \(model.selectedTool.name)"))
+                Text(StudioL10n.string("20 instrumentos físicos · \(model.selectedTool.name)"))
                     .font(LiquidGlassTokens.Typography.controlTitle)
                     .foregroundStyle(.primary)
                     .lineLimit(1)

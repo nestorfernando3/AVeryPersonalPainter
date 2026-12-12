@@ -171,19 +171,19 @@
         }
       }
     },
-    "18 instrumentos físicos · %@": {
+    "20 instrumentos físicos · %@": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "18 physical instruments · %@"
+            "value": "20 physical instruments · %@"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "18 instrumentos físicos · %@"
+            "value": "20 instrumentos físicos · %@"
           }
         }
       }
@@ -613,19 +613,19 @@
         }
       }
     },
-    "Abrir o cerrar la Galería de 18 útiles": {
+    "Abrir o cerrar la Galería de 20 útiles": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Show or hide the 18-Tool Gallery"
+            "value": "Show or hide the 20-Tool Gallery"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Abrir o cerrar la Galería de 18 útiles"
+            "value": "Abrir o cerrar la Galería de 20 útiles"
           }
         }
       }
@@ -5084,36 +5084,36 @@
         }
       }
     },
-    "Galería de 18 útiles": {
+    "Galería de 20 útiles": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "18-Tool Gallery"
+            "value": "20-Tool Gallery"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Galería de 18 útiles"
+            "value": "Galería de 20 útiles"
           }
         }
       }
     },
-    "Galería de 18 útiles (B)": {
+    "Galería de 20 útiles (B)": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "18-Tool Gallery (B)"
+            "value": "20-Tool Gallery (B)"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Galería de 18 útiles (B)"
+            "value": "Galería de 20 útiles (B)"
           }
         }
       }

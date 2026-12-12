@@ -15,7 +15,7 @@ Su motor portátil combina un modelo sustractivo espectral **Kubelka-Munk de 2 c
   - Composición de 4 zonas con simetría completa para diestros y zurdos: cápsula superior de cristal de dos líneas, muelle vertical con 11 iconos de cristal aguamarina 3D y lente deslizante, cinta inferior orgánica de agua con 3 esferas mercuriales de tamaño (`S / M / L`, toque y arrastre 1:1) y microgotas exteriores, y barra lateral derecha con **paleta riñón de cristal transparente**, 4 deslizadores de gota con detentes hápticos (`1.0×`) y tarjeta compacta **Física del estudio** (granulación, rampa triangular de inclinación + nivel esférico 360°, floración, flujo húmedo sobre húmedo y fricción pincel seco).
   - Menú radial rápido **Brújula de cristal** (8 sectores alrededor del cursor), panel flotante traslúcido **Imagen de referencia (`⇧⌘R`)** con estudios de valor (`Color`, `Grises`, `3 tonos`, `5 tonos`) y cuentagotas físico, y fidelidad cromática Display P3 (con soporte automático para pantallas sRGB y *dithering* TPDF en 8 bits) sobre el lienzo, pastillas, porcelana, muestras GPU y foto de referencia.
 - **14 pigmentos tradicionales calibrados + 2 tonos personalizados (`+`):** (`PB29`, `PY110`, `PBr7`, `PY3`, `PY43`, `PR254`, `PR177`, `PB28`, `PB15:3`, `PG18`, `PBr7` Siena, `PB29+PBk9`, `PV23`, `PW6`) calibrados frente a literatura espectrofotométrica publicada (trazabilidad en [`NOTICE`](./NOTICE)), organizados en 3 estuches curados (*Clásico*, *Paisaje* y *Botánico*) con códigos de índice de color (C.I.) visibles en la paleta, modo *Armonía limitada* y **2 espacios personalizados (`+`)** sintetizados a 8 bandas con 3 niveles ópticos (*Transparente*, *Semiopaco*, *Cubriente*) que hornean los *tiles* previos al reasignarse para no alterar pintura existente.
-- **18 útiles pictóricos curados** en la **Galería de útiles (`B`)** con vistas previas GPU Retina reales, 6 accesos favoritos (`1–6`), dinámica avanzada (opacidad, flujo, granulación extra, espaciado, dispersión y curva de presión), orientación completa por azimut del lápiz en pinceles planos/lengua de gato y memoria independiente de tamaño, humedad y carga:
+- **20 útiles pictóricos curados** en la **Galería de útiles (`B`)** con vistas previas GPU Retina reales, 6 accesos favoritos (`1–6`), dinámica avanzada (opacidad, flujo, granulación extra, espaciado, dispersión y curva de presión), orientación completa por azimut del lápiz en pinceles planos/lengua de gato y memoria independiente de tamaño, humedad y carga:
   - **Acuarela (10):** Pincel Redondo, Mopa / Aguada, Pincel Plano, Delineador, Lengua de Gato, Abanico, Cerda Seca, Salpicadura, Pincel de Agua y Esponja Porosa.
   - **Gouache y Tinta (3):** Gouache Cubriente, Sumi-e Caligráfico y Pluma de Tinta.
   - **Grafito y Secos (5):** Lápiz 2H, Lápiz 2B, Lápiz 6B, Carboncillo Sauce y Borrador Moldeable (actúa solo sobre grafito y medios secos sin alterar la acuarela).
@@ -43,7 +43,7 @@ Los atajos se generan desde `ShortcutsCatalog` como fuente única de verdad (men
 
 | Atajo / Gesto | Ámbito | Acción |
 | --- | --- | --- |
-| `B` | Lienzo | Abrir o cerrar la Galería de 18 útiles |
+| `B` | Lienzo | Abrir o cerrar la Galería de 20 útiles |
 | `1` – `6` | Lienzo | Cambiar entre los 6 útiles favoritos |
 | `[` / `]` | Lienzo | Reducir / aumentar tamaño del útil |
 | `⌥ (Option)` + arrastrar | Gesto | Ajustar tamaño del útil (horizontal) y agua / humedad (vertical) en vivo |
@@ -85,7 +85,7 @@ El núcleo pictórico y físico se compila en **Rust + `wgpu` (Metal)** y se enl
 .
 ├── crates/
 │   ├── engine-core/    # Kubelka-Munk 8 bandas, 14 pigmentos calibrados, NNLS, 4 soportes, perfiles ICC y propiedades espectrales
-│   ├── engine-stroke/  # Filtro 1€, suavizado circular, spline Catmull-Rom con azimut completo y emisor de los 18 útiles
+│   ├── engine-stroke/  # Filtro 1€, suavizado circular, spline Catmull-Rom con azimut completo y emisor de los 20 útiles
 │   ├── engine-media/   # Contrato MediumModule/LayerMedium, piscinas dispersas + agua f32, RB-GS SOR, Curtis §4.3 y porcelana 672×672
 │   ├── engine-gpu/     # Motor modular (engine/*, gpu_context, stroke_undo, export), cachés dispersas, LRU/LZ4, .avpp, benchmarks y goldens ΔE
 │   └── engine-ffi/     # Biblioteca estática C ABI modular (`libavpp_engine.a`, AvppStatus, TryFrom u32/u8) y cabecera (`avpp_engine.h`)
