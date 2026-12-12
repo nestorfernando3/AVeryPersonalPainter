@@ -80,6 +80,10 @@ struct ArtistKidneyPaletteShape: InsettableShape {
 
 // MARK: - AQUA • Atelier Crystal-Clear Sculpted Liquid Glass Kidney Palette
 
+/// The single studio palette. Folded, it shows up to 7 pigment wells. Unfolded (`P` or a tap on the centre), the
+/// pigments move to `PhysicalPaletteView`, attached to the sidebar, and the kidney keeps the active mixture,
+/// the water jar (`W`) and the pin, so no pigment is ever shown twice.
+///
 /// Crystal-clear transparent sculpted Liquid Glass painter's kidney palette crowning the AQUA • Atelier sidebar:
 /// - Native macOS 26 `.glassEffect(.clear, in: ArtistKidneyPaletteShape())` (smoked crystal in Dark Mode)
 ///   with multi-layered thick refractive outer/inner bevel rims and a curved top-left specular skylight ribbon
@@ -92,6 +96,8 @@ struct ArtistKidneyPaletteShape: InsettableShape {
 ///   appearing strictly on pointer hover over the crystal kidney without shifting layout height
 struct AquaKidneyPaletteView: View {
     @Bindable var model: StudioModel
+    private let onRight: Bool
+    private let paletteNamespace: Namespace.ID?
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -165,8 +171,10 @@ struct AquaKidneyPaletteView: View {
         nonmutating set { _rippleGeneration.wrappedValue = newValue }
     }
 
-    init(model: StudioModel) {
+    init(model: StudioModel, onRight: Bool = true, paletteNamespace: Namespace.ID? = nil) {
         self.model = model
+        self.onRight = onRight
+        self.paletteNamespace = paletteNamespace
     }
 
     private static let plateWidth: CGFloat = 226
@@ -355,9 +363,22 @@ struct AquaKidneyPaletteView: View {
                 updateHoverState { isHoveringPlate = hovering }
             }
             .overlay(alignment: .bottom) {
-                floatingHoverCapsule
-                    .offset(y: 11)
-                    .zIndex(20)
+                Group {
+                    if !model.isPaletteUnfolded {
+                        floatingHoverCapsule
+                    } else if let slot = activeDominantSlot {
+                        depositCapsule(slot: slot)
+                    }
+                }
+                .offset(y: 11)
+                .zIndex(20)
+            }
+            .overlay(alignment: onRight ? .topTrailing : .topLeading) {
+                if model.isPaletteUnfolded {
+                    pinButton
+                        .padding(.top, 10)
+                        .padding(onRight ? .trailing : .leading, 12)
+                }
             }
     }
 
@@ -371,27 +392,36 @@ struct AquaKidneyPaletteView: View {
             // 1. Crystal-clear transparent Liquid Glass kidney slab (smoked crystal in Dark Mode)
             crystalClearGlassBase
 
-            // 2. Organic bleeding translucent watercolor channels, scalloped blooms & tendrils
-            //    flowing seamlessly inward from each concave well into the clear center
-            watercolorOrganicWashes(wells: wells, terraceCenter: center)
-                .clipShape(ArtistKidneyPaletteShape().inset(by: 5.2))
-                .allowsHitTesting(false)
+            if !model.isPaletteUnfolded {
+                // 2. Organic bleeding translucent watercolor channels, scalloped blooms & tendrils
+                //    flowing seamlessly inward from each concave well into the clear center
+                watercolorOrganicWashes(wells: wells, terraceCenter: center)
+                    .clipShape(ArtistKidneyPaletteShape().inset(by: 5.2))
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
 
             // 3. Multi-layered thick refractive crystal outer/inner bevels + curved top-left skylight
             sculptedCrystalBevels
                 .allowsHitTesting(false)
 
-            // 4. Interactive central crystal mixing terrace tap area -> full 672×672 Porcelain Palette (P)
-            centralMixingTerraceButton(at: center)
+            if model.isPaletteUnfolded {
+                activeMixtureTerrace
+                    .transition(.opacity)
+            } else {
+                // 4. Interactive central crystal mixing terrace tap area -> unfolds the palette (P)
+                centralMixingTerraceButton(at: center)
 
-            // 5. 6–7 deeply carved concave clear-glass dishes holding 100% pure Display P3 wet pools
-            //    positioned strictly above glass layers so zero tint or blur alters pigment fidelity
-            ForEach(wells) { well in
-                concavePigmentWell(
-                    well: well,
-                    isSelected: activeDominantSlot == well.pigment.id
-                )
-                .position(well.center)
+                // 5. 6–7 deeply carved concave clear-glass dishes holding 100% pure Display P3 wet pools
+                //    positioned strictly above glass layers so zero tint or blur alters pigment fidelity
+                ForEach(wells) { well in
+                    concavePigmentWell(
+                        well: well,
+                        isSelected: activeDominantSlot == well.pigment.id
+                    )
+                    .paletteTravel(id: well.pigment.id, in: paletteNamespace)
+                    .position(well.center)
+                }
             }
         }
         .shadow(
@@ -974,8 +1004,8 @@ struct AquaKidneyPaletteView: View {
             updateHoverState { isHoveringCenterTerrace = hovering }
         }
         .position(center)
-        .help(StudioL10n.string("Abrir paleta física de porcelana (P)"))
-        .accessibilityLabel(StudioL10n.string("Abrir paleta física de porcelana"))
+        .help(StudioL10n.string("Desplegar paleta (P)"))
+        .accessibilityLabel(StudioL10n.string("Desplegar paleta (P)"))
     }
 
     // MARK: - Concave Carved Clear-Glass Dish with Wet Display P3 Watercolor Pool
@@ -1364,8 +1394,210 @@ struct AquaKidneyPaletteView: View {
         .scaleEffect(visible || reduceMotion ? 1.0 : 0.94)
         .allowsHitTesting(visible)
         .animation(reduceMotion ? .none : .easeOut(duration: 0.16), value: visible)
-        .help(StudioL10n.string("Abrir o cerrar la paleta física de porcelana (P)"))
-        .accessibilityLabel(StudioL10n.string("Paleta física de porcelana — \(model.activeRecipeTitle)"))
+        .help(StudioL10n.string("Desplegar paleta (P)"))
+        .accessibilityLabel(StudioL10n.string("Desplegar paleta — \(model.activeRecipeTitle)"))
+    }
+
+    // MARK: - Unfolded State: Active Mixture, Water Jar & Pin
+
+    private var accentForeground: Color {
+        LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast)
+    }
+
+    private var activeMixtureComponents: String {
+        model.activeRecipe.topComponents.prefix(3).compactMap { component in
+            model.pigmentMetadata(forSlot: component.slot).map {
+                "\($0.code) \(Int((component.fraction * 100).rounded()))%"
+            }
+        }
+        .joined(separator: " · ")
+    }
+
+    private var activeMixtureHelp: String {
+        let load = StudioL10n.string(
+            "Agua \(Int((model.brushWater * 100).rounded()))% · Carga \(Int((model.brushLoad * 100).rounded()))%"
+        )
+        let components = model.activeRecipe.topComponents
+        var lines = [model.activeRecipeTitle]
+        if components.count == 1, !model.activeRecipe.isCleanWater,
+           let pigment = model.pigmentMetadata(forSlot: components[0].slot) {
+            lines.append(pigment.traitCaption)
+        }
+        lines.append(load)
+        lines.append(StudioL10n.string("Plegar paleta (P)"))
+        return lines.joined(separator: "\n")
+    }
+
+    /// The kidney's own wet pool: active mixture colour, its recipe and the water jar.
+    private var activeMixtureTerrace: some View {
+        let isWater = model.activeRecipe.isCleanWater
+
+        return VStack(spacing: 7) {
+            Button {
+                NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+                model.togglePalette()
+            } label: {
+                VStack(spacing: 6) {
+                    // Pure Display P3 active recipe colour, never tinted by the glass
+                    Circle()
+                        .fill(model.activeDisplayRecipeColor)
+                        .frame(width: 66, height: 66)
+                        .overlay(
+                            Circle().fill(
+                                RadialGradient(
+                                    colors: [Color.white.opacity(0.32), Color.clear],
+                                    center: UnitPoint(x: 0.30, y: 0.25),
+                                    startRadius: 1,
+                                    endRadius: 30
+                                )
+                            )
+                        )
+                        .overlay(Circle().strokeBorder(Color.white.opacity(0.45), lineWidth: 1))
+                        .shadow(color: model.activeDisplayRecipeColor.opacity(0.35), radius: 9, y: 2)
+
+                    Text(model.activeRecipeTitle)
+                        .font(LiquidGlassTokens.Typography.bodySemibold)
+                        .foregroundStyle(.primary)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.85)
+
+                    if !isWater && !activeMixtureComponents.isEmpty {
+                        Text(activeMixtureComponents)
+                            .font(LiquidGlassTokens.Typography.monoMicro)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .lineLimit(2)
+                            .minimumScaleFactor(0.85)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.97))
+            .help(activeMixtureHelp)
+            .accessibilityLabel(StudioL10n.string("Plegar paleta — \(model.activeRecipeTitle)"))
+            .accessibilityValue(activeMixtureComponents)
+            .accessibilityAction(named: Text(StudioL10n.string("Depositar en pocillo"))) {
+                depositActiveMixture()
+            }
+            .accessibilityAction(
+                named: Text(
+                    model.isPalettePinned
+                        ? StudioL10n.string("Desfijar paleta")
+                        : StudioL10n.string("Fijar paleta")
+                )
+            ) {
+                model.isPalettePinned.toggle()
+            }
+
+            rinseButton
+        }
+        .frame(width: 140)
+        .position(x: Self.plateWidth * 0.575, y: Self.plateHeight * 0.50)
+    }
+
+    private var rinseButton: some View {
+        let water = LiquidGlassTokens.color(.wet, for: colorScheme, contrast: colorSchemeContrast)
+
+        return Button {
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+            model.rinseBrush()
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "drop.fill")
+                    .font(LiquidGlassTokens.Typography.tinySemibold)
+                Text(StudioL10n.string("Enjuagar"))
+                    .font(LiquidGlassTokens.Typography.captionSemibold)
+                    .fixedSize()
+                LiquidGlassKeycap(text: "W", isActive: false, accent: water)
+            }
+            .foregroundStyle(water)
+            .padding(.leading, 10)
+            .padding(.trailing, 6)
+            .padding(.vertical, 4)
+            .background(Capsule().fill(water.opacity(colorScheme == .dark ? 0.20 : 0.10)))
+            .overlay(Capsule().strokeBorder(water.opacity(0.45), lineWidth: 0.8))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.95))
+        .help(StudioL10n.string("Enjuaga el útil con agua limpia (carga 0%)"))
+        .accessibilityLabel(StudioL10n.string("Enjuagar"))
+    }
+
+    private func depositActiveMixture() {
+        guard let slot = activeDominantSlot else { return }
+        model.depositPigmentOnTray(slot: slot)
+    }
+
+    /// Hover action replacing the folded capsule: drops the dominant pigment onto the mixing table.
+    private func depositCapsule(slot: Int) -> some View {
+        let visible = isShowingHoverCapsule
+
+        return Button {
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+            model.depositPigmentOnTray(slot: slot)
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "arrow.down.circle.fill")
+                    .foregroundStyle(accentForeground)
+                Text(StudioL10n.string("Depositar en pocillo"))
+                    .foregroundStyle(.primary)
+                    .fixedSize()
+            }
+            .font(LiquidGlassTokens.Typography.captionSemibold)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4.5)
+            .background(hoverControlFill, in: Capsule())
+            .overlay(Capsule().strokeBorder(LiquidGlassTokens.bezelRim(for: colorScheme), lineWidth: 0.85))
+            .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.36 : 0.12), radius: 7, y: 2.5)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.95))
+        .onHover { hovering in
+            updateHoverState { isHoveringCapsule = hovering }
+        }
+        .opacity(visible ? 1 : 0)
+        .allowsHitTesting(visible)
+        .help(StudioL10n.string("Deposita una gota fresca de este pigmento directamente en la mesa de mezcla"))
+    }
+
+    private var hoverControlFill: Color {
+        colorScheme == .dark
+            ? LiquidGlassTokens.Ramp.slate155.opacity(reduceTransparency ? 0.96 : 0.88)
+            : Color.white.opacity(reduceTransparency ? 0.96 : 0.88)
+    }
+
+    /// Stays visible while pinned; otherwise it appears with the pointer over the kidney.
+    private var pinButton: some View {
+        let pinned = model.isPalettePinned
+        let visible = pinned || isShowingHoverCapsule
+
+        return Button {
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+            model.isPalettePinned.toggle()
+        } label: {
+            Image(systemName: pinned ? "pin.fill" : "pin")
+                .font(LiquidGlassTokens.Typography.captionSemibold)
+                .foregroundStyle(pinned ? accentForeground : .secondary)
+                .frame(width: 28, height: 28)
+                .background(hoverControlFill, in: Circle())
+                .overlay(
+                    Circle().strokeBorder(
+                        LiquidGlassTokens.bezelRim(for: colorScheme, accent: accentForeground, isSelected: pinned),
+                        lineWidth: pinned ? 1.05 : 0.8
+                    )
+                )
+                .contentShape(Circle())
+        }
+        .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.92))
+        .onHover { hovering in
+            updateHoverState { isHoveringCapsule = hovering }
+        }
+        .opacity(visible ? 1 : 0)
+        .allowsHitTesting(visible)
+        .help(StudioL10n.string("Mantener la paleta abierta al tocar el soporte"))
+        .accessibilityLabel(pinned ? StudioL10n.string("Desfijar paleta") : StudioL10n.string("Fijar paleta"))
+        .accessibilityAddTraits(pinned ? .isSelected : [])
     }
 
     // MARK: - Helpers

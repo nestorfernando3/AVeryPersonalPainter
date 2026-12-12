@@ -948,6 +948,45 @@ extension View {
         )
     }
 
+    /// Liquid Glass panel growing out of the studio sidebar: square on the attached edge, rounded on the free one.
+    func liquidGlassAttachedPanel(
+        sidebarOnRight: Bool,
+        cornerRadius: CGFloat = 24,
+        shadowRadius: CGFloat = 28,
+        shadowY: CGFloat = 12
+    ) -> some View {
+        let leading = sidebarOnRight ? cornerRadius : 0
+        let trailing = sidebarOnRight ? 0 : cornerRadius
+        return modifier(
+            LiquidGlassShapeModifier(
+                shape: UnevenRoundedRectangle(
+                    topLeadingRadius: leading,
+                    bottomLeadingRadius: leading,
+                    bottomTrailingRadius: trailing,
+                    topTrailingRadius: trailing,
+                    style: .continuous
+                ),
+                tone: .regular,
+                tint: nil,
+                interactive: false,
+                shadowRadius: shadowRadius,
+                shadowY: shadowY,
+                strokeWidth: 0.85
+            )
+        )
+    }
+
+    /// Lets a pigment travel between its folded kidney well and its unfolded porcelain pan.
+    /// Passing `nil` (Reduce Motion) leaves a plain cross-fade.
+    @ViewBuilder
+    func paletteTravel(id: Int, in namespace: Namespace.ID?) -> some View {
+        if let namespace {
+            matchedGeometryEffect(id: "palettePigment-\(id)", in: namespace, properties: .position)
+        } else {
+            self
+        }
+    }
+
     /// Floating Liquid Glass capsule (Top Bar clusters, HUD pills, toasts, recovery banner, mode hints).
     func liquidGlassCapsule(
         tone: LiquidGlassTone = .regular,

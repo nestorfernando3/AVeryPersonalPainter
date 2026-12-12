@@ -194,7 +194,7 @@ private struct RadialDismissBackdropView: NSViewRepresentable {
 /// barrel / secondary click:
 /// 0 (N, -90°): Deshacer · 1 (NE, -45°): Útil reciente 1 · 2 (E, 0°): Vaso / Agua limpia ·
 /// 3 (SE, +45°): Útil reciente 2 · 4 (S, +90°): Secar · 5 (SW, +135°): Útil reciente 3 ·
-/// 6 (W, 180°): Paleta física · 7 (NW, -135°): Dinámica del útil.
+/// 6 (W, 180°): Paleta · 7 (NW, -135°): Dinámica del útil.
 struct RadialMenuView: View {
     let model: StudioModel
     let center: CGPoint
@@ -319,13 +319,13 @@ struct RadialMenuView: View {
                 isDisabled: false,
                 action: { model.selectTool(tool3) }
             ),
-            // 6 (W, 180°): Paleta física
+            // 6 (W, 180°): Paleta
             RadialMenuItem(
                 id: 6,
                 title: StudioL10n.string("Paleta"),
                 hintBadge: "P",
                 iconKind: .sfSymbol("paintpalette", activeSymbol: "paintpalette.fill"),
-                isHighlighted: model.isPaletteOpen,
+                isHighlighted: model.isPaletteUnfolded,
                 isDisabled: false,
                 action: { model.togglePalette() }
             ),

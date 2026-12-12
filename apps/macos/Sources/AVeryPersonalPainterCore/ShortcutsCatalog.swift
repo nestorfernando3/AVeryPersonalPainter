@@ -255,8 +255,8 @@ public enum ShortcutsCatalog {
                 id: .togglePalette,
                 category: .paletteAndPhysics,
                 displayKeys: "P",
-                menuTitle: StudioL10n.string("Paleta física (P)"),
-                guideLabel: StudioL10n.string("Mostrar u ocultar la Paleta física y porcelana"),
+                menuTitle: StudioL10n.string("Paleta (P)"),
+                guideLabel: StudioL10n.string("Desplegar o plegar la paleta"),
                 canvasBinding: .singleCharacter("p")
             ),
             StudioShortcutEntry(

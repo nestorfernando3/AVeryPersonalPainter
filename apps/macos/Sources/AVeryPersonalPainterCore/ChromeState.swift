@@ -419,8 +419,19 @@ public final class ChromeState {
         }
     }
 
+    /// `true` while the single studio palette shows its unfolded state (pigment case + mixing table).
+    /// A pinned palette sitting behind the brush gallery counts as folded, so its pigments stay reachable.
+    public var isPaletteUnfolded: Bool {
+        isPaletteOpen && !isBrushGalleryOpen
+    }
+
     public func togglePalette(onOpened: (() -> Void)? = nil) {
         performStudioAnimation(.snappy(duration: 0.20)) {
+            if isPaletteOpen && isBrushGalleryOpen {
+                isBrushGalleryOpen = false
+                onOpened?()
+                return
+            }
             isPaletteOpen.toggle()
             if isPaletteOpen {
                 isFocusMode = false
