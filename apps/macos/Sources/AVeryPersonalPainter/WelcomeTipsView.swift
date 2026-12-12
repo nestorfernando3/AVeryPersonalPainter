@@ -6,6 +6,7 @@ import SwiftUI
 struct WelcomeTipsView: View {
     @Bindable var model: StudioModel
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     private struct Tip: Identifiable {
         let id: Int
@@ -44,7 +45,7 @@ struct WelcomeTipsView: View {
     }
 
     var body: some View {
-        let accent = LiquidGlassTokens.accentForeground(for: colorScheme)
+        let accent = LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast)
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(StudioL10n.string("Bienvenida al estudio"))

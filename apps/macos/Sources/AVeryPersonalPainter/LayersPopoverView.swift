@@ -8,10 +8,11 @@ import SwiftUI
 struct LayersPopoverView: View {
     @Bindable var model: StudioModel
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @FocusState private var focusedRenamingLayerID: UInt64?
 
     private var accentForeground: Color {
-        LiquidGlassTokens.accentForeground(for: colorScheme)
+        LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast)
     }
 
     private var activeLayer: LayerItem? {
@@ -50,7 +51,7 @@ struct LayersPopoverView: View {
 
             // Subtle VRAM/budget advisory per Issue #12
             if model.showsLayerMemoryAdvisory {
-                let advisoryAmber = LiquidGlassTokens.Palette.warningAmber(for: colorScheme)
+                let advisoryAmber = LiquidGlassTokens.Palette.warningAmber(for: colorScheme, contrast: colorSchemeContrast)
                 HStack(alignment: .top, spacing: 7) {
                     Image(systemName: "info.circle")
                         .font(LiquidGlassTokens.Typography.iconSmall)
@@ -124,7 +125,7 @@ struct LayersPopoverView: View {
                         physicalActionButton(
                             StudioL10n.string("Mojar capa"),
                             symbol: "humidity.fill",
-                            iconTint: LiquidGlassTokens.Palette.wetActive(for: colorScheme)
+                            iconTint: LiquidGlassTokens.Palette.wetActive(for: colorScheme, contrast: colorSchemeContrast)
                         ) {
                             model.wetEntireSupport()
                         }
@@ -223,11 +224,11 @@ struct LayersPopoverView: View {
         let rowSecondary: Color = colorScheme == .dark
             ? Color.primary.opacity(isActive ? 0.82 : 0.76)
             : Color.secondary
-        let lockedTint = LiquidGlassTokens.Palette.warningAmber(for: colorScheme)
+        let lockedTint = LiquidGlassTokens.Palette.warningAmber(for: colorScheme, contrast: colorSchemeContrast)
         let unlockedTint: Color = colorScheme == .dark
             ? Color.primary.opacity(isActive ? 0.80 : 0.76)
             : Color.secondary.opacity(0.65)
-        let accentFg = LiquidGlassTokens.accentForeground(for: colorScheme)
+        let accentFg = LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast)
         let opacityPct = Int((layer.opacity * 100).rounded())
 
         return HStack(spacing: 7) {
@@ -430,11 +431,9 @@ struct LayersPopoverView: View {
         case .normal:
             Color.secondary
         case .multiplyGlaze:
-            colorScheme == .dark
-                ? Color(.displayP3, red: 0.72, green: 0.58, blue: 0.98, opacity: 1.0)
-                : Color(.displayP3, red: 0.42, green: 0.24, blue: 0.74, opacity: 1.0)
+            LiquidGlassTokens.color(.glaze, for: colorScheme)
         case .screenLight:
-            LiquidGlassTokens.Palette.warningAmber(for: colorScheme)
+            LiquidGlassTokens.Palette.warningAmber(for: colorScheme, contrast: colorSchemeContrast)
         }
     }
 
@@ -454,9 +453,9 @@ struct LayersPopoverView: View {
         case .dry:
             dryTint
         case .wetActive:
-            LiquidGlassTokens.Palette.wetActive(for: colorScheme)
+            LiquidGlassTokens.Palette.wetActive(for: colorScheme, contrast: colorSchemeContrast)
         case .wetPaused:
-            LiquidGlassTokens.Palette.warningAmber(for: colorScheme)
+            LiquidGlassTokens.Palette.warningAmber(for: colorScheme, contrast: colorSchemeContrast)
         }
         return HStack(spacing: 3.5) {
             Circle()
@@ -652,6 +651,7 @@ private struct LayerCompactIconButton: View {
     let action: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var _isHovered = SwiftUI.State<Bool>(initialValue: false)
@@ -662,7 +662,7 @@ private struct LayerCompactIconButton: View {
 
     var body: some View {
         let dark = colorScheme == .dark
-        let destructiveTint = LiquidGlassTokens.Palette.destructive(for: colorScheme)
+        let destructiveTint = LiquidGlassTokens.Palette.destructive(for: colorScheme, contrast: colorSchemeContrast)
         let activeHover = isHovered && !disabled
         let hoverAccent = destructive ? destructiveTint : accent
         let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)

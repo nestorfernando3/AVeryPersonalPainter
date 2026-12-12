@@ -37,12 +37,9 @@
 "Abrir nivel de gravedad 360°" = "Abrir nivel de gravedad 360°";
 "Abrir nivel de inclinación / gravedad 360°" = "Abrir nivel de inclinación / gravedad 360°";
 "Abrir o cerrar la Galería de 18 útiles" = "Abrir o cerrar la Galería de 18 útiles";
-"Abrir o cerrar la paleta física de porcelana (P)" = "Abrir o cerrar la paleta física de porcelana (P)";
 "Abrir obra" = "Abrir obra";
 "Abrir obra .avpp…" = "Abrir obra .avpp…";
 "Abrir otro archivo…" = "Abrir otro archivo…";
-"Abrir paleta física de porcelana" = "Abrir paleta física de porcelana";
-"Abrir paleta física de porcelana (P)" = "Abrir paleta física de porcelana (P)";
 "Abrir preferencias del estudio" = "Abrir preferencias del estudio";
 "Abrir reciente" = "Abrir reciente";
 "Acerca de AVeryPersonalPainter" = "Acerca de AVeryPersonalPainter";
@@ -132,8 +129,6 @@
 "Cerrar menú radial, dinámica del útil, galería o paleta" = "Cerrar menú radial, dinámica del útil, galería o paleta";
 "Cerrar menú rápido" = "Cerrar menú rápido";
 "Cerrar menú rápido (Esc)" = "Cerrar menú rápido (Esc)";
-"Cerrar paleta física" = "Cerrar paleta física";
-"Cerrar paleta física (P)" = "Cerrar paleta física (P)";
 "Cerrar panel flotante (Esc)" = "Cerrar panel flotante (Esc)";
 "Cerrar ventana" = "Cerrar ventana";
 "Cerrar ventana activa" = "Cerrar ventana activa";
@@ -184,7 +179,7 @@
 "Desbloquear capa activa" = "Desbloquear capa activa";
 "Descartar" = "Descartar";
 "Descartar copia dañada" = "Descartar copia dañada";
-"Desfijar paleta física" = "Desfijar paleta física";
+"Desfijar paleta" = "Desfijar paleta";
 "Deshacer" = "Deshacer";
 "Deshacer (⌘Z)" = "Deshacer (⌘Z)";
 "Deshacer última acción" = "Deshacer última acción";
@@ -192,6 +187,10 @@
 "Deshecho" = "Deshecho";
 "Desplazar el soporte" = "Desplazar el soporte";
 "Desplazar el soporte (con el lienzo enfocado)" = "Desplazar el soporte (con el lienzo enfocado)";
+"Desplegar o plegar la paleta" = "Desplegar o plegar la paleta";
+"Desplegar o plegar la paleta y su mesa de mezcla (P)" = "Desplegar o plegar la paleta y su mesa de mezcla (P)";
+"Desplegar paleta (P)" = "Desplegar paleta (P)";
+"Desplegar paleta — %@" = "Desplegar paleta — %@";
 "Diestro" = "Diestro";
 "Diestro (útiles izq. · estudio der.)" = "Diestro (útiles izq. · estudio der.)";
 "Dilución de pigmento" = "Dilución de pigmento";
@@ -233,6 +232,7 @@
 "Empezar a pintar" = "Empezar a pintar";
 "Enjuaga el pincel" = "Enjuaga el pincel";
 "Enjuaga el útil con agua limpia (carga 0%)" = "Enjuaga el útil con agua limpia (carga 0%)";
+"Enjuagar" = "Enjuagar";
 "Enjuagar el útil pictórico en el vaso de agua (W)" = "Enjuagar el útil pictórico en el vaso de agua (W)";
 "Enjuagar pincel, secar capa, pausar secado, humedecer soporte o mapa de humedad" = "Enjuagar pincel, secar capa, pausar secado, humedecer soporte o mapa de humedad";
 "Enjuagar útil en vaso (W)" = "Enjuagar útil en vaso (W)";
@@ -277,13 +277,11 @@
 "Exportar time-lapse" = "Exportar time-lapse";
 "FORMATO DEL PLIEGO" = "FORMATO DEL PLIEGO";
 "Favorito tecla %lld" = "Favorito tecla %lld";
-"Fijada" = "Fijada";
 "Fijado en favoritos (tecla %lld)" = "Fijado en favoritos (tecla %lld)";
-"Fijar" = "Fijar";
 "Fijar %@ en favoritos" = "Fijar %@ en favoritos";
 "Fijar %@ en los 6 favoritos" = "Fijar %@ en los 6 favoritos";
 "Fijar en favoritos" = "Fijar en favoritos";
-"Fijar paleta física" = "Fijar paleta física";
+"Fijar paleta" = "Fijar paleta";
 "Fino" = "Fino";
 "Firme" = "Firme";
 "Floración de pigmento" = "Floración de pigmento";
@@ -400,7 +398,6 @@
 "Lápiz 2H" = "Lápiz 2H";
 "Lápiz 6B" = "Lápiz 6B";
 "Látex líquido · reserva los blancos del papel" = "Látex líquido · reserva los blancos del papel";
-"MEZCLAS GUARDADAS" = "MEZCLAS GUARDADAS";
 "Mantener la paleta abierta al tocar el soporte" = "Mantener la paleta abierta al tocar el soporte";
 "Mantiene el agua activa sin evaporarse para mezclas húmedo sobre húmedo" = "Mantiene el agua activa sin evaporarse para mezclas húmedo sobre húmedo";
 "Mantén pulsada la tecla I y haz clic sobre el soporte" = "Mantén pulsada la tecla I y haz clic sobre el soporte";
@@ -417,6 +414,7 @@
 "Mezcla · %@" = "Mezcla · %@";
 "Mezclar" = "Mezclar";
 "Mezclar con pincel" = "Mezclar con pincel";
+"Mezclas guardadas" = "Mezclas guardadas";
 "Mina blanda oscura · bruñido satinado al presionar" = "Mina blanda oscura · bruñido satinado al presionar";
 "Mina dura · encaje fino bajo veladuras de acuarela" = "Mina dura · encaje fino bajo veladuras de acuarela";
 "Modo %@. Receta activa: %@" = "Modo %@. Receta activa: %@";
@@ -431,14 +429,11 @@
 "Mopa" = "Mopa";
 "Mopa / Aguada" = "Mopa / Aguada";
 "Mostrar HUD de telemetría" = "Mostrar HUD de telemetría";
-"Mostrar Paleta física (P)" = "Mostrar Paleta física (P)";
 "Mostrar capa" = "Mostrar capa";
 "Mostrar capa %@" = "Mostrar capa %@";
 "Mostrar capa activa" = "Mostrar capa activa";
 "Mostrar esta guía de atajos" = "Mostrar esta guía de atajos";
 "Mostrar u ocultar imagen de referencia" = "Mostrar u ocultar imagen de referencia";
-"Mostrar u ocultar la Paleta de Porcelana y mesa de mezcla (P)" = "Mostrar u ocultar la Paleta de Porcelana y mesa de mezcla (P)";
-"Mostrar u ocultar la Paleta física y porcelana" = "Mostrar u ocultar la Paleta física y porcelana";
 "Motor gráfico detenido por seguridad" = "Motor gráfico detenido por seguridad";
 "Motor gráfico no conectado" = "Motor gráfico no conectado";
 "Motor gráfico recreado" = "Motor gráfico recreado";
@@ -489,7 +484,6 @@
 "Obra guardada" = "Obra guardada";
 "Obra sin título" = "Obra sin título";
 "Ocre" = "Ocre";
-"Ocultar Paleta física (P)" = "Ocultar Paleta física (P)";
 "Ocultar capa" = "Ocultar capa";
 "Ocultar capa %@" = "Ocultar capa %@";
 "Ocultar capa activa" = "Ocultar capa activa";
@@ -499,7 +493,6 @@
 "Operación completada" = "Operación completada";
 "Oscuro neutro" = "Oscuro neutro";
 "Otras configuraciones" = "Otras configuraciones";
-"PALETA FÍSICA · GODETE DE PORCELANA" = "PALETA FÍSICA · GODETE DE PORCELANA";
 "PALETA, AGUA Y FÍSICA" = "PALETA, AGUA Y FÍSICA";
 "PINCELES Y TRAZO" = "PINCELES Y TRAZO";
 "PNG 16-bit · Display P3" = "PNG 16-bit · Display P3";
@@ -509,8 +502,6 @@
 "Paisaje" = "Paisaje";
 "Paleta" = "Paleta";
 "Paleta (P)" = "Paleta (P)";
-"Paleta física (P)" = "Paleta física (P)";
-"Paleta física de porcelana — %@" = "Paleta física de porcelana — %@";
 "Panel en nivel normal" = "Panel en nivel normal";
 "Panel flotante siempre visible" = "Panel flotante siempre visible";
 "Pantalla · Luz" = "Pantalla · Luz";
@@ -535,6 +526,8 @@
 "Pinta con agua real" = "Pinta con agua real";
 "Pirrol" = "Pirrol";
 "Plano" = "Plano";
+"Plegar paleta (P)" = "Plegar paleta (P)";
+"Plegar paleta — %@" = "Plegar paleta — %@";
 "Plumilla" = "Plumilla";
 "Plumilla de Tinta" = "Plumilla de Tinta";
 "Pocillo %lld" = "Pocillo %lld";

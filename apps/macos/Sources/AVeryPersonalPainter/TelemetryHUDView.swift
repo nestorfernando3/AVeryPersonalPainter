@@ -5,6 +5,7 @@ import SwiftUI
 struct TelemetryHUDView: View {
     let model: StudioModel
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     var body: some View {
         let t = model.telemetry
@@ -31,7 +32,7 @@ struct TelemetryHUDView: View {
                     reservoirMeter(
                         label: StudioL10n.string("Agua"),
                         value: model.selectedTool == .absorbentSponge ? 0.0 : t.brushWaterRemaining,
-                        tint: LiquidGlassTokens.Palette.wetActive(for: colorScheme)
+                        tint: LiquidGlassTokens.Palette.wetActive(for: colorScheme, contrast: colorSchemeContrast)
                     )
                     reservoirMeter(
                         label: StudioL10n.string("Pigmento"),
@@ -90,11 +91,11 @@ struct TelemetryHUDView: View {
     private func wetDotColor(_ status: WetStatus) -> Color {
         switch status {
         case .dry:
-            LiquidGlassTokens.Palette.dryNeutral(for: colorScheme)
+            LiquidGlassTokens.Palette.dryNeutral(for: colorScheme, contrast: colorSchemeContrast)
         case .wetActive:
-            LiquidGlassTokens.Palette.wetActive(for: colorScheme)
+            LiquidGlassTokens.Palette.wetActive(for: colorScheme, contrast: colorSchemeContrast)
         case .wetPaused:
-            LiquidGlassTokens.Palette.warningAmber(for: colorScheme)
+            LiquidGlassTokens.Palette.warningAmber(for: colorScheme, contrast: colorSchemeContrast)
         }
     }
 }
@@ -103,6 +104,7 @@ struct TelemetryHUDView: View {
 struct ViewportStatusPill: View {
     let model: StudioModel
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     var body: some View {
         HStack(spacing: 8) {
@@ -123,7 +125,7 @@ struct ViewportStatusPill: View {
                     systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right"
                 )
                 .font(LiquidGlassTokens.Typography.captionMedium)
-                .foregroundStyle(LiquidGlassTokens.accentForeground(for: colorScheme))
+                .foregroundStyle(LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast))
             }
 
             Button {

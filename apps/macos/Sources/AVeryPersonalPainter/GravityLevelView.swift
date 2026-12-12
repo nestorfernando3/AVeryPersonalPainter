@@ -20,6 +20,7 @@ private final class GravityDeadzoneTracker {
 struct GravityLevelView: View {
     let model: StudioModel
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var isDialFocused: Bool
 
@@ -32,7 +33,7 @@ struct GravityLevelView: View {
     }
 
     var body: some View {
-        let flowAccent = LiquidGlassTokens.accentForeground(for: colorScheme)
+        let flowAccent = LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast)
         let center = CGPoint(x: dialDiameter * 0.5, y: dialDiameter * 0.5)
         let cardinalInset: CGFloat = 8.5
 

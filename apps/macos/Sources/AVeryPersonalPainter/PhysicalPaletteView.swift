@@ -2,24 +2,31 @@ import AVeryPersonalPainterCore
 import AppKit
 import SwiftUI
 
-/// Museum-grade ergonomic horizontal floating Liquid Glass Porcelain Godete (`676 pt` wide) that
-/// hugs its content vertically with zero dead space while preserving 100 % Display P3 color fidelity
-/// on every pigment half-pan, the `672×672` porcelain mixing tray, and all 8 ceramic mini-wells:
-/// - Left Column (`276 pt`): Curated Estuche de pigmentos (Clásico / Paisaje / Botánico) with
-///   traveling glass lens tabs, draggable sculpted porcelain pans, Active Recipe Card, and crystal
-///   glass Vaso de agua (`W`).
-/// - Right Column (`356 pt`): Mesa de Mezcla de Porcelana with 4 tactile traveling-lens mixing
-///   modes, untouched 1:1 SQUARE `336×336 pt` Retina (`672×672`) ceramic surface, and the 8
-///   glazed-ceramic Saved Mixture mini-wells strip directly underneath.
+/// Unfolded half of the single studio palette. It grows out of the sidebar while the kidney
+/// (`AquaKidneyPaletteView`) keeps the active mixture, the water jar and the pin:
+/// - Pigment column (`276 pt`): Estuche de pigmentos (Clásico / Paisaje / Botánico), draggable porcelain
+///   pans and the 8 saved mixtures in two rows.
+/// - Mixing column (`356 pt`): 4 mixing modes over the 1:1 `336×336 pt` Retina (`672×672`) porcelain table.
+/// Pigment swatches and the mixing table keep 100 % Display P3 fidelity.
 struct PhysicalPaletteView: View {
     @Bindable var model: StudioModel
     var maxAvailableHeight: CGFloat = 760
+    var sidebarOnRight: Bool = true
+    var paletteNamespace: Namespace.ID?
+
+    private static let panelWidth: CGFloat = 689
+
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var isRenameFieldFocused: Bool
 
     private var panColumns: [GridItem] {
         Array(repeating: GridItem(.flexible(), spacing: 6), count: 5)
+    }
+
+    private var savedMixtureColumns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: 8), count: StudioModel.savedMixtureSlotCount / 2)
     }
 
     var body: some View {
@@ -30,9 +37,9 @@ struct PhysicalPaletteView: View {
             ScrollView(.vertical, showsIndicators: false) {
                 paletteContent
             }
-            .frame(width: 676, height: maxAvailableHeight)
+            .frame(width: Self.panelWidth, height: maxAvailableHeight)
         }
-        .liquidGlassPanel(cornerRadius: 24, tone: .regular, interactive: false, shadowRadius: 28, shadowY: 12)
+        .liquidGlassAttachedPanel(sidebarOnRight: sidebarOnRight)
         .onAppear {
             model.refreshMixingTrayImage()
         }
@@ -42,119 +49,25 @@ struct PhysicalPaletteView: View {
     }
 
     private var paletteContent: some View {
-        VStack(alignment: .leading, spacing: 11) {
-            headerBar
+        HStack(alignment: .top, spacing: 14) {
+            leftPigmentColumn
+                .frame(width: 276)
 
-            LiquidGlassDivider(.horizontal)
+            LiquidGlassDivider(.vertical(height: nil))
 
-            HStack(alignment: .top, spacing: 14) {
-                leftPigmentColumn
-                    .frame(width: 276)
-
-                LiquidGlassDivider(.vertical(height: nil))
-
-                rightPorcelainColumn
-                    .frame(width: 356)
-            }
-            .fixedSize(horizontal: false, vertical: true)
+            rightPorcelainColumn
+                .frame(width: 356)
         }
+        .fixedSize(horizontal: false, vertical: true)
         .padding(14)
-        .frame(width: 676)
-    }
-
-    // MARK: - Top Header
-
-    private var terracottaForeground: Color {
-        colorScheme == .dark
-            ? Color(.displayP3, red: 1.0, green: 0.64, blue: 0.48, opacity: 1.0)
-            : AtelierPalette.warmTerracotta
+        .frame(width: Self.panelWidth)
     }
 
     private var accentForeground: Color {
-        LiquidGlassTokens.accentForeground(for: colorScheme)
+        LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast)
     }
 
-    private var headerBar: some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: "paintpalette.fill")
-                    .font(LiquidGlassTokens.Typography.labelSemibold)
-                    .foregroundStyle(terracottaForeground)
-                Text(StudioL10n.string("PALETA FÍSICA · GODETE DE PORCELANA"))
-                    .font(LiquidGlassTokens.Typography.sectionHeader)
-                    .tracking(0.85)
-                    .foregroundStyle(.secondary)
-            }
-
-            Spacer()
-
-            Button {
-                NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
-                model.isPalettePinned.toggle()
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: model.isPalettePinned ? "pin.fill" : "pin")
-                        .font(LiquidGlassTokens.Typography.captionSemibold)
-                    Text(model.isPalettePinned ? StudioL10n.string("Fijada") : StudioL10n.string("Fijar"))
-                        .font(LiquidGlassTokens.Typography.captionMedium)
-                }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4)
-                .background(
-                    Capsule()
-                        .fill(
-                            LiquidGlassTokens.innerCardFill(
-                                for: colorScheme,
-                                isSelected: model.isPalettePinned,
-                                accent: accentForeground
-                            )
-                        )
-                )
-                .overlay(
-                    Capsule()
-                        .strokeBorder(
-                            LiquidGlassTokens.bezelRim(
-                                for: colorScheme,
-                                accent: accentForeground,
-                                isSelected: model.isPalettePinned
-                            ),
-                            lineWidth: model.isPalettePinned ? 0.95 : 0.7
-                        )
-                )
-                .foregroundStyle(model.isPalettePinned ? accentForeground : .secondary)
-            }
-            .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.94))
-            .help(StudioL10n.string("Mantener la paleta abierta al tocar el soporte"))
-            .accessibilityLabel(
-                model.isPalettePinned
-                    ? StudioL10n.string("Desfijar paleta física")
-                    : StudioL10n.string("Fijar paleta física")
-            )
-            .accessibilityAddTraits(model.isPalettePinned ? .isSelected : [])
-
-            Button {
-                model.togglePalette()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(LiquidGlassTokens.Typography.captionSemibold)
-                    .foregroundStyle(.secondary)
-                    .frame(width: 24, height: 24)
-                    .background(
-                        Circle()
-                            .fill(LiquidGlassTokens.innerCardFill(for: colorScheme))
-                    )
-                    .overlay(
-                        Circle()
-                            .strokeBorder(LiquidGlassTokens.bezelRim(for: colorScheme), lineWidth: 0.7)
-                    )
-            }
-            .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.92))
-            .help(StudioL10n.string("Cerrar paleta física (P)"))
-            .accessibilityLabel(StudioL10n.string("Cerrar paleta física"))
-        }
-    }
-
-    // MARK: - Left Column (276 pt): Estuche de Pigmentos + Active Recipe + Crystal Vaso de Agua
+    // MARK: - Pigment Column (276 pt): Estuche de Pigmentos + 8 Saved Ceramic Mini-Wells
 
     private var leftPigmentColumn: some View {
         VStack(alignment: .leading, spacing: 11) {
@@ -239,18 +152,14 @@ struct PhysicalPaletteView: View {
                 }
             }
 
-            // Active Recipe Summary Card + 1-click deposit into porcelain well
-            activeRecipeSummaryCard
-
-            // Crystal glass Vaso de agua (W)
-            waterJarCard
+            savedMixturesStrip
         }
     }
 
     private var limitedHarmonyTogglePill: some View {
         let enabled = model.isLimitedHarmonyEnabled
         let activeTint: Color = colorScheme == .dark
-            ? Color(.displayP3, red: 0.96, green: 0.72, blue: 0.30, opacity: 1.0)
+            ? LiquidGlassTokens.Ramp.amber630
             : AtelierPalette.warmTerracotta
 
         return Button {
@@ -306,7 +215,7 @@ struct PhysicalPaletteView: View {
         let isDimmedByHarmony = harmonyEnabled && !inHarmony
         let showsHarmonyRing = harmonyEnabled && inHarmony && !isSelected
         let harmonyRingColor: Color = colorScheme == .dark
-            ? Color(.displayP3, red: 0.96, green: 0.74, blue: 0.34, opacity: 0.72)
+            ? LiquidGlassTokens.Ramp.amber650.opacity(0.72)
             : AtelierPalette.amberUnsaved.opacity(0.72)
 
         return Button {
@@ -321,7 +230,7 @@ struct PhysicalPaletteView: View {
                             LinearGradient(
                                 colors: colorScheme == .dark
                                     ? [Color.white.opacity(0.14), Color.black.opacity(0.28)]
-                                    : [AtelierPalette.porcelainLight, Color(.displayP3, red: 0.88, green: 0.86, blue: 0.83, opacity: 1.0)],
+                                    : [AtelierPalette.porcelainLight, LiquidGlassTokens.Ramp.amber855],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
                             )
@@ -375,6 +284,7 @@ struct PhysicalPaletteView: View {
                     }
                 }
                 .frame(height: 38)
+                .paletteTravel(id: pigment.id, in: paletteNamespace)
 
                 VStack(spacing: 1) {
                     Text(pigment.shortDisplayName)
@@ -434,116 +344,7 @@ struct PhysicalPaletteView: View {
             .background(Color.black.opacity(0.48), in: RoundedRectangle(cornerRadius: 3, style: .continuous))
     }
 
-    private var activeRecipeSummaryCard: some View {
-        let comps = model.activeRecipe.topComponents
-        let activeDominant = model.activeRecipe.isCleanWater ? nil : model.activeRecipe.dominantSlot
-
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .top, spacing: 10) {
-                // Pure Display P3 active recipe orb
-                Circle()
-                    .fill(model.activeDisplayRecipeColor)
-                    .frame(width: 34, height: 34)
-                    .overlay(
-                        Circle()
-                            .fill(
-                                RadialGradient(
-                                    colors: [Color.white.opacity(0.32), Color.clear],
-                                    center: UnitPoint(x: 0.30, y: 0.25),
-                                    startRadius: 1,
-                                    endRadius: 16
-                                )
-                            )
-                    )
-                    .overlay(
-                        Circle()
-                            .strokeBorder(Color.white.opacity(0.45), lineWidth: 0.9)
-                    )
-                    .shadow(color: model.activeDisplayRecipeColor.opacity(0.35), radius: 4, y: 1.5)
-
-                VStack(alignment: .leading, spacing: 2.5) {
-                    Text(model.activeRecipeTitle)
-                        .font(LiquidGlassTokens.Typography.bodySemibold)
-                        .foregroundStyle(.primary)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    if let dom = activeDominant, comps.count <= 1, let meta = model.pigmentMetadata(forSlot: dom) {
-                        Text(meta.traitCaption)
-                            .font(LiquidGlassTokens.Typography.micro)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                            .fixedSize(horizontal: false, vertical: true)
-                    } else {
-                        Text(StudioL10n.string("Agua \(Int((model.brushWater * 100).rounded()))% · Carga \(Int((model.brushLoad * 100).rounded()))%"))
-                            .font(LiquidGlassTokens.Typography.monoCaption)
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                Spacer(minLength: 0)
-            }
-
-            if !model.activeRecipe.isCleanWater && !comps.isEmpty {
-                HStack(spacing: 5) {
-                    ForEach(comps.prefix(3), id: \.slot) { comp in
-                        if let meta = model.pigmentMetadata(forSlot: comp.slot) {
-                            HStack(spacing: 4) {
-                                Circle()
-                                    .fill(meta.swatchColor)
-                                    .frame(width: 7, height: 7)
-                                Text("\(meta.code) \(Int((comp.fraction * 100).rounded()))%")
-                                    .font(LiquidGlassTokens.Typography.monoMicro)
-                                    .monospacedDigit()
-                            }
-                            .padding(.horizontal, 6.5)
-                            .padding(.vertical, 3)
-                            .background(
-                                Capsule()
-                                    .fill(LiquidGlassTokens.Palette.neutralBadgeFill(for: colorScheme))
-                            )
-                        }
-                    }
-                    Spacer(minLength: 0)
-                }
-            }
-
-            if let dom = activeDominant {
-                Button {
-                    NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
-                    model.depositPigmentOnTray(slot: dom)
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "arrow.down.right.circle.fill")
-                            .font(LiquidGlassTokens.Typography.compactMedium)
-                            .foregroundStyle(accentForeground)
-                        Text(StudioL10n.string("Depositar en pocillo"))
-                            .font(LiquidGlassTokens.Typography.captionSemibold)
-                            .foregroundStyle(.primary)
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, 8.5)
-                    .padding(.vertical, 5.5)
-                    .liquidGlassCard(cornerRadius: 8.5)
-                }
-                .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.97))
-                .help(StudioL10n.string("Deposita una gota fresca de este pigmento directamente en la mesa de mezcla"))
-            }
-        }
-        .padding(9.5)
-        .liquidGlassCard(cornerRadius: 13)
-    }
-
-    private var waterJarCard: some View {
-        WaterJarCrystalCard {
-            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
-            model.rinseBrush()
-        }
-    }
-
-    // MARK: - Right Column (356 pt): Mesa de Mezcla de Porcelana + 8 Saved Ceramic Mini-Wells
+    // MARK: - Mixing Column (356 pt): Mesa de Mezcla de Porcelana
 
     private var rightPorcelainColumn: some View {
         VStack(alignment: .leading, spacing: 9) {
@@ -610,7 +411,7 @@ struct PhysicalPaletteView: View {
                             LinearGradient(
                                 colors: colorScheme == .dark
                                     ? [Color.white.opacity(0.14), Color.black.opacity(0.32)]
-                                    : [Color.white.opacity(0.96), Color(.displayP3, red: 0.90, green: 0.89, blue: 0.86, opacity: 1.0)],
+                                    : [Color.white.opacity(0.96), LiquidGlassTokens.Ramp.amber880],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
                             )
@@ -637,32 +438,15 @@ struct PhysicalPaletteView: View {
                 Spacer(minLength: 0)
             }
 
-            // Sleek Tira de mezclas guardadas: 8 circular glazed-ceramic mini-wells + Guardar mezcla (+)
-            savedMixturesStrip
-
-            // Full non-truncated contextual active mode hint
-            HStack(alignment: .top, spacing: 5) {
-                Image(systemName: model.mixingTrayMode.symbolName)
-                    .font(LiquidGlassTokens.Typography.micro)
-                    .foregroundStyle(.secondary)
-                    .padding(.top, 1.5)
-                Text(model.mixingTrayMode.hintText)
-                    .font(LiquidGlassTokens.Typography.micro)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(.horizontal, 4)
         }
     }
 
     private var savedMixturesStrip: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text(StudioL10n.string("MEZCLAS GUARDADAS"))
-                    .font(LiquidGlassTokens.Typography.tinySemibold)
-                    .tracking(0.8)
-                    .foregroundStyle(.secondary)
+                Text(StudioL10n.string("Mezclas guardadas"))
+                    .font(LiquidGlassTokens.Typography.bodySemibold)
+                    .foregroundStyle(.primary)
                 Spacer()
                 Button {
                     NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
@@ -692,7 +476,7 @@ struct PhysicalPaletteView: View {
                 .help(StudioL10n.string("Guardar la receta de pigmentos activa en un pocillo cerámico"))
             }
 
-            HStack(spacing: 8) {
+            LazyVGrid(columns: savedMixtureColumns, spacing: 8) {
                 ForEach(0..<StudioModel.savedMixtureSlotCount, id: \.self) { idx in
                     savedMixtureMiniWell(index: idx)
                 }
@@ -832,7 +616,7 @@ struct PhysicalPaletteView: View {
         guard selected else { return .secondary }
         let cerulean: Color = colorScheme == .dark ? accentForeground : AtelierPalette.ceruleanWet
         let warmAmber: Color = colorScheme == .dark
-            ? Color(.displayP3, red: 1.0, green: 0.80, blue: 0.34, opacity: 1.0)
+            ? LiquidGlassTokens.Ramp.amber670
             : AtelierPalette.amberUnsaved
         switch mode {
         case .mixBrush: return model.activeRecipe.isCleanWater ? cerulean : model.activeDisplayRecipeColor
@@ -845,7 +629,7 @@ struct PhysicalPaletteView: View {
     private func modeBorderColor(_ mode: MixingTrayModeChoice) -> Color {
         let cerulean: Color = colorScheme == .dark ? accentForeground : AtelierPalette.ceruleanWet
         let warmAmber: Color = colorScheme == .dark
-            ? Color(.displayP3, red: 1.0, green: 0.80, blue: 0.34, opacity: 1.0)
+            ? LiquidGlassTokens.Ramp.amber670
             : AtelierPalette.amberUnsaved
         switch mode {
         case .mixBrush: return accentForeground
@@ -856,156 +640,8 @@ struct PhysicalPaletteView: View {
     }
 }
 
-// MARK: - Crystal Vaso de Agua Card & Hover-Polished Ceramic Mini-Well
+// MARK: - Hover-Polished Ceramic Mini-Well
 
-private struct WaterJarCrystalCard: View {
-    let action: () -> Void
-
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private var _isHovered = SwiftUI.State<Bool>(initialValue: false)
-    private var isHovered: Bool {
-        get { _isHovered.wrappedValue }
-        nonmutating set { _isHovered.wrappedValue = newValue }
-    }
-
-    var body: some View {
-        let dark = colorScheme == .dark
-        let waterGlowTint: Color = dark
-            ? Color(.displayP3, red: 0.38, green: 0.80, blue: 1.0, opacity: 1.0)
-            : AtelierPalette.ceruleanWet
-        let cardShape = RoundedRectangle(cornerRadius: 13, style: .continuous)
-
-        Button(action: action) {
-            HStack(spacing: 10) {
-                // Sculpted crystal liquid-glass Vaso de agua medallion
-                ZStack {
-                    Circle()
-                        .fill(
-                            RadialGradient(
-                                colors: [
-                                    Color(.displayP3, red: 0.94, green: 0.99, blue: 1.0, opacity: 0.96),
-                                    Color(.displayP3, red: 0.46, green: 0.80, blue: 0.99, opacity: dark ? 0.78 : 0.70),
-                                    Color(.displayP3, red: 0.14, green: 0.56, blue: 0.89, opacity: dark ? 0.62 : 0.50),
-                                ],
-                                center: UnitPoint(x: 0.34, y: 0.28),
-                                startRadius: 1.2,
-                                endRadius: 20
-                            )
-                        )
-                        .frame(width: 34, height: 34)
-                        .liquidGlassLens(
-                            in: Circle(),
-                            tint: waterGlowTint.opacity(isHovered ? 0.30 : 0.20),
-                            interactive: false,
-                            isProminent: isHovered
-                        )
-                        .overlay(
-                            Circle()
-                                .strokeBorder(
-                                    LinearGradient(
-                                        colors: [
-                                            Color.white.opacity(dark ? 0.78 : 0.96),
-                                            waterGlowTint.opacity(dark ? 0.68 : 0.45),
-                                        ],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    ),
-                                    lineWidth: isHovered ? 1.15 : 0.85
-                                )
-                        )
-                        .shadow(
-                            color: waterGlowTint.opacity(isHovered ? (dark ? 0.55 : 0.36) : (dark ? 0.34 : 0.22)),
-                            radius: isHovered ? 7.5 : 4.5,
-                            y: 1.2
-                        )
-
-                    Image(systemName: "drop.fill")
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(
-                            LinearGradient(
-                                colors: dark
-                                    ? [
-                                        Color(.displayP3, red: 0.86, green: 0.96, blue: 1.0, opacity: 1.0),
-                                        Color(.displayP3, red: 0.14, green: 0.58, blue: 0.92, opacity: 1.0),
-                                    ]
-                                    : [
-                                        Color(.displayP3, red: 0.26, green: 0.70, blue: 0.96, opacity: 1.0),
-                                        AtelierPalette.ceruleanWet,
-                                    ],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-                        .shadow(color: Color.white.opacity(dark ? 0.32 : 0.55), radius: 1.2, y: -0.5)
-                }
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(StudioL10n.string("Vaso de agua"))
-                        .font(LiquidGlassTokens.Typography.bodySemibold)
-                        .foregroundStyle(.primary)
-                    Text(StudioL10n.string("Enjuaga el útil con agua limpia (carga 0%)"))
-                        .font(LiquidGlassTokens.Typography.micro)
-                        .foregroundStyle(dark ? Color.primary.opacity(0.78) : Color.secondary)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                Spacer(minLength: 2)
-
-                LiquidGlassKeycap(text: "W", isActive: isHovered, accent: waterGlowTint)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8.5)
-            .liquidGlassCard(cornerRadius: 13, isSelected: true, accent: waterGlowTint)
-            .overlay(
-                ZStack {
-                    cardShape
-                        .inset(by: 0.8)
-                        .fill(
-                            LinearGradient(
-                                colors: [
-                                    Color.white.opacity(isHovered ? (dark ? 0.16 : 0.44) : (dark ? 0.10 : 0.28)),
-                                    waterGlowTint.opacity(isHovered ? (dark ? 0.14 : 0.08) : 0.02),
-                                    Color.clear,
-                                ],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                    if isHovered {
-                        cardShape
-                            .strokeBorder(
-                                waterGlowTint.opacity(dark ? 0.68 : 0.52),
-                                lineWidth: 1.0
-                            )
-                    }
-                }
-                .allowsHitTesting(false)
-            )
-            .shadow(
-                color: waterGlowTint.opacity(isHovered ? (dark ? 0.34 : 0.24) : (dark ? 0.16 : 0.10)),
-                radius: isHovered ? 10 : 5,
-                y: isHovered ? 3 : 1.5
-            )
-        }
-        .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.97))
-        .onHover { hovering in
-            if reduceMotion {
-                isHovered = hovering
-            } else {
-                withAnimation(LiquidGlassMotion.hoverEase) {
-                    isHovered = hovering
-                }
-            }
-        }
-        .help(StudioL10n.string("Enjuagar el útil pictórico en el vaso de agua (W)"))
-    }
-}
-
-/// Single glazed-ceramic saved mixture mini-well with crisp outer rim hover highlight while
-/// keeping the inner Display P3 `saved.swatchColor` circle 100 % pure and untouched.
 private struct SavedMixtureMiniWellView: View {
     let index: Int
     let saved: SavedMixtureSlot?
@@ -1043,7 +679,7 @@ private struct SavedMixtureMiniWellView: View {
                             ]
                             : [
                                 Color.white,
-                                Color(.displayP3, red: isHovered ? 0.90 : 0.86, green: isHovered ? 0.89 : 0.84, blue: isHovered ? 0.87 : 0.81, opacity: 1.0),
+                                isHovered ? LiquidGlassTokens.Ramp.stone885 : LiquidGlassTokens.Ramp.stone835,
                             ],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
@@ -1088,7 +724,7 @@ private struct SavedMixtureMiniWellView: View {
                         RadialGradient(
                             colors: dark
                                 ? [Color.black.opacity(0.54), Color.white.opacity(isHovered ? 0.18 : 0.12)]
-                                : [Color(.displayP3, red: 0.90, green: 0.89, blue: 0.87, opacity: 1.0), Color.white.opacity(0.85)],
+                                : [LiquidGlassTokens.Ramp.stone885, Color.white.opacity(0.85)],
                             center: UnitPoint(x: 0.36, y: 0.34),
                             startRadius: 1,
                             endRadius: 13.5
@@ -1223,9 +859,10 @@ private struct CustomPigmentSlotChoice: Identifiable, Hashable {
 private struct CustomPigmentCreatorView: View {
     @Bindable var model: StudioModel
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     private var accentForeground: Color {
-        LiquidGlassTokens.accentForeground(for: colorScheme)
+        LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast)
     }
 
     private var slotSelectionBinding: Binding<CustomPigmentSlotChoice> {

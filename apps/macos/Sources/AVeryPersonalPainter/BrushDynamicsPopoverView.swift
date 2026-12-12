@@ -9,6 +9,7 @@ import SwiftUI
 struct BrushDynamicsPopoverView: View {
     @Bindable var model: StudioModel
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var activeMatchingPreset: PressurePresetChoice? {
@@ -29,7 +30,7 @@ struct BrushDynamicsPopoverView: View {
     }
 
     private var accentForeground: Color {
-        LiquidGlassTokens.accentForeground(for: colorScheme)
+        LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast)
     }
 
     var body: some View {
@@ -247,6 +248,7 @@ private struct DynamicsPressureCurveEditorView: View {
     @Binding var spline: PressureSplineState
     let liveStylusPressure: Float
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @GestureState private var activeDragHandle: Int? = nil
     @FocusState private var focusedHandle: Int?
@@ -254,11 +256,11 @@ private struct DynamicsPressureCurveEditorView: View {
     private let inset: CGFloat = 12
 
     private var curveAccentP3: Color {
-        LiquidGlassTokens.Palette.wetActive(for: colorScheme)
+        LiquidGlassTokens.Palette.wetActive(for: colorScheme, contrast: colorSchemeContrast)
     }
 
     private var liveDotP3: Color {
-        LiquidGlassTokens.Palette.warningAmber(for: colorScheme)
+        LiquidGlassTokens.Palette.warningAmber(for: colorScheme, contrast: colorSchemeContrast)
     }
 
     var body: some View {

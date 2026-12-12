@@ -305,6 +305,20 @@ struct ModularStoresTests {
         #expect(chrome.isPaletteOpen)
         #expect(!chrome.isBrushGalleryOpen)
 
+        // Single palette: a pinned palette behind the gallery counts as folded, so the kidney keeps its
+        // pigments, and P brings it back instead of closing it out of sight.
+        #expect(chrome.isPaletteUnfolded)
+        chrome.isPalettePinned = true
+        chrome.toggleBrushGallery(selectedToolCategory: .watercolor)
+        #expect(chrome.isPaletteOpen)
+        #expect(!chrome.isPaletteUnfolded)
+        chrome.togglePalette()
+        #expect(chrome.isPaletteUnfolded)
+        #expect(!chrome.isBrushGalleryOpen)
+        chrome.handleCanvasTouchDown()
+        #expect(chrome.isPaletteUnfolded)
+        chrome.isPalettePinned = false
+
         // Open radial menu near edge -> origin clamps inside container
         chrome.openRadialMenu(at: CGPoint(x: 10, y: 10), in: CGSize(width: 800, height: 600))
         #expect(chrome.radialMenu.isOpen)

@@ -30,58 +30,58 @@ private struct AquaIconPalette: Sendable {
     init(scheme: ColorScheme, isActive: Bool) {
         if scheme == .dark {
             if isActive {
-                self.stroke = Color(.displayP3, red: 0.72, green: 0.92, blue: 1.0, opacity: 1.0)
-                self.secondaryStroke = Color(.displayP3, red: 0.48, green: 0.80, blue: 0.99, opacity: 0.86)
+                self.stroke = LiquidGlassTokens.Ramp.slate860
+                self.secondaryStroke = LiquidGlassTokens.Ramp.cerulean735.opacity(0.86)
                 self.glassTop = Color.white.opacity(0.68)
-                self.glassMid = Color(.displayP3, red: 0.50, green: 0.84, blue: 1.0, opacity: 0.48)
-                self.glassBottom = Color(.displayP3, red: 0.18, green: 0.60, blue: 0.96, opacity: 0.56)
-                self.waterLight = Color(.displayP3, red: 0.64, green: 0.92, blue: 1.0, opacity: 0.95)
-                self.waterDeep = Color(.displayP3, red: 0.20, green: 0.64, blue: 0.98, opacity: 0.98)
-                self.metallicLight = Color(.displayP3, red: 0.86, green: 0.94, blue: 1.0, opacity: 0.92)
-                self.metallicDark = Color(.displayP3, red: 0.34, green: 0.62, blue: 0.86, opacity: 0.88)
+                self.glassMid = LiquidGlassTokens.Ramp.cerulean750.opacity(0.48)
+                self.glassBottom = LiquidGlassTokens.Ramp.cerulean570.opacity(0.56)
+                self.waterLight = LiquidGlassTokens.Ramp.cerulean820.opacity(0.95)
+                self.waterDeep = LiquidGlassTokens.Ramp.cerulean590a.opacity(0.98)
+                self.metallicLight = LiquidGlassTokens.Ramp.slate930.opacity(0.92)
+                self.metallicDark = LiquidGlassTokens.Ramp.cerulean600.opacity(0.88)
                 self.highlight = Color.white.opacity(0.99)
                 self.depthShadow = Color.black.opacity(0.46)
-                self.activeGlow = Color(.displayP3, red: 0.42, green: 0.84, blue: 1.0, opacity: 0.58)
+                self.activeGlow = LiquidGlassTokens.Ramp.cerulean710.opacity(0.58)
             } else {
-                self.stroke = Color(.displayP3, red: 0.74, green: 0.88, blue: 0.98, opacity: 0.92)
-                self.secondaryStroke = Color(.displayP3, red: 0.56, green: 0.76, blue: 0.92, opacity: 0.74)
+                self.stroke = LiquidGlassTokens.Ramp.slate860a.opacity(0.92)
+                self.secondaryStroke = LiquidGlassTokens.Ramp.cerulean740.opacity(0.74)
                 self.glassTop = Color.white.opacity(0.52)
-                self.glassMid = Color(.displayP3, red: 0.56, green: 0.84, blue: 0.99, opacity: 0.36)
-                self.glassBottom = Color(.displayP3, red: 0.24, green: 0.58, blue: 0.88, opacity: 0.44)
-                self.waterLight = Color(.displayP3, red: 0.58, green: 0.88, blue: 1.0, opacity: 0.86)
-                self.waterDeep = Color(.displayP3, red: 0.22, green: 0.60, blue: 0.92, opacity: 0.92)
-                self.metallicLight = Color(.displayP3, red: 0.82, green: 0.90, blue: 0.97, opacity: 0.86)
-                self.metallicDark = Color(.displayP3, red: 0.40, green: 0.54, blue: 0.68, opacity: 0.82)
+                self.glassMid = LiquidGlassTokens.Ramp.cerulean775.opacity(0.36)
+                self.glassBottom = LiquidGlassTokens.Ramp.cerulean560.opacity(0.44)
+                self.waterLight = LiquidGlassTokens.Ramp.cerulean790.opacity(0.86)
+                self.waterDeep = LiquidGlassTokens.Ramp.cerulean570a.opacity(0.92)
+                self.metallicLight = LiquidGlassTokens.Ramp.slate895.opacity(0.86)
+                self.metallicDark = LiquidGlassTokens.Ramp.slate540.opacity(0.82)
                 self.highlight = Color.white.opacity(0.95)
                 self.depthShadow = Color.black.opacity(0.42)
                 self.activeGlow = .clear
             }
         } else {
             if isActive {
-                self.stroke = Color(.displayP3, red: 0.08, green: 0.40, blue: 0.76, opacity: 0.98)
-                self.secondaryStroke = Color(.displayP3, red: 0.16, green: 0.52, blue: 0.86, opacity: 0.82)
+                self.stroke = LiquidGlassTokens.Ramp.cerulean420.opacity(0.98)
+                self.secondaryStroke = LiquidGlassTokens.Ramp.cerulean510.opacity(0.82)
                 self.glassTop = Color.white.opacity(0.96)
-                self.glassMid = Color(.displayP3, red: 0.62, green: 0.88, blue: 1.0, opacity: 0.76)
-                self.glassBottom = Color(.displayP3, red: 0.20, green: 0.62, blue: 0.94, opacity: 0.68)
-                self.waterLight = Color(.displayP3, red: 0.54, green: 0.88, blue: 1.0, opacity: 0.95)
-                self.waterDeep = Color(.displayP3, red: 0.11, green: 0.52, blue: 0.88, opacity: 0.97)
-                self.metallicLight = Color(.displayP3, red: 0.92, green: 0.97, blue: 1.0, opacity: 0.96)
-                self.metallicDark = Color(.displayP3, red: 0.22, green: 0.48, blue: 0.74, opacity: 0.88)
+                self.glassMid = LiquidGlassTokens.Ramp.cerulean810a.opacity(0.76)
+                self.glassBottom = LiquidGlassTokens.Ramp.cerulean570b.opacity(0.68)
+                self.waterLight = LiquidGlassTokens.Ramp.cerulean770.opacity(0.95)
+                self.waterDeep = LiquidGlassTokens.Ramp.cerulean495.opacity(0.97)
+                self.metallicLight = LiquidGlassTokens.Ramp.slate960.opacity(0.96)
+                self.metallicDark = LiquidGlassTokens.Ramp.cerulean480.opacity(0.88)
                 self.highlight = Color.white.opacity(1.0)
-                self.depthShadow = Color(.displayP3, red: 0.10, green: 0.30, blue: 0.54, opacity: 0.28)
-                self.activeGlow = Color(.displayP3, red: 0.22, green: 0.64, blue: 0.96, opacity: 0.44)
+                self.depthShadow = LiquidGlassTokens.Ramp.cerulean320.opacity(0.28)
+                self.activeGlow = LiquidGlassTokens.Ramp.cerulean590b.opacity(0.44)
             } else {
-                self.stroke = Color(.displayP3, red: 0.22, green: 0.43, blue: 0.62, opacity: 0.90)
-                self.secondaryStroke = Color(.displayP3, red: 0.34, green: 0.55, blue: 0.73, opacity: 0.74)
+                self.stroke = LiquidGlassTokens.Ramp.cerulean420a.opacity(0.90)
+                self.secondaryStroke = LiquidGlassTokens.Ramp.cerulean535.opacity(0.74)
                 self.glassTop = Color.white.opacity(0.94)
-                self.glassMid = Color(.displayP3, red: 0.68, green: 0.88, blue: 0.99, opacity: 0.64)
-                self.glassBottom = Color(.displayP3, red: 0.34, green: 0.68, blue: 0.92, opacity: 0.52)
-                self.waterLight = Color(.displayP3, red: 0.56, green: 0.87, blue: 0.99, opacity: 0.88)
-                self.waterDeep = Color(.displayP3, red: 0.18, green: 0.57, blue: 0.88, opacity: 0.92)
-                self.metallicLight = Color(.displayP3, red: 0.88, green: 0.93, blue: 0.97, opacity: 0.94)
-                self.metallicDark = Color(.displayP3, red: 0.35, green: 0.49, blue: 0.63, opacity: 0.86)
+                self.glassMid = LiquidGlassTokens.Ramp.cerulean835.opacity(0.64)
+                self.glassBottom = LiquidGlassTokens.Ramp.cerulean630.opacity(0.52)
+                self.waterLight = LiquidGlassTokens.Ramp.cerulean775a.opacity(0.88)
+                self.waterDeep = LiquidGlassTokens.Ramp.cerulean530.opacity(0.92)
+                self.metallicLight = LiquidGlassTokens.Ramp.slate925.opacity(0.94)
+                self.metallicDark = LiquidGlassTokens.Ramp.slate490.opacity(0.86)
                 self.highlight = Color.white.opacity(0.99)
-                self.depthShadow = Color(.displayP3, red: 0.16, green: 0.28, blue: 0.40, opacity: 0.22)
+                self.depthShadow = LiquidGlassTokens.Ramp.slate280.opacity(0.22)
                 self.activeGlow = .clear
             }
         }
@@ -1791,13 +1791,13 @@ struct AquaGlassSizeSphere: View {
                         RadialGradient(
                             colors: dark
                                 ? [
-                                    Color(.displayP3, red: 0.54, green: 0.88, blue: 1.0, opacity: 0.56),
-                                    Color(.displayP3, red: 0.28, green: 0.72, blue: 0.98, opacity: 0.24),
+                                    LiquidGlassTokens.Ramp.cerulean770.opacity(0.56),
+                                    LiquidGlassTokens.Ramp.cerulean630a.opacity(0.24),
                                     Color.clear,
                                 ]
                                 : [
-                                    Color(.displayP3, red: 0.52, green: 0.86, blue: 0.99, opacity: 0.62),
-                                    Color(.displayP3, red: 0.36, green: 0.76, blue: 0.98, opacity: 0.22),
+                                    LiquidGlassTokens.Ramp.cerulean755.opacity(0.62),
+                                    LiquidGlassTokens.Ramp.cerulean670.opacity(0.22),
                                     Color.clear,
                                 ],
                             center: .center,
@@ -1826,29 +1826,29 @@ struct AquaGlassSizeSphere: View {
                     active
                         ? [
                             Color.white.opacity(0.96),
-                            Color(.displayP3, red: 0.62, green: 0.89, blue: 1.0, opacity: 0.84),
-                            Color(.displayP3, red: 0.22, green: 0.56, blue: 0.84, opacity: 0.86),
-                            Color(.displayP3, red: 0.12, green: 0.32, blue: 0.54, opacity: 0.92),
+                            LiquidGlassTokens.Ramp.cerulean810b.opacity(0.84),
+                            LiquidGlassTokens.Ramp.cerulean530a.opacity(0.86),
+                            LiquidGlassTokens.Ramp.cerulean330.opacity(0.92),
                         ]
                         : [
                             Color.white.opacity(0.90),
-                            Color(.displayP3, red: 0.70, green: 0.78, blue: 0.86, opacity: 0.72),
-                            Color(.displayP3, red: 0.32, green: 0.40, blue: 0.50, opacity: 0.82),
-                            Color(.displayP3, red: 0.18, green: 0.24, blue: 0.33, opacity: 0.90),
+                            LiquidGlassTokens.Ramp.slate780.opacity(0.72),
+                            LiquidGlassTokens.Ramp.slate410.opacity(0.82),
+                            LiquidGlassTokens.Ramp.slate255.opacity(0.90),
                         ]
                 } else {
                     active
                         ? [
                             Color.white.opacity(0.99),
-                            Color(.displayP3, red: 0.70, green: 0.91, blue: 1.0, opacity: 0.88),
-                            Color(.displayP3, red: 0.26, green: 0.62, blue: 0.88, opacity: 0.82),
-                            Color(.displayP3, red: 0.18, green: 0.44, blue: 0.68, opacity: 0.88),
+                            LiquidGlassTokens.Ramp.cerulean850.opacity(0.88),
+                            LiquidGlassTokens.Ramp.cerulean570c.opacity(0.82),
+                            LiquidGlassTokens.Ramp.cerulean430.opacity(0.88),
                         ]
                         : [
                             Color.white.opacity(0.99),
-                            Color(.displayP3, red: 0.82, green: 0.87, blue: 0.92, opacity: 0.86),
-                            Color(.displayP3, red: 0.46, green: 0.55, blue: 0.65, opacity: 0.84),
-                            Color(.displayP3, red: 0.28, green: 0.36, blue: 0.46, opacity: 0.90),
+                            LiquidGlassTokens.Ramp.slate870.opacity(0.86),
+                            LiquidGlassTokens.Ramp.slate555.opacity(0.84),
+                            LiquidGlassTokens.Ramp.slate370.opacity(0.90),
                         ]
                 }
 
@@ -1868,8 +1868,8 @@ struct AquaGlassSizeSphere: View {
                     with: .radialGradient(
                         Gradient(colors: [
                             (active
-                                ? Color(.displayP3, red: 0.74, green: 0.94, blue: 1.0, opacity: 1.0)
-                                : Color(.displayP3, red: 0.88, green: 0.95, blue: 1.0, opacity: 1.0)
+                                ? LiquidGlassTokens.Ramp.slate870a
+                                : LiquidGlassTokens.Ramp.slate940
                             ).opacity(dark ? (active ? 0.82 : 0.54) : (active ? 0.86 : 0.68)),
                             .clear,
                         ]),
@@ -1923,11 +1923,11 @@ struct AquaGlassSizeSphere: View {
                             ? [
                                 Color.white.opacity(highContrast ? 0.88 : 0.74),
                                 Color.white.opacity(0.24),
-                                Color(.displayP3, red: 0.62, green: 0.90, blue: 1.0, opacity: active ? 0.82 : 0.42),
+                                LiquidGlassTokens.Ramp.cerulean810.opacity(active ? 0.82 : 0.42),
                             ]
                             : [
                                 Color.white.opacity(0.98),
-                                Color(.displayP3, red: 0.34, green: 0.48, blue: 0.62, opacity: highContrast ? 0.58 : 0.40),
+                                LiquidGlassTokens.Ramp.slate480.opacity(highContrast ? 0.58 : 0.40),
                                 Color.white.opacity(0.84),
                             ]
                         ),
@@ -1940,7 +1940,7 @@ struct AquaGlassSizeSphere: View {
             .frame(width: diameter, height: diameter)
             .shadow(
                 color: active
-                    ? Color(.displayP3, red: 0.28, green: 0.72, blue: 0.98, opacity: dark ? 0.55 : 0.42)
+                    ? LiquidGlassTokens.Ramp.cerulean630a.opacity(dark ? 0.55 : 0.42)
                     : Color.black.opacity(dark ? 0.46 : 0.22),
                 radius: active ? max(diameter * 0.32, 4.5) : max(diameter * 0.20, 2.2),
                 y: max(diameter * 0.10, 1.1)
