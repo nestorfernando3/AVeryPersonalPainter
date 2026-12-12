@@ -1,7 +1,7 @@
 import AVeryPersonalPainterCore
 import SwiftUI
 
-/// Handcrafted optical vector silhouettes for all 18 physical instruments in the atelier.
+/// Handcrafted optical vector silhouettes for all 20 physical instruments in the atelier.
 /// Drawn on a normalized `24×24` optical grid using SwiftUI `Canvas` with isolated `.destinationOut`
 /// cutouts so every glyph tints cleanly to any `.foregroundStyle` or explicit `tint` in Light & Dark Mode.
 struct ToolGlyph: View {

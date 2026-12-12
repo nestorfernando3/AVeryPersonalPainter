@@ -10,7 +10,7 @@
 "0° Plano" = "0° Flat";
 "1 capa sobre soporte compartido" = "1 layer on shared paper support";
 "16 bits por canal · ideal para archivo e impresión" = "16 bits per channel · ideal for archive and print";
-"18 instrumentos físicos · %@" = "18 physical instruments · %@";
+"20 instrumentos físicos · %@" = "20 physical instruments · %@";
 "2K Cuadrado" = "2K Square";
 "3 tonos" = "3 Tones";
 "3:2 Paisaje" = "3:2 Landscape";
@@ -36,7 +36,7 @@
 "Abrir documento AVeryPersonalPainter" = "Open AVeryPersonalPainter Document";
 "Abrir nivel de gravedad 360°" = "Open 360° gravity level";
 "Abrir nivel de inclinación / gravedad 360°" = "Open 360° tilt / gravity level";
-"Abrir o cerrar la Galería de 18 útiles" = "Show or hide the 18-Tool Gallery";
+"Abrir o cerrar la Galería de 20 útiles" = "Show or hide the 20-Tool Gallery";
 "Abrir obra" = "Open Artwork";
 "Abrir obra .avpp…" = "Open .avpp artwork…";
 "Abrir otro archivo…" = "Open Another File…";
@@ -299,8 +299,8 @@
 "Fusionar hacia abajo (seca si está húmeda)" = "Merge down (dries if wet)";
 "FÍSICA DEL ESTUDIO" = "STUDIO PHYSICS";
 "GALERÍA DE ÚTILES" = "TOOL GALLERY";
-"Galería de 18 útiles" = "18-Tool Gallery";
-"Galería de 18 útiles (B)" = "18-Tool Gallery (B)";
+"Galería de 20 útiles" = "20-Tool Gallery";
+"Galería de 20 útiles (B)" = "20-Tool Gallery (B)";
 "Galería de útiles (B)" = "Tool Gallery (B)";
 "Gama amplia con perfil ICC Display P3 embebido" = "Wide gamut with embedded Display P3 ICC profile";
 "Gestos bimanuales, porcelana de mezcla y control fluido del soporte." = "Two-handed gestures, porcelain mixing, and fluid paper control.";

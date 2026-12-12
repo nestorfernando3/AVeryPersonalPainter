@@ -10,7 +10,7 @@
 "0° Plano" = "0° Plano";
 "1 capa sobre soporte compartido" = "1 capa sobre soporte compartido";
 "16 bits por canal · ideal para archivo e impresión" = "16 bits por canal · ideal para archivo e impresión";
-"18 instrumentos físicos · %@" = "18 instrumentos físicos · %@";
+"20 instrumentos físicos · %@" = "20 instrumentos físicos · %@";
 "2K Cuadrado" = "2K Cuadrado";
 "3 tonos" = "3 tonos";
 "3:2 Paisaje" = "3:2 Paisaje";
@@ -36,7 +36,7 @@
 "Abrir documento AVeryPersonalPainter" = "Abrir documento AVeryPersonalPainter";
 "Abrir nivel de gravedad 360°" = "Abrir nivel de gravedad 360°";
 "Abrir nivel de inclinación / gravedad 360°" = "Abrir nivel de inclinación / gravedad 360°";
-"Abrir o cerrar la Galería de 18 útiles" = "Abrir o cerrar la Galería de 18 útiles";
+"Abrir o cerrar la Galería de 20 útiles" = "Abrir o cerrar la Galería de 20 útiles";
 "Abrir obra" = "Abrir obra";
 "Abrir obra .avpp…" = "Abrir obra .avpp…";
 "Abrir otro archivo…" = "Abrir otro archivo…";
@@ -299,8 +299,8 @@
 "Fusionar hacia abajo (seca si está húmeda)" = "Fusionar hacia abajo (seca si está húmeda)";
 "FÍSICA DEL ESTUDIO" = "FÍSICA DEL ESTUDIO";
 "GALERÍA DE ÚTILES" = "GALERÍA DE ÚTILES";
-"Galería de 18 útiles" = "Galería de 18 útiles";
-"Galería de 18 útiles (B)" = "Galería de 18 útiles (B)";
+"Galería de 20 útiles" = "Galería de 20 útiles";
+"Galería de 20 útiles (B)" = "Galería de 20 útiles (B)";
 "Galería de útiles (B)" = "Galería de útiles (B)";
 "Gama amplia con perfil ICC Display P3 embebido" = "Gama amplia con perfil ICC Display P3 embebido";
 "Gestos bimanuales, porcelana de mezcla y control fluido del soporte." = "Gestos bimanuales, porcelana de mezcla y control fluido del soporte.";
