@@ -891,9 +891,14 @@ struct AVeryPersonalPainterApp: App {
 
             // MARK: Paleta
             CommandMenu(StudioL10n.string("Paleta")) {
-                Button(model.isPaletteOpen ? StudioL10n.string("Ocultar Paleta física (P)") : StudioL10n.string("Mostrar Paleta física (P)")) {
+                Button(model.isPaletteUnfolded ? StudioL10n.string("Plegar paleta (P)") : StudioL10n.string("Desplegar paleta (P)")) {
                     model.togglePalette()
                 }
+
+                Toggle(StudioL10n.string("Fijar paleta"), isOn: Binding(
+                    get: { model.isPalettePinned },
+                    set: { model.isPalettePinned = $0 }
+                ))
 
                 Menu(StudioL10n.string("Estuche de pigmentos")) {
                     ForEach(PigmentSetChoice.allCases) { set in

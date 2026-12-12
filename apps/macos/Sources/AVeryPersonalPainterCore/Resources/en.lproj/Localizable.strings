@@ -37,12 +37,9 @@
 "Abrir nivel de gravedad 360°" = "Open 360° gravity level";
 "Abrir nivel de inclinación / gravedad 360°" = "Open 360° tilt / gravity level";
 "Abrir o cerrar la Galería de 18 útiles" = "Show or hide the 18-Tool Gallery";
-"Abrir o cerrar la paleta física de porcelana (P)" = "Show or hide the porcelain physical palette (P)";
 "Abrir obra" = "Open Artwork";
 "Abrir obra .avpp…" = "Open .avpp artwork…";
 "Abrir otro archivo…" = "Open Another File…";
-"Abrir paleta física de porcelana" = "Open porcelain physical palette";
-"Abrir paleta física de porcelana (P)" = "Open porcelain physical palette (P)";
 "Abrir preferencias del estudio" = "Open studio preferences";
 "Abrir reciente" = "Open Recent";
 "Acerca de AVeryPersonalPainter" = "About AVeryPersonalPainter";
@@ -132,8 +129,6 @@
 "Cerrar menú radial, dinámica del útil, galería o paleta" = "Close radial menu, tool dynamics, gallery, or palette";
 "Cerrar menú rápido" = "Close quick menu";
 "Cerrar menú rápido (Esc)" = "Close quick menu (Esc)";
-"Cerrar paleta física" = "Close physical palette";
-"Cerrar paleta física (P)" = "Close physical palette (P)";
 "Cerrar panel flotante (Esc)" = "Close floating panel (Esc)";
 "Cerrar ventana" = "Close Window";
 "Cerrar ventana activa" = "Close active window";
@@ -184,7 +179,7 @@
 "Desbloquear capa activa" = "Unlock active layer";
 "Descartar" = "Discard";
 "Descartar copia dañada" = "Discard Damaged Copy";
-"Desfijar paleta física" = "Unpin physical palette";
+"Desfijar paleta" = "Unpin Palette";
 "Deshacer" = "Undo";
 "Deshacer (⌘Z)" = "Undo (⌘Z)";
 "Deshacer última acción" = "Undo last action";
@@ -192,6 +187,10 @@
 "Deshecho" = "Undone";
 "Desplazar el soporte" = "Pan the paper support";
 "Desplazar el soporte (con el lienzo enfocado)" = "Pan the paper support (when canvas is focused)";
+"Desplegar o plegar la paleta" = "Unfold or fold the palette";
+"Desplegar o plegar la paleta y su mesa de mezcla (P)" = "Unfold or fold the palette and its mixing table (P)";
+"Desplegar paleta (P)" = "Unfold Palette (P)";
+"Desplegar paleta — %@" = "Unfold palette — %@";
 "Diestro" = "Right-Handed";
 "Diestro (útiles izq. · estudio der.)" = "Right-Handed (tools left · studio right)";
 "Dilución de pigmento" = "Pigment Dilution";
@@ -233,6 +232,7 @@
 "Empezar a pintar" = "Start painting";
 "Enjuaga el pincel" = "Rinse the brush";
 "Enjuaga el útil con agua limpia (carga 0%)" = "Rinses the brush with clean water (0% load)";
+"Enjuagar" = "Rinse";
 "Enjuagar el útil pictórico en el vaso de agua (W)" = "Rinse painting tool in water jar (W)";
 "Enjuagar pincel, secar capa, pausar secado, humedecer soporte o mapa de humedad" = "Rinse brush, dry layer, pause drying, wet support, or wetness map";
 "Enjuagar útil en vaso (W)" = "Rinse brush in water jar (W)";
@@ -277,13 +277,11 @@
 "Exportar time-lapse" = "Export Time-lapse";
 "FORMATO DEL PLIEGO" = "SHEET FORMAT";
 "Favorito tecla %lld" = "Favorite key %lld";
-"Fijada" = "Pinned";
 "Fijado en favoritos (tecla %lld)" = "Pinned to favorites (key %lld)";
-"Fijar" = "Pin";
 "Fijar %@ en favoritos" = "Pin %@ to favorites";
 "Fijar %@ en los 6 favoritos" = "Pin %@ to the 6 favorites";
 "Fijar en favoritos" = "Pin to favorites";
-"Fijar paleta física" = "Pin physical palette";
+"Fijar paleta" = "Pin Palette";
 "Fino" = "Cold Press";
 "Firme" = "Firm";
 "Floración de pigmento" = "Pigment Bloom";
@@ -400,7 +398,6 @@
 "Lápiz 2H" = "2H Pencil";
 "Lápiz 6B" = "6B Pencil";
 "Látex líquido · reserva los blancos del papel" = "Liquid latex · reserves the paper whites";
-"MEZCLAS GUARDADAS" = "SAVED MIXTURES";
 "Mantener la paleta abierta al tocar el soporte" = "Keep palette open when touching the canvas";
 "Mantiene el agua activa sin evaporarse para mezclas húmedo sobre húmedo" = "Keeps water active without evaporating for wet-on-wet blending";
 "Mantén pulsada la tecla I y haz clic sobre el soporte" = "Hold the I key and click on the canvas";
@@ -417,6 +414,7 @@
 "Mezcla · %@" = "Mix · %@";
 "Mezclar" = "Mix";
 "Mezclar con pincel" = "Mix with Brush";
+"Mezclas guardadas" = "Saved mixtures";
 "Mina blanda oscura · bruñido satinado al presionar" = "Soft dark lead · satin burnish under pressure";
 "Mina dura · encaje fino bajo veladuras de acuarela" = "Hard lead · fine underdrawing beneath watercolor washes";
 "Modo %@. Receta activa: %@" = "Mode %@. Active recipe: %@";
@@ -431,14 +429,11 @@
 "Mopa" = "Mop";
 "Mopa / Aguada" = "Mop / Wash";
 "Mostrar HUD de telemetría" = "Show Telemetry HUD";
-"Mostrar Paleta física (P)" = "Show Physical Palette (P)";
 "Mostrar capa" = "Show Layer";
 "Mostrar capa %@" = "Show layer %@";
 "Mostrar capa activa" = "Show active layer";
 "Mostrar esta guía de atajos" = "Show this shortcuts guide";
 "Mostrar u ocultar imagen de referencia" = "Show or hide reference image";
-"Mostrar u ocultar la Paleta de Porcelana y mesa de mezcla (P)" = "Show or hide the Porcelain Palette and mixing tray (P)";
-"Mostrar u ocultar la Paleta física y porcelana" = "Show or hide the physical porcelain palette";
 "Motor gráfico detenido por seguridad" = "Graphics engine halted for safety";
 "Motor gráfico no conectado" = "Graphics engine not attached";
 "Motor gráfico recreado" = "Graphics engine recreated";
@@ -489,7 +484,6 @@
 "Obra guardada" = "Artwork saved";
 "Obra sin título" = "Untitled Artwork";
 "Ocre" = "Ochre";
-"Ocultar Paleta física (P)" = "Hide Physical Palette (P)";
 "Ocultar capa" = "Hide Layer";
 "Ocultar capa %@" = "Hide layer %@";
 "Ocultar capa activa" = "Hide active layer";
@@ -499,7 +493,6 @@
 "Operación completada" = "Operation completed";
 "Oscuro neutro" = "Neutral Dark";
 "Otras configuraciones" = "Other settings";
-"PALETA FÍSICA · GODETE DE PORCELANA" = "PHYSICAL PALETTE · PORCELAIN WELL";
 "PALETA, AGUA Y FÍSICA" = "PALETTE, WATER & PHYSICS";
 "PINCELES Y TRAZO" = "BRUSHES & STROKE";
 "PNG 16-bit · Display P3" = "PNG 16-bit · Display P3";
@@ -509,8 +502,6 @@
 "Paisaje" = "Landscape";
 "Paleta" = "Palette";
 "Paleta (P)" = "Palette (P)";
-"Paleta física (P)" = "Physical Palette (P)";
-"Paleta física de porcelana — %@" = "Porcelain physical palette — %@";
 "Panel en nivel normal" = "Normal window level";
 "Panel flotante siempre visible" = "Floating panel always on top";
 "Pantalla · Luz" = "Screen · Light";
@@ -535,6 +526,8 @@
 "Pinta con agua real" = "Paint with real water";
 "Pirrol" = "Pyrrol";
 "Plano" = "Flat";
+"Plegar paleta (P)" = "Fold Palette (P)";
+"Plegar paleta — %@" = "Fold palette — %@";
 "Plumilla" = "Dip Pen";
 "Plumilla de Tinta" = "Ink Dip Pen";
 "Pocillo %lld" = "Well %lld";

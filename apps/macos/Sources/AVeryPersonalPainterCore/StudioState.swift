@@ -377,6 +377,7 @@ public final class StudioModel {
         get { chrome.isPaletteOpen }
         set { chrome.isPaletteOpen = newValue }
     }
+    public var isPaletteUnfolded: Bool { chrome.isPaletteUnfolded }
     public var isPalettePinned: Bool {
         get { chrome.isPalettePinned }
         set { chrome.isPalettePinned = newValue }

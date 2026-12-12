@@ -257,8 +257,8 @@ struct AtelierTopBarView: View {
         editorialActionButton(
             id: "itemPigmento",
             title: StudioL10n.string("Pigmento"),
-            isActive: model.isPaletteOpen,
-            help: StudioL10n.string("Mostrar u ocultar la Paleta de Porcelana y mesa de mezcla (P)")
+            isActive: model.isPaletteUnfolded,
+            help: StudioL10n.string("Desplegar o plegar la paleta y su mesa de mezcla (P)")
         ) {
             model.togglePalette()
         }

@@ -630,23 +630,6 @@
         }
       }
     },
-    "Abrir o cerrar la paleta física de porcelana (P)": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Show or hide the porcelain physical palette (P)"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Abrir o cerrar la paleta física de porcelana (P)"
-          }
-        }
-      }
-    },
     "Abrir obra": {
       "extractionState": "manual",
       "localizations": {
@@ -694,40 +677,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Abrir otro archivo…"
-          }
-        }
-      }
-    },
-    "Abrir paleta física de porcelana": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Open porcelain physical palette"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Abrir paleta física de porcelana"
-          }
-        }
-      }
-    },
-    "Abrir paleta física de porcelana (P)": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Open porcelain physical palette (P)"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Abrir paleta física de porcelana (P)"
           }
         }
       }
@@ -2245,40 +2194,6 @@
         }
       }
     },
-    "Cerrar paleta física": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Close physical palette"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cerrar paleta física"
-          }
-        }
-      }
-    },
-    "Cerrar paleta física (P)": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Close physical palette (P)"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cerrar paleta física (P)"
-          }
-        }
-      }
-    },
     "Cerrar panel flotante (Esc)": {
       "extractionState": "manual",
       "localizations": {
@@ -3129,19 +3044,19 @@
         }
       }
     },
-    "Desfijar paleta física": {
+    "Desfijar paleta": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Unpin physical palette"
+            "value": "Unpin Palette"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Desfijar paleta física"
+            "value": "Desfijar paleta"
           }
         }
       }
@@ -3261,6 +3176,74 @@
           "stringUnit": {
             "state": "translated",
             "value": "Desplazar el soporte (con el lienzo enfocado)"
+          }
+        }
+      }
+    },
+    "Desplegar o plegar la paleta": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unfold or fold the palette"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desplegar o plegar la paleta"
+          }
+        }
+      }
+    },
+    "Desplegar o plegar la paleta y su mesa de mezcla (P)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unfold or fold the palette and its mixing table (P)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desplegar o plegar la paleta y su mesa de mezcla (P)"
+          }
+        }
+      }
+    },
+    "Desplegar paleta (P)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unfold Palette (P)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desplegar paleta (P)"
+          }
+        }
+      }
+    },
+    "Desplegar paleta — %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unfold palette — %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desplegar paleta — %@"
           }
         }
       }
@@ -3958,6 +3941,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Enjuaga el útil con agua limpia (carga 0%)"
+          }
+        }
+      }
+    },
+    "Enjuagar": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rinse"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enjuagar"
           }
         }
       }
@@ -4710,23 +4710,6 @@
         }
       }
     },
-    "Fijada": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Pinned"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Fijada"
-          }
-        }
-      }
-    },
     "Fijado en favoritos (tecla %lld)": {
       "extractionState": "manual",
       "localizations": {
@@ -4740,23 +4723,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Fijado en favoritos (tecla %lld)"
-          }
-        }
-      }
-    },
-    "Fijar": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Pin"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Fijar"
           }
         }
       }
@@ -4812,19 +4778,19 @@
         }
       }
     },
-    "Fijar paleta física": {
+    "Fijar paleta": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pin physical palette"
+            "value": "Pin Palette"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Fijar paleta física"
+            "value": "Fijar paleta"
           }
         }
       }
@@ -6801,23 +6767,6 @@
         }
       }
     },
-    "MEZCLAS GUARDADAS": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "SAVED MIXTURES"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "MEZCLAS GUARDADAS"
-          }
-        }
-      }
-    },
     "Mantener la paleta abierta al tocar el soporte": {
       "extractionState": "manual",
       "localizations": {
@@ -7090,6 +7039,23 @@
         }
       }
     },
+    "Mezclas guardadas": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved mixtures"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mezclas guardadas"
+          }
+        }
+      }
+    },
     "Mina blanda oscura · bruñido satinado al presionar": {
       "extractionState": "manual",
       "localizations": {
@@ -7328,23 +7294,6 @@
         }
       }
     },
-    "Mostrar Paleta física (P)": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Show Physical Palette (P)"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Mostrar Paleta física (P)"
-          }
-        }
-      }
-    },
     "Mostrar capa": {
       "extractionState": "manual",
       "localizations": {
@@ -7426,40 +7375,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Mostrar u ocultar imagen de referencia"
-          }
-        }
-      }
-    },
-    "Mostrar u ocultar la Paleta de Porcelana y mesa de mezcla (P)": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Show or hide the Porcelain Palette and mixing tray (P)"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Mostrar u ocultar la Paleta de Porcelana y mesa de mezcla (P)"
-          }
-        }
-      }
-    },
-    "Mostrar u ocultar la Paleta física y porcelana": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Show or hide the physical porcelain palette"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Mostrar u ocultar la Paleta física y porcelana"
           }
         }
       }
@@ -8314,23 +8229,6 @@
         }
       }
     },
-    "Ocultar Paleta física (P)": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Hide Physical Palette (P)"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ocultar Paleta física (P)"
-          }
-        }
-      }
-    },
     "Ocultar capa": {
       "extractionState": "manual",
       "localizations": {
@@ -8484,23 +8382,6 @@
         }
       }
     },
-    "PALETA FÍSICA · GODETE DE PORCELANA": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "PHYSICAL PALETTE · PORCELAIN WELL"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "PALETA FÍSICA · GODETE DE PORCELANA"
-          }
-        }
-      }
-    },
     "PALETA, AGUA Y FÍSICA": {
       "extractionState": "manual",
       "localizations": {
@@ -8650,40 +8531,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Paleta (P)"
-          }
-        }
-      }
-    },
-    "Paleta física (P)": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Physical Palette (P)"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Paleta física (P)"
-          }
-        }
-      }
-    },
-    "Paleta física de porcelana — %@": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Porcelain physical palette — %@"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Paleta física de porcelana — %@"
           }
         }
       }
@@ -9092,6 +8939,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "Plano"
+          }
+        }
+      }
+    },
+    "Plegar paleta (P)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fold Palette (P)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plegar paleta (P)"
+          }
+        }
+      }
+    },
+    "Plegar paleta — %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fold palette — %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plegar paleta — %@"
           }
         }
       }

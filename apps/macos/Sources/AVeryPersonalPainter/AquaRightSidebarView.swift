@@ -17,6 +17,7 @@ struct AquaRightSidebarView: View {
     @Bindable var model: StudioModel
     var onRight: Bool = true
     var maxAvailableHeight: CGFloat = 860
+    private let paletteNamespace: Namespace.ID?
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -43,11 +44,13 @@ struct AquaRightSidebarView: View {
     init(
         model: StudioModel,
         onRight: Bool = true,
-        maxAvailableHeight: CGFloat = 860
+        maxAvailableHeight: CGFloat = 860,
+        paletteNamespace: Namespace.ID? = nil
     ) {
         self.model = model
         self.onRight = onRight
         self.maxAvailableHeight = maxAvailableHeight
+        self.paletteNamespace = paletteNamespace
     }
 
     private var isToolModified: Bool {
@@ -100,7 +103,11 @@ struct AquaRightSidebarView: View {
             }
 
             // Top Section: Crystal-Clear Sculpted Liquid Glass Kidney Palette
-            AquaKidneyPaletteView(model: model)
+            AquaKidneyPaletteView(
+                model: model,
+                onRight: onRight,
+                paletteNamespace: paletteNamespace
+            )
                 .frame(maxWidth: .infinity)
 
             if expandFlexibleAir {
