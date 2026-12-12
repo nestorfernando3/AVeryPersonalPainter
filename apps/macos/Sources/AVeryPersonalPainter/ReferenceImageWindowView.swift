@@ -244,6 +244,7 @@ private struct ReferencePanelConfigurator: NSViewRepresentable {
 struct ReferenceImageWindowView: View {
     @Bindable var model: StudioModel
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static let supportedImageTypes: [UTType] = [
@@ -255,13 +256,11 @@ struct ReferenceImageWindowView: View {
     ]
 
     private var neutralGalleryBacking: Color {
-        colorScheme == .dark
-            ? Color(.displayP3, red: 0.13, green: 0.126, blue: 0.120, opacity: 1.0)
-            : Color(.displayP3, red: 0.91, green: 0.90, blue: 0.88, opacity: 1.0)
+        LiquidGlassTokens.color(.surfaceSunken, for: colorScheme)
     }
 
     private var accentForeground: Color {
-        LiquidGlassTokens.accentForeground(for: colorScheme)
+        LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast)
     }
 
     private var isZoomOrPanModified: Bool {
@@ -765,10 +764,10 @@ struct ReferenceImageWindowView: View {
 
     private func sampledComparisonBar(target: Color, achieved: Color, deltaE: Double) -> some View {
         let badgeTint: Color = deltaE <= 3.0
-            ? LiquidGlassTokens.Palette.healthyGreen(for: colorScheme)
+            ? LiquidGlassTokens.Palette.healthyGreen(for: colorScheme, contrast: colorSchemeContrast)
             : (deltaE <= 7.0
-                ? LiquidGlassTokens.Palette.warningAmber(for: colorScheme)
-                : LiquidGlassTokens.Palette.destructive(for: colorScheme))
+                ? LiquidGlassTokens.Palette.warningAmber(for: colorScheme, contrast: colorSchemeContrast)
+                : LiquidGlassTokens.Palette.destructive(for: colorScheme, contrast: colorSchemeContrast))
         return HStack(spacing: 8) {
             // Pure Display P3 split swatch dot (left = sampled target, right = achieved physical mix)
             HStack(spacing: 0) {

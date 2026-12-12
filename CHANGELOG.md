@@ -9,6 +9,12 @@ Todos los cambios relevantes de **AVeryPersonalPainter** se documentan en este a
 ### Regresiones conocidas
 - **Coste de la simulación física completa (Ola 2):** `sim_and_composite_2k_30steps` pasó de `88,7 ms` a `286,4 ms` (`9,55 ms`/paso) y `dry_instantly_4k_full_wet` de `1.319 ms` a `2.433 ms`, por el agua `f32`, la difusión capilar Curtis §4.3 y el solver RB-GS SOR. Ver [`docs/perf.md`](./docs/perf.md) y el benchmark `sim_4k_full_wet_120f`.
 
+### Paleta única y color semántico
+- **Una sola paleta:** el riñón de la barra lateral y el antiguo Godete son ahora los dos estados de la misma pieza. Al desplegarla (`P`, centro del riñón o menú Paleta), los pigmentos pasan al estuche y el riñón muestra la mezcla activa, el vaso de agua y el botón de fijar. Ningún pigmento aparece dos veces.
+- **Menos papel tapado:** el panel queda unido a la barra lateral y es más bajo; las mezclas guardadas pasan a dos filas bajo el estuche.
+- **Paleta fijada tras la galería:** `P` la recupera en lugar de cerrarla sin que se vea.
+- **Color semántico:** los colores de la interfaz salen de tokens con variantes para *Claro piedra*, *Oscuro neutro* y *Aumentar contraste*; los colores de estado alcanzan WCAG AA sobre claro.
+
 ### Fluido de enmascarar (reserva de blancos)
 - **Dos útiles nuevos en la categoría «Reserva»:** «Fluido de Enmascarar» pinta una reserva de látex y «Goma de Enmascarar» la retira dejando ver el papel o lo pintado debajo. El borrador del lápiz sobre un útil de reserva actúa como goma.
 - **Reserva física:** sobre la zona enmascarada no se deposita agua ni pigmento, y el agua libre, la capilar y el pigmento la tratan como una pared de flujo cero. El horneado a seco no toca lo que hay debajo.

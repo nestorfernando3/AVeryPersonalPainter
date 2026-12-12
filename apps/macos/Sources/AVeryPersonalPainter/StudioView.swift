@@ -8,15 +8,17 @@ import SwiftUI
 /// - Top: Sculpted two-line crystal `AtelierTopBarView` centered horizontally across the canvas safe area
 /// - Left (or Right when left-handed): Plush vertical crystal `AquaToolDockView` (`60 pt`)
 /// - Bottom: Sculptural molten organic water-glass `AquaBottomRibbonView` (`60 pt`) with outer micro-droplets
-/// - Right (or Left when left-handed): Full-height frosted `AquaRightSidebarView` (`274 pt`) with sliding
-///   `BrushGalleryView` (`B`) and `PhysicalPaletteView` (`P`) inside a coalescing `LiquidGlassContainer`
+/// - Right (or Left when left-handed): Full-height frosted `AquaRightSidebarView` (`274 pt`) with the sliding
+///   `BrushGalleryView` (`B`) and the unfolded half of the single palette, `PhysicalPaletteView` (`P`), inside a coalescing `LiquidGlassContainer`
 /// - Focus Mode (`⌃⌘F`) hides all 4 chrome zones and drops safe insets to `.zero`
 struct StudioView: View {
     @Bindable var model: StudioModel
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var chromeNamespace
     @Namespace private var bannerNamespace
+    @Namespace private var paletteNamespace
 
     private var isCanvasPresetConfirmationPresented: Binding<Bool> {
         Binding(
@@ -336,7 +338,7 @@ struct StudioView: View {
 
     private func sidebarChromeLayer(totalHeight: CGFloat, secondaryMaxHeight: CGFloat) -> some View {
         LiquidGlassContainer(spacing: 14) {
-            HStack(alignment: .top, spacing: 12) {
+            HStack(alignment: .top, spacing: 0) {
                 if sidebarOnRight {
                     Spacer(minLength: 0)
 
@@ -345,7 +347,8 @@ struct StudioView: View {
                     AquaRightSidebarView(
                         model: model,
                         onRight: true,
-                        maxAvailableHeight: totalHeight
+                        maxAvailableHeight: totalHeight,
+                        paletteNamespace: reduceMotion ? nil : paletteNamespace
                     )
                     .liquidGlassID("aquaSidebar", in: chromeNamespace)
                     .frame(width: 274)
@@ -353,11 +356,13 @@ struct StudioView: View {
                     .ignoresSafeArea(.container, edges: .vertical)
                     .opacity(model.isActivelyPainting ? 0.26 : 1.0)
                     .allowsHitTesting(!model.isActivelyPainting)
+                    .zIndex(1)
                 } else {
                     AquaRightSidebarView(
                         model: model,
                         onRight: false,
-                        maxAvailableHeight: totalHeight
+                        maxAvailableHeight: totalHeight,
+                        paletteNamespace: reduceMotion ? nil : paletteNamespace
                     )
                     .liquidGlassID("aquaSidebar", in: chromeNamespace)
                     .frame(width: 274)
@@ -365,6 +370,7 @@ struct StudioView: View {
                     .ignoresSafeArea(.container, edges: .vertical)
                     .opacity(model.isActivelyPainting ? 0.26 : 1.0)
                     .allowsHitTesting(!model.isActivelyPainting)
+                    .zIndex(1)
 
                     secondaryStudioPanel(maxHeight: secondaryMaxHeight, transitionEdge: .leading)
 
@@ -384,19 +390,26 @@ struct StudioView: View {
         if model.isBrushGalleryOpen {
             BrushGalleryView(model: model, maxAvailableHeight: maxHeight)
                 .liquidGlassID("studioSecondaryPanel", in: chromeNamespace, transition: .materialize)
+                .padding(sidebarOnRight ? .trailing : .leading, 12)
                 .padding(.top, 78)
                 .padding(.bottom, 86)
                 .opacity(model.isActivelyPainting ? 0.26 : 1.0)
                 .allowsHitTesting(!model.isActivelyPainting)
                 .transition(reduceMotion ? .opacity : .move(edge: transitionEdge).combined(with: .opacity))
         } else if model.isPaletteOpen {
-            PhysicalPaletteView(model: model, maxAvailableHeight: maxHeight)
+            PhysicalPaletteView(
+                model: model,
+                maxAvailableHeight: maxHeight,
+                sidebarOnRight: sidebarOnRight,
+                paletteNamespace: reduceMotion ? nil : paletteNamespace
+            )
                 .liquidGlassID("studioSecondaryPanel", in: chromeNamespace, transition: .materialize)
                 .padding(.top, 78)
                 .padding(.bottom, 86)
                 .opacity(model.isActivelyPainting ? 0.26 : 1.0)
                 .allowsHitTesting(!model.isActivelyPainting)
-                .transition(reduceMotion ? .opacity : .move(edge: transitionEdge).combined(with: .opacity))
+                // Opacity only: the pans already travel from their kidney wells.
+                .transition(.opacity)
         }
     }
 
@@ -515,7 +528,7 @@ struct StudioView: View {
     // MARK: - Transient On-Canvas Liquid Glass HUDs & Progress Banner
 
     private func fileOperationBanner(_ operation: FileOperationProgress) -> some View {
-        let accent = LiquidGlassTokens.accentForeground(for: colorScheme)
+        let accent = LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast)
         return HStack(spacing: 8.5) {
             if reduceMotion {
                 Image(systemName: operation.kind.symbolName)
@@ -610,7 +623,7 @@ struct StudioView: View {
         HStack(spacing: 10) {
             Image(systemName: "clock.arrow.circlepath")
                 .font(LiquidGlassTokens.Typography.iconStandard)
-                .foregroundStyle(LiquidGlassTokens.accentForeground(for: colorScheme))
+                .foregroundStyle(LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast))
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(StudioL10n.string("Se encontró una recuperación automática"))
@@ -629,7 +642,7 @@ struct StudioView: View {
                     _ = await model.restoreAutosaveRecoveryAsync()
                 }
             } label: {
-                let accentFg = LiquidGlassTokens.accentForeground(for: colorScheme)
+                let accentFg = LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast)
                 Text(StudioL10n.string("Restaurar recuperación automática"))
                     .font(LiquidGlassTokens.Typography.compactSemibold)
                     .padding(.horizontal, 10)

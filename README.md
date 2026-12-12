@@ -20,7 +20,7 @@ Su motor portátil combina un modelo sustractivo espectral **Kubelka-Munk de 2 c
   - **Gouache y Tinta (3):** Gouache Cubriente, Sumi-e Caligráfico y Pluma de Tinta.
   - **Grafito y Secos (5):** Lápiz 2H, Lápiz 2B, Lápiz 6B, Carboncillo Sauce y Borrador Moldeable (actúa solo sobre grafito y medios secos sin alterar la acuarela).
 - **4 soportes físicos de algodón:** *Grano Fino*, *Grano Grueso*, *Satinado* y *Crema Cálido*, con ruido macroscópico prehorneado `256×256`, calidez del papel en vivo, prehumedecimiento total del pliego, control de inclinación/gravedad 360° (`0°–45°`), pausa/ritmo de secado y vista auxiliar de mapa de humedad.
-- **Paleta física («Godete de Porcelana»):** panel plegable y fijable (`P`) que reúne el estuche de pigmentos arrastrables, la **Mesa de Mezcla de Porcelana interactiva (`672×672`)** con 4 modos (*Mezclar*, *Agua*, *Esponja*, *Muestrear*), **8 pocillos cerámicos de mezclas guardadas** y el **vaso de agua (`W`)** para enjuagar el útil al instante.
+- **Paleta única plegable (`P`):** plegada, es el riñón de la barra lateral con hasta 7 pigmentos. Desplegada, sale un panel unido a la barra con el estuche de pigmentos arrastrables, la **Mesa de Mezcla de Porcelana interactiva (`672×672`)** con 4 modos (*Mezclar*, *Agua*, *Esponja*, *Muestrear*), **8 pocillos cerámicos de mezclas guardadas**, mientras el riñón muestra la mezcla activa, el **vaso de agua (`W`)** y el botón de fijar.
 - **Muestreo físico (`I` / `⌥⌘I`):** captura directa de la receta de pigmentos en zonas húmedas o en la porcelana, y ajuste espectral no negativo (NNLS) contra el estuche cuando la pintura está seca.
 - **Capas húmedas independientes y arquitectura VRAM dispersa:** simulación fluida activa única en la capa seleccionada ([ADR-0003](./docs/adr/0003-independent-wet-layers-single-active-simulation.md)), cachés de nivel dispersas por *tile* (`0 B` en lienzos 4K vacíos frente a `1,34 GiB` densos), búfer auxiliar compacto `RG16F`, paginación automática **LRU/LZ4** de capas inactivas a RAM con techo consciente de memoria, modos de fusión óptica con opacidad física en $(K, S)$, bloqueo, reordenamiento, duplicación y fusión hacia abajo con secado automático.
 - **Deshacer *Copy-on-Write* por *tiles* con LZ4:** historial asíncrono no bloqueante (anillo de *staging* al levantar el lápiz) con verificación transaccional en cada deshacer/rehacer ([ADR-0006](./docs/adr/0006-native-avpp-document-format-and-cow-lz4-tile-undo.md)).
@@ -51,7 +51,7 @@ Los atajos se generan desde `ShortcutsCatalog` como fuente única de verdad (men
 | Doble toque Apple Pencil (Sidecar) | Gesto | Alternar entre útil activo y Pincel de Agua |
 | Extremo borrador del lápiz | Gesto | Esponja porosa (acuarela) o Borrador moldeable (grafito) |
 | `Esc` | Lienzo / Panel | Cerrar menú radial, dinámica del útil, galería o paleta |
-| `P` | Lienzo | Mostrar u ocultar la Paleta física y porcelana |
+| `P` | Lienzo | Desplegar o plegar la paleta |
 | `W` | Lienzo | Vaso de agua · enjuagar el útil pictórico (carga `0 %`) |
 | `D` / `⌘D` / `⌥ + Clic en Vaso` | Menú + Lienzo | Secar la capa activa al instante |
 | `I` / `⌥⌘I` | Menú + Lienzo | Muestrear receta física de pigmentos sobre el soporte |

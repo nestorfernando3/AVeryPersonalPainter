@@ -194,7 +194,7 @@ private struct RadialDismissBackdropView: NSViewRepresentable {
 /// barrel / secondary click:
 /// 0 (N, -90°): Deshacer · 1 (NE, -45°): Útil reciente 1 · 2 (E, 0°): Vaso / Agua limpia ·
 /// 3 (SE, +45°): Útil reciente 2 · 4 (S, +90°): Secar · 5 (SW, +135°): Útil reciente 3 ·
-/// 6 (W, 180°): Paleta física · 7 (NW, -135°): Dinámica del útil.
+/// 6 (W, 180°): Paleta · 7 (NW, -135°): Dinámica del útil.
 struct RadialMenuView: View {
     let model: StudioModel
     let center: CGPoint
@@ -319,13 +319,13 @@ struct RadialMenuView: View {
                 isDisabled: false,
                 action: { model.selectTool(tool3) }
             ),
-            // 6 (W, 180°): Paleta física
+            // 6 (W, 180°): Paleta
             RadialMenuItem(
                 id: 6,
                 title: StudioL10n.string("Paleta"),
                 hintBadge: "P",
                 iconKind: .sfSymbol("paintpalette", activeSymbol: "paintpalette.fill"),
-                isHighlighted: model.isPaletteOpen,
+                isHighlighted: model.isPaletteUnfolded,
                 isDisabled: false,
                 action: { model.togglePalette() }
             ),
@@ -438,12 +438,12 @@ struct RadialMenuView: View {
                         ]
                         : (colorScheme == .dark
                             ? [
-                                Color(.displayP3, red: 0.115, green: 0.122, blue: 0.136, opacity: 0.56),
-                                Color(.displayP3, red: 0.085, green: 0.090, blue: 0.102, opacity: 0.46),
+                                LiquidGlassTokens.Ramp.graphite126.opacity(0.56),
+                                LiquidGlassTokens.Ramp.graphite094.opacity(0.46),
                             ]
                             : [
-                                Color(.displayP3, red: 0.990, green: 0.992, blue: 0.996, opacity: 0.62),
-                                Color(.displayP3, red: 0.958, green: 0.964, blue: 0.972, opacity: 0.46),
+                                LiquidGlassTokens.Ramp.graphite993.opacity(0.62),
+                                LiquidGlassTokens.Ramp.graphite965.opacity(0.46),
                             ]),
                     center: .center,
                     startRadius: Self.hubRadius,
@@ -477,7 +477,7 @@ struct RadialMenuView: View {
     private var radialHairlineSpokes: some View {
         let spokeColor = colorScheme == .dark
             ? Color.white.opacity(increaseContrast ? 0.22 : 0.12)
-            : Color(.displayP3, red: 0.22, green: 0.34, blue: 0.46, opacity: increaseContrast ? 0.20 : 0.10)
+            : LiquidGlassTokens.Ramp.slate340.opacity(increaseContrast ? 0.20 : 0.10)
 
         return Canvas { ctx, size in
             let c = CGPoint(x: size.width * 0.5, y: size.height * 0.5)
@@ -535,7 +535,7 @@ struct RadialMenuView: View {
             angularGapRadians: 0.022,
             cornerRadius: 7.5
         )
-        let accentFg = LiquidGlassTokens.accentForeground(for: colorScheme)
+        let accentFg = LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast)
 
         return Button {
             guard !item.isDisabled else { return }
@@ -662,9 +662,9 @@ struct RadialMenuView: View {
             let windTint: Color = if isEmphasized {
                 tint
             } else if isWetActive {
-                LiquidGlassTokens.Palette.wetActive(for: colorScheme)
+                LiquidGlassTokens.Palette.wetActive(for: colorScheme, contrast: colorSchemeContrast)
             } else if isWetPaused {
-                LiquidGlassTokens.Palette.warningAmber(for: colorScheme)
+                LiquidGlassTokens.Palette.warningAmber(for: colorScheme, contrast: colorSchemeContrast)
             } else {
                 tint
             }
@@ -679,7 +679,7 @@ struct RadialMenuView: View {
 
     private func centerPigmentMedallion(hoveredItem: RadialMenuItem?) -> some View {
         let pigmentColor = model.activeDisplayRecipeColor
-        let accentFg = LiquidGlassTokens.accentForeground(for: colorScheme)
+        let accentFg = LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast)
         let showingBadge = hoveredItem != nil
 
         return ZStack {
@@ -830,32 +830,22 @@ struct RadialMenuView: View {
 
     private func iconColor(isDisabled: Bool, isEmphasized: Bool) -> Color {
         if isDisabled {
-            return colorScheme == .dark
-                ? Color.white.opacity(0.32)
-                : Color(.displayP3, red: 0.22, green: 0.32, blue: 0.42, opacity: 0.34)
+            return LiquidGlassTokens.color(.onSurfaceDisabled, for: colorScheme, contrast: colorSchemeContrast)
         }
         if isEmphasized {
-            return colorScheme == .dark
-                ? Color(.displayP3, red: 0.50, green: 0.84, blue: 1.0, opacity: 1.0)
-                : AtelierPalette.ceruleanWet
+            return LiquidGlassTokens.color(.accent, for: colorScheme, contrast: colorSchemeContrast)
         }
-        return colorScheme == .dark
-            ? Color(.displayP3, red: 0.82, green: 0.89, blue: 0.96, opacity: 0.92)
-            : Color(.displayP3, red: 0.22, green: 0.35, blue: 0.48, opacity: 0.92)
+        return LiquidGlassTokens.color(.onSurfaceMuted, for: colorScheme, contrast: colorSchemeContrast)
     }
 
     private func labelColor(isDisabled: Bool, isEmphasized: Bool) -> Color {
         if isDisabled {
-            return colorScheme == .dark
-                ? Color.white.opacity(0.34)
-                : Color(.displayP3, red: 0.14, green: 0.20, blue: 0.28, opacity: 0.36)
+            return LiquidGlassTokens.color(.onSurfaceDisabled, for: colorScheme, contrast: colorSchemeContrast)
         }
         if isEmphasized {
-            return LiquidGlassTokens.accentForeground(for: colorScheme)
+            return LiquidGlassTokens.color(.accentText, for: colorScheme, contrast: colorSchemeContrast)
         }
-        return colorScheme == .dark
-            ? Color.white.opacity(0.92)
-            : Color(.displayP3, red: 0.11, green: 0.17, blue: 0.24, opacity: 0.92)
+        return LiquidGlassTokens.color(.onSurface, for: colorScheme, contrast: colorSchemeContrast)
     }
 
     // MARK: - Actions & Dismiss

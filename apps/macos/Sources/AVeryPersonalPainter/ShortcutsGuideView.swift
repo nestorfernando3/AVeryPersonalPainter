@@ -6,9 +6,10 @@ import SwiftUI
 struct ShortcutsGuideView: View {
     @Binding var isPresented: Bool
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     var body: some View {
-        let accentForeground = LiquidGlassTokens.accentForeground(for: colorScheme)
+        let accentForeground = LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast)
 
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .center, spacing: 11) {

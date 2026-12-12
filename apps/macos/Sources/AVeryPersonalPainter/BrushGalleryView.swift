@@ -114,44 +114,44 @@ private struct ProceduralBrushStrokeFallback: View {
                 ctx.stroke(basePath, with: .color(accentColor.opacity(0.96)), style: StrokeStyle(lineWidth: h * 0.34, lineCap: .round))
 
             case .sumiCalligraphy:
-                let ink = Color(.displayP3, red: 0.11, green: 0.11, blue: 0.12, opacity: 0.92)
+                let ink = LiquidGlassTokens.MediaPreview.sumiInk
                 ctx.stroke(basePath, with: .color(ink), style: StrokeStyle(lineWidth: h * 0.26, lineCap: .round))
                 let tail = basePath.applying(CGAffineTransform(translationX: 4, y: 1.5))
                 ctx.stroke(tail, with: .color(ink.opacity(0.40)), style: StrokeStyle(lineWidth: 2.0, dash: [10, 4]))
 
             case .dipPenInk:
-                let ink = Color(.displayP3, red: 0.10, green: 0.10, blue: 0.13, opacity: 0.94)
+                let ink = LiquidGlassTokens.MediaPreview.dipPenInk
                 ctx.stroke(basePath, with: .color(ink), style: StrokeStyle(lineWidth: 1.7, lineCap: .round))
 
             case .graphite2H:
-                let lead = Color(.displayP3, red: 0.48, green: 0.47, blue: 0.46, opacity: 0.68)
+                let lead = LiquidGlassTokens.MediaPreview.graphite2H
                 ctx.stroke(basePath, with: .color(lead), style: StrokeStyle(lineWidth: 1.8, lineCap: .round))
 
             case .graphite2B:
-                let lead = Color(.displayP3, red: 0.30, green: 0.30, blue: 0.31, opacity: 0.84)
+                let lead = LiquidGlassTokens.MediaPreview.graphite2B
                 ctx.stroke(basePath, with: .color(lead), style: StrokeStyle(lineWidth: 3.4, lineCap: .round))
 
             case .graphite6B:
-                let lead = Color(.displayP3, red: 0.18, green: 0.18, blue: 0.19, opacity: 0.92)
+                let lead = LiquidGlassTokens.MediaPreview.graphite6B
                 ctx.stroke(basePath, with: .color(lead), style: StrokeStyle(lineWidth: 6.2, lineCap: .round))
 
             case .willowCharcoal:
-                let charcoal = Color(.displayP3, red: 0.10, green: 0.10, blue: 0.10, opacity: 0.90)
+                let charcoal = LiquidGlassTokens.MediaPreview.willowCharcoal
                 ctx.stroke(basePath, with: .color(charcoal.opacity(0.45)), style: StrokeStyle(lineWidth: 11.0, lineCap: .round))
                 ctx.stroke(basePath, with: .color(charcoal), style: StrokeStyle(lineWidth: 6.5, lineCap: .round, dash: [6, 1.5]))
 
             case .kneadedEraser:
-                let shade = Color(.displayP3, red: 0.36, green: 0.36, blue: 0.37, opacity: 0.25)
+                let shade = LiquidGlassTokens.MediaPreview.kneadedEraserShade
                 ctx.stroke(basePath, with: .color(shade), style: StrokeStyle(lineWidth: h * 0.56, lineCap: .round))
                 ctx.stroke(basePath, with: .color(AtelierPalette.cottonPaperFrame), style: StrokeStyle(lineWidth: h * 0.26, lineCap: .round))
 
             case .maskingFluid:
-                let latex = Color(.displayP3, red: 0.93, green: 0.80, blue: 0.36, opacity: 0.55)
+                let latex = LiquidGlassTokens.MediaPreview.maskingLatex.opacity(0.55)
                 ctx.stroke(basePath, with: .color(latex), style: StrokeStyle(lineWidth: h * 0.30, lineCap: .round))
                 ctx.stroke(basePath, with: .color(latex.opacity(0.9)), style: StrokeStyle(lineWidth: 1.2, lineCap: .round))
 
             case .maskRemover:
-                let latex = Color(.displayP3, red: 0.93, green: 0.80, blue: 0.36, opacity: 0.45)
+                let latex = LiquidGlassTokens.MediaPreview.maskingLatex.opacity(0.45)
                 ctx.stroke(basePath, with: .color(latex), style: StrokeStyle(lineWidth: h * 0.34, lineCap: .round, dash: [h * 0.5, h * 0.35]))
             }
         }
@@ -168,6 +168,7 @@ struct BrushGalleryView: View {
     @Bindable var model: StudioModel
     var maxAvailableHeight: CGFloat = 760
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     private let columns = [
         GridItem(.flexible(), spacing: 10),
@@ -175,7 +176,7 @@ struct BrushGalleryView: View {
     ]
 
     private var accentForeground: Color {
-        LiquidGlassTokens.accentForeground(for: colorScheme)
+        LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast)
     }
 
     private var gridMaxScrollHeight: CGFloat {
@@ -201,7 +202,7 @@ struct BrushGalleryView: View {
     }
 
     private var headerBar: some View {
-        let starTint = LiquidGlassTokens.Palette.studioGold(for: colorScheme)
+        let starTint = LiquidGlassTokens.Palette.studioGold(for: colorScheme, contrast: colorSchemeContrast)
 
         return HStack(spacing: 10) {
             ToolGlyph(
@@ -370,9 +371,9 @@ struct BrushGalleryView: View {
         let favoriteSlot = model.favoriteSlotNumber(for: tool)
         let isPinned = favoriteSlot != nil
         let strokeAccent = tool.isMasking
-            ? Color(.displayP3, red: 0.86, green: 0.70, blue: 0.24, opacity: 1.0)
+            ? LiquidGlassTokens.MediaPreview.maskingFluidStroke
             : tool.isDryMedia
-            ? Color(.displayP3, red: 0.22, green: 0.22, blue: 0.24, opacity: 1.0)
+            ? LiquidGlassTokens.MediaPreview.dryMediaStroke
             : (model.activeRecipe.isCleanWater ? AtelierPalette.ceruleanWet : model.activeDisplayRecipeColor)
 
         return ZStack(alignment: .topTrailing) {
@@ -440,7 +441,7 @@ struct BrushGalleryView: View {
             }
 
             // Tactile Favorite Pin / Unpin Star Pill with crisp high-contrast Light & Dark Mode legibility
-            let pinnedForeground = LiquidGlassTokens.Palette.studioGold(for: colorScheme)
+            let pinnedForeground = LiquidGlassTokens.Palette.studioGold(for: colorScheme, contrast: colorSchemeContrast)
             let pinnedBackground: Color = colorScheme == .dark
                 ? Color.black.opacity(0.82)
                 : Color.white.opacity(0.94)

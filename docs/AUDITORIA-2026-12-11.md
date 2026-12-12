@@ -15,7 +15,7 @@ El riesgo se ha desplazado. Ya no está en la integridad de datos sino en tres s
 2. **Densidad y legibilidad de la interfaz.** Cuatro zonas de cromo permanentes, tipografía base de 11,5 pt con textos de hasta 6,8 pt y 13 tamaños distintos por debajo de 12 pt, en contradicción con el principio de *ligereza*.
 3. **Funciones de producto que un acuarelista echa en falta**: reserva de blancos (fluido de enmascarar), tamaños de pliego libres, exportación por capas y un primer arranque guiado.
 
-> **Estado (2026-12-11, tercera ronda):** ver la tabla de cierre del §0.1. Solo quedan abiertos el sistema de color semántico y la unificación de paletas, en una rama aparte a la espera de capturas.
+> **Estado (2026-12-11, tercera ronda):** ver la tabla de cierre del §0.1. El sistema de color semántico y la unificación de paletas también están hechos.
 
 ### 0.1 Tabla de cierre
 
@@ -30,7 +30,7 @@ El riesgo se ha desplazado. Ya no está en la integridad de datos sino en tres s
 | Autoguardado aplazado 60 s (P2) | Corregido | Reintento cada 3 s mientras se pinta, hasta un minuto. |
 | `unwrap`/`expect` (P2) | Revisado | En código de biblioteca son 23 sitios únicos, no 172 (el recuento inicial incluía módulos de prueba). Se eliminaron los que podían fallar en ejecución (hilos de inicialización y bloqueos envenenados); el resto son invariantes tras reservar memoria. |
 | Lecturas bloqueantes de la bandeja (P1) | Rebajado a P3 | Medido: 1,6 ms por mezcla y render, cacheado y limitado a 60 Hz. No compensa reescribirlo. |
-| Cromo permanente (P1) | Rebajado | Las cuatro zonas ya se atenúan al 22–26 % y dejan de recibir clics mientras se pinta. Queda pendiente unificar las dos paletas (decisión de diseño). |
+| Cromo permanente (P1) | Rebajado | Las cuatro zonas ya se atenúan al 22–26 % y dejan de recibir clics mientras se pinta. Las dos paletas son ya una sola, con estado plegado (riñón) y desplegado (estuche y mesa de mezcla). |
 | Tipografía pequeña (P1) | Corregido | Cuerpo a 12 pt y suelo de 10 pt en toda la escala; solo los códigos C.I. dentro de pastillas quedan en 9 pt. |
 | Objetivos de clic pequeños (P2) | Corregido | Los 7 botones de icono reales (18–22 pt) tienen ahora un área de 24 × 24 pt; los otros 19 marcos pequeños eran decorativos. |
 | Ayuda contextual escasa (P2) | Sin cambios necesarios | El recuento de `.help()` no veía los tooltips pasados como parámetro `help:`; casi todos los controles ya tienen nombre y atajo. |

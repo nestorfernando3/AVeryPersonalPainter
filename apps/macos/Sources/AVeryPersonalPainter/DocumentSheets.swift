@@ -383,9 +383,10 @@ private struct SheetHeaderMedallion: View {
     let subtitle: String
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     var body: some View {
-        let accentForeground = LiquidGlassTokens.accentForeground(for: colorScheme)
+        let accentForeground = LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast)
 
         HStack(alignment: .center, spacing: 11) {
             ZStack {
@@ -480,9 +481,10 @@ struct NewDocumentSheet: View {
     @Bindable var model: StudioModel
     @Binding var isPresented: Bool
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     private var accentForeground: Color {
-        LiquidGlassTokens.accentForeground(for: colorScheme)
+        LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast)
     }
 
     var body: some View {
@@ -725,9 +727,10 @@ struct ExportImageSheet: View {
     @Bindable var model: StudioModel
     @Binding var isPresented: Bool
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     private var accentForeground: Color {
-        LiquidGlassTokens.accentForeground(for: colorScheme)
+        LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast)
     }
 
     var body: some View {
@@ -862,9 +865,10 @@ private enum AboutDocumentTab: Int, CaseIterable, Identifiable, Hashable {
 struct AboutView: View {
     @Bindable var model: StudioModel
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     private var accentForeground: Color {
-        LiquidGlassTokens.accentForeground(for: colorScheme)
+        LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast)
     }
 
     private var selectedTabBinding: Binding<AboutDocumentTab> {
