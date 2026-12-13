@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use engine_core::{
     upsample_p3_to_pigment_ks, CanvasSizePreset, ColorP3, CustomOpacityLevel, CustomPigmentEntry,
     LayerBlendMode, LayerInfo, LayerWetState, PigmentId, PigmentRecipe, PigmentSetKind,
-    SupportKind,
+    SupportKind, ToolKind,
 };
 use engine_gpu::document::{
     encode_png_rgba8_display_p3, load_avpp, load_avpp_for_engine, load_avpp_with_budgets,
@@ -31,11 +31,13 @@ use engine_gpu::snapshot::{
     AvppArchiveData, CompressedTilePayload, DocumentManifest, LayerTileArchive, MixingTraySnapshot,
     SnapshotChannel, MAX_SNAPSHOT_TILE_BYTES,
 };
+use engine_gpu::{EngineConfig, WatercolorEngine};
 use engine_media::mixing_tray::{
     CeramicMixingTray, LEGACY_TRAY_BUFFER_BYTES, LEGACY_TRAY_SIZE, MIXING_TRAY_SIZE,
     TRAY_BUFFER_BYTES,
 };
 use engine_media::tile_pool::{pack_f16x2, unpack_f16x2};
+use engine_stroke::{PointerKind, StrokePhase, StrokeSample};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
@@ -277,21 +279,7 @@ impl Drop for TempDir {
     }
 }
 
-const ALL_CHANNELS: [SnapshotChannel; 11] = [
-    SnapshotChannel::DryRt,
-    SnapshotChannel::SettledBank(0),
-    SnapshotChannel::SettledBank(1),
-    SnapshotChannel::SettledBank(2),
-    SnapshotChannel::SettledBank(3),
-    SnapshotChannel::Graphite,
-    SnapshotChannel::FluidHalf,
-    SnapshotChannel::FluidFull,
-    SnapshotChannel::WetBank(0),
-    SnapshotChannel::WetBank(1),
-    SnapshotChannel::WetBank(2),
-];
-
-const ALL_CHANNELS_FULL: [SnapshotChannel; 12] = [
+const ALL_CHANNELS: [SnapshotChannel; 13] = [
     SnapshotChannel::DryRt,
     SnapshotChannel::SettledBank(0),
     SnapshotChannel::SettledBank(1),
@@ -304,7 +292,10 @@ const ALL_CHANNELS_FULL: [SnapshotChannel; 12] = [
     SnapshotChannel::WetBank(1),
     SnapshotChannel::WetBank(2),
     SnapshotChannel::WetBank(3),
+    SnapshotChannel::Mask,
 ];
+
+const ALL_CHANNELS_FULL: [SnapshotChannel; 13] = ALL_CHANNELS;
 
 fn build_zip_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
     let mut cursor = Cursor::new(Vec::new());
@@ -576,7 +567,8 @@ fn prop_compressed_tile_payload_and_channel_deltas_lossless_roundtrip() {
         }
     }
 
-    // Verify all 12 SnapshotChannel variants through `compress_tile_delta` / `decompress_tile_delta_checked`.
+    // Verify all 13 SnapshotChannel variants (including WetBank(3) and Mask) through
+    // `compress_tile_delta` / `decompress_tile_delta_checked`.
     for &channel in &ALL_CHANNELS_FULL {
         let expected_len = expected_raw_tile_bytes(channel);
         let raw = rng.gen_payload(expected_len);
@@ -698,6 +690,8 @@ fn prop_full_avpp_archive_and_tile_channel_blobs_lossless_roundtrip() {
         CanvasSizePreset::CanvasA4Portrait,
         CanvasSizePreset::CanvasA4Landscape,
         CanvasSizePreset::Canvas3x2Landscape,
+        CanvasSizePreset::CanvasA4Portrait300,
+        CanvasSizePreset::CanvasA4Landscape300,
     ];
     let pigment_sets = [
         PigmentSetKind::Classic14,
@@ -1043,28 +1037,48 @@ fn fuzz_corpus_tile_payload_and_avpt_channel_blob_2500_cases() {
     ];
 
     for (label, bad_blob) in &malformed_avpt_blobs {
-        let zip_bytes = build_zip_bytes(&[
-            ("manifest.json", &manifest_json),
-            ("preview.png", &preview_png),
-            ("palette/mixing_tray.lz4", &tray_blob),
-            ("layers/1/tiles_fluid_half.lz4", bad_blob),
-        ]);
-        let res = write_and_load_for_engine(&avpp_path, &zip_bytes);
+        for entry_name in ["layers/1/tiles_fluid_half.lz4", "layers/1/tiles_mask.lz4"] {
+            let zip_bytes = build_zip_bytes(&[
+                ("manifest.json", &manifest_json),
+                ("preview.png", &preview_png),
+                ("palette/mixing_tray.lz4", &tray_blob),
+                (entry_name, bad_blob),
+            ]);
+            let res = write_and_load_for_engine(&avpp_path, &zip_bytes);
+            assert!(
+                res.is_err(),
+                "malformed AVPT blob '{label}' in '{entry_name}' must return Err, got Ok"
+            );
+        }
+    }
+
+    // --- 3b. Explicit invalid raw lengths for `SnapshotChannel::Mask` (expected 4,096 B) ---
+    let mask_expected = expected_raw_tile_bytes(SnapshotChannel::Mask);
+    assert_eq!(mask_expected, 4096);
+    for invalid_len in [0usize, 4095, 4097, 8192] {
+        let wrong_mask = compress_tile_delta(Some(&vec![0xCCu8; invalid_len]));
         assert!(
-            res.is_err(),
-            "malformed AVPT blob '{label}' must return Err, got Ok"
+            decompress_tile_delta_checked(SnapshotChannel::Mask, &wrong_mask).is_err(),
+            "Mask tile with raw length {invalid_len} must be rejected by decompress_tile_delta_checked"
         );
     }
 
-    // --- 4. 2,000 deterministic mutations of `AVPT` blobs through `decode_tile_channel_blob` ---
+    // --- 4. 2,000 deterministic mutations of `AVPT` blobs (`tiles_fluid_half.lz4` & `tiles_mask.lz4`) ---
+    let valid_mask_lz4 = lz4_flex::compress_prepend_size(&[0xFFu8; 4096]);
+    let valid_mask_avpt = build_avpt_blob(&[(0, &valid_mask_lz4), (19, &valid_mask_lz4)]);
     let mut err_count = 0usize;
     for i in 0..AVPT_MUTATIONS {
-        let mutated = rng.mutate_bytes(&valid_avpt, 512);
+        let (entry_name, seed_blob) = if i % 4 == 0 {
+            ("layers/1/tiles_mask.lz4", &valid_mask_avpt)
+        } else {
+            ("layers/1/tiles_fluid_half.lz4", &valid_avpt)
+        };
+        let mutated = rng.mutate_bytes(seed_blob, 512);
         let zip_bytes = build_zip_bytes(&[
             ("manifest.json", &manifest_json),
             ("preview.png", &preview_png),
             ("palette/mixing_tray.lz4", &tray_blob),
-            ("layers/1/tiles_fluid_half.lz4", &mutated),
+            (entry_name, &mutated),
         ]);
         match write_and_load_for_engine(&avpp_path, &zip_bytes) {
             Err(_) => err_count += 1,
@@ -1073,12 +1087,14 @@ fn fuzz_corpus_tile_payload_and_avpt_channel_blob_2500_cases() {
                 // tile bounds and decompress safely without panicking.
                 for (&(tile_idx, ch), tile_lz4) in &arch.layer_archives[0].tiles {
                     assert!(tile_idx < max_tiles_2k, "iter {i}: out of bounds tile_idx");
-                    let _ = decompress_tile_delta_checked(
+                    if let Ok(Some(buf)) = decompress_tile_delta_checked(
                         ch,
                         &CompressedTilePayload {
                             lz4_bytes: Some(tile_lz4.clone()),
                         },
-                    );
+                    ) {
+                        assert_eq!(buf.len(), expected_raw_tile_bytes(ch));
+                    }
                 }
             }
         }
@@ -1086,6 +1102,243 @@ fn fuzz_corpus_tile_payload_and_avpt_channel_blob_2500_cases() {
     assert!(
         err_count > (AVPT_MUTATIONS * 80) / 100,
         "expected most AVPT mutations to be rejected cleanly, got {err_count}/{AVPT_MUTATIONS}"
+    );
+}
+
+#[test]
+fn adversarial_mask_tile_payloads_fail_transactionally_without_corrupting_engine() {
+    let tmp = TempDir::new("adversarial_mask_engine");
+    let mut engine = WatercolorEngine::new_headless(EngineConfig::default())
+        .expect("headless GPU init for adversarial mask test");
+
+    let stroke_line = |eng: &mut WatercolorEngine, p0: [f32; 2], p1: [f32; 2], t0: f64| {
+        let steps = 20usize;
+        let samples: Vec<StrokeSample> = (0..=steps)
+            .map(|i| {
+                let f = i as f32 / steps as f32;
+                StrokeSample {
+                    x: p0[0] + (p1[0] - p0[0]) * f,
+                    y: p0[1] + (p1[1] - p0[1]) * f,
+                    pressure: 0.90,
+                    altitude: 1.2,
+                    azimuth: 0.0,
+                    barrel_rotation: 0.0,
+                    time_sec: t0 + i as f64 * 0.01,
+                    phase: if i == 0 {
+                        StrokePhase::Down
+                    } else if i == steps {
+                        StrokePhase::Up
+                    } else {
+                        StrokePhase::Move
+                    },
+                    pointer_kind: PointerKind::Pen,
+                    buttons_mask: 1,
+                }
+            })
+            .collect();
+        eng.push_stroke_samples(&samples);
+    };
+
+    // Build a non-trivial live painting with dry paint, a second layer, and active masking fluid.
+    engine.set_tool(ToolKind::WatercolorRound);
+    engine.set_pigment(PigmentId::UltramarineBlue);
+    engine.set_brush_size(140.0);
+    engine.set_brush_water(0.76);
+    engine.set_brush_load(0.88);
+    stroke_line(&mut engine, [500.0, 760.0], [1500.0, 760.0], 0.0);
+    engine.dry_instantly();
+
+    let upper = engine.add_layer("Reserva Activa");
+    assert_eq!(upper, 1);
+    engine.set_tool(ToolKind::MaskingFluid);
+    engine.set_brush_size(140.0);
+    stroke_line(&mut engine, [600.0, 1024.0], [1400.0, 1024.0], 1.0);
+    engine.flush_pending_undo();
+
+    let baseline_mask_tiles = engine.active_layer_mask_tiles();
+    assert!(
+        baseline_mask_tiles > 0,
+        "baseline must hold live mask tiles"
+    );
+    let baseline_mask_cov = engine.probe_active_layer_pixel(1000, 1024).mask_coverage;
+    assert!(
+        baseline_mask_cov > 0.90,
+        "baseline mask coverage must be high"
+    );
+    let baseline_canvas = engine
+        .render_to_rgba8_display_p3(256, 256)
+        .expect("baseline render");
+    let baseline_layer_count = engine.layer_count();
+    let baseline_active_layer = engine.active_layer_index();
+    let baseline_l0 = engine.layer_info(0).expect("layer 0");
+    let baseline_l1 = engine.layer_info(1).expect("layer 1");
+    let baseline_undo_steps = engine.telemetry().undo_steps;
+    assert!(baseline_undo_steps >= 2);
+
+    let manifest_json = minimal_valid_manifest_json();
+    let preview_png = minimal_valid_preview_png();
+    let tray_blob = minimal_valid_avpm_blob();
+    let valid_mask_tile = lz4_flex::compress_prepend_size(&[0xFFu8; 4096]);
+    let max_tiles_2k: u32 = (2048 / 64) * (2048 / 64);
+
+    // Build adversarial `layers/1/tiles_mask.lz4` payloads covering invalid sizes (4095, 4097,
+    // 8192 bytes — all <= MAX_SNAPSHOT_TILE_BYTES so they must be rejected during engine restore),
+    // corrupt LZ4 bodies, forged 2 GiB prefixes, bad framing, duplicate tiles, and OOB indices.
+    let mask_4095 = build_avpt_blob(&[(0, &lz4_flex::compress_prepend_size(&[0xAAu8; 4095]))]);
+    let mask_4097 = build_avpt_blob(&[(0, &lz4_flex::compress_prepend_size(&[0xBBu8; 4097]))]);
+    let mask_8192 = build_avpt_blob(&[(0, &lz4_flex::compress_prepend_size(&[0xCCu8; 8192]))]);
+
+    let mut corrupt_lz4_body = 4096u32.to_le_bytes().to_vec();
+    corrupt_lz4_body.extend_from_slice(&[0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01]);
+    let mask_corrupt_lz4 = build_avpt_blob(&[(0, &corrupt_lz4_body)]);
+
+    let mut forged_2gib = (2u32 * 1024 * 1024 * 1024).to_le_bytes().to_vec();
+    forged_2gib.extend_from_slice(&[0u8; 8]);
+    let mask_2gib = build_avpt_blob(&[(0, &forged_2gib)]);
+
+    let mask_oob_idx = build_avpt_blob(&[(max_tiles_2k, &valid_mask_tile)]);
+    let mask_dup_idx = build_avpt_blob(&[(5, &valid_mask_tile), (5, &valid_mask_tile)]);
+    let mask_bad_magic = b"NOPE\x01\x00\x00\x00".to_vec();
+
+    let single_layer_cases: [(&str, Vec<u8>); 8] = [
+        ("mask_raw_4095_bytes", mask_4095),
+        ("mask_raw_4097_bytes", mask_4097),
+        ("mask_raw_8192_bytes", mask_8192.clone()),
+        ("mask_corrupt_lz4_stream", mask_corrupt_lz4),
+        ("mask_forged_2gib_prefix", mask_2gib),
+        ("mask_oob_tile_idx", mask_oob_idx),
+        ("mask_duplicate_tile_idx", mask_dup_idx),
+        ("mask_bad_avpt_magic", mask_bad_magic),
+    ];
+
+    let mut archives_to_test: Vec<(&str, Vec<u8>)> = single_layer_cases
+        .into_iter()
+        .map(|(label, blob)| {
+            let zip = build_zip_bytes(&[
+                ("manifest.json", &manifest_json),
+                ("preview.png", &preview_png),
+                ("palette/mixing_tray.lz4", &tray_blob),
+                ("layers/1/tiles_mask.lz4", &blob),
+            ]);
+            (label, zip)
+        })
+        .collect();
+
+    // Multi-layer late failure: valid Layer 1 mask tile + invalid 8192-byte Layer 2 mask tile
+    // on a different canvas preset (A4 300 ppi) to verify full transactional rollback.
+    let two_layer_manifest = DocumentManifest {
+        schema_version: AVPP_SCHEMA_VERSION,
+        app_version: "0.2.0-beta.1".to_string(),
+        canvas_preset: CanvasSizePreset::CanvasA4Portrait300,
+        width: 2496,
+        height: 3520,
+        px_per_mm: CanvasSizePreset::CanvasA4Portrait300.px_per_mm(),
+        support_kind: SupportKind::RoughCotton,
+        support_warmth: 0.72,
+        support_seed: 0x1234_5678,
+        pigment_set: PigmentSetKind::EarthBotanical,
+        custom_pigments: Vec::new(),
+        active_layer_index: 1,
+        layers: vec![
+            LayerInfo {
+                id: 10,
+                name: "Valid Mask Layer 1".to_string(),
+                visible: true,
+                opacity: 1.0,
+                locked: false,
+                wet_state: LayerWetState::Dry,
+                has_graphite: false,
+                has_paint: false,
+                blend_mode: LayerBlendMode::Normal,
+            },
+            LayerInfo {
+                id: 20,
+                name: "Corrupt Mask Layer 2".to_string(),
+                visible: true,
+                opacity: 1.0,
+                locked: false,
+                wet_state: LayerWetState::Dry,
+                has_graphite: false,
+                has_paint: false,
+                blend_mode: LayerBlendMode::Normal,
+            },
+        ],
+    };
+    let two_layer_manifest_json =
+        serde_json::to_vec(&two_layer_manifest).expect("serialize 2-layer manifest");
+    let valid_layer1_mask_blob = build_avpt_blob(&[(0, &valid_mask_tile)]);
+    archives_to_test.push((
+        "mask_multilayer_layer2_8192_bytes",
+        build_zip_bytes(&[
+            ("manifest.json", &two_layer_manifest_json),
+            ("preview.png", &preview_png),
+            ("palette/mixing_tray.lz4", &tray_blob),
+            ("layers/10/tiles_mask.lz4", &valid_layer1_mask_blob),
+            ("layers/20/tiles_mask.lz4", &mask_8192),
+        ]),
+    ));
+
+    for (label, zip_bytes) in &archives_to_test {
+        let bad_path = tmp.join(&format!("{label}.avpp"));
+        fs::write(&bad_path, zip_bytes).expect("write adversarial mask .avpp");
+
+        let res = engine.load_avpp(&bad_path);
+        assert!(
+            res.is_err(),
+            "adversarial mask archive '{label}' must fail engine.load_avpp cleanly"
+        );
+
+        // Live document must remain completely intact and renderable bit-for-bit.
+        engine
+            .tick_and_render(1.0 / 60.0)
+            .unwrap_or_else(|e| panic!("{label}: tick_and_render failed after rejected load: {e}"));
+        assert_eq!(
+            engine.layer_count(),
+            baseline_layer_count,
+            "{label}: layer count mutated"
+        );
+        assert_eq!(
+            engine.active_layer_index(),
+            baseline_active_layer,
+            "{label}: active layer mutated"
+        );
+        assert_eq!(
+            engine.layer_info(0).expect("l0").name,
+            baseline_l0.name,
+            "{label}: layer 0 mutated"
+        );
+        assert_eq!(
+            engine.layer_info(1).expect("l1").name,
+            baseline_l1.name,
+            "{label}: layer 1 mutated"
+        );
+        assert_eq!(
+            engine.active_layer_mask_tiles(),
+            baseline_mask_tiles,
+            "{label}: live mask tile count mutated"
+        );
+        assert!(
+            (engine.probe_active_layer_pixel(1000, 1024).mask_coverage - baseline_mask_cov).abs()
+                < 1e-4,
+            "{label}: live mask coverage mutated"
+        );
+        assert_eq!(
+            engine.telemetry().undo_steps,
+            baseline_undo_steps,
+            "{label}: undo history lost"
+        );
+        let canvas_now = engine
+            .render_to_rgba8_display_p3(256, 256)
+            .expect("render after rejected mask archive");
+        assert_eq!(
+            canvas_now, baseline_canvas,
+            "{label}: rendered pixels mutated"
+        );
+    }
+
+    assert!(
+        engine.undo(),
+        "live undo stack must remain intact after rejected adversarial mask loads"
     );
 }
 
