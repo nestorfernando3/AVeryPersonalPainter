@@ -153,6 +153,13 @@ pub trait SupportMap: Send + Sync {
     fn aux_rg8_unorm(&self) -> &[[u8; 2]];
     fn descriptor(&self) -> &SupportDescriptor;
 
+    /// Whether `height_r16_unorm()` is already calibrated to the physical relief amplitude of
+    /// its [`SupportKind`] (true for procedural studio cotton supports; false by default for
+    /// raw external/photometric maps so the GPU uploader can normalize narrow scans safely).
+    fn has_calibrated_height_range(&self) -> bool {
+        false
+    }
+
     fn sample(&self, x: u32, y: u32) -> SupportSample {
         let w = self.width();
         let h = self.height();
@@ -771,6 +778,9 @@ impl SupportMap for ProceduralColdPressSupport {
     }
     fn descriptor(&self) -> &SupportDescriptor {
         &self.descriptor
+    }
+    fn has_calibrated_height_range(&self) -> bool {
+        true
     }
 }
 
