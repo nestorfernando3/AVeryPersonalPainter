@@ -151,6 +151,14 @@ fn c_abi_struct_sizes_alignments_and_offsets() {
     assert_eq!(offset_of!(AvppBrushDynamicsC, granulation_boost), 8);
     assert_eq!(offset_of!(AvppBrushDynamicsC, spacing_scale), 12);
     assert_eq!(offset_of!(AvppBrushDynamicsC, jitter), 16);
+
+    assert_eq!(size_of::<AvppTimelapseResultC>(), 16);
+    assert_eq!(align_of::<AvppTimelapseResultC>(), 4);
+    assert_eq!(offset_of!(AvppTimelapseResultC, frame_count), 0);
+    assert_eq!(offset_of!(AvppTimelapseResultC, width), 4);
+    assert_eq!(offset_of!(AvppTimelapseResultC, height), 8);
+    assert_eq!(offset_of!(AvppTimelapseResultC, starts_mid_history), 12);
+    assert_eq!(offset_of!(AvppTimelapseResultC, _pad), 13);
 }
 
 #[test]
@@ -931,6 +939,47 @@ fn null_pointer_safety_across_all_ffi_entry_points() {
         ));
         assert_last_error(AvppStatus::NullHandle);
 
+        let tl_null_dir = CString::new("/tmp/avpp_null_handle_timelapse").unwrap();
+        let mut null_tl_out = AvppTimelapseResultC {
+            frame_count: 77,
+            width: 77,
+            height: 77,
+            starts_mid_history: 1,
+            _pad: [0; 3],
+        };
+        let mut null_tl_cb_called = false;
+        unsafe extern "C" fn mark_called_cb(
+            ctx: *mut core::ffi::c_void,
+            _done: u32,
+            _total: u32,
+        ) -> bool {
+            if !ctx.is_null() {
+                // SAFETY: `ctx` points to a live stack `bool` for the duration of this call.
+                unsafe { *ctx.cast::<bool>() = true };
+            }
+            true
+        }
+        assert!(!engine_export_timelapse_frames(
+            null_eng,
+            core::ptr::null(),
+            256,
+            None,
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+        ));
+        assert_last_error(AvppStatus::NullHandle);
+        assert!(!engine_export_timelapse_frames(
+            null_eng,
+            tl_null_dir.as_ptr(),
+            256,
+            Some(mark_called_cb),
+            (&mut null_tl_cb_called as *mut bool).cast::<core::ffi::c_void>(),
+            &mut null_tl_out,
+        ));
+        assert_last_error(AvppStatus::NullHandle);
+        assert!(!null_tl_cb_called);
+        assert_eq!(null_tl_out.frame_count, 77);
+
         let sample = StrokeSampleC {
             x: 100.0,
             y: 200.0,
@@ -1130,6 +1179,25 @@ fn poisoned_engine_rejects_subsequent_calls_and_destroys_cleanly() {
         assert!(!engine_save_avpp(eng, path.as_ptr()));
         assert_last_error(AvppStatus::Poisoned);
 
+        let tl_dir = CString::new("/tmp/avpp_poisoned_timelapse").unwrap();
+        let mut poisoned_tl_out = AvppTimelapseResultC {
+            frame_count: 55,
+            width: 55,
+            height: 55,
+            starts_mid_history: 1,
+            _pad: [0; 3],
+        };
+        assert!(!engine_export_timelapse_frames(
+            eng,
+            tl_dir.as_ptr(),
+            128,
+            None,
+            core::ptr::null_mut(),
+            &mut poisoned_tl_out,
+        ));
+        assert_last_error(AvppStatus::Poisoned);
+        assert_eq!(poisoned_tl_out.frame_count, 55);
+
         assert!(!engine_undo(eng));
         assert_last_error(AvppStatus::Poisoned);
 
@@ -1162,6 +1230,15 @@ fn handle_canary_rejects_corrupt_and_misaligned_pointers() {
     // every FFI guard reads only the leading `u64` canary and rejects the handle without touching
     // any other fields or freeing memory.
     unsafe {
+        let tl_dir = CString::new("/tmp/avpp_canary_timelapse").unwrap();
+        let mut canary_tl_out = AvppTimelapseResultC {
+            frame_count: 33,
+            width: 33,
+            height: 33,
+            starts_mid_history: 1,
+            _pad: [0; 3],
+        };
+
         assert!(!engine_is_poisoned(fake_ptr));
 
         assert_eq!(engine_layer_count(fake_ptr), 0);
@@ -1170,12 +1247,32 @@ fn handle_canary_rejects_corrupt_and_misaligned_pointers() {
         assert!(!engine_undo(fake_ptr));
         assert_last_error(AvppStatus::InvalidHandle);
 
+        assert!(!engine_export_timelapse_frames(
+            fake_ptr,
+            tl_dir.as_ptr(),
+            128,
+            None,
+            core::ptr::null_mut(),
+            &mut canary_tl_out,
+        ));
+        assert_last_error(AvppStatus::InvalidHandle);
+        assert_eq!(canary_tl_out.frame_count, 33);
+
         engine_destroy(fake_ptr);
         assert_last_error(AvppStatus::InvalidHandle);
 
         // Zeroed canary (simulating post-destroy cleared canary) is also rejected cleanly.
         fake_ptr.cast::<u64>().write(0);
         assert_eq!(engine_layer_count(fake_ptr), 0);
+        assert_last_error(AvppStatus::InvalidHandle);
+        assert!(!engine_export_timelapse_frames(
+            fake_ptr,
+            tl_dir.as_ptr(),
+            128,
+            None,
+            core::ptr::null_mut(),
+            &mut canary_tl_out,
+        ));
         assert_last_error(AvppStatus::InvalidHandle);
         engine_destroy(fake_ptr);
         assert_last_error(AvppStatus::InvalidHandle);
@@ -1184,6 +1281,15 @@ fn handle_canary_rejects_corrupt_and_misaligned_pointers() {
         let misaligned = core::ptr::without_provenance_mut::<AvppEngine>(1);
         assert!(!engine_is_poisoned(misaligned));
         assert!(!engine_tick_and_render(misaligned, 1.0 / 60.0));
+        assert_last_error(AvppStatus::InvalidHandle);
+        assert!(!engine_export_timelapse_frames(
+            misaligned,
+            tl_dir.as_ptr(),
+            128,
+            None,
+            core::ptr::null_mut(),
+            &mut canary_tl_out,
+        ));
         assert_last_error(AvppStatus::InvalidHandle);
         engine_destroy(misaligned);
         assert_last_error(AvppStatus::InvalidHandle);
@@ -2014,6 +2120,301 @@ fn timelapse_export_ffi_rejects_misaligned_out_result_and_supports_progress_canc
             ok_report.frame_count
         );
         assert!(ok_tracker.monotonic.load(Ordering::SeqCst));
+
+        engine_destroy(eng);
+    }
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn timelapse_export_ffi_edge_cases_null_out_zero_max_side_and_masking_isolation() {
+    const PNG_SIG: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+
+    let temp_dir = std::env::temp_dir().join(format!(
+        "avpp_ffi_timelapse_edge_cases_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&temp_dir);
+
+    let inner = WatercolorEngine::new_headless(EngineConfig::default()).expect("headless engine");
+    let eng = AvppEngine::new_headless_for_test(inner);
+
+    let push_line = |eng: *mut AvppEngine, y: f32, t0: f64| {
+        let steps = 16usize;
+        let samples: Vec<StrokeSampleC> = (0..=steps)
+            .map(|i| {
+                let u = i as f32 / steps as f32;
+                StrokeSampleC {
+                    x: 520.0 + 1000.0 * u,
+                    y,
+                    pressure: 0.90,
+                    altitude: 1.2,
+                    azimuth: 0.0,
+                    barrel_rotation: 0.0,
+                    time_sec: t0 + i as f64 * 0.01,
+                    phase: if i == 0 {
+                        AvppStrokePhase::Down as u8
+                    } else if i == steps {
+                        AvppStrokePhase::Up as u8
+                    } else {
+                        AvppStrokePhase::Move as u8
+                    },
+                    pointer_kind: AvppPointerKind::Pen as u8,
+                    buttons_mask: if i == steps { 0 } else { 1 },
+                    _reserved: 0,
+                }
+            })
+            .collect();
+        // SAFETY: `eng` is a live headless handle and `samples` is a valid contiguous slice.
+        unsafe {
+            engine_push_stroke_samples(eng, samples.as_ptr(), samples.len());
+            assert!(engine_tick_and_render(eng, 1.0 / 60.0));
+        }
+    };
+
+    // SAFETY: `eng` is a live headless `AvppEngine` destroyed at the end of this block.
+    unsafe {
+        // 1. Unwritable directory path (existing regular file passed as `dir_utf8`) fails cleanly
+        //    with `IoError` without poisoning or mutating `out_result`.
+        std::fs::create_dir_all(&temp_dir).expect("create temp dir");
+        let regular_file = temp_dir.join("not_a_directory");
+        std::fs::write(&regular_file, b"file").expect("write regular file");
+        let regular_file_c =
+            CString::new(regular_file.to_str().expect("utf8 path")).expect("valid CString");
+        let mut sentinel_out = AvppTimelapseResultC {
+            frame_count: 88,
+            width: 88,
+            height: 88,
+            starts_mid_history: 1,
+            _pad: [0; 3],
+        };
+        assert!(!engine_export_timelapse_frames(
+            eng,
+            regular_file_c.as_ptr(),
+            128,
+            None,
+            core::ptr::null_mut(),
+            &mut sentinel_out,
+        ));
+        assert_last_error(AvppStatus::IoError);
+        assert_eq!(sentinel_out.frame_count, 88);
+        assert!(!engine_is_poisoned(eng));
+
+        // 2. Valid live engine with `out_result = null` succeeds and writes frame_00000.png.
+        let null_out_dir = temp_dir.join("null_out");
+        let null_out_c =
+            CString::new(null_out_dir.to_str().expect("utf8 path")).expect("valid CString");
+        assert!(engine_export_timelapse_frames(
+            eng,
+            null_out_c.as_ptr(),
+            128,
+            None,
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+        ));
+        assert_eq!(engine_last_status(), AvppStatus::Ok as u32);
+        let blank_png = std::fs::read(null_out_dir.join("frame_00000.png"))
+            .expect("frame_00000.png written with null out_result");
+        assert!(blank_png.starts_with(&PNG_SIG));
+        assert!(
+            !null_out_dir.join("frame_00001.png").exists(),
+            "empty history must emit exactly one frame"
+        );
+
+        // 3. `max_side = 0` clamps safely to the 64 px minimum (no panic / div-by-zero), and odd
+        //    `max_side = 127` rounds down to even dimensions (`126x126`) for H.264 compatibility.
+        let zero_dir = temp_dir.join("max_side_zero");
+        let zero_dir_c =
+            CString::new(zero_dir.to_str().expect("utf8 path")).expect("valid CString");
+        let mut zero_report = AvppTimelapseResultC::default();
+        assert!(engine_export_timelapse_frames(
+            eng,
+            zero_dir_c.as_ptr(),
+            0,
+            None,
+            core::ptr::null_mut(),
+            &mut zero_report,
+        ));
+        assert_eq!(engine_last_status(), AvppStatus::Ok as u32);
+        assert_eq!(zero_report.frame_count, 1);
+        assert_eq!(zero_report.width, 64);
+        assert_eq!(zero_report.height, 64);
+        assert_eq!(zero_report.starts_mid_history, 0);
+        assert!(std::fs::read(zero_dir.join("frame_00000.png"))
+            .expect("64x64 frame written")
+            .starts_with(&PNG_SIG));
+
+        let odd_dir = temp_dir.join("max_side_odd");
+        let odd_dir_c = CString::new(odd_dir.to_str().expect("utf8 path")).expect("valid CString");
+        let mut odd_report = AvppTimelapseResultC::default();
+        assert!(engine_export_timelapse_frames(
+            eng,
+            odd_dir_c.as_ptr(),
+            127,
+            None,
+            core::ptr::null_mut(),
+            &mut odd_report,
+        ));
+        assert_eq!(engine_last_status(), AvppStatus::Ok as u32);
+        assert_eq!(odd_report.frame_count, 1);
+        assert_eq!(odd_report.width, 126);
+        assert_eq!(odd_report.height, 126);
+        assert_eq!(odd_report.width % 2, 0);
+        assert_eq!(odd_report.height % 2, 0);
+
+        // 4. Masking-fluid stroke (`AvppToolKind::MaskingFluid`) enters undo history, yet the
+        //    yellow latex film MUST NOT contaminate exported time-lapse frames (ADR-0009).
+        engine_set_tool(eng, AvppToolKind::MaskingFluid as u32);
+        engine_set_brush_size(eng, 160.0);
+        push_line(eng, 1024.0, 1.0);
+        // Tick until async CoW stroke undo commits so the mask stroke is in history.
+        for _ in 0..20 {
+            assert!(engine_tick_and_render(eng, 1.0 / 60.0));
+            if engine_get_telemetry(eng).undo_steps >= 1 {
+                break;
+            }
+        }
+        assert!(
+            engine_get_telemetry(eng).undo_steps >= 1,
+            "masking fluid stroke must create a real undo step"
+        );
+
+        let mask_dir = temp_dir.join("mask_only");
+        let mask_dir_c =
+            CString::new(mask_dir.to_str().expect("utf8 path")).expect("valid CString");
+        let mut mask_report = AvppTimelapseResultC::default();
+        assert!(engine_export_timelapse_frames(
+            eng,
+            mask_dir_c.as_ptr(),
+            128,
+            None,
+            core::ptr::null_mut(),
+            &mut mask_report,
+        ));
+        assert_eq!(engine_last_status(), AvppStatus::Ok as u32);
+        assert_eq!(mask_report.frame_count, 2);
+        assert_eq!(mask_report.starts_mid_history, 0);
+        let pre_mask_png =
+            std::fs::read(mask_dir.join("frame_00000.png")).expect("read pre-mask frame");
+        let post_mask_png =
+            std::fs::read(mask_dir.join("frame_00001.png")).expect("read post-mask frame");
+        assert!(pre_mask_png.starts_with(&PNG_SIG));
+        assert!(post_mask_png.starts_with(&PNG_SIG));
+        assert_eq!(
+            pre_mask_png, post_mask_png,
+            "masking latex film must never appear in exported time-lapse frames (ADR-0009)"
+        );
+
+        // 5. Painting a real wash after masking produces a visibly different final frame while
+        //    preserving the live undo history untouched.
+        engine_set_tool(eng, AvppToolKind::WatercolorMop as u32);
+        engine_set_pigment(eng, AvppPigmentId::UltramarineBlue as u32);
+        engine_set_brush_size(eng, 160.0);
+        engine_set_brush_water(eng, 0.85);
+        engine_set_brush_load(eng, 0.92);
+        push_line(eng, 640.0, 2.0);
+        engine_dry_instantly(eng);
+        let live_steps_before = engine_get_telemetry(eng).undo_steps;
+        assert!(live_steps_before >= 2);
+
+        let wash_dir = temp_dir.join("mask_plus_wash");
+        let wash_dir_c =
+            CString::new(wash_dir.to_str().expect("utf8 path")).expect("valid CString");
+        let mut wash_report = AvppTimelapseResultC::default();
+        assert!(engine_export_timelapse_frames(
+            eng,
+            wash_dir_c.as_ptr(),
+            128,
+            None,
+            core::ptr::null_mut(),
+            &mut wash_report,
+        ));
+        assert_eq!(engine_last_status(), AvppStatus::Ok as u32);
+        assert_eq!(wash_report.frame_count, live_steps_before + 1);
+        assert_eq!(wash_report.starts_mid_history, 0);
+        let first_png = std::fs::read(wash_dir.join("frame_00000.png")).expect("read frame 0");
+        let after_mask_png =
+            std::fs::read(wash_dir.join("frame_00001.png")).expect("read frame 1 (post-mask)");
+        let last_name = format!("frame_{:05}.png", wash_report.frame_count - 1);
+        let final_png = std::fs::read(wash_dir.join(last_name)).expect("read final frame");
+        assert_eq!(
+            first_png, after_mask_png,
+            "frame 1 (mask only) must remain bit-identical to clean cotton paper"
+        );
+        assert_ne!(
+            first_png, final_png,
+            "final frame after watercolor wash must differ from blank cotton paper"
+        );
+        let tel_after = engine_get_telemetry(eng);
+        assert_eq!(tel_after.undo_steps, live_steps_before);
+        assert_eq!(tel_after.redo_steps, 0);
+        assert!(!engine_is_poisoned(eng));
+
+        engine_destroy(eng);
+    }
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn timelapse_export_ffi_reports_starts_mid_history_after_undo_eviction() {
+    const PNG_SIG: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+
+    let temp_dir = std::env::temp_dir().join(format!(
+        "avpp_ffi_timelapse_mid_history_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    let dir_c = CString::new(temp_dir.to_str().expect("utf8 path")).expect("valid CString");
+
+    let mut inner =
+        WatercolorEngine::new_headless(EngineConfig::default()).expect("headless engine");
+    // Cap undo RAM budget to 1 byte so pushing >1 discrete actions deterministically triggers
+    // FIFO eviction while retaining only the newest undo step.
+    inner.set_undo_budget_bytes(1);
+    let eng = AvppEngine::new_headless_for_test(inner);
+
+    // SAFETY: `eng` is a live headless `AvppEngine` destroyed before returning.
+    unsafe {
+        let name_a = CString::new("Capa A").expect("valid CString");
+        let name_b = CString::new("Capa B").expect("valid CString");
+        assert_eq!(engine_add_layer(eng, name_a.as_ptr()), 1);
+        assert_eq!(engine_add_layer(eng, name_b.as_ptr()), 2);
+        engine_set_layer_opacity(eng, 2, 0.55);
+
+        let tel_before = engine_get_telemetry(eng);
+        assert_eq!(
+            tel_before.undo_steps, 1,
+            "FIFO eviction under 1-byte budget must retain only the newest undo step"
+        );
+
+        let mut report = AvppTimelapseResultC::default();
+        assert!(engine_export_timelapse_frames(
+            eng,
+            dir_c.as_ptr(),
+            128,
+            None,
+            core::ptr::null_mut(),
+            &mut report,
+        ));
+        assert_eq!(engine_last_status(), AvppStatus::Ok as u32);
+        assert_eq!(
+            report.starts_mid_history, 1,
+            "time-lapse must report starts_mid_history == 1 after oldest undo steps were evicted"
+        );
+        assert_eq!(report.frame_count, 2);
+        assert_eq!(report.width, 128);
+        assert_eq!(report.height, 128);
+        assert!(std::fs::read(temp_dir.join("frame_00000.png"))
+            .expect("read frame 0")
+            .starts_with(&PNG_SIG));
+        assert!(std::fs::read(temp_dir.join("frame_00001.png"))
+            .expect("read frame 1")
+            .starts_with(&PNG_SIG));
+        assert!(!temp_dir.join("frame_00002.png").exists());
+        assert_eq!(engine_get_telemetry(eng).undo_steps, 1);
+        assert!(!engine_is_poisoned(eng));
 
         engine_destroy(eng);
     }
