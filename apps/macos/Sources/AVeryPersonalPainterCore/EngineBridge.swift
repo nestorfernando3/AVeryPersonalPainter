@@ -1326,6 +1326,60 @@ public final class EngineBridge {
         return ok
     }
 
+    /// Queries one custom document pigment slot (`14` or `15`) from the live Rust engine.
+    /// Returns `nil` when the slot is undefined, out of range, or the engine is not attached/leased.
+    public func customPigment(at slot: Int) -> PigmentMetadata? {
+        guard slot == 14 || slot == 15, !isPerformingBackgroundIO, let handle = activeHandle else {
+            return nil
+        }
+        var meta = AvppCustomPigmentMetaC()
+        let ok = engine_get_custom_pigment(handle, UInt32(slot), &meta)
+        guard ok, meta.defined else { return nil }
+
+        let decodedName = withUnsafeBytes(of: meta.name) { raw -> String in
+            let bytes = raw.prefix { $0 != 0 }
+            return String(decoding: bytes, as: UTF8.self)
+        }
+        let slotNumber = slot - 13
+        let trimmed = decodedName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let defaultRustName = "Personalizado \(slotNumber)"
+        let defaultEsName = "Tono personal \(slotNumber)"
+        let defaultLocalizedName = StudioL10n.string("Tono personal \(slotNumber)")
+        let hasUserAssignedName = !trimmed.isEmpty
+            && trimmed != defaultRustName
+            && trimmed != defaultEsName
+            && trimmed != defaultLocalizedName
+            && trimmed != "Personalizado"
+        let finalName = trimmed.isEmpty ? defaultLocalizedName : trimmed
+        let opacity = CustomOpacityChoice(rawValue: meta.opacity) ?? .semiOpaque
+
+        return PigmentMetadata(
+            id: slot,
+            name: finalName,
+            code: "P\(slotNumber)",
+            previewR: meta.preview_r.isFinite ? min(max(meta.preview_r, 0), 1) : 0.5,
+            previewG: meta.preview_g.isFinite ? min(max(meta.preview_g, 0), 1) : 0.5,
+            previewB: meta.preview_b.isFinite ? min(max(meta.preview_b, 0), 1) : 0.5,
+            granulation: meta.granulation.isFinite ? min(max(meta.granulation, 0), 1) : 0.22,
+            staining: meta.staining.isFinite ? min(max(meta.staining, 0), 1) : 0.55,
+            transparency: meta.transparency.isFinite ? min(max(meta.transparency, 0), 1) : 0.5,
+            isCustom: true,
+            customOpacity: opacity,
+            hasUserAssignedName: hasUserAssignedName
+        )
+    }
+
+    /// Queries both custom document pigment slots (`14` and `15`) currently defined in the Rust engine.
+    public func customPigments() -> [Int: PigmentMetadata] {
+        var result: [Int: PigmentMetadata] = [:]
+        for slot in [14, 15] {
+            if let meta = customPigment(at: slot) {
+                result[slot] = meta
+            }
+        }
+        return result
+    }
+
     public func rinseBrush() {
         guard let handle = activeHandle else { return }
         engine_rinse_brush(handle)
@@ -1452,10 +1506,23 @@ public final class EngineBridge {
         onCanvasNeedsRedraw?()
     }
 
-    public func dryInstantly() {
-        guard let handle = activeHandle else { return }
+    @discardableResult
+    public func dryInstantly() -> Bool {
+        guard !isPerformingBackgroundIO else {
+            lastError = .operationAlreadyInProgress()
+            return false
+        }
+        guard let handle = activeHandle else {
+            lastError = .engineNotAttached(operation: StudioL10n.string("Secado instantáneo"))
+            return false
+        }
         engine_dry_instantly(handle)
+        if engine_is_poisoned(handle) || engine_is_device_lost(handle) {
+            _ = captureLastError(fallbackStatus: .gpuError)
+            return false
+        }
         onCanvasNeedsRedraw?()
+        return true
     }
 
     public func clearCanvas() {
@@ -1738,6 +1805,28 @@ public final class EngineBridge {
             return SampledRecipeResultModel(cValue: AvppSampledRecipeC())
         }
         return SampledRecipeResultModel(cValue: engine_sample_canvas_physical(handle, x, y))
+    }
+
+    /// Performs physical canvas sampling while propagating real lease/unattached/FFI errors instead
+    /// of silently returning a fabricated default recipe.
+    public func sampleCanvasPhysicalWithResult(x: Float, y: Float) -> Result<SampledRecipeResultModel, EngineError> {
+        guard !isPerformingBackgroundIO else {
+            let err = EngineError.operationAlreadyInProgress()
+            lastError = err
+            return .failure(err)
+        }
+        guard let handle = activeHandle else {
+            let err = EngineError.engineNotAttached(operation: StudioL10n.string("Muestreo físico"))
+            lastError = err
+            return .failure(err)
+        }
+        let raw = engine_sample_canvas_physical(handle, x, y)
+        let status = Self.readLastStatus()
+        if status != .ok {
+            let err = captureLastError(fallbackStatus: status)
+            return .failure(err)
+        }
+        return .success(SampledRecipeResultModel(cValue: raw))
     }
 
     // MARK: - Undo / Redo & Documents (Sync + Non-Blocking Off-Main-Thread Async)

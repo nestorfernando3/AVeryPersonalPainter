@@ -452,8 +452,10 @@
 "Muestrear porcelana sin alterar charcos" = "Sample porcelain without disturbing puddles";
 "Muestrear receta" = "Sample Recipe";
 "Muestrear receta física del soporte" = "Sample physical recipe from canvas";
+"Muestreo físico" = "Physical sampling";
 "Muestreo físico (I)" = "Physical Eyedropper (I)";
 "Muestreo físico del lienzo" = "Canvas physical sampling";
+"Muestreo físico no disponible" = "Physical sampling unavailable";
 "Muestreo físico seco (ΔE %@)" = "Dry physical sample (ΔE %@)";
 "Muestreo húmedo exacto" = "Exact wet sample";
 "Multiplicar · Veladura" = "Multiply · Glaze";

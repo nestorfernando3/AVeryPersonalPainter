@@ -356,7 +356,11 @@ public final class ReferenceImageModel {
                 return nil
             }
             ctx.interpolationQuality = .high
-            ctx.setFillColor(CGColor(colorSpace: p3, components: [1.0, 1.0, 1.0, 1.0])!)
+            if let whiteP3 = CGColor(colorSpace: p3, components: [1.0, 1.0, 1.0, 1.0]) {
+                ctx.setFillColor(whiteP3)
+            } else {
+                ctx.setFillColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
+            }
             ctx.fill(CGRect(x: 0, y: 0, width: dstW, height: dstH))
             ctx.draw(sourceCG, in: CGRect(x: 0, y: 0, width: dstW, height: dstH))
             return ctx.makeImage()

@@ -5,7 +5,10 @@ use engine_core::{linear_p3_encode_transfer, PigmentCatalog};
 use crate::convert::{default_dry_telemetry, sanitize_f32, write_utf8_fixed};
 use crate::guard::{ffi_guard, with_engine_mut, with_engine_ref, AvppEngine};
 use crate::status::{set_last_error, AvppStatus};
-use crate::types::{AvppPigmentMetaC, AvppSampledRecipeC, EngineTelemetryC};
+use crate::types::{
+    AvppCustomOpacityLevel, AvppCustomPigmentMetaC, AvppPigmentMetaC, AvppSampledRecipeC,
+    EngineTelemetryC,
+};
 
 /// Query static metadata for one of the 14 traditional factory pigments (`index` in `0..14`).
 #[no_mangle]
@@ -83,5 +86,247 @@ pub unsafe extern "C" fn engine_get_telemetry(engine: *const AvppEngine) -> Engi
             default_dry_telemetry(),
             |eng| EngineTelemetryC::from(eng.inner.telemetry()),
         )
+    }
+}
+
+/// Query custom pigment metadata for slot `14` or `15` on the active document.
+///
+/// Returns `true` when the query succeeds (even if the slot is currently empty, in which case
+/// `out_meta->defined` is `false`). Returns `false` and sets `engine_last_status()` on a null or
+/// invalid handle, out-of-range `slot` (expected `14` or `15`), or null/misaligned `out_meta`.
+///
+/// # Safety
+/// `engine` must be null or a valid live `AvppEngine` pointer; `out_meta` must be null or point
+/// to properly aligned writable storage for `AvppCustomPigmentMetaC`.
+#[no_mangle]
+pub unsafe extern "C" fn engine_get_custom_pigment(
+    engine: *const AvppEngine,
+    slot: u32,
+    out_meta: *mut AvppCustomPigmentMetaC,
+) -> bool {
+    let body = |eng: &crate::guard::AvppEngineBody| {
+        if out_meta.is_null() || !out_meta.is_aligned() {
+            set_last_error(
+                AvppStatus::InvalidArgument,
+                "engine_get_custom_pigment: null or misaligned output pointer",
+            );
+            return false;
+        }
+        if !(14..=15).contains(&slot) {
+            set_last_error(
+                AvppStatus::InvalidArgument,
+                format!("engine_get_custom_pigment: slot {slot} out of range (expected 14 or 15)"),
+            );
+            return false;
+        }
+        let meta = match eng.inner.custom_pigment_entry(slot as usize) {
+            Some(entry) => {
+                let [r, g, b] = linear_p3_encode_transfer(entry.preview_p3);
+                let gpu = entry.to_gpu_data();
+                AvppCustomPigmentMetaC {
+                    slot,
+                    preview_r: r,
+                    preview_g: g,
+                    preview_b: b,
+                    opacity: AvppCustomOpacityLevel::from(entry.opacity) as u32,
+                    granulation: gpu.phys_a[0],
+                    staining: gpu.phys_a[1],
+                    transparency: gpu.phys_a[2],
+                    defined: true,
+                    _pad: [0; 3],
+                    name: write_utf8_fixed(&entry.name),
+                }
+            }
+            None => AvppCustomPigmentMetaC {
+                slot,
+                defined: false,
+                ..AvppCustomPigmentMetaC::default()
+            },
+        };
+        // SAFETY: `out_meta` is non-null, verified aligned for `AvppCustomPigmentMetaC`,
+        // and caller guarantees it points to writable storage.
+        unsafe {
+            out_meta.write(meta);
+        }
+        true
+    };
+    // SAFETY: Caller guarantees `engine` is null or a valid live `AvppEngine` pointer.
+    unsafe { with_engine_ref("engine_get_custom_pigment", engine, false, body) }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::ffi::CStr;
+    use core::mem::{align_of, offset_of, size_of};
+    use std::ffi::CString;
+
+    use engine_gpu::{EngineConfig, WatercolorEngine};
+
+    use super::*;
+    use crate::api::brush::engine_set_custom_pigment;
+    use crate::api::document::{engine_load_avpp, engine_new_document, engine_save_avpp};
+    use crate::api::lifecycle::{engine_destroy, engine_last_status};
+    use crate::types::{AvppCanvasPreset, AvppSupportKind};
+
+    fn decode_fixed_utf8(bytes: &[u8; 64]) -> String {
+        CStr::from_bytes_until_nul(bytes)
+            .expect("name must be NUL-terminated")
+            .to_str()
+            .expect("name must be valid UTF-8")
+            .to_string()
+    }
+
+    #[test]
+    fn custom_pigment_ffi_getter_validates_abi_pointers_slots_and_document_roundtrip() {
+        // 1. C ABI layout assertions.
+        assert_eq!(size_of::<AvppCustomPigmentMetaC>(), 100);
+        assert_eq!(align_of::<AvppCustomPigmentMetaC>(), 4);
+        assert_eq!(offset_of!(AvppCustomPigmentMetaC, slot), 0);
+        assert_eq!(offset_of!(AvppCustomPigmentMetaC, preview_r), 4);
+        assert_eq!(offset_of!(AvppCustomPigmentMetaC, preview_g), 8);
+        assert_eq!(offset_of!(AvppCustomPigmentMetaC, preview_b), 12);
+        assert_eq!(offset_of!(AvppCustomPigmentMetaC, opacity), 16);
+        assert_eq!(offset_of!(AvppCustomPigmentMetaC, granulation), 20);
+        assert_eq!(offset_of!(AvppCustomPigmentMetaC, staining), 24);
+        assert_eq!(offset_of!(AvppCustomPigmentMetaC, transparency), 28);
+        assert_eq!(offset_of!(AvppCustomPigmentMetaC, defined), 32);
+        assert_eq!(offset_of!(AvppCustomPigmentMetaC, name), 36);
+
+        let inner_a =
+            WatercolorEngine::new_headless(EngineConfig::default()).expect("headless engine A");
+        let eng_a = AvppEngine::new_headless_for_test(inner_a);
+        let temp_path = std::env::temp_dir().join(format!(
+            "avpp_ffi_custom_pigments_{}.avpp",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&temp_path);
+        let path_c = CString::new(temp_path.to_str().expect("utf8 path")).expect("valid CString");
+
+        // SAFETY: Exercising FFI pointer/slot validation and round-trip on live headless handles.
+        unsafe {
+            let mut out = AvppCustomPigmentMetaC::default();
+
+            // 2. Null handle and corrupt/misaligned handles fail cleanly.
+            assert!(!engine_get_custom_pigment(core::ptr::null(), 14, &mut out));
+            assert_eq!(engine_last_status(), AvppStatus::NullHandle as u32);
+
+            let misaligned_eng = core::ptr::without_provenance::<AvppEngine>(1);
+            assert!(!engine_get_custom_pigment(misaligned_eng, 14, &mut out));
+            assert_eq!(engine_last_status(), AvppStatus::InvalidHandle as u32);
+
+            // 3. Out-of-range slots and null/misaligned `out_meta` fail with `InvalidArgument`.
+            for bad_slot in [0u32, 13, 16, u32::MAX] {
+                assert!(!engine_get_custom_pigment(eng_a, bad_slot, &mut out));
+                assert_eq!(engine_last_status(), AvppStatus::InvalidArgument as u32);
+            }
+            assert!(!engine_get_custom_pigment(eng_a, 14, core::ptr::null_mut()));
+            assert_eq!(engine_last_status(), AvppStatus::InvalidArgument as u32);
+
+            let mut raw_buf = [0u8; size_of::<AvppCustomPigmentMetaC>() + 8];
+            let offset = usize::from(
+                raw_buf
+                    .as_mut_ptr()
+                    .cast::<AvppCustomPigmentMetaC>()
+                    .is_aligned(),
+            );
+            let misaligned_out = raw_buf
+                .as_mut_ptr()
+                .wrapping_add(offset)
+                .cast::<AvppCustomPigmentMetaC>();
+            assert!(!misaligned_out.is_aligned());
+            assert!(!engine_get_custom_pigment(eng_a, 14, misaligned_out));
+            assert_eq!(engine_last_status(), AvppStatus::InvalidArgument as u32);
+
+            // 4. Empty slots report `defined == false` with `AvppStatus::Ok`.
+            for slot in [14u32, 15u32] {
+                assert!(engine_get_custom_pigment(eng_a, slot, &mut out));
+                assert_eq!(engine_last_status(), AvppStatus::Ok as u32);
+                assert_eq!(out.slot, slot);
+                assert!(!out.defined);
+            }
+
+            // 5. Define slots 14 and 15 and verify transfer-encoded P3 RGB + metadata round-trip.
+            let name14 = CString::new("Añil Marino").expect("utf8");
+            let name15 = CString::new("Ocre Caribe").expect("utf8");
+            assert!(engine_set_custom_pigment(
+                eng_a,
+                14,
+                0.14,
+                0.30,
+                0.74,
+                AvppCustomOpacityLevel::Transparent as u32,
+                name14.as_ptr(),
+            ));
+            assert!(engine_set_custom_pigment(
+                eng_a,
+                15,
+                0.86,
+                0.54,
+                0.18,
+                AvppCustomOpacityLevel::Opaque as u32,
+                name15.as_ptr(),
+            ));
+
+            assert!(engine_get_custom_pigment(eng_a, 14, &mut out));
+            assert_eq!(engine_last_status(), AvppStatus::Ok as u32);
+            assert!(out.defined);
+            assert_eq!(out.slot, 14);
+            assert_eq!(out.opacity, AvppCustomOpacityLevel::Transparent as u32);
+            assert_eq!(decode_fixed_utf8(&out.name), "Añil Marino");
+            assert!((out.preview_r - 0.14).abs() < 1e-3);
+            assert!((out.preview_g - 0.30).abs() < 1e-3);
+            assert!((out.preview_b - 0.74).abs() < 1e-3);
+            assert!(out.transparency > 0.8);
+
+            assert!(engine_get_custom_pigment(eng_a, 15, &mut out));
+            assert!(out.defined);
+            assert_eq!(out.slot, 15);
+            assert_eq!(out.opacity, AvppCustomOpacityLevel::Opaque as u32);
+            assert_eq!(decode_fixed_utf8(&out.name), "Ocre Caribe");
+            assert!((out.preview_r - 0.86).abs() < 1e-3);
+            assert!((out.preview_g - 0.54).abs() < 1e-3);
+            assert!((out.preview_b - 0.18).abs() < 1e-3);
+            assert!(out.transparency < 0.25);
+
+            // 6. Persist to `.avpp` and load into a fresh headless engine: both slots restore cleanly.
+            assert!(engine_save_avpp(eng_a, path_c.as_ptr()));
+            let inner_b =
+                WatercolorEngine::new_headless(EngineConfig::default()).expect("headless engine B");
+            let eng_b = AvppEngine::new_headless_for_test(inner_b);
+            assert!(engine_load_avpp(eng_b, path_c.as_ptr()));
+
+            assert!(engine_get_custom_pigment(eng_b, 14, &mut out));
+            assert!(out.defined);
+            assert_eq!(decode_fixed_utf8(&out.name), "Añil Marino");
+            assert_eq!(out.opacity, AvppCustomOpacityLevel::Transparent as u32);
+            assert!((out.preview_r - 0.14).abs() < 1e-3);
+
+            assert!(engine_get_custom_pigment(eng_b, 15, &mut out));
+            assert!(out.defined);
+            assert_eq!(decode_fixed_utf8(&out.name), "Ocre Caribe");
+            assert_eq!(out.opacity, AvppCustomOpacityLevel::Opaque as u32);
+            assert!((out.preview_b - 0.18).abs() < 1e-3);
+
+            // 7. `engine_new_document` clears both custom slots.
+            engine_new_document(
+                eng_b,
+                AvppCanvasPreset::Canvas2K as u32,
+                AvppSupportKind::ColdPressCotton as u32,
+                0.35,
+            );
+            for slot in [14u32, 15u32] {
+                assert!(engine_get_custom_pigment(eng_b, slot, &mut out));
+                assert!(!out.defined);
+            }
+
+            // 8. Null handle on `engine_sample_canvas_physical` sets `AvppStatus::NullHandle`.
+            let _ = engine_sample_canvas_physical(core::ptr::null_mut(), 10.0, 10.0);
+            assert_eq!(engine_last_status(), AvppStatus::NullHandle as u32);
+
+            engine_destroy(eng_b);
+            engine_destroy(eng_a);
+        }
+
+        let _ = std::fs::remove_file(&temp_path);
     }
 }
