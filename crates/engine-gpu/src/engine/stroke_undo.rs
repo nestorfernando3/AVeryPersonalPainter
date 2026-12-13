@@ -213,3 +213,116 @@ impl WatercolorEngine {
         self.flush_pending_async_undo_blocking();
     }
 }
+
+/// Compute symmetric CoW undo/redo tile deltas for a surviving layer whose allocated
+/// `(tile_idx, channel)` set may have both gained new slots (`after \ before`) and released old
+/// slots (`before \ after`).
+///
+/// - Keys present only in `after` receive [`CompressedTilePayload::empty()`] in `before` so
+///   `undo()` explicitly frees the newly allocated channel.
+/// - Keys present only in `before` receive [`CompressedTilePayload::empty()`] in `after` so
+///   `redo()` explicitly frees the released channel.
+/// - Keys present in both maps with identical payloads are omitted to keep undo RAM compact.
+pub(crate) fn diff_layer_tile_maps(
+    before: BTreeMap<TileChannelKey, CompressedTilePayload>,
+    after: BTreeMap<TileChannelKey, CompressedTilePayload>,
+) -> (
+    BTreeMap<TileChannelKey, CompressedTilePayload>,
+    BTreeMap<TileChannelKey, CompressedTilePayload>,
+) {
+    let mut diff_before = BTreeMap::new();
+    let mut diff_after = BTreeMap::new();
+    let mut after_remaining = after;
+    for (key, before_payload) in before {
+        match after_remaining.remove(&key) {
+            Some(after_payload) => {
+                if before_payload != after_payload {
+                    diff_before.insert(key, before_payload);
+                    diff_after.insert(key, after_payload);
+                }
+            }
+            None => {
+                diff_before.insert(key, before_payload);
+                diff_after.insert(key, CompressedTilePayload::empty());
+            }
+        }
+    }
+    for (key, after_payload) in after_remaining {
+        diff_before.insert(key, CompressedTilePayload::empty());
+        diff_after.insert(key, after_payload);
+    }
+    (diff_before, diff_after)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use crate::snapshot::{CompressedTilePayload, SnapshotChannel, TileChannelKey};
+
+    use super::diff_layer_tile_maps;
+
+    fn key(layer_id: u64, tile_idx: u32, channel: SnapshotChannel) -> TileChannelKey {
+        TileChannelKey {
+            layer_id,
+            tile_idx,
+            channel,
+        }
+    }
+
+    fn payload(tag: u8) -> CompressedTilePayload {
+        CompressedTilePayload {
+            lz4_bytes: Some(vec![tag, tag.wrapping_add(1)]),
+        }
+    }
+
+    #[test]
+    fn diff_layer_tile_maps_emits_symmetric_empty_sentinels_and_omits_unchanged() {
+        let k_freed = key(1, 0, SnapshotChannel::SettledBank(0));
+        let k_added_dry = key(1, 5, SnapshotChannel::DryRt);
+        let k_added_graphite = key(1, 7, SnapshotChannel::Graphite);
+        let k_modified = key(1, 2, SnapshotChannel::DryRt);
+        let k_unchanged_mask = key(1, 3, SnapshotChannel::Mask);
+
+        let before = BTreeMap::from([
+            (k_freed, payload(10)),
+            (k_modified, payload(20)),
+            (k_unchanged_mask, payload(30)),
+        ]);
+        let after = BTreeMap::from([
+            (k_added_dry, payload(40)),
+            (k_added_graphite, payload(50)),
+            (k_modified, payload(21)),
+            (k_unchanged_mask, payload(30)),
+        ]);
+
+        let (diff_before, diff_after) = diff_layer_tile_maps(before, after);
+
+        // Unchanged channel is omitted on both sides.
+        assert!(!diff_before.contains_key(&k_unchanged_mask));
+        assert!(!diff_after.contains_key(&k_unchanged_mask));
+
+        // Freed channel (before \ after) gets an empty sentinel in after for redo().
+        assert_eq!(diff_before.get(&k_freed), Some(&payload(10)));
+        assert_eq!(
+            diff_after.get(&k_freed),
+            Some(&CompressedTilePayload::empty())
+        );
+
+        // Newly allocated channels (after \ before) get empty sentinels in before for undo().
+        assert_eq!(
+            diff_before.get(&k_added_dry),
+            Some(&CompressedTilePayload::empty())
+        );
+        assert_eq!(diff_after.get(&k_added_dry), Some(&payload(40)));
+        assert_eq!(
+            diff_before.get(&k_added_graphite),
+            Some(&CompressedTilePayload::empty())
+        );
+        assert_eq!(diff_after.get(&k_added_graphite), Some(&payload(50)));
+
+        // Modified channel carries both before and after payloads.
+        assert_eq!(diff_before.get(&k_modified), Some(&payload(20)));
+        assert_eq!(diff_after.get(&k_modified), Some(&payload(21)));
+    }
+}

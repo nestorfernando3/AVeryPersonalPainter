@@ -741,8 +741,8 @@ impl WatercolorEngine {
         self.finalize_active_stroke_undo();
 
         let before_meta = self.capture_structural_snapshot(false);
-        let mut before_tiles = self.capture_all_layer_tiles_compressed(idx - 1);
-        before_tiles.extend(self.capture_all_layer_tiles_compressed(idx));
+        let before_bottom_tiles = self.capture_all_layer_tiles_compressed(idx - 1);
+        let before_top_tiles = self.capture_all_layer_tiles_compressed(idx);
 
         // Transparently page both layers back into VRAM before GPU Kubelka merge.
         if let Err(err) = self.ensure_layer_resident(idx) {
@@ -790,7 +790,13 @@ impl WatercolorEngine {
         self.rebuild_caches_and_recomposite();
         self.enforce_inactive_layer_vram_budget();
 
-        let after_tiles = self.capture_all_layer_tiles_compressed(self.layers.active_index());
+        let after_bottom_tiles =
+            self.capture_all_layer_tiles_compressed(self.layers.active_index());
+        let (mut before_tiles, after_tiles) = crate::engine::stroke_undo::diff_layer_tile_maps(
+            before_bottom_tiles,
+            after_bottom_tiles,
+        );
+        before_tiles.extend(before_top_tiles);
         let after_meta = self.capture_structural_snapshot(false);
         self.undo_history.push(UndoDelta {
             label: "Fusionar hacia abajo".to_string(),
@@ -974,5 +980,123 @@ mod tests {
                 "merge_layer_down(ScreenLight) must preserve blended look (pre={pre_luma:.1}, post={post_luma:.1})"
             );
         }
+    }
+
+    #[test]
+    fn merge_layer_down_undo_redo_preserves_exact_tile_pool_stats() {
+        use engine_media::MediumModule;
+
+        let mut engine =
+            WatercolorEngine::new_headless(EngineConfig::default()).expect("headless GPU init");
+        let mut t = 0.0f64;
+
+        // Bottom layer: wet+settled wash (no DryRt), plus graphite and masking fluid.
+        engine.set_tool(ToolKind::WatercolorRound);
+        engine.set_pigment(PigmentId::UltramarineBlue);
+        engine.set_brush_size(110.0);
+        engine.set_brush_water(0.75);
+        engine.set_brush_load(0.85);
+        helper_stroke_line(
+            &mut engine,
+            [320.0, 320.0],
+            [520.0, 320.0],
+            12,
+            0.85,
+            1.2,
+            &mut t,
+        );
+        engine.step_simulation_headless(8, 1.0 / 60.0);
+
+        engine.set_tool(ToolKind::Graphite6B);
+        engine.set_brush_size(48.0);
+        helper_stroke_line(
+            &mut engine,
+            [320.0, 900.0],
+            [520.0, 900.0],
+            12,
+            0.90,
+            1.2,
+            &mut t,
+        );
+
+        engine.set_tool(ToolKind::MaskingFluid);
+        engine.set_brush_size(64.0);
+        helper_stroke_line(
+            &mut engine,
+            [320.0, 1450.0],
+            [520.0, 1450.0],
+            12,
+            0.95,
+            1.2,
+            &mut t,
+        );
+
+        // Top layer: disjoint wash + disjoint graphite + disjoint mask.
+        let top = engine.add_layer("Superior");
+        assert_eq!(top, 1);
+        engine.set_tool(ToolKind::WatercolorRound);
+        engine.set_pigment(PigmentId::AlizarinCrimson);
+        engine.set_brush_size(110.0);
+        engine.set_brush_water(0.70);
+        engine.set_brush_load(0.85);
+        helper_stroke_line(
+            &mut engine,
+            [1350.0, 320.0],
+            [1600.0, 320.0],
+            12,
+            0.85,
+            1.2,
+            &mut t,
+        );
+        engine.step_simulation_headless(6, 1.0 / 60.0);
+        engine.dry_instantly();
+
+        engine.set_tool(ToolKind::Graphite6B);
+        engine.set_brush_size(48.0);
+        helper_stroke_line(
+            &mut engine,
+            [1350.0, 900.0],
+            [1600.0, 900.0],
+            12,
+            0.90,
+            1.2,
+            &mut t,
+        );
+        engine.flush_pending_undo();
+
+        let pre_l0 = engine.layers[0].medium.tile_stats();
+        let pre_l1 = engine.layers[1].medium.tile_stats();
+        assert_eq!(pre_l0.dry_rt_tiles, 0);
+        assert!(pre_l0.settled_tiles > 0 && pre_l0.active_wet_tiles > 0);
+        assert!(pre_l0.graphite_tiles > 0 && pre_l0.mask_tiles > 0);
+
+        assert!(engine.merge_layer_down(1));
+        let post_merge = engine.layers[0].medium.tile_stats();
+        assert!(post_merge.dry_rt_tiles > 0);
+        assert_eq!(post_merge.settled_tiles, 0);
+        assert_eq!(post_merge.active_wet_tiles, 0);
+        assert!(post_merge.graphite_tiles > pre_l0.graphite_tiles);
+        assert_eq!(post_merge.mask_tiles, pre_l0.mask_tiles);
+
+        assert!(engine.undo());
+        let undo_l0 = engine.layers[0].medium.tile_stats();
+        let undo_l1 = engine.layers[1].medium.tile_stats();
+        assert_eq!(undo_l0.dry_rt_tiles, pre_l0.dry_rt_tiles);
+        assert_eq!(undo_l0.settled_tiles, pre_l0.settled_tiles);
+        assert_eq!(undo_l0.active_wet_tiles, pre_l0.active_wet_tiles);
+        assert_eq!(undo_l0.graphite_tiles, pre_l0.graphite_tiles);
+        assert_eq!(undo_l0.mask_tiles, pre_l0.mask_tiles);
+        assert_eq!(undo_l1.dry_rt_tiles, pre_l1.dry_rt_tiles);
+        assert_eq!(undo_l1.settled_tiles, pre_l1.settled_tiles);
+        assert_eq!(undo_l1.graphite_tiles, pre_l1.graphite_tiles);
+        assert_eq!(undo_l1.mask_tiles, pre_l1.mask_tiles);
+
+        assert!(engine.redo());
+        let redo_l0 = engine.layers[0].medium.tile_stats();
+        assert_eq!(redo_l0.dry_rt_tiles, post_merge.dry_rt_tiles);
+        assert_eq!(redo_l0.settled_tiles, post_merge.settled_tiles);
+        assert_eq!(redo_l0.active_wet_tiles, post_merge.active_wet_tiles);
+        assert_eq!(redo_l0.graphite_tiles, post_merge.graphite_tiles);
+        assert_eq!(redo_l0.mask_tiles, post_merge.mask_tiles);
     }
 }
