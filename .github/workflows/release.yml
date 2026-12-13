@@ -153,8 +153,15 @@ jobs:
             --crate engine-ffi \
             --output apps/macos/Sources/CAvppEngine/include/avpp_engine.h
           git diff --exit-code apps/macos/Sources/CAvppEngine/include/avpp_engine.h
+          python3 scripts/sync-localization.py --check
+          bash -n scripts/build-rust.sh scripts/package-macos.sh scripts/verify-licenses.sh
           cargo test --locked --workspace
           ./scripts/verify-licenses.sh
+
+      - name: Build Rust static library (release) and run macOS Swift 6 unit tests
+        run: |
+          cargo build --locked --release -p engine-ffi
+          AVPP_RUST_PROFILE=release swift test --package-path apps/macos
 
       - name: Package, sign, notarize & staple .app, .dmg, and .app.zip
         env:
@@ -179,7 +186,7 @@ jobs:
           ./scripts/package-macos.sh "${PKG_ARGS[@]}"
           cat dist/SHA256SUMS.txt
 
-      - name: Verify final packaged bundle metadata & signature
+      - name: Verify final packaged bundle metadata, Quick Look extension & signature
         run: |
           plutil -lint dist/AVeryPersonalPainter.app/Contents/Info.plist
           SHORT_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' dist/AVeryPersonalPainter.app/Contents/Info.plist)"
@@ -187,6 +194,21 @@ jobs:
           echo "Verified bundle: CFBundleShortVersionString=$SHORT_VER, CFBundleVersion=$BUILD_VER"
           [[ "$SHORT_VER" == "${{ steps.version-check.outputs.short_version }}" ]]
           [[ "$BUILD_VER" == "${{ github.run_number }}" ]]
+
+          APPEX="dist/AVeryPersonalPainter.app/Contents/PlugIns/AvppThumbnail.appex"
+          test -d "$APPEX"
+          test -x "$APPEX/Contents/MacOS/AvppThumbnail"
+          plutil -lint "$APPEX/Contents/Info.plist"
+          APPEX_SHORT_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APPEX/Contents/Info.plist")"
+          APPEX_BUILD_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APPEX/Contents/Info.plist")"
+          APPEX_POINT="$(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPointIdentifier' "$APPEX/Contents/Info.plist")"
+          echo "Verified AvppThumbnail.appex: CFBundleShortVersionString=$APPEX_SHORT_VER, CFBundleVersion=$APPEX_BUILD_VER, point=$APPEX_POINT"
+          [[ "$APPEX_SHORT_VER" == "$SHORT_VER" ]]
+          [[ "$APPEX_BUILD_VER" == "$BUILD_VER" ]]
+          [[ "$APPEX_POINT" == "com.apple.quicklook.thumbnail" ]]
+          codesign --verify --strict --verbose=2 "$APPEX"
+          codesign --display --entitlements - "$APPEX" 2>/dev/null | grep -q "com.apple.security.app-sandbox"
+
           if [[ "${{ steps.apple-signing.outputs.notarize }}" == "true" ]]; then
             xcrun stapler validate dist/AVeryPersonalPainter.app
             xcrun stapler validate dist/AVeryPersonalPainter-arm64.dmg
