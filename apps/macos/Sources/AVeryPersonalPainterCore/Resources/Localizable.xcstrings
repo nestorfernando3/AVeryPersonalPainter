@@ -7685,6 +7685,23 @@
         }
       }
     },
+    "Muestreo físico": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Physical sampling"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Muestreo físico"
+          }
+        }
+      }
+    },
     "Muestreo físico (I)": {
       "extractionState": "manual",
       "localizations": {
@@ -7715,6 +7732,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Muestreo físico del lienzo"
+          }
+        }
+      }
+    },
+    "Muestreo físico no disponible": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Physical sampling unavailable"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Muestreo físico no disponible"
           }
         }
       }

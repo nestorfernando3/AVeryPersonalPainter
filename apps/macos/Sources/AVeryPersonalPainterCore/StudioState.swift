@@ -1490,23 +1490,48 @@ public final class StudioModel {
         }
     }
 
-    public func sampleCanvasPhysical(canvasPoint: CGPoint) {
-        let result = engineBridge.sampleCanvasPhysical(x: Float(canvasPoint.x), y: Float(canvasPoint.y))
-        if !selectedTool.usesPigmentLoad {
-            selectTool(lastWatercolorPaintTool)
+    @discardableResult
+    public func sampleCanvasPhysical(canvasPoint: CGPoint) -> SampledRecipeResultModel? {
+        guard !documentController.isFileOperationInProgress else {
+            let busy = EngineError.operationAlreadyInProgress()
+            showToast(
+                message: StudioL10n.string("Muestreo físico no disponible"),
+                detail: busy.userFacingDiagnosticDetail
+            )
+            return nil
         }
-        applyRecipe(result.recipe, customSwatch: result.previewColor)
-        let formattedDelta = result.perceptualDelta.formatted(.number.precision(.fractionLength(1)))
-        let title = result.exactWetSample
-            ? StudioL10n.string("Muestreo húmedo exacto")
-            : (result.usedCustomFallback
-                ? StudioL10n.string("Tono físico sintetizado")
-                : StudioL10n.string("Muestreo físico seco (ΔE \(formattedDelta))"))
-        showToast(
-            message: title,
-            detail: activeRecipeTitle,
-            swatch: (result.previewR, result.previewG, result.previewB)
+        let outcome = engineBridge.sampleCanvasPhysicalWithResult(
+            x: Float(canvasPoint.x),
+            y: Float(canvasPoint.y)
         )
+        switch outcome {
+        case .failure(let error):
+            showToast(
+                message: StudioL10n.string("Muestreo físico no disponible"),
+                detail: error.userFacingDiagnosticDetail
+            )
+            return nil
+        case .success(let result):
+            if result.usedCustomFallback {
+                refreshCustomPigmentsFromEngine()
+            }
+            if !selectedTool.usesPigmentLoad {
+                selectTool(lastWatercolorPaintTool)
+            }
+            applyRecipe(result.recipe, customSwatch: result.previewColor)
+            let formattedDelta = result.perceptualDelta.formatted(.number.precision(.fractionLength(1)))
+            let title = result.exactWetSample
+                ? StudioL10n.string("Muestreo húmedo exacto")
+                : (result.usedCustomFallback
+                    ? StudioL10n.string("Tono físico sintetizado")
+                    : StudioL10n.string("Muestreo físico seco (ΔE \(formattedDelta))"))
+            showToast(
+                message: title,
+                detail: activeRecipeTitle,
+                swatch: (result.previewR, result.previewG, result.previewB)
+            )
+            return result
+        }
     }
 
     // MARK: - Support, Gravity & Drying
@@ -1553,11 +1578,10 @@ public final class StudioModel {
 
     public func commitPaperHumidity(_ amount: Float) {
         let clamped = amount.isFinite ? min(max(amount, 0.0), 1.0) : 0.0
-        paperHumidity = clamped
         if clamped >= 0.05 {
             wetEntireSupport(amount: clamped)
         } else {
-            dryInstantly()
+            _ = dryInstantly()
         }
     }
 
@@ -1573,29 +1597,49 @@ public final class StudioModel {
     /// tile on Apple Silicon: 48 tiles stay under ~30 ms and are dried synchronously).
     public static let synchronousDryWetTileLimit: UInt32 = 48
 
-    public func dryInstantly() {
-        paperHumidity = 0.0
-        markDocumentDirty()
+    @discardableResult
+    public func dryInstantly() -> Bool {
+        if engineBridge.isPerformingBackgroundIO || documentController.isFileOperationInProgress {
+            let busy = EngineError.operationAlreadyInProgress()
+            showToast(
+                message: StudioL10n.string("No se pudo secar la capa"),
+                detail: busy.userFacingDiagnosticDetail
+            )
+            return false
+        }
         let wetTiles = engineBridge.pollTelemetry().activeTiles
         guard wetTiles > Self.synchronousDryWetTileLimit else {
-            engineBridge.dryInstantly()
+            if engineBridge.isAttached {
+                guard engineBridge.dryInstantly() else {
+                    let detail = engineBridge.lastError?.userFacingDiagnosticDetail
+                        ?? EngineError.operationAlreadyInProgress().userFacingDiagnosticDetail
+                    showToast(
+                        message: StudioL10n.string("No se pudo secar la capa"),
+                        detail: detail
+                    )
+                    return false
+                }
+            }
+            paperHumidity = 0.0
+            markDocumentDirty()
             finishDryInstantly()
-            return
+            return true
         }
         Task { @MainActor [weak self] in
             await self?.dryInstantlyInBackground()
         }
+        return true
     }
 
     /// Dries the active layer off `@MainActor` behind the progress pill (canvas input paused).
     @discardableResult
     public func dryInstantlyInBackground() async -> Result<Void, EngineError> {
-        paperHumidity = 0.0
         let result = await documentController.performExclusiveEngineOperation(kind: .drying) {
             await engineBridge.dryInstantlyAsync()
         }
         switch result {
         case .success:
+            paperHumidity = 0.0
             markDocumentDirty()
             finishDryInstantly()
         case .failure(let error):
@@ -1861,6 +1905,14 @@ public final class StudioModel {
         return confirmCanvasPresetChange(to: requested)
     }
 
+    public func refreshCustomPigmentsFromEngine() {
+        guard engineBridge.isAttached, !engineBridge.isPerformingBackgroundIO else { return }
+        let synced = engineBridge.customPigments()
+        if synced != customPigments {
+            customPigments = synced
+        }
+    }
+
     private func syncDocumentStateAfterLoad() {
         let t = engineBridge.pollTelemetry()
         telemetry = t
@@ -1869,6 +1921,7 @@ public final class StudioModel {
         }
         supportKind = engineBridge.supportKind()
         supportWarmth = engineBridge.supportWarmth()
+        refreshCustomPigmentsFromEngine()
         let recipe = engineBridge.activePigmentRecipe()
         activeRecipe = recipe
         brushWater = recipe.water
@@ -1883,6 +1936,7 @@ public final class StudioModel {
 
     public func createNewDocument(preset: CanvasPresetChoice, support: SupportKindChoice, warmth: Float) {
         engineBridge.newDocument(preset: preset, support: support, warmth: warmth)
+        customPigments.removeAll()
         supportKind = support
         supportWarmth = warmth
         documentController.completeNewDocumentCreation(preset: preset)
@@ -1948,6 +2002,18 @@ public final class StudioModel {
     public func syncEngineConfiguration() {
         engineBridge.setStudioTheme(studioTheme)
         engineBridge.setSupport(kind: supportKind, warmth: supportWarmth)
+        for slot in customPigments.keys.sorted() {
+            if let custom = customPigments[slot] {
+                _ = engineBridge.setCustomPigment(
+                    slot: UInt32(slot),
+                    r: custom.previewR,
+                    g: custom.previewG,
+                    b: custom.previewB,
+                    opacity: custom.customOpacity ?? .semiOpaque,
+                    name: custom.name
+                )
+            }
+        }
         engineBridge.setPigmentRecipe(activeRecipe)
         brushSettings.syncToEngine()
         engineBridge.setGravity(x: gravityX, y: gravityY)

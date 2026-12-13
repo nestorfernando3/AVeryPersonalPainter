@@ -259,6 +259,14 @@ pub struct WatercolorEngine {
     pub(crate) ema_frame_ms: f32,
 }
 
+impl WatercolorEngine {
+    /// Read-only access to an active custom pigment slot (`14` or `15`), if defined on the current document.
+    pub fn custom_pigment_entry(&self, slot: usize) -> Option<&CustomPigmentEntry> {
+        let idx = slot.checked_sub(14)?;
+        self.custom_pigments.get(idx).and_then(Option::as_ref)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

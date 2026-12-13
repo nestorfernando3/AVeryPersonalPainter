@@ -426,3 +426,43 @@ impl Default for AvppPigmentMetaC {
         }
     }
 }
+
+/// Physical and colorimetric metadata for one custom document pigment slot (`14` or `15`).
+/// `preview_r/g/b` are transfer-encoded Display P3 values in `[0.0, 1.0]`.
+/// `opacity` holds an `AvppCustomOpacityLevel` discriminant (`0 = Transparent`, `1 = SemiOpaque`, `2 = Opaque`).
+#[repr(C)]
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct AvppCustomPigmentMetaC {
+    pub slot: u32,
+    pub preview_r: f32,
+    pub preview_g: f32,
+    pub preview_b: f32,
+    pub opacity: u32,
+    pub granulation: f32,
+    pub staining: f32,
+    pub transparency: f32,
+    pub defined: bool,
+    pub _pad: [u8; 3],
+    pub name: [u8; 64],
+}
+
+const _: () = assert!(core::mem::size_of::<AvppCustomPigmentMetaC>() == 100);
+const _: () = assert!(core::mem::align_of::<AvppCustomPigmentMetaC>() == 4);
+
+impl Default for AvppCustomPigmentMetaC {
+    fn default() -> Self {
+        Self {
+            slot: 0,
+            preview_r: 0.0,
+            preview_g: 0.0,
+            preview_b: 0.0,
+            opacity: AvppCustomOpacityLevel::SemiOpaque as u32,
+            granulation: 0.0,
+            staining: 0.0,
+            transparency: 0.0,
+            defined: false,
+            _pad: [0; 3],
+            name: [0; 64],
+        }
+    }
+}
