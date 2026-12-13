@@ -223,6 +223,8 @@ impl WatercolorEngine {
                 );
                 if restored_bank3 {
                     self.layers[idx].custom_slots_dirty_mask |= 0b11;
+                } else if !self.layers[idx].has_bank3_wet_or_settled() {
+                    self.layers[idx].custom_slots_dirty_mask = 0;
                 }
                 self.layers[idx].medium.refresh_wet_state();
                 if idx != active_idx {
