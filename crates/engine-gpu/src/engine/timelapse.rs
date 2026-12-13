@@ -73,6 +73,7 @@ impl WatercolorEngine {
             paper_seed: archive.manifest.support_seed,
         })?;
         replay.apply_archive_data(archive)?;
+        replay.set_render_mode(crate::RenderMode::StudioPaper);
         replay.undo_history = UndoHistory::from_undo_steps(steps);
 
         let total = replay.undo_history.undo_len() as u32 + 1;
