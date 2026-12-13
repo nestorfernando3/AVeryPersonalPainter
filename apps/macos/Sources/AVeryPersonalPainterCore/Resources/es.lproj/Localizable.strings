@@ -104,7 +104,9 @@
 "Cambiar imagen de referencia (PNG, JPEG, HEIC, WebP, TIFF)" = "Cambiar imagen de referencia (PNG, JPEG, HEIC, WebP, TIFF)";
 "Cambiar imagen…" = "Cambiar imagen…";
 "Cambios sin guardar" = "Cambios sin guardar";
+"Cancelando…" = "Cancelando…";
 "Cancelar" = "Cancelar";
+"Cancelar exportación de time-lapse" = "Cancelar exportación de time-lapse";
 "Cancelar renombrado" = "Cancelar renombrado";
 "Capa %@, %@, opacidad %lld%%" = "Capa %@, %@, opacidad %lld%%";
 "Capa %lld" = "Capa %lld";
@@ -139,6 +141,7 @@
 "Clásico" = "Clásico";
 "Clásico (14)" = "Clásico (14)";
 "Cobalto" = "Cobalto";
+"Codificando vídeo…" = "Codificando vídeo…";
 "Color" = "Color";
 "Compatibilidad universal con mapeo perceptual OKLCh" = "Compatibilidad universal con mapeo perceptual OKLCh";
 "Compone todas las capas visibles sobre el grano del soporte con colorimetría fiel." = "Compone todas las capas visibles sobre el grano del soporte con colorimetría fiel.";
@@ -191,6 +194,7 @@
 "Desplegar o plegar la paleta y su mesa de mezcla (P)" = "Desplegar o plegar la paleta y su mesa de mezcla (P)";
 "Desplegar paleta (P)" = "Desplegar paleta (P)";
 "Desplegar paleta — %@" = "Desplegar paleta — %@";
+"Detiene la exportación sin modificar la obra ni archivos previos" = "Detiene la exportación sin modificar la obra ni archivos previos";
 "Diestro" = "Diestro";
 "Diestro (útiles izq. · estudio der.)" = "Diestro (útiles izq. · estudio der.)";
 "Dilución de pigmento" = "Dilución de pigmento";
@@ -267,7 +271,10 @@
 "Estabilización del trazo" = "Estabilización del trazo";
 "Estuche de pigmentos" = "Estuche de pigmentos";
 "Estudio pictórico nativo de acuarela física (8 bandas Kubelka-Munk) y grafito seco, bajo licencia Apache-2.0." = "Estudio pictórico nativo de acuarela física (8 bandas Kubelka-Munk) y grafito seco, bajo licencia Apache-2.0.";
+"Exportación cancelada" = "Exportación cancelada";
+"Exportación cancelada por el usuario." = "Exportación cancelada por el usuario.";
 "Exportando imagen…" = "Exportando imagen…";
+"Exportando time-lapse…" = "Exportando time-lapse…";
 "Exportar" = "Exportar";
 "Exportar imagen" = "Exportar imagen";
 "Exportar imagen (%@)" = "Exportar imagen (%@)";
@@ -291,6 +298,7 @@
 "Flujo húmedo sobre húmedo" = "Flujo húmedo sobre húmedo";
 "Formato %@, soporte %@, útil %@, pigmento %@, capa %@, estado %@, zoom %lld%%" = "Formato %@, soporte %@, útil %@, pigmento %@, capa %@, estado %@, zoom %lld%%";
 "Formato del pliego" = "Formato del pliego";
+"Fotograma %lld de %lld" = "Fotograma %lld de %lld";
 "Fricción pincel seco" = "Fricción pincel seco";
 "Ftalo" = "Ftalo";
 "Fusionando capas…" = "Fusionando capas…";
@@ -375,6 +383,7 @@
 "JPEG · Display P3" = "JPEG · Display P3";
 "JPEG · sRGB perceptual" = "JPEG · sRGB perceptual";
 "La configuración del estudio se ha conservado" = "La configuración del estudio se ha conservado";
+"La exportación de time-lapse requiere la ruta asíncrona." = "La exportación de time-lapse requiere la ruta asíncrona.";
 "La vista del lienzo Metal ya no está disponible." = "La vista del lienzo Metal ya no está disponible.";
 "Lavado fluido" = "Lavado fluido";
 "Lavado fluido · alternar Mopa y Redondo" = "Lavado fluido · alternar Mopa y Redondo";
@@ -664,6 +673,7 @@
 "Textura seca / grafito · alternar Lápiz 2B y Cerda Seca" = "Textura seca / grafito · alternar Lápiz 2B y Cerda Seca";
 "Textura seca o grafito" = "Textura seca o grafito";
 "Tienes %lld capas (%lld húmedas en pausa). Secar capas inactivas libera memoria de fluidos." = "Tienes %lld capas (%lld húmedas en pausa). Secar capas inactivas libera memoria de fluidos.";
+"Time-lapse cancelado" = "Time-lapse cancelado";
 "Time-lapse del proceso" = "Time-lapse del proceso";
 "Time-lapse exportado" = "Time-lapse exportado";
 "Tinción alta" = "Tinción alta";
