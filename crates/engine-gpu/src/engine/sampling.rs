@@ -3,8 +3,9 @@
 
 use engine_core::{
     kubelka_compose_layers, nnls_match_pigments, recipe_preview_p3, saunderson_apply,
-    saunderson_k2_for_water, ColorP3, CustomOpacityLevel, CustomPigmentEntry, LayerBlendMode,
-    PigmentGpuData, PigmentRecipe, SampledRecipeResult, Spectral8, SpectralPair, MAX_PIGMENT_SLOTS,
+    saunderson_inverse, saunderson_k2_for_water, ColorP3, CustomOpacityLevel, CustomPigmentEntry,
+    LayerBlendMode, PigmentGpuData, PigmentRecipe, SampledRecipeResult, Spectral8, SpectralPair,
+    MAX_PIGMENT_SLOTS,
 };
 use engine_media::{write_pigment_table_buffer, MediumModule};
 
@@ -304,7 +305,7 @@ impl WatercolorEngine {
         }
 
         let k2_dry = saunderson_k2_for_water(0.0);
-        let paper_internal = compositor::saunderson_inverse_spectral8(&paper_refl, 0.03, k2_dry);
+        let paper_internal = saunderson_inverse(&paper_refl, 0.03, k2_dry);
         let over_paper = kubelka_compose_layers(&SpectralPair::opaque(paper_internal), &stack);
         let dry_refl = saunderson_apply(&over_paper.r, 0.03, k2_dry);
         let mut matched =
