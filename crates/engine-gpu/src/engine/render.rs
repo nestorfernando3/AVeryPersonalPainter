@@ -19,7 +19,57 @@ use crate::engine::{recipe_preview_cache_key, BrushPreviewScratch};
 use crate::gpu_context::read_buffer_blocking;
 use crate::{DisplayColorSpace, EngineError, RenderMode, WatercolorEngine};
 
+/// RAII guard that temporarily switches the engine to [`RenderMode::StudioPaper`] for image,
+/// OpenRaster, `.avpp` preview, and time-lapse exports, and unconditionally restores the
+/// previous [`RenderMode`] (recompositing all tiles for the live studio view) on drop — whether
+/// the guarded export succeeds, returns `Err`, or unwinds.
+pub(crate) struct StudioPaperGuard<'a> {
+    engine: &'a mut WatercolorEngine,
+    prev_mode: RenderMode,
+}
+
+impl<'a> StudioPaperGuard<'a> {
+    pub(crate) fn enter(engine: &'a mut WatercolorEngine) -> Self {
+        let prev_mode = engine.render_mode;
+        if prev_mode != RenderMode::StudioPaper {
+            engine.render_mode = RenderMode::StudioPaper;
+            engine.active_layer_mut().medium.mark_all_tiles_dirty();
+        }
+        Self { engine, prev_mode }
+    }
+}
+
+impl std::ops::Deref for StudioPaperGuard<'_> {
+    type Target = WatercolorEngine;
+
+    fn deref(&self) -> &Self::Target {
+        self.engine
+    }
+}
+
+impl std::ops::DerefMut for StudioPaperGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.engine
+    }
+}
+
+impl Drop for StudioPaperGuard<'_> {
+    fn drop(&mut self) {
+        if self.prev_mode != RenderMode::StudioPaper {
+            self.engine.render_mode = self.prev_mode;
+            self.engine.active_layer_mut().medium.mark_all_tiles_dirty();
+            self.engine.composite_active_dirty_internal(true);
+        }
+    }
+}
+
 impl WatercolorEngine {
+    /// Temporarily force [`RenderMode::StudioPaper`] for export/preview work, restoring the
+    /// caller's previous [`RenderMode`] and recompositing the live sheet automatically on drop.
+    pub(crate) fn enter_studio_paper_guard(&mut self) -> StudioPaperGuard<'_> {
+        StudioPaperGuard::enter(self)
+    }
+
     /// VRAM bytes currently consumed exclusively by the compositor's sparse `below`/`above` caches.
     pub fn compositor_level_cache_vram_bytes(&self) -> u64 {
         self.compositor.level_cache_vram_bytes()
