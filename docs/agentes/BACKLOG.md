@@ -10,7 +10,7 @@ Orden de prioridad vinculante (`CONTRIBUTING.md §4`):
 7. Pulido visual Liquid Glass *(solo cuando niveles 1–5 no tengan P0/P1 abiertos)*
 
 > **Regla de descubrimiento:** si quedan menos de 8 ítems abiertos, ejecutar descubrimiento en los 6 ángulos (Robustez, Física, Rendimiento, Accesibilidad y UX, Producto, Cobertura) antes de asignar el siguiente ciclo.
-> **Estado al abrir Ciclo 2 (2026-12-12):** **21 ítems abiertos** (`0 P0`, `11 P1`, `10 P2`); **4 ítems cerrados** (`1 P0`, `3 P1`).
+> **Estado al abrir Ciclo 3 (2026-12-12):** **16 ítems abiertos** (`0 P0`, `7 P1`, `9 P2`); **9 ítems cerrados** (`1 P0`, `7 P1`, `1 P2`).
 
 ---
 
@@ -18,36 +18,12 @@ Orden de prioridad vinculante (`CONTRIBUTING.md §4`):
 
 ### Nivel 1 · Integridad de datos (`.avpp`, guardado, deshacer, documentos)
 
-#### BL-010 · Pérdida de estado en deshacer de trazos húmedos (`active_count > 64`), `StrokePhase::Cancel` y error silenciado en caché paginada
-- **Prioridad:** P1 · **Nivel:** 1 · **Territorio:** `gpu` (`crates/engine-gpu`) · **Estado:** En curso (Ciclo 2 → `gpu`)
-- **Evidencia de origen:** Descubrimiento `gpu` #2 (`stroke_ingest.rs:245-253`, `render.rs:102, 228-239`). `StrokePhase::Cancel` tras varios frames descarta `before_tiles` sin revertir dabs ya escritos ni vaciar `pending_dabs`; `render.rs:228-239` omite respaldar `active_tiles()` si `active_count > 64`; `render.rs:102` descarta `Result` de `restore_layer_tile_lz4` con `let _ =`.
-- **Criterio de aceptación comprobable:**
-  1. En `StrokePhase::Cancel`, vaciar `pending_dabs` y revertir los `before_tiles` capturados sin dejar paso fantasma ni trazo huérfano.
-  2. Capturar coherentemente todos los tiles activos mutados durante un trazo húmedo sin corte silencioso en `64`.
-  3. Registrar errores de `restore_layer_tile_lz4` mediante `record_gpu_error`.
-  4. Pruebas de regresión GPU headless (en `crates/engine-gpu/tests/stroke_cancel_and_wet_undo.rs`) que fallen antes y pasen después para `Cancel` multi-fotograma y trazo sobre `> 64` tiles húmedos + `undo()`.
-
 #### BL-011 · Fuga de `RenderMode::MoistureMap` hacia exportaciones PNG/JPEG/`.ora` y `preview.png` de `.avpp`
-- **Prioridad:** P1 · **Nivel:** 1 · **Territorio:** `gpu` (`crates/engine-gpu`) · **Estado:** Abierto
+- **Prioridad:** P1 · **Nivel:** 1 · **Territorio:** `gpu` (`crates/engine-gpu`) · **Estado:** En curso (Ciclo 3 → `gpu`)
 - **Evidencia de origen:** Descubrimiento `gpu` #3 (`document_io.rs:44-50, 308-357`, `render.rs:137-154, 551-560`, `composite_dirty_tiles.wgsl:636-648`). Las exportaciones y `preview.png` heredan `self.render_mode`, grabando el tinte azul diagnóstico cuando *Mapa de humedad* está activo.
 - **Criterio de aceptación comprobable:**
-  1. Forzar temporalmente `RenderMode::StudioPaper` durante `export_image`, `export_openraster` y la captura de `preview.png` en `capture_archive_data`, restaurando `self.render_mode` y recomponiendo al terminar si estaba en `MoistureMap`.
-  2. Prueba de regresión headless demostrando salida bit-idéntica en PNG, `.ora` (`mergedimage.png`) y `preview.png` con `MoistureMap` activo vs `StudioPaper`, preservando `MoistureMap` al finalizar.
-
-#### BL-013 · Completar puerta en `release.yml`, añadir `--locked` en `build-rust.sh` y validar `AvppThumbnail.appex` en CI
-- **Prioridad:** P1 · **Nivel:** 1 · **Territorio:** `calidad` (`.github/workflows/`, `scripts/`) · **Estado:** En curso (Ciclo 2 → `calidad`)
-- **Evidencia de origen:** Descubrimiento `calidad` #3 (`.github/workflows/release.yml:147-158, 182-194`, `ci.yml:64-89`, `scripts/build-rust.sh:40`, `scripts/package-macos.sh:161, 258`). `release.yml` omite `sync-localization.py --check`, `swift test` y `bash -n`; `build-rust.sh` no usa `--locked`; ningún workflow valida `Contents/PlugIns/AvppThumbnail.appex`.
-- **Criterio de aceptación comprobable:**
-  1. Añadir `sync-localization.py --check`, `swift test` y `bash -n` a `release.yml` (y `bash -n` a `ci.yml`).
-  2. Añadir `--locked` en `scripts/build-rust.sh` y verificación de presencia/plist/versión/`codesign` de `AvppThumbnail.appex` en `ci.yml` y `release.yml`.
-  3. Validación con `bash -n` y revisión de YAML.
-
-#### BL-025 · Eliminar flakiness temporal en `StudioModelTests.swift:1335` (`debouncedToolMemoryPersistenceAndCleanTerminationFlush`) bajo carga de CPU
-- **Prioridad:** P2 · **Nivel:** 1 (Fiabilidad de la puerta / pruebas) · **Territorio:** `calidad` (`apps/macos/Tests/AVeryPersonalPainterTests/StudioModelTests.swift`) · **Estado:** En curso (Ciclo 2 → `calidad`)
-- **Evidencia de origen:** Observado en Ciclo 1 por `coordinator` (`task-168`) y `verificador` (#28): `StudioModelTests.swift:1335` usa un `Task.sleep(for: .milliseconds(120))` fijo tras un debounce de 45 ms en `@MainActor`, fallando de forma intermitente bajo alta contención de CPU/GPU.
-- **Criterio de aceptación comprobable:**
-  1. Sustituir el `Task.sleep` fijo de `StudioModelTests.swift:1335` (y cualquier otro sleep fijo frágil de debounce en `StudioModelTests.swift`) por un bucle de polling acotado (p. ej. pasos de 20 ms hasta 2 s) que preserve intacta la verificación de que antes de vencer el debounce no se ha escrito en `UserDefaults`.
-  2. Verificar varias corridas consecutivas de `swift test ... --filter debouncedToolMemoryPersistenceAndCleanTerminationFlush` en verde.
+  1. Forzar temporalmente `RenderMode::StudioPaper` durante `export_image`, `export_openraster` y la captura de `preview.png` en `capture_archive_data` (y revisar también *time-lapse* si aplica), restaurando `self.render_mode` y recomponiendo al terminar si estaba en `MoistureMap`.
+  2. Prueba de regresión headless en `crates/engine-gpu/tests/moisture_map_export_isolation.rs` (que falle antes y pase después) demostrando salida bit-idéntica en PNG, `.ora` (`mergedimage.png`) y `preview.png` con `MoistureMap` activo vs `StudioPaper`, preservando `MoistureMap` al finalizar.
 
 #### BL-002a · Endurecer `clippy::unwrap_used`, eliminar pánicos y sanitizar `NaN`/división por cero en `engine-core`, `engine-stroke` y `engine-media`
 - **Prioridad:** P2 · **Nivel:** 1 y 3 · **Territorio:** `motor` · **Estado:** Abierto
@@ -68,47 +44,32 @@ Orden de prioridad vinculante (`CONTRIBUTING.md §4`):
 
 ### Nivel 2 · Seguridad de la frontera FFI y E/S macOS
 
-#### BL-014 · Endurecer exportación de time-lapse (escritura atómica `.mov`, espera `async`, cancelación/progreso FFI, alineación FFI) y `AvppPreviewReader.fittedSize`
-- **Prioridad:** P1 · **Nivel:** 1 y 2 · **Territorio:** `ffi-macos` (`crates/engine-ffi`, `apps/macos`) · **Estado:** En curso (Ciclo 2 → `ffi-macos`)
-- **Evidencia de origen:** Descubrimiento `ffi-macos` #2 + `calidad` #4 (`TimelapseMovieWriter.swift:56, 116-136`, `EngineBridge.swift:256, 371-390`, `DocumentController.swift:179`, `StudioView.swift:166-171`, `crates/engine-ffi/src/api/document.rs:233-272`, `AvppPreviewReader.swift:89-95`).
-- **Criterio de aceptación comprobable:**
-  1. Escribir `.mov` en archivo temporal hermano y reemplazar atómicamente solo tras `finishWriting`; sustituir `DispatchSemaphore`/`Thread.sleep` por espera `async` manejando todos los estados terminales de `AVAssetWriter`; conectar `AvppProgressCallback` a progreso y botón Cancelar reales.
-  2. Validar `out_result.is_aligned()` en `crates/engine-ffi/src/api/document.rs`; garantizar `max(1, ...)` sin upscaling en `AvppPreviewReader.fittedSize`.
-  3. Tests Rust (puntero desalineado/cancelación) y Swift (`TimelapseMovieWriterTests.swift` + corpus adversarial y bordes de `fittedSize` en `AvppPreviewReaderTests.swift`).
-
 #### BL-015 · Sincronización FFI de pigmentos personalizados (slots `14..15`), propagación de error en muestreo/secado con motor cedido y eliminar `CGColor(...)!`
-- **Prioridad:** P1 · **Nivel:** 1 y 2 · **Territorio:** `ffi-macos` (cruce menor si requiere getter en `engine-gpu`) · **Estado:** Abierto
+- **Prioridad:** P1 · **Nivel:** 1 y 2 · **Territorio:** `ffi-macos` (cruce mínimo autorizado: getter read-only `custom_pigment_entry` en `crates/engine-gpu/src/lib.rs`) · **Estado:** En curso (Ciclo 3 → `ffi-macos`)
 - **Evidencia de origen:** Descubrimiento `ffi-macos` #3 (`crates/engine-ffi/src/api/query.rs:12`, `StudioState.swift:1493-1510, 1576-1588, 1864-1898, 1948-1962`, `EngineBridge.swift:1584-1589`, `ReferenceImageModel.swift:359`).
 - **Criterio de aceptación comprobable:**
   1. Exponer lectura FFI segura de los 2 slots personalizados (`14..15`, regenerando `avpp_engine.h` sin deriva) y sincronizar `customPigments` en carga `.avpp`, nuevo documento y recreación de motor GPU.
   2. Propagar `nil`/error en muestreo físico y `dryInstantly` cuando el motor está cedido en E/S sin mutar el estado ni emitir toasts falsos.
   3. Eliminar el force-unwrap `CGColor(...)!` en `ReferenceImageModel.swift`.
-  4. Pruebas de regresión FFI Rust y Swift Testing cubriendo los 4 casos.
+  4. Pruebas de regresión FFI Rust (en `crates/engine-ffi/src/api/query.rs`) y Swift Testing (`CustomPigmentAndLeaseTests.swift`) cubriendo los 4 casos.
 
 #### BL-016 · Cobertura FFI completa para `engine_export_timelapse_frames` y `AvppTimelapseResultC`
-- **Prioridad:** P1 · **Nivel:** 2 · **Territorio:** `calidad` (cruce de test a `crates/engine-ffi/src/tests.rs`) · **Estado:** Abierto
-- **Evidencia de origen:** Descubrimiento `calidad` #2 (`crates/engine-ffi/src/api/document.rs:233-284`, `types.rs:160-172`, `tests.rs:50-154, 711-972, 1087-1191`).
+- **Prioridad:** P1 · **Nivel:** 2 · **Territorio:** `calidad` (cruce de test autorizado a `crates/engine-ffi/src/tests.rs`) · **Estado:** En curso (Ciclo 3 → `calidad`)
+- **Evidencia de origen:** Descubrimiento `calidad` #2 (`crates/engine-ffi/src/api/document.rs:233-284`, `types.rs:160-172`, `tests.rs:50-154, 711-972, 1087-1191`). Tras `BL-014` aún faltan handle nulo/corrupto/envenenado en las suites transversales (`c_abi_struct_sizes_alignments_and_offsets`, `null_pointer_safety_across_all_ffi_entry_points`, `poisoned_engine_rejects_subsequent_calls_and_destroys_cleanly`, `handle_canary_rejects_corrupt_and_misaligned_pointers`), `out_result = null`, `max_side = 0`, `starts_mid_history = 1` y trazo de máscara en *time-lapse*.
 - **Criterio de aceptación comprobable:**
-  1. Añadir layout ABI (`size_of`/`align_of`/`offset_of!`) de `AvppTimelapseResultC` y cobertura en `crates/engine-ffi/src/tests.rs` para handle nulo/corrupto/envenenado, `dir_utf8` nulo/vacío, `out_result = null`, `max_side = 0`, callback de progreso/cancelación (`return false` → `AvppStatus::IoError`) y `starts_mid_history = 1`.
+  1. Integrar `AvppTimelapseResultC` y `engine_export_timelapse_frames` en las 4 suites transversales ABI/seguridad de `crates/engine-ffi/src/tests.rs` y probar `out_result = null`, `max_side = 0`, `starts_mid_history = 1` y trazo de fluido de enmascarar.
   2. `cargo test --locked -p engine-ffi` 100 % en verde.
 
 ---
 
 ### Nivel 3 · Fidelidad física (Kubelka-Munk, agua, grafito, soportes)
 
-#### BL-017 · Respetar la calibración física del relieve de `HotPressCotton` y `WarmCreamCotton` en GPU
-- **Prioridad:** P1 · **Nivel:** 3 · **Territorio:** `motor` (`crates/engine-media`) · **Estado:** En curso (Ciclo 2 → `motor`)
-- **Evidencia de origen:** Descubrimiento `motor` #3 (`crates/engine-core/src/support.rs:360-364, 398-401`, `crates/engine-media/src/support_gpu.rs:60, 350-384`, `common.wgsl:270-271, 293-294, 367-368`). `compute_height_calibration` re-estira `HotPressCotton` (`[0.30, 0.70]`) con `gain ≈ 2.21` a `[0.08, 0.92]`, igualando su amplitud física a `ColdPressCotton`.
-- **Criterio de aceptación comprobable:**
-  1. Respetar la calibración emitida por `SupportMap` (`height_gain = 1.0`, `height_bias = 0.5` en soportes procedurales calibrados) sin re-estirar el rango en GPU.
-  2. Prueba unitaria de regresión en `crates/engine-media/src/support_gpu.rs` verificando `span_gpu(HotPress) <= 0.45 < 0.65 * span_gpu(ColdPress) < span_gpu(Rough)` y verificar `golden_visual_regression` + `physics_fidelity` en verde.
-
 #### BL-018 · Alinear corrección de Saunderson (interna vs externa) en `nnls_match_pigments` y exponer `saunderson_inverse` en `engine-core`
-- **Prioridad:** P1 · **Nivel:** 3 · **Territorio:** `motor` (cruce menor en `crates/engine-gpu/src/engine/sampling.rs`) · **Estado:** Abierto
-- **Evidencia de origen:** Descubrimiento `motor` #4 (`crates/engine-core/src/nnls.rs:248-249, 316-337, 417-440, 482-494, 604-624`, `crates/engine-gpu/src/engine/sampling.rs:306-311`).
+- **Prioridad:** P1 · **Nivel:** 3 · **Territorio:** `motor` (`crates/engine-core`; cruce mínimo autorizado en `crates/engine-gpu/src/engine/sampling.rs`) · **Estado:** En curso (Ciclo 3 → `motor`)
+- **Evidencia de origen:** Descubrimiento `motor` #4 (`crates/engine-core/src/nnls.rs:248-249, 316-337, 417-440, 482-494, 604-624`, `crates/engine-gpu/src/engine/sampling.rs:306-311`). `sampling.rs` entrega reflectancia externa post-Saunderson (`k1 = 0.03`), pero `nnls_match_pigments` optimiza en reflectancia interna pre-Saunderson, induciendo `PW6` espurio y falsos respaldos sintéticos en pigmentos oscuros transparentes (`PB15:3`).
 - **Criterio de aceptación comprobable:**
   1. Exponer `saunderson_inverse` en `crates/engine-core/src/spectral.rs` y alinear `nnls_match_pigments` + `sampling.rs` sobre el mismo espacio óptico (`saunderson_inverse(paper)` → KM → `saunderson_apply`).
-  2. Prueba de regresión en `crates/engine-core/tests/spectral_properties.rs` sobre `dry_refl` post-Saunderson de los 14 pigmentos de fábrica y mezclas binarias: `used_custom_fallback == false`, `perceptual_delta < 1.0` y peso `PW6 < 0.05` en pigmentos oscuros transparentes.
+  2. Prueba de regresión en `crates/engine-core/tests/spectral_properties.rs` (que falle antes y pase después) sobre `dry_refl` post-Saunderson de los 14 pigmentos de fábrica y mezclas binarias: `used_custom_fallback == false`, `perceptual_delta < 1.0` y peso `PW6 < 0.05` en pigmentos oscuros transparentes.
 
 #### BL-019 · Avanzar `step_index` en pasos coalescidos, hacer `evap_edge` independiente de `dt` con reflexión en paredes y corregir conservación en equilibrio `delta_settle == delta_rewet`
 - **Prioridad:** P2 · **Nivel:** 3 · **Territorio:** `motor` (`crates/engine-media`; prueba en `physics_fidelity.rs`) · **Estado:** Abierto
@@ -199,7 +160,7 @@ Orden de prioridad vinculante (`CONTRIBUTING.md §4`):
 - **Prioridad:** P2 · **Nivel:** 6 · **Territorio:** `calidad` · **Estado:** Abierto
 - **Evidencia de origen:** Descubrimiento `calidad` #6.
 - **Criterio de aceptación comprobable:**
-  1. Alinear los 6 documentos y `round2_bench.rs` con el estado verificado del código (`20` útiles, `7` presets, `76` FFI, `722` claves `.xcstrings`, ADRs `0001–0009`) respetando `GLOSSARY.md`.
+  1. Alinear los 6 documentos y `round2_bench.rs` con el estado verificado del código (`20` útiles, `7` presets, `76` FFI, `732` claves `.xcstrings`, ADRs `0001–0009`) respetando `GLOSSARY.md`.
   2. Puerta 100 % verde.
 
 ---
@@ -212,3 +173,8 @@ Orden de prioridad vinculante (`CONTRIBUTING.md §4`):
 | **BL-012** | P1 / N1 | `calidad` | `478cbb8` (`e754ffa`) | Ciclo 1 | Fuzzing determinista ampliado a los 13 canales (`Mask`), presets A4 300 ppp, 9 casos adversarios `tiles_mask.lz4` y migración ZIP v1→v2 en disco (`+2` tests Rust). |
 | **BL-008** | P1 / N1+3 | `motor` | `344e620` (`518df38`) | Ciclo 1 | Preservación de `settled_conc` y `wet_conc` bajo fluido de enmascarar durante consolidación y secado (`+2` tests Rust GPU). |
 | **BL-007** | P0 / N1 | `gpu` | `eb5756c` (`7e023d5`) | Ciclo 1 | Deltas CoW simétricos con centinelas `empty()` en `merge_layer_down` (`undo`/`redo` y *time-lapse* bit-exactos, `+5` tests Rust). |
+| **BL-013** | P1 / N1 | `calidad` | `4729865` (`7484d96`) | Ciclo 2 | Puerta completa en `release.yml`/`ci.yml`, `--locked` y escritura atómica sin deriva en `build-rust.sh`, y verificación de `AvppThumbnail.appex`. |
+| **BL-025** | P2 / N1 | `calidad` | `4729865` (`9d91c7c`) | Ciclo 2 | Eliminación del *sleep* fijo de *debounce* en `StudioModelTests.swift` sustituido por sondeo acotado `waitUntil`. |
+| **BL-017** | P1 / N3 | `motor` | `e8958d6` (`3672626`) | Ciclo 2 | Calibración física de relieve en GPU preservada para los 4 soportes (`HotPress 0,304 < WarmCream 0,560 < ColdPress 0,718 < Rough 0,870`) y *goldens* regenerados (`+2` tests Rust). |
+| **BL-014** | P1 / N1+2 | `ffi-macos` | `72e8164` (`bad896a`) | Ciclo 2 | Exportación *time-lapse* atómica y cooperativa `async`, progreso/cancelación FFI con botón Cancelar + `Esc`, alineación `out_result` y `AvppPreviewReader` endurecido (`+1` test Rust, `+10` tests Swift, `732` claves `es`/`en`). |
+| **BL-010** | P1 / N1 | `gpu` | `3a5eec3` (`3380d8a`) | Ciclo 2 | Reversión limpia en `StrokePhase::Cancel`, seguimiento `wet_pigment_tiles` para deshacer lavados `> 64` *tiles* preservando `6,91 MiB < 40 MiB` en 4K, y registro de error en caché paginada (`+5` tests Rust). |
