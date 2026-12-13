@@ -9,10 +9,11 @@ use engine_core::{
     gamut_map_linear_p3_oklch, kubelka_compose_layers, kubelka_munk_layer,
     linear_p3_encode_transfer, linear_p3_to_oklab, linear_p3_to_oklch, linear_p3_to_srgb_u8,
     mix_kubelka_munk_ks, nnls_match_pigments, oklab_to_linear_p3, oklch_to_linear_p3,
-    paper_reflectance_for_warmth, recipe_preview_p3, saunderson_apply, saunderson_k2_for_water,
-    spectral_to_linear_p3, spectral_to_linear_p3_matrix, spectral_to_xyz_matrix,
-    upsample_p3_to_pigment_ks, ColorP3, CustomOpacityLevel, PigmentCatalog, PigmentGpuData,
-    PigmentId, PigmentRecipe, Spectral8, SpectralPair, CANONICAL_BAND_COUNT, MAX_PIGMENT_SLOTS,
+    paper_reflectance_for_warmth, recipe_preview_p3, saunderson_apply, saunderson_inverse,
+    saunderson_k2_for_water, spectral_to_linear_p3, spectral_to_linear_p3_matrix,
+    spectral_to_xyz_matrix, upsample_p3_to_pigment_ks, ColorP3, CustomOpacityLevel, PigmentCatalog,
+    PigmentGpuData, PigmentId, PigmentRecipe, Spectral8, SpectralPair, CANONICAL_BAND_COUNT,
+    MAX_PIGMENT_SLOTS,
 };
 
 // =============================================================================
@@ -207,8 +208,11 @@ fn eval_spectral_over_paper(
             }
         }
     }
+    let k2_dry = saunderson_k2_for_water(0.0);
+    let paper_internal = saunderson_inverse(paper, 0.03, k2_dry);
     let lay = kubelka_munk_layer(&Spectral8::new(k_arr), &Spectral8::new(s_arr), 1.0);
-    kubelka_compose_layers(&SpectralPair::opaque(*paper), &lay).r
+    let over_internal = kubelka_compose_layers(&SpectralPair::opaque(paper_internal), &lay).r;
+    saunderson_apply(&over_internal, 0.03, k2_dry)
 }
 
 fn spectral_rmse(a: &Spectral8, b: &Spectral8) -> f32 {
@@ -502,6 +506,14 @@ fn prop_km_non_finite_and_negative_inputs_never_produce_nan_or_inf() {
             weird[rng.gen_usize(weird.len())],
         );
         for &v in &saund.bands {
+            assert!(v.is_finite() && (0.0..=1.0).contains(&v));
+        }
+        let saund_inv = saunderson_inverse(
+            &saund,
+            weird[rng.gen_usize(weird.len())],
+            weird[rng.gen_usize(weird.len())],
+        );
+        for &v in &saund_inv.bands {
             assert!(v.is_finite() && (0.0..=1.0).contains(&v));
         }
     }
@@ -1122,5 +1134,126 @@ fn prop_spectral_to_xyz_display_p3_oklch_and_srgb_pipeline() {
 
             Ok(())
         },
+    );
+}
+
+#[test]
+fn nnls_dry_saunderson_matches_all_14_pigments_and_binary_mixes_without_pw6_bias() {
+    let catalog = PigmentCatalog::v1_full();
+    let candidates = catalog.all_pigments();
+    let k2_dry = saunderson_k2_for_water(0.0);
+    let paper_internal = paper_reflectance_for_warmth(0.35);
+    let paper_external = saunderson_apply(&paper_internal, 0.03, k2_dry);
+    let paper_pair = SpectralPair::opaque(paper_internal);
+    let pw6_slot = PigmentId::TitaniumWhite.as_index();
+
+    let mut failures = Vec::new();
+    for p in candidates {
+        let layer = kubelka_munk_layer(&p.k, &p.s, 1.0);
+        let over = kubelka_compose_layers(&paper_pair, &layer);
+        let dry_refl = saunderson_apply(&over.r, 0.03, k2_dry);
+        let res = nnls_match_pigments(&dry_refl, &paper_external, candidates, 2.0);
+        let pw6_w = res.recipe.slots[pw6_slot];
+        let self_w = res.recipe.slots[p.id.as_index()];
+        eprintln!(
+            "single {:<6} ({:?}): delta={:.4}, fallback={}, self_w={:.3}, pw6_w={:.3}, dom={}",
+            p.code,
+            p.id,
+            res.perceptual_delta,
+            res.used_custom_fallback,
+            self_w,
+            pw6_w,
+            res.recipe.dominant_slot()
+        );
+        if res.used_custom_fallback {
+            failures.push(format!(
+                "{} ({:?}) triggered custom fallback (delta={:.3})",
+                p.code, p.id, res.perceptual_delta
+            ));
+        }
+        if res.perceptual_delta >= 1.0 {
+            failures.push(format!(
+                "{} ({:?}) perceptual_delta={:.3} >= 1.0",
+                p.code, p.id, res.perceptual_delta
+            ));
+        }
+        if p.id != PigmentId::TitaniumWhite && pw6_w >= 0.05 {
+            failures.push(format!(
+                "{} ({:?}) spurious PW6 weight={:.3} >= 0.05",
+                p.code, p.id, pw6_w
+            ));
+        }
+    }
+
+    let binary_mixes: [(&str, PigmentId, f32, PigmentId, f32); 4] = [
+        (
+            "PB15:3+PY110",
+            PigmentId::PhthaloBlue,
+            0.5,
+            PigmentId::IndianYellow,
+            0.5,
+        ),
+        (
+            "PB29+PR177",
+            PigmentId::UltramarineBlue,
+            0.6,
+            PigmentId::AlizarinCrimson,
+            0.4,
+        ),
+        (
+            "PR254+PY3",
+            PigmentId::PyrrolRed,
+            0.5,
+            PigmentId::LemonYellow,
+            0.5,
+        ),
+        (
+            "PBr7+PB29",
+            PigmentId::BurntUmber,
+            0.5,
+            PigmentId::UltramarineBlue,
+            0.5,
+        ),
+    ];
+    for (label, a, wa, b, wb) in binary_mixes {
+        let layer = catalog.mix_wet_layer(&[(a, wa), (b, wb)], 1.0);
+        let over = kubelka_compose_layers(&paper_pair, &layer);
+        let dry_refl = saunderson_apply(&over.r, 0.03, k2_dry);
+        let res = nnls_match_pigments(&dry_refl, &paper_external, candidates, 2.0);
+        let pw6_w = res.recipe.slots[pw6_slot];
+        eprintln!(
+            "mix    {:<12}: delta={:.4}, fallback={}, wa={:.3}, wb={:.3}, pw6_w={:.3}",
+            label,
+            res.perceptual_delta,
+            res.used_custom_fallback,
+            res.recipe.slots[a.as_index()],
+            res.recipe.slots[b.as_index()],
+            pw6_w
+        );
+        if res.used_custom_fallback {
+            failures.push(format!(
+                "mix {label} triggered custom fallback (delta={:.3})",
+                res.perceptual_delta
+            ));
+        }
+        if res.perceptual_delta >= 1.0 {
+            failures.push(format!(
+                "mix {label} perceptual_delta={:.3} >= 1.0",
+                res.perceptual_delta
+            ));
+        }
+        if pw6_w >= 0.05 {
+            failures.push(format!(
+                "mix {label} spurious PW6 weight={:.3} >= 0.05",
+                pw6_w
+            ));
+        }
+    }
+
+    assert!(
+        failures.is_empty(),
+        "Dry Saunderson NNLS failures ({}):\n  - {}",
+        failures.len(),
+        failures.join("\n  - ")
     );
 }

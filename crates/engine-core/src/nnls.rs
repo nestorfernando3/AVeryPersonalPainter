@@ -6,8 +6,9 @@
 use crate::pigment::{CustomOpacityLevel, PigmentCatalog, PigmentProfile, PigmentRecipe};
 use crate::spectral::{
     gamut_map_linear_p3_oklch, kubelka_compose_layers, kubelka_munk_layer, linear_p3_to_oklch,
-    mix_kubelka_munk_ks, saunderson_apply, saunderson_k2_for_water, spectral_to_linear_p3,
-    spectral_to_linear_p3_matrix, ColorP3, Spectral8, SpectralPair, CANONICAL_BAND_COUNT,
+    mix_kubelka_munk_ks, saunderson_apply, saunderson_inverse, saunderson_k2_for_water,
+    spectral_to_linear_p3, spectral_to_linear_p3_matrix, ColorP3, Spectral8, SpectralPair,
+    CANONICAL_BAND_COUNT,
 };
 use crate::MAX_PIGMENT_SLOTS;
 
@@ -15,7 +16,9 @@ use crate::MAX_PIGMENT_SLOTS;
 const CANONICAL_PAPER_REFLECTANCE: [f64; CANONICAL_BAND_COUNT] =
     [0.905, 0.928, 0.942, 0.952, 0.958, 0.962, 0.960, 0.954];
 
-/// Dry surface Fresnel & internal Saunderson parameters used for custom-pigment K-M inversion.
+/// Dry surface Fresnel & internal Saunderson parameters used for custom-pigment K-M inversion
+/// and dry physical NNLS sampling (matching GPU `composite_dirty_tiles.wgsl` and `sampling.rs`).
+const DRY_SAUNDERSON_K1: f32 = 0.03;
 const CUSTOM_DRY_K1: f64 = 0.03;
 const CUSTOM_DRY_K2: f64 = 0.06;
 
@@ -286,10 +289,14 @@ pub fn upsample_p3_to_pigment_ks(
 }
 
 /// Fast CPU Lawson-Hanson active-set Non-Negative Least Squares (NNLS) projection in
-/// optical-density space followed by damped Gauss-Newton refinement in exact Kubelka-Munk
-/// reflectance space, returning 1–3 real physical pigments from `candidates` in `< 0.2 ms`
-/// (ADR-0004), with automatic custom `(K, S)` fallback when perceptual error exceeds
-/// `fallback_threshold`.
+/// internal optical-density space followed by damped Gauss-Newton refinement in exact
+/// external dry Kubelka-Munk + Saunderson reflectance space (`saunderson_inverse(paper)` ->
+/// Kubelka-Munk -> `saunderson_apply(..., 0.03, k2_dry)`), returning 1–3 real physical
+/// pigments from `candidates` in `< 0.2 ms` (ADR-0004), with automatic custom `(K, S)`
+/// fallback when perceptual error exceeds `fallback_threshold`.
+///
+/// Both `target_reflectance` and `paper_reflectance` are measured **external** dry
+/// reflectances (matching `sampling.rs`, `upsample_p3_to_pigment_ks`, and `recipe_preview_p3`).
 pub fn nnls_match_pigments(
     target_reflectance: &Spectral8,
     paper_reflectance: &Spectral8,
@@ -313,17 +320,20 @@ pub fn nnls_match_pigments(
     }
 
     let n = candidates.len().min(MAX_PIGMENT_SLOTS);
-    let paper_pair = SpectralPair::opaque(paper_clean);
+    let k2_dry = saunderson_k2_for_water(0.0);
+    let paper_internal = saunderson_inverse(&paper_clean, DRY_SAUNDERSON_K1, k2_dry);
+    let target_internal = saunderson_inverse(&target_clean, DRY_SAUNDERSON_K1, k2_dry);
+    let paper_pair = SpectralPair::opaque(paper_internal);
 
     // Step 1: Build exact effective optical-density dictionary A (8 x n) and target b (8)
-    // calibrated over `paper_reflectance` (accounts for double-pass absorption & scattering).
+    // in internal Kubelka-Munk space (post Saunderson inversion, free of the Fresnel floor).
     const D_REF: f32 = 0.5;
     let mut a_mat = [[0.0f64; MAX_PIGMENT_SLOTS]; CANONICAL_BAND_COUNT];
     for (j, cand) in candidates.iter().take(n).enumerate() {
         let lay = kubelka_munk_layer(&cand.k, &cand.s, D_REF);
         let over = kubelka_compose_layers(&paper_pair, &lay);
         for band in 0..CANONICAL_BAND_COUNT {
-            let p = paper_clean.bands[band] as f64;
+            let p = (paper_internal.bands[band] as f64).max(1e-3);
             let r = (over.r.bands[band] as f64).clamp(5e-4, 1.0);
             a_mat[band][j] = ((p / r).ln().max(0.0)) / (D_REF as f64);
         }
@@ -331,8 +341,8 @@ pub fn nnls_match_pigments(
 
     let mut target_od = [0.0f64; CANONICAL_BAND_COUNT];
     for band in 0..CANONICAL_BAND_COUNT {
-        let p = paper_clean.bands[band] as f64;
-        let r = (target_clean.bands[band] as f64).clamp(5e-4, 1.0);
+        let p = (paper_internal.bands[band] as f64).max(1e-3);
+        let r = (target_internal.bands[band] as f64).clamp(5e-4, 1.0);
         target_od[band] = (p / r).ln().max(0.0);
     }
 
@@ -543,10 +553,12 @@ pub fn recipe_preview_p3(
     }
     let thickness = (0.35 + 1.15 * recipe.load) * (1.15 - 0.55 * recipe.water);
     let layer = kubelka_munk_layer(&Spectral8::new(k_sum), &Spectral8::new(s_sum), thickness);
-    let over_paper = kubelka_compose_layers(&SpectralPair::opaque(*paper), &layer);
+    let k2_dry = saunderson_k2_for_water(0.0);
+    let paper_internal = saunderson_inverse(paper, DRY_SAUNDERSON_K1, k2_dry);
+    let over_paper = kubelka_compose_layers(&SpectralPair::opaque(paper_internal), &layer);
     spectral_to_linear_p3(&saunderson_apply(
         &over_paper.r,
-        0.03,
+        DRY_SAUNDERSON_K1,
         saunderson_k2_for_water(recipe.water * 0.5),
     ))
 }
@@ -600,12 +612,14 @@ fn spectral_mse(a: &Spectral8, b: &Spectral8) -> f64 {
     acc / (CANONICAL_BAND_COUNT as f64)
 }
 
-/// Evaluate exact 2-constant Kubelka-Munk reflectance of weighted candidate pigments over `paper_pair`.
+/// Evaluate exact external dry 2-constant Kubelka-Munk + Saunderson reflectance of weighted
+/// candidate pigments layered over `paper_pair` (whose `.r` is internal paper reflectance).
 fn eval_mix_reflectance(
     candidates: &[PigmentProfile],
     paper_pair: &SpectralPair,
     selected: &[(usize, f64)],
 ) -> Spectral8 {
+    let k2_dry = saunderson_k2_for_water(0.0);
     let mut terms: [(f32, &Spectral8, &Spectral8); MAX_PIGMENT_SLOTS] =
         [(0.0, &Spectral8::ZERO, &Spectral8::ZERO); MAX_PIGMENT_SLOTS];
     let mut count = 0usize;
@@ -615,12 +629,14 @@ fn eval_mix_reflectance(
             count += 1;
         }
     }
-    if count == 0 {
-        return paper_pair.r;
-    }
-    let (km, sm) = mix_kubelka_munk_ks(&terms[..count]);
-    let layer = kubelka_munk_layer(&km, &sm, 1.0);
-    kubelka_compose_layers(paper_pair, &layer).r
+    let over_internal = if count == 0 {
+        paper_pair.r
+    } else {
+        let (km, sm) = mix_kubelka_munk_ks(&terms[..count]);
+        let layer = kubelka_munk_layer(&km, &sm, 1.0);
+        kubelka_compose_layers(paper_pair, &layer).r
+    };
+    saunderson_apply(&over_internal, DRY_SAUNDERSON_K1, k2_dry)
 }
 
 /// Projected damped Gauss-Newton refinement in exact Kubelka-Munk reflectance space
@@ -1090,8 +1106,10 @@ mod tests {
     fn nnls_recovers_single_pigments_and_two_pigment_mixes_accurately() {
         let catalog = PigmentCatalog::v1_full();
         let candidates = catalog.all_pigments();
+        let k2_dry = saunderson_k2_for_water(0.0);
         let paper = canonical_paper();
-        let paper_pair = SpectralPair::opaque(paper);
+        let paper_internal = saunderson_inverse(&paper, DRY_SAUNDERSON_K1, k2_dry);
+        let paper_pair = SpectralPair::opaque(paper_internal);
 
         // 1. Single-pigment recovery across diverse chromatic pigments in the full 14-pigment catalog.
         for id in [
@@ -1106,8 +1124,8 @@ mod tests {
             PigmentId::DioxazineViolet,
         ] {
             let p = catalog.get(id);
-            let target =
-                kubelka_compose_layers(&paper_pair, &kubelka_munk_layer(&p.k, &p.s, 0.9)).r;
+            let over = kubelka_compose_layers(&paper_pair, &kubelka_munk_layer(&p.k, &p.s, 0.9));
+            let target = saunderson_apply(&over.r, DRY_SAUNDERSON_K1, k2_dry);
             let res = nnls_match_pigments(&target, &paper, candidates, 2.0);
             assert!(
                 !res.used_custom_fallback,
@@ -1141,7 +1159,11 @@ mod tests {
             ],
             1.0,
         );
-        let mix_target = kubelka_compose_layers(&paper_pair, &mix_layer).r;
+        let mix_target = saunderson_apply(
+            &kubelka_compose_layers(&paper_pair, &mix_layer).r,
+            DRY_SAUNDERSON_K1,
+            k2_dry,
+        );
         let mix_res = nnls_match_pigments(&mix_target, &paper, candidates, 2.0);
         assert!(
             !mix_res.used_custom_fallback,
@@ -1170,7 +1192,11 @@ mod tests {
             ],
             1.0,
         );
-        let purp_target = kubelka_compose_layers(&paper_pair, &purp_layer).r;
+        let purp_target = saunderson_apply(
+            &kubelka_compose_layers(&paper_pair, &purp_layer).r,
+            DRY_SAUNDERSON_K1,
+            k2_dry,
+        );
         let purp_res = nnls_match_pigments(&purp_target, &paper, candidates, 2.0);
         assert!(!purp_res.used_custom_fallback && purp_res.perceptual_delta < 1.0);
         assert!(purp_res.recipe.slots[PigmentId::AlizarinCrimson.as_index()] > 0.25);
@@ -1209,7 +1235,9 @@ mod tests {
 
         // Performance check: NNLS over the full 14-pigment catalog must stay < 0.2 ms per call.
         let all_14 = catalog.set_profiles(PigmentSetKind::Classic14);
-        let paper_pair = SpectralPair::opaque(paper);
+        let k2_dry = saunderson_k2_for_water(0.0);
+        let paper_pair =
+            SpectralPair::opaque(saunderson_inverse(&paper, DRY_SAUNDERSON_K1, k2_dry));
         let sample_mix = catalog.mix_wet_layer(
             &[
                 (PigmentId::UltramarineBlue, 0.45),
@@ -1218,7 +1246,11 @@ mod tests {
             ],
             1.0,
         );
-        let sample_target = kubelka_compose_layers(&paper_pair, &sample_mix).r;
+        let sample_target = saunderson_apply(
+            &kubelka_compose_layers(&paper_pair, &sample_mix).r,
+            DRY_SAUNDERSON_K1,
+            k2_dry,
+        );
 
         // Warm-up
         let _ = nnls_match_pigments(&sample_target, &paper, &all_14, 2.0);
