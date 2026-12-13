@@ -1,13 +1,15 @@
 //! Transactional verified undo/redo state application (validates and decompresses all LZ4
 //! tile deltas and structural metadata BEFORE mutating engine state).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use engine_media::{
     CeramicMixingTray, DryingMode, LayerMedium, MediumModule, TileChannelKind, WatercolorMedium,
+    UNALLOCATED_SLOT,
 };
 
+use crate::engine::stroke_undo::conc_bank_has_nonzero_pigment;
 use crate::engine::LayerState;
 use crate::history::decompress_tile_delta_checked;
 use crate::snapshot::{CompressedTilePayload, StructuralStateSnapshot, TileChannelKey};
@@ -199,6 +201,8 @@ impl WatercolorEngine {
                     },
                 )
                 .map_err(|e| EngineError::Io(format!("undo layer reconciliation failed: {e}")))?;
+            let live_ids: HashSet<u64> = self.layers.iter().map(|l| l.id).collect();
+            self.wet_pigment_tiles.retain(|id, _| live_ids.contains(id));
             rebuild_caches = true;
         }
 
@@ -214,6 +218,27 @@ impl WatercolorEngine {
                             TileChannelKind::WetBank(3) | TileChannelKind::SettledBank(3)
                         )
                 });
+                // Track per-tile restored pigment banks (distinguishing real non-zero pigment
+                // from all-zero preallocated `wet_entire_support` banks).
+                let mut nonzero_pigment_tiles: HashSet<u32> = HashSet::new();
+                let mut zero_or_freed_banks: HashMap<u32, u8> = HashMap::new();
+                for &((ti, ch), ref payload) in &entries {
+                    let bank_bit = match ch {
+                        TileChannelKind::WetBank(b) => Some(1u8 << b),
+                        TileChannelKind::SettledBank(b) => Some(1u8 << (b + 4)),
+                        _ => None,
+                    };
+                    if let Some(bit) = bank_bit {
+                        if payload
+                            .as_deref()
+                            .is_some_and(conc_bank_has_nonzero_pigment)
+                        {
+                            nonzero_pigment_tiles.insert(ti);
+                        } else {
+                            *zero_or_freed_banks.entry(ti).or_insert(0) |= bit;
+                        }
+                    }
+                }
                 let borrowed: Vec<engine_media::RestoreTileEntry<'_>> =
                     entries.iter().map(|(k, v)| (*k, v.as_deref())).collect();
                 self.layers[idx].medium.tile_pool_mut().restore_tiles_bytes(
@@ -227,6 +252,37 @@ impl WatercolorEngine {
                     self.layers[idx].custom_slots_dirty_mask = 0;
                 }
                 self.layers[idx].medium.refresh_wet_state();
+                if !nonzero_pigment_tiles.is_empty() {
+                    self.wet_pigment_tiles
+                        .entry(layer_id)
+                        .or_default()
+                        .extend(nonzero_pigment_tiles.iter().copied());
+                }
+                if let Some(tracked) = self.wet_pigment_tiles.get_mut(&layer_id) {
+                    let pool_entries = self.layers[idx].medium.tile_pool().entries();
+                    for (ti, cleared_mask) in zero_or_freed_banks {
+                        if nonzero_pigment_tiles.contains(&ti) {
+                            continue;
+                        }
+                        let mut alloc_mask = 0u8;
+                        if let Some(e) = pool_entries.get(ti as usize) {
+                            for b in 0..4u8 {
+                                if e.wet_conc_slots[b as usize] != UNALLOCATED_SLOT {
+                                    alloc_mask |= 1u8 << b;
+                                }
+                                if e.settled_slots[b as usize] != UNALLOCATED_SLOT {
+                                    alloc_mask |= 1u8 << (b + 4);
+                                }
+                            }
+                        }
+                        // Remove tile if every remaining allocated pigment bank on this tile was
+                        // explicitly restored to zero or freed.
+                        if (alloc_mask & !cleared_mask) == 0 {
+                            tracked.remove(&ti);
+                        }
+                    }
+                }
+                self.prune_inactive_wet_pigment_tiles(layer_id, idx);
                 if idx != active_idx {
                     rebuild_caches = true;
                 }

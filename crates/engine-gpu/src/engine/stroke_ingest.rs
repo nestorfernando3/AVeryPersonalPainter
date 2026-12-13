@@ -209,6 +209,7 @@ impl WatercolorEngine {
                 label: Some("flush_pending_dabs"),
             });
         self.encode_before_tiles_for_active_stroke(&mut enc, &touched);
+        self.mark_wet_pigment_tiles_on_active(&touched);
         self.layers.active_mut().medium.apply_dabs(
             &self.gpu.device,
             &self.gpu.queue,
@@ -248,7 +249,7 @@ impl WatercolorEngine {
                         &self.brush,
                         &mut self.pending_dabs,
                     );
-                    self.stroke_undo.clear_active_stroke();
+                    self.cancel_active_stroke_and_revert();
                     continue;
                 }
                 StrokePhase::Down => {
@@ -307,7 +308,11 @@ impl WatercolorEngine {
         self.flush_pending_dabs_on_active();
         self.flush_pending_async_undo_blocking();
         let active_idx = self.layers.active_index();
+        let active_id = self.layers[active_idx].id;
         let before_tiles = self.capture_all_layer_tiles_compressed(active_idx);
+        // Any tiles already holding settled/wet pigment before `wet_entire_support` are now
+        // mobilized in water, while freshly wetted blank clear-water tiles stay untracked.
+        self.mark_rewetted_pigment_tiles_from_snapshot(active_id, &before_tiles);
 
         let mut enc = self
             .gpu
@@ -361,11 +366,13 @@ impl WatercolorEngine {
             .tile_pool()
             .active_tiles()
             .to_vec();
+        let active_id = self.active_layer().id;
         if wet_tiles.is_empty() {
             self.layers
                 .active_mut()
                 .medium
                 .dry_instantly(&self.gpu.device, &self.gpu.queue);
+            self.wet_pigment_tiles.remove(&active_id);
             self.refresh_telemetry(60.0);
             return;
         }
@@ -377,6 +384,7 @@ impl WatercolorEngine {
             .active_mut()
             .medium
             .dry_instantly(&self.gpu.device, &self.gpu.queue);
+        self.wet_pigment_tiles.remove(&active_id);
         self.sim_accumulator = 0.0;
         self.composite_active_dirty_now();
 
@@ -416,11 +424,13 @@ impl WatercolorEngine {
         self.pending_tray_undo = None;
         self.sim_accumulator = 0.0;
 
+        let active_id = self.active_layer().id;
         let before_tiles = self.capture_all_layer_tiles_compressed(self.layers.active_index());
         self.layers
             .active_mut()
             .medium
             .clear_all(&self.gpu.device, &self.gpu.queue);
+        self.wet_pigment_tiles.remove(&active_id);
         self.active_layer_mut().custom_slots_dirty_mask = 0;
         self.compositor.invalidate_bind_group();
         self.composite_active_dirty_now();

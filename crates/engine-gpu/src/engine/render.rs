@@ -90,6 +90,7 @@ impl WatercolorEngine {
                 let opacity = self.layers[layer_idx].opacity;
                 let blend_mode = self.layers[layer_idx].blend_mode;
                 let was_paged_out = self.layers[layer_idx].is_paged_out();
+                let mut restore_err: Option<String> = None;
                 if was_paged_out {
                     let layer = &mut self.layers[layer_idx];
                     if let Some(archive) = layer.paged_out.as_ref() {
@@ -99,12 +100,22 @@ impl WatercolorEngine {
                             .map(|(k, v)| (*k, v.as_slice()))
                             .collect();
                         // Temporarily restore tiles onto GPU while keeping `paged_out` intact.
-                        let _ = layer.medium.tile_pool_mut().restore_layer_tile_lz4(
+                        if let Err(err) = layer.medium.tile_pool_mut().restore_layer_tile_lz4(
                             &self.gpu.device,
                             &self.gpu.queue,
                             &work,
-                        );
+                        ) {
+                            restore_err = Some(format!(
+                                "failed to hydrate paged layer {} ('{}') for {} cache: {err}",
+                                layer.id,
+                                layer.name,
+                                if is_below { "below" } else { "above" }
+                            ));
+                        }
                     }
+                }
+                if let Some(err) = restore_err {
+                    self.record_gpu_error(err);
                 }
                 self.compositor.bake_layer_into_session(
                     &self.gpu.device,
@@ -210,31 +221,54 @@ impl WatercolorEngine {
                 label: Some("watercolor_frame_encoder"),
             });
 
+        let pending_touched = if !self.pending_dabs.is_empty() {
+            Some(
+                self.active_layer()
+                    .medium
+                    .predict_touched_tiles(&self.pending_dabs),
+            )
+        } else {
+            None
+        };
+
         // If a stroke is active in-flight, encode pre-stroke CoW tile copies directly into this
         // frame's CommandEncoder BEFORE mutating GPU pools (ZERO mid-stroke `device.poll` stalls!).
         if let Some(dry_media_only) = self.stroke_undo.active_footprint_only() {
-            if !self.pending_dabs.is_empty() {
-                let touched = self
-                    .active_layer()
-                    .medium
-                    .predict_touched_tiles(&self.pending_dabs);
+            if let Some(ref touched) = pending_touched {
                 if dry_media_only {
-                    self.encode_before_tiles_for_active_stroke(&mut encoder, &touched);
+                    self.encode_before_tiles_for_active_stroke(&mut encoder, touched);
                 } else {
-                    let halo = self.expand_tiles_with_halo(&touched);
+                    let halo = self.expand_tiles_with_halo(touched);
                     self.encode_before_tiles_for_active_stroke(&mut encoder, &halo);
                 }
             }
             if !dry_media_only {
-                let active_count = self.active_layer().medium.active_tile_count();
-                if active_count > 0 && active_count <= 64 {
-                    let active_list = self
-                        .active_layer()
-                        .medium
-                        .tile_pool()
-                        .active_tiles()
-                        .to_vec();
-                    self.encode_before_tiles_for_active_stroke(&mut encoder, &active_list);
+                let active_id = self.active_layer().id;
+                let active_tiles = self.active_layer().medium.tile_pool().active_tiles();
+                if !active_tiles.is_empty() {
+                    let active_to_capture: Vec<u32> = if active_tiles.len() <= 64 {
+                        self.expand_tiles_with_halo(active_tiles)
+                    } else if let Some(tracked) = self.wet_pigment_tiles.get(&active_id) {
+                        // Above 64 active tiles (e.g. a 4K sheet pre-wetted with
+                        // `wet_entire_support`, 4096 pure clear-water tiles), capture every active
+                        // tile carrying real wet/settled pigment plus its 1-tile halo so wet
+                        // paintings of any size undo losslessly without adding >200 MiB per stroke
+                        // of clear-water evaporation across thousands of unpainted tiles.
+                        let pigmented_active: Vec<u32> = active_tiles
+                            .iter()
+                            .copied()
+                            .filter(|ti| tracked.contains(ti))
+                            .collect();
+                        self.expand_tiles_with_halo(&pigmented_active)
+                    } else {
+                        Vec::new()
+                    };
+                    if !active_to_capture.is_empty() {
+                        self.encode_before_tiles_for_active_stroke(
+                            &mut encoder,
+                            &active_to_capture,
+                        );
+                    }
                 }
             }
         }
@@ -242,6 +276,9 @@ impl WatercolorEngine {
         // 2. Apply queued brush dabs into sparse pools + live GPU brush reservoir.
         if !self.pending_dabs.is_empty() {
             self.record_active_custom_slot_usage();
+            if let Some(ref touched) = pending_touched {
+                self.mark_wet_pigment_tiles_on_active(touched);
+            }
             let dabs = core::mem::take(&mut self.pending_dabs);
             self.layers.active_mut().medium.apply_dabs(
                 &self.gpu.device,
@@ -258,6 +295,7 @@ impl WatercolorEngine {
             let plan = plan_sim_steps(self.sim_accumulator, dt_clamped, step_dt);
             self.sim_accumulator = plan.accumulator;
             if plan.steps > 0 {
+                let prev_active_mask = self.snapshot_active_mask_for_pigment_flow();
                 self.layers.active_mut().medium.step_simulation_batch(
                     &self.gpu.device,
                     &self.gpu.queue,
@@ -265,10 +303,13 @@ impl WatercolorEngine {
                     plan.steps,
                     plan.physical_dt,
                 );
+                self.update_wet_pigment_tiles_after_sim(prev_active_mask.as_deref());
                 stepped = true;
             }
         } else {
             self.sim_accumulator = 0.0;
+            let active_id = self.active_layer().id;
+            self.wet_pigment_tiles.remove(&active_id);
         }
 
         let readback_slot = if stepped {
@@ -438,6 +479,7 @@ impl WatercolorEngine {
         let mut remaining = steps;
         while remaining > 0 && self.active_layer().medium.has_active_wet_tiles() {
             let batch = remaining.min(8);
+            let prev_active_mask = self.snapshot_active_mask_for_pigment_flow();
             let mut enc = self
                 .gpu
                 .device
@@ -456,6 +498,7 @@ impl WatercolorEngine {
                 .active_mut()
                 .medium
                 .sync_tile_stats_blocking(&self.gpu.device, &self.gpu.queue);
+            self.update_wet_pigment_tiles_after_sim(prev_active_mask.as_deref());
             remaining -= batch;
         }
 
@@ -1827,5 +1870,66 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn bake_sparse_level_stack_records_gpu_error_when_paged_layer_lz4_is_corrupted() {
+        use crate::engine::test_helpers::helper_stroke_line;
+
+        let mut engine =
+            WatercolorEngine::new_headless(EngineConfig::default()).expect("headless GPU init");
+        let mut t = 0.0f64;
+
+        // Paint on Layer 0, add Layer 1, and page out Layer 0 under a strict inactive VRAM budget.
+        engine.set_tool(ToolKind::WatercolorRound);
+        engine.set_pigment(PigmentId::UltramarineBlue);
+        engine.set_brush_size(96.0);
+        engine.set_brush_water(0.70);
+        engine.set_brush_load(0.85);
+        helper_stroke_line(
+            &mut engine,
+            [600.0, 600.0],
+            [820.0, 600.0],
+            10,
+            0.85,
+            1.2,
+            &mut t,
+        );
+        engine.step_simulation_headless(4, 1.0 / 60.0);
+        engine.dry_instantly();
+
+        let top = engine.add_layer("Superior");
+        assert_eq!(top, 1);
+        engine.set_inactive_layer_vram_budget(1);
+        assert!(
+            engine.is_layer_paged_out(0),
+            "precondition: inactive Layer 0 must be paged out to CPU LZ4 archive"
+        );
+        assert!(
+            engine.last_gpu_error().is_none(),
+            "precondition: no GPU error before injecting LZ4 corruption"
+        );
+
+        // Corrupt the first paged LZ4 tile payload in Layer 0's archive (< 4-byte length prefix).
+        let paged = engine.layers[0]
+            .paged_out
+            .as_mut()
+            .expect("layer 0 paged archive");
+        assert!(
+            !paged.tiles_lz4.is_empty(),
+            "precondition: paged archive must contain tiles"
+        );
+        paged.tiles_lz4[0].1 = vec![0xDE, 0xAD];
+
+        // Rebuilding level caches hydrates Layer 0 into `below_cache` via `restore_layer_tile_lz4`.
+        engine.rebuild_level_caches();
+
+        let err = engine
+            .last_gpu_error()
+            .expect("corrupted paged LZ4 tile in bake_sparse_level_stack must record a GPU error");
+        assert!(
+            err.contains("below") || err.contains("truncated") || err.contains("paged"),
+            "unexpected recorded GPU error message: {err}"
+        );
     }
 }

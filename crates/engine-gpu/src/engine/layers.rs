@@ -494,6 +494,9 @@ impl WatercolorEngine {
         }
 
         let insert_idx = self.layers.insert_at(idx + 1, dup, true);
+        if let Some(tracked) = self.wet_pigment_tiles.get(&src_info.id).cloned() {
+            self.wet_pigment_tiles.insert(id, tracked);
+        }
         self.touch_layer(insert_idx);
         self.sync_active_layer_controls();
         self.rebuild_caches_and_recomposite();
@@ -521,9 +524,11 @@ impl WatercolorEngine {
         let before_meta = self.capture_structural_snapshot(false);
         let before_tiles = self.capture_all_layer_tiles_compressed(idx);
 
+        let removed_id = self.layers[idx].id;
         if self.layers.remove(idx).is_none() {
             return false;
         }
+        self.wet_pigment_tiles.remove(&removed_id);
         let active_idx = self.layers.active_index();
         if let Err(err) = self.ensure_layer_resident(active_idx) {
             self.record_gpu_error(err.to_string());
@@ -783,7 +788,11 @@ impl WatercolorEngine {
             }
         }
 
+        let top_id = self.layers[idx].id;
+        let bottom_id = self.layers[idx - 1].id;
         self.layers.remove(idx);
+        self.wet_pigment_tiles.remove(&top_id);
+        self.wet_pigment_tiles.remove(&bottom_id);
         self.layers.select(idx - 1);
         self.touch_layer(idx - 1);
         self.sync_active_layer_controls();

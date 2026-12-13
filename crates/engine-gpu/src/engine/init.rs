@@ -265,6 +265,7 @@ impl WatercolorEngine {
             pending_tray_undo: None,
             undo_history: UndoHistory::default(),
             stroke_undo: StrokeUndoRecorder::new(),
+            wet_pigment_tiles: HashMap::new(),
             compositor,
             viewport_renderer,
             sim_accumulator: 0.0,
@@ -405,6 +406,7 @@ impl WatercolorEngine {
         self.pending_dabs.clear();
         self.stroke_pipeline.reset();
         self.stroke_undo.clear_active_stroke();
+        self.wet_pigment_tiles.clear();
         self.pending_tray_undo = None;
         self.undo_history.clear();
         self.sim_accumulator = 0.0;
