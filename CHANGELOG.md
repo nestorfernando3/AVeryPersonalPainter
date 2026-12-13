@@ -6,6 +6,12 @@ Todos los cambios relevantes de **AVeryPersonalPainter** se documentan en este a
 
 ## [Unreleased]
 
+### Integridad de datos (Ciclo 1 · swarm de mejora continua)
+- **Deshacer/rehacer `merge_layer_down` y *time-lapse* sin corrupción silenciosa (`BL-007`):** emisión de centinelas `CompressedTilePayload::empty()` simétricos en los deltas CoW de la capa destino (`diff_layer_tile_maps`) y limpieza de `custom_slots_dirty_mask` al vaciar Bank 3, eliminando pintura/grafito fantasma tras deshacer fusiones y en fotogramas pre-fusión de *time-lapse*.
+- **Conservación de pigmento bajo fluido de enmascarar (`BL-008`):** `bake_dry.wgsl` y `watercolor.rs` consolidan correctamente `settled_conc` bajo `DRYING_CONSOLIDATE_ALL` y preservan `w + s` íntegro sobre píxeles sellados en secado normal (`ADR-0009`).
+- **Recuperación automática resiliente y arranque asíncrono (`BL-009`):** `DocumentController` conserva en disco el snapshot `.avpp` de recuperación ante fallos transitorios (ofreciendo reintento real hasta éxito o descarte explícito) y abre documentos pendientes de arranque de forma asíncrona sin bloquear `@MainActor` (`ADR-0007`).
+- **Cobertura adversarial `.avpp` v2 (`BL-012`):** ampliadas las pruebas de propiedades/mutación y `decode_tile_blob` a los 13 canales (incluido `Mask`), presets `A4 300 ppp` y migración real en disco de archivos ZIP `.avpp` v1→v2.
+
 ### Regresiones conocidas
 - **Coste de la simulación física completa (Ola 2):** `sim_and_composite_2k_30steps` pasó de `88,7 ms` a `286,4 ms` (`9,55 ms`/paso) y `dry_instantly_4k_full_wet` de `1.319 ms` a `2.433 ms`, por el agua `f32`, la difusión capilar Curtis §4.3 y el solver RB-GS SOR. Ver [`docs/perf.md`](./docs/perf.md) y el benchmark `sim_4k_full_wet_120f`.
 
