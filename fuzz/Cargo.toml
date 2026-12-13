@@ -1,0 +1,40 @@
+[package]
+name = "avpp-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+members = ["."]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+engine-core = { path = "../crates/engine-core" }
+engine-media = { path = "../crates/engine-media" }
+engine-gpu = { path = "../crates/engine-gpu" }
+serde_json = "1.0"
+zip = { version = "9.9.0", default-features = false }
+
+[[bin]]
+name = "load_avpp"
+path = "fuzz_targets/load_avpp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "decode_tile_blob"
+path = "fuzz_targets/decode_tile_blob.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "decode_tray_blob"
+path = "fuzz_targets/decode_tray_blob.rs"
+test = false
+doc = false
+bench = false

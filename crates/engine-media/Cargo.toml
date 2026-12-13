@@ -1,0 +1,24 @@
+[package]
+name = "engine-media"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bytemuck.workspace = true
+engine-core.workspace = true
+engine-stroke.workspace = true
+glam.workspace = true
+half.workspace = true
+log.workspace = true
+lz4_flex.workspace = true
+wgpu.workspace = true
+
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+wgpu = { workspace = true, features = ["metal"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+wgpu = { workspace = true, features = ["dx12", "vulkan"] }
+
+[target.'cfg(all(not(target_os = "macos"), not(target_os = "ios"), not(target_os = "windows")))'.dependencies]
+wgpu = { workspace = true, features = ["vulkan", "gles"] }
