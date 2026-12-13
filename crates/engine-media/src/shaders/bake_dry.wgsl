@@ -27,8 +27,10 @@
 @group(0) @binding(15) var<storage, read_write> dry_rt_slab3: array<u32>;
 @group(0) @binding(16) var<storage, read_write> fluid_water_f32: array<vec2<f32>>;
 @group(0) @binding(17) var<storage, read_write> tile_stats_flags: array<atomic<u32>>;
-// Masking fluid (ADR-0009): latex-sealed pixels never re-enter a wet/dry cycle, so their
-// previously settled pigment and `dry_RT` stay exactly as they were when the mask went on.
+// Masking fluid (ADR-0009): under normal drying, latex-sealed pixels never re-enter a
+// wet/dry cycle so `dry_RT` stays bit-exact and any pre-existing wet/settled pigment stays
+// intact in `settled_conc`; under `DRYING_CONSOLIDATE_ALL`, all pigment folds into `dry_RT`
+// before `settled_slots` are cleared.
 @group(0) @binding(18) var<storage, read> mask_buf: array<u32>;
 
 var<workgroup> wg_settled_nonempty: atomic<u32>;
@@ -249,16 +251,28 @@ fn bake_dry_tiles(
             let mw = mask_buf[mask_tile_word_idx(entry.mask_slot, lx, ly)];
             sealed = unpack_mask_byte(mw, lx) >= MASK_SEAL_THRESHOLD;
         }
-        let settled_gate = select(1.0, 0.0, sealed);
+        // Under normal drying (`!consolidate_all`), latex-sealed pixels never re-enter a
+        // wet/dry cycle (ADR-0009): keep `fix = 0` so `dry_RT` stays bit-exact and any wet
+        // pigment already present before masking transfers to `settled_conc` without loss.
+        // Under full consolidation (`DRYING_CONSOLIDATE_ALL`), 100% of `w + s` must fold
+        // into `dry_RT` before the caller clears `settled_slots`.
+        let skip_bake = sealed && !consolidate_all;
 
-        let fix0 = w0 * bank_new_fixed_frac(st0, consolidate_all) + s0 * (bank_settled_fixed_frac(st0, prior_baked, consolidate_all) * settled_gate);
-        let fix1 = w1 * bank_new_fixed_frac(st1, consolidate_all) + s1 * (bank_settled_fixed_frac(st1, prior_baked, consolidate_all) * settled_gate);
-        let fix2 = w2 * bank_new_fixed_frac(st2, consolidate_all) + s2 * (bank_settled_fixed_frac(st2, prior_baked, consolidate_all) * settled_gate);
-        let fix3 = w3 * bank_new_fixed_frac(st3, consolidate_all) + s3 * (bank_settled_fixed_frac(st3, prior_baked, consolidate_all) * settled_gate);
+        var fix0 = vec4<f32>(0.0);
+        var fix1 = vec4<f32>(0.0);
+        var fix2 = vec4<f32>(0.0);
+        var fix3 = vec4<f32>(0.0);
+        if (!skip_bake) {
+            fix0 = w0 * bank_new_fixed_frac(st0, consolidate_all) + s0 * bank_settled_fixed_frac(st0, prior_baked, consolidate_all);
+            fix1 = w1 * bank_new_fixed_frac(st1, consolidate_all) + s1 * bank_settled_fixed_frac(st1, prior_baked, consolidate_all);
+            fix2 = w2 * bank_new_fixed_frac(st2, consolidate_all) + s2 * bank_settled_fixed_frac(st2, prior_baked, consolidate_all);
+            fix3 = w3 * bank_new_fixed_frac(st3, consolidate_all) + s3 * bank_settled_fixed_frac(st3, prior_baked, consolidate_all);
+        }
 
-        // A sealed pixel carries no new wet pigment (the dab and every flux treat it as a wall),
-        // so leave its `dry_RT` bit-exact instead of composing an identity layer over it.
-        if (!sealed) {
+        // Leave sealed pixels bit-exact whenever nothing is being consolidated into `dry_RT`;
+        // still initialize freshly-allocated dry slots to clean paper (identity pair).
+        let has_fix = any((fix0 + fix1 + fix2 + fix3) > vec4<f32>(0.0));
+        if (!sealed || has_fix) {
             let fixed_layer = km_layer_from_conc16(fix0, fix1, fix2, fix3, pigments);
             let dry_composed = kubelka_compose_8(dry_bottom, fixed_layer);
             write_dry_rt_pair(slab_idx, dry_base, dry_composed);

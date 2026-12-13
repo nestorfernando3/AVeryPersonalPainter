@@ -2088,6 +2088,26 @@ impl WatercolorMedium {
         for &idx in tile_indices {
             self.tiles
                 .ensure_channel_family(idx, TileChannelFamily::DryRt, device, &mut enc);
+            if !consolidate_all {
+                if let Some((wet_slots, settled_slots)) = self
+                    .tiles
+                    .entries()
+                    .get(idx as usize)
+                    .map(|e| (e.wet_conc_slots, e.settled_slots))
+                {
+                    for b in 0..MAX_SLOT_BANKS {
+                        if wet_slots[b] != UNALLOCATED_SLOT && settled_slots[b] == UNALLOCATED_SLOT
+                        {
+                            self.tiles.ensure_channel_family(
+                                idx,
+                                TileChannelFamily::SettledConcBank(b as u8),
+                                device,
+                                &mut enc,
+                            );
+                        }
+                    }
+                }
+            }
         }
         self.tiles.sync_gpu_metadata(queue);
 
