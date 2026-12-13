@@ -166,7 +166,7 @@ struct StudioView: View {
                             if let fileOp = model.activeFileOperation {
                                 fileOperationBanner(fileOp)
                                     .liquidGlassID("fileOperationBanner", in: bannerNamespace, transition: .materialize)
-                                    .allowsHitTesting(false)
+                                    .allowsHitTesting(fileOp.isCancellable)
                                     .transition(reduceMotion ? .opacity : .move(edge: secondaryPanelOpen ? .bottom : .top).combined(with: .opacity))
                             }
 
@@ -243,6 +243,9 @@ struct StudioView: View {
         .frame(minWidth: 1020, minHeight: 680)
         .preferredColorScheme(model.studioTheme.colorScheme)
         .onExitCommand {
+            if model.documentController.cancelActiveFileOperation() {
+                return
+            }
             _ = model.dismissActiveOverlayOnEscape()
         }
         .onAppear {
@@ -529,28 +532,80 @@ struct StudioView: View {
 
     private func fileOperationBanner(_ operation: FileOperationProgress) -> some View {
         let accent = LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast)
-        return HStack(spacing: 8.5) {
-            if reduceMotion {
-                Image(systemName: operation.kind.symbolName)
-                    .font(LiquidGlassTokens.Typography.iconCompact)
-                    .foregroundStyle(accent)
-            } else {
-                ProgressView()
-                    .controlSize(.small)
-                    .scaleEffect(0.75)
-                    .frame(width: 14, height: 14)
-            }
+        let clampedFraction = operation.fractionCompleted.map { min(max($0, 0.0), 1.0) }
+        let percentText = clampedFraction.map { "\(Int(($0 * 100.0).rounded()))%" }
 
-            VStack(alignment: .leading, spacing: 1) {
-                Text(operation.localizedMessage)
-                    .font(LiquidGlassTokens.Typography.labelSemibold)
-                    .foregroundStyle(.primary)
-                if !operation.documentName.isEmpty {
-                    Text(operation.documentName)
-                        .font(LiquidGlassTokens.Typography.micro)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+        return HStack(spacing: 10) {
+            HStack(spacing: 8.5) {
+                if reduceMotion || clampedFraction != nil {
+                    Image(systemName: operation.kind.symbolName)
+                        .font(LiquidGlassTokens.Typography.iconCompact)
+                        .foregroundStyle(accent)
+                } else {
+                    ProgressView()
+                        .controlSize(.small)
+                        .scaleEffect(0.75)
+                        .frame(width: 14, height: 14)
                 }
+
+                VStack(alignment: .leading, spacing: 2.5) {
+                    HStack(spacing: 6) {
+                        Text(operation.localizedMessage)
+                            .font(LiquidGlassTokens.Typography.labelSemibold)
+                            .foregroundStyle(.primary)
+                        if let percentText {
+                            Text(verbatim: percentText)
+                                .font(LiquidGlassTokens.Typography.monoCaptionSemibold)
+                                .monospacedDigit()
+                                .foregroundStyle(accent)
+                        }
+                    }
+
+                    if let fraction = clampedFraction {
+                        ProgressView(value: fraction, total: 1.0)
+                            .progressViewStyle(.linear)
+                            .tint(accent)
+                            .frame(width: 148)
+                            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: fraction)
+                    }
+
+                    let subtitleParts = [operation.documentName, operation.statusDetail ?? ""]
+                        .filter { !$0.isEmpty }
+                    if !subtitleParts.isEmpty {
+                        Text(subtitleParts.joined(separator: " · "))
+                            .font(LiquidGlassTokens.Typography.micro)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("\(operation.localizedMessage) \(operation.documentName)")
+            .accessibilityValue(
+                [percentText, operation.statusDetail]
+                    .compactMap { $0 }
+                    .filter { !$0.isEmpty }
+                    .joined(separator: ", ")
+            )
+
+            if operation.isCancellable {
+                Button {
+                    _ = model.documentController.cancelActiveFileOperation()
+                } label: {
+                    Text(StudioL10n.string("Cancelar"))
+                        .font(LiquidGlassTokens.Typography.compactMedium)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4.5)
+                        .background(
+                            Capsule()
+                                .fill(LiquidGlassTokens.Palette.neutralBadgeFill(for: colorScheme))
+                        )
+                        .foregroundStyle(operation.isCancelling ? .tertiary : .primary)
+                }
+                .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.96))
+                .disabled(operation.isCancelling)
+                .accessibilityLabel(StudioL10n.string("Cancelar exportación de time-lapse"))
+                .accessibilityHint(StudioL10n.string("Detiene la exportación sin modificar la obra ni archivos previos"))
             }
         }
         .padding(.horizontal, 13)
@@ -558,12 +613,10 @@ struct StudioView: View {
         .liquidGlassCapsule(
             tone: .regular,
             tint: accent.opacity(colorScheme == .dark ? 0.12 : 0.08),
-            interactive: false,
+            interactive: operation.isCancellable,
             shadowRadius: 14,
             shadowY: 5
         )
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(operation.localizedMessage) \(operation.documentName)")
     }
 
     private func optionDragPill(_ hud: OptionDragHUDState) -> some View {

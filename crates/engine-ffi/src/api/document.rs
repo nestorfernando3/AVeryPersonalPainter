@@ -247,6 +247,13 @@ pub unsafe extern "C" fn engine_export_timelapse_frames(
             );
             return false;
         };
+        if !out_result.is_null() && !out_result.is_aligned() {
+            set_last_error(
+                AvppStatus::InvalidArgument,
+                "engine_export_timelapse_frames: misaligned output result pointer",
+            );
+            return false;
+        }
         let report = eng
             .inner
             .export_timelapse_frames(&dir, max_side, |done, total| {
@@ -259,7 +266,8 @@ pub unsafe extern "C" fn engine_export_timelapse_frames(
         match report {
             Ok(report) => {
                 if !out_result.is_null() {
-                    // SAFETY: Caller guarantees non-null `out_result` points to writable storage.
+                    // SAFETY: `out_result` is non-null, verified aligned for `AvppTimelapseResultC`,
+                    // and caller guarantees it points to writable storage.
                     unsafe {
                         out_result.write(AvppTimelapseResultC {
                             frame_count: report.frame_count,
