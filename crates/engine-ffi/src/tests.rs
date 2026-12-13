@@ -1820,3 +1820,203 @@ fn engine_create_headless_valid_and_invalid_presets() {
         assert_eq!(engine_last_status(), AvppStatus::Ok as u32);
     }
 }
+
+#[test]
+fn timelapse_export_ffi_rejects_misaligned_out_result_and_supports_progress_cancellation() {
+    use core::ffi::c_void;
+    use core::mem::{align_of, offset_of, size_of};
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+    // 1. C ABI layout invariants for `AvppTimelapseResultC`.
+    assert_eq!(size_of::<AvppTimelapseResultC>(), 16);
+    assert_eq!(align_of::<AvppTimelapseResultC>(), 4);
+    assert_eq!(offset_of!(AvppTimelapseResultC, frame_count), 0);
+    assert_eq!(offset_of!(AvppTimelapseResultC, width), 4);
+    assert_eq!(offset_of!(AvppTimelapseResultC, height), 8);
+    assert_eq!(offset_of!(AvppTimelapseResultC, starts_mid_history), 12);
+
+    let temp_dir =
+        std::env::temp_dir().join(format!("avpp_ffi_timelapse_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    let dir_c = CString::new(temp_dir.to_str().expect("utf8 temp dir")).expect("valid CString");
+
+    let inner = WatercolorEngine::new_headless(EngineConfig::default()).expect("headless engine");
+    let eng = AvppEngine::new_headless_for_test(inner);
+
+    struct ProgressTracker {
+        calls: AtomicU32,
+        last_done: AtomicU32,
+        last_total: AtomicU32,
+        cancel_after: u32,
+        monotonic: AtomicBool,
+    }
+
+    unsafe extern "C" fn progress_cb(ctx: *mut c_void, done: u32, total: u32) -> bool {
+        if ctx.is_null() {
+            return true;
+        }
+        // SAFETY: `ctx` points to a live `ProgressTracker` on the caller stack.
+        let tracker = unsafe { &*(ctx.cast::<ProgressTracker>()) };
+        let prev = tracker.last_done.swap(done, Ordering::SeqCst);
+        if done < prev || done == 0 || done > total {
+            tracker.monotonic.store(false, Ordering::SeqCst);
+        }
+        tracker.last_total.store(total, Ordering::SeqCst);
+        let n = tracker.calls.fetch_add(1, Ordering::SeqCst) + 1;
+        n < tracker.cancel_after
+    }
+
+    // SAFETY: Testing `engine_export_timelapse_frames` pointer validation, progress, and cancellation;
+    // `eng` is destroyed before exiting.
+    unsafe {
+        // 2. Null handle and null/empty dir fail cleanly.
+        assert!(!engine_export_timelapse_frames(
+            core::ptr::null_mut(),
+            dir_c.as_ptr(),
+            256,
+            None,
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+        ));
+        assert_last_error(AvppStatus::NullHandle);
+
+        assert!(!engine_export_timelapse_frames(
+            eng,
+            core::ptr::null(),
+            256,
+            None,
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+        ));
+        assert_last_error(AvppStatus::InvalidArgument);
+
+        let empty_c = CString::new("").expect("empty CString");
+        assert!(!engine_export_timelapse_frames(
+            eng,
+            empty_c.as_ptr(),
+            256,
+            None,
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+        ));
+        assert_last_error(AvppStatus::InvalidArgument);
+
+        // 3. Misaligned non-null `out_result` pointer must be rejected with `InvalidArgument`
+        //    before any unaligned write or GPU replay occurs.
+        let mut raw_buf = [0u8; size_of::<AvppTimelapseResultC>() + 8];
+        let offset = usize::from(
+            raw_buf
+                .as_mut_ptr()
+                .cast::<AvppTimelapseResultC>()
+                .is_aligned(),
+        );
+        let misaligned_out = raw_buf
+            .as_mut_ptr()
+            .wrapping_add(offset)
+            .cast::<AvppTimelapseResultC>();
+        assert!(!misaligned_out.is_aligned());
+        assert!(!engine_export_timelapse_frames(
+            eng,
+            dir_c.as_ptr(),
+            256,
+            None,
+            core::ptr::null_mut(),
+            misaligned_out,
+        ));
+        assert_last_error(AvppStatus::InvalidArgument);
+        assert!(!engine_is_poisoned(eng));
+
+        // 4. Create 2 history steps (add layer + set opacity) so replay has >= 3 frames.
+        let layer_name = CString::new("Veladura").expect("valid CString");
+        assert_eq!(engine_add_layer(eng, layer_name.as_ptr()), 1);
+        engine_set_layer_opacity(eng, 1, 0.65);
+
+        // 5. Progress callback returning `false` cancels cleanly with `IoError` ("cancelled")
+        //    without poisoning the engine.
+        let cancel_dir = temp_dir.join("cancelled");
+        let cancel_dir_c =
+            CString::new(cancel_dir.to_str().expect("utf8 cancel dir")).expect("valid CString");
+        let mut cancel_tracker = ProgressTracker {
+            calls: AtomicU32::new(0),
+            last_done: AtomicU32::new(0),
+            last_total: AtomicU32::new(0),
+            cancel_after: 1,
+            monotonic: AtomicBool::new(true),
+        };
+        let mut cancel_report = AvppTimelapseResultC {
+            frame_count: 99,
+            width: 99,
+            height: 99,
+            starts_mid_history: 1,
+            _pad: [0; 3],
+        };
+        assert!(!engine_export_timelapse_frames(
+            eng,
+            cancel_dir_c.as_ptr(),
+            128,
+            Some(progress_cb),
+            (&mut cancel_tracker as *mut ProgressTracker).cast::<c_void>(),
+            &mut cancel_report,
+        ));
+        assert_last_error(AvppStatus::IoError);
+        assert!(
+            read_last_error_string().contains("cancelled"),
+            "expected 'cancelled' in error message, got: {}",
+            read_last_error_string()
+        );
+        assert_eq!(cancel_tracker.calls.load(Ordering::SeqCst), 1);
+        assert!(cancel_tracker.monotonic.load(Ordering::SeqCst));
+        assert_eq!(
+            cancel_report.frame_count, 99,
+            "out_result must not be overwritten on cancellation"
+        );
+        assert!(!engine_is_poisoned(eng));
+
+        // 6. Complete export reports monotonic progress and fills aligned `out_result`.
+        let ok_dir = temp_dir.join("complete");
+        let ok_dir_c = CString::new(ok_dir.to_str().expect("utf8 ok dir")).expect("valid CString");
+        let mut ok_tracker = ProgressTracker {
+            calls: AtomicU32::new(0),
+            last_done: AtomicU32::new(0),
+            last_total: AtomicU32::new(0),
+            cancel_after: u32::MAX,
+            monotonic: AtomicBool::new(true),
+        };
+        let mut ok_report = AvppTimelapseResultC {
+            frame_count: 0,
+            width: 0,
+            height: 0,
+            starts_mid_history: 0,
+            _pad: [0; 3],
+        };
+        assert!(engine_export_timelapse_frames(
+            eng,
+            ok_dir_c.as_ptr(),
+            128,
+            Some(progress_cb),
+            (&mut ok_tracker as *mut ProgressTracker).cast::<c_void>(),
+            &mut ok_report,
+        ));
+        assert_eq!(engine_last_status(), AvppStatus::Ok as u32);
+        assert!(ok_report.frame_count >= 2);
+        assert_eq!(ok_report.width, 128);
+        assert_eq!(ok_report.height, 128);
+        assert_eq!(
+            ok_tracker.calls.load(Ordering::SeqCst),
+            ok_report.frame_count
+        );
+        assert_eq!(
+            ok_tracker.last_done.load(Ordering::SeqCst),
+            ok_report.frame_count
+        );
+        assert_eq!(
+            ok_tracker.last_total.load(Ordering::SeqCst),
+            ok_report.frame_count
+        );
+        assert!(ok_tracker.monotonic.load(Ordering::SeqCst));
+
+        engine_destroy(eng);
+    }
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}

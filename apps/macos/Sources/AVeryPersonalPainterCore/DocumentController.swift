@@ -153,6 +153,7 @@ public enum FileOperationKind: String, Equatable, Hashable, Sendable {
     case saving
     case opening
     case exporting
+    case exportingTimelapse
     case autosaving
     case restoringRecovery
     /// Instant drying of a heavily wet active layer (seconds of GPU work on 4K sheets).
@@ -165,6 +166,7 @@ public enum FileOperationKind: String, Equatable, Hashable, Sendable {
         case .saving: "square.and.arrow.down"
         case .opening: "folder"
         case .exporting: "photo.on.rectangle.angled"
+        case .exportingTimelapse: "film"
         case .autosaving: "clock.arrow.circlepath"
         case .restoringRecovery: "arrow.counterclockwise.circle"
         case .drying: "sun.max"
@@ -177,6 +179,7 @@ public enum FileOperationKind: String, Equatable, Hashable, Sendable {
         case .saving: StudioL10n.string("Guardando obra…")
         case .opening: StudioL10n.string("Abriendo obra…")
         case .exporting: StudioL10n.string("Exportando imagen…")
+        case .exportingTimelapse: StudioL10n.string("Exportando time-lapse…")
         case .autosaving: StudioL10n.string("Guardando copia de seguridad…")
         case .restoringRecovery: StudioL10n.string("Restaurando recuperación automática…")
         case .drying: StudioL10n.string("Secando la capa…")
@@ -191,17 +194,33 @@ public struct FileOperationProgress: Identifiable, Equatable, Sendable {
     public let kind: FileOperationKind
     public let documentName: String
     public let startedAt: Date
+    /// Normalized completion fraction in `0.0...1.0` when determinate progress is available.
+    public var fractionCompleted: Double?
+    /// Optional localized step detail (e.g. `"Fotograma 4 de 12"`, `"Codificando vídeo…"`, `"Cancelando…"`).
+    public var statusDetail: String?
+    /// `true` when the artist can cancel the operation via the banner Cancel button or `Esc`.
+    public var isCancellable: Bool
+    /// `true` once cancellation has been requested and the worker is winding down.
+    public var isCancelling: Bool
 
     public init(
         id: UUID = UUID(),
         kind: FileOperationKind,
         documentName: String,
-        startedAt: Date = Date()
+        startedAt: Date = Date(),
+        fractionCompleted: Double? = nil,
+        statusDetail: String? = nil,
+        isCancellable: Bool = false,
+        isCancelling: Bool = false
     ) {
         self.id = id
         self.kind = kind
         self.documentName = documentName
         self.startedAt = startedAt
+        self.fractionCompleted = fractionCompleted
+        self.statusDetail = statusDetail
+        self.isCancellable = isCancellable
+        self.isCancelling = isCancelling
     }
 
     public var localizedMessage: String {
@@ -316,6 +335,12 @@ public struct DocumentFileIOHandlers {
     public var saveAsync: @MainActor (URL) async -> Result<Void, EngineError>
     public var loadAsync: @MainActor (URL) async -> Result<Void, EngineError>
     public var exportAsync: @MainActor (URL, ExportFormatChoice) async -> Result<Void, EngineError>
+    public var exportWithProgressAsync: (@MainActor (
+        URL,
+        ExportFormatChoice,
+        ExportCancellationToken,
+        @escaping @Sendable (ExportProgressUpdate) -> Void
+    ) async -> Result<Void, EngineError>)?
     public var autosaveAsync: @MainActor (AutosaveManager) async -> Result<Void, EngineError>
     public var saveSync: @MainActor (URL) -> Result<Void, EngineError>
     public var loadSync: @MainActor (URL) -> Result<Void, EngineError>
@@ -326,6 +351,12 @@ public struct DocumentFileIOHandlers {
         saveAsync: @escaping @MainActor (URL) async -> Result<Void, EngineError>,
         loadAsync: @escaping @MainActor (URL) async -> Result<Void, EngineError>,
         exportAsync: @escaping @MainActor (URL, ExportFormatChoice) async -> Result<Void, EngineError>,
+        exportWithProgressAsync: (@MainActor (
+            URL,
+            ExportFormatChoice,
+            ExportCancellationToken,
+            @escaping @Sendable (ExportProgressUpdate) -> Void
+        ) async -> Result<Void, EngineError>)? = nil,
         autosaveAsync: @escaping @MainActor (AutosaveManager) async -> Result<Void, EngineError>,
         saveSync: @escaping @MainActor (URL) -> Result<Void, EngineError>,
         loadSync: @escaping @MainActor (URL) -> Result<Void, EngineError>,
@@ -335,6 +366,7 @@ public struct DocumentFileIOHandlers {
         self.saveAsync = saveAsync
         self.loadAsync = loadAsync
         self.exportAsync = exportAsync
+        self.exportWithProgressAsync = exportWithProgressAsync
         self.autosaveAsync = autosaveAsync
         self.saveSync = saveSync
         self.loadSync = loadSync
@@ -353,6 +385,14 @@ public struct DocumentFileIOHandlers {
             },
             exportAsync: { url, format in
                 await engineBridge.exportImageAsync(path: url.path, format: format)
+            },
+            exportWithProgressAsync: { url, format, cancellationToken, onProgress in
+                await engineBridge.exportImageAsync(
+                    path: url.path,
+                    format: format,
+                    cancellationToken: cancellationToken,
+                    onProgress: onProgress
+                )
             },
             autosaveAsync: { manager in
                 await engineBridge.writeRecoveryAtomicallyAsync(
@@ -416,6 +456,9 @@ public final class DocumentController {
 
     @ObservationIgnored
     private var pendingOpenTask: Task<Void, Never>?
+
+    @ObservationIgnored
+    private var activeCancellationToken: ExportCancellationToken?
 
     @ObservationIgnored
     private var pendingRecoveryURL: URL? = nil
@@ -832,6 +875,36 @@ public final class DocumentController {
         }
     }
 
+    /// Requests cooperative cancellation of the currently running cancellable file operation
+    /// (such as time-lapse export). Returns `true` if a cancellable operation was active.
+    @discardableResult
+    public func cancelActiveFileOperation() -> Bool {
+        guard var op = activeFileOperation, op.isCancellable else {
+            return false
+        }
+        activeCancellationToken?.cancel()
+        if !op.isCancelling {
+            op.isCancelling = true
+            op.statusDetail = StudioL10n.string("Cancelando…")
+            activeFileOperation = op
+        }
+        return true
+    }
+
+    private func applyExportProgress(_ update: ExportProgressUpdate, operationID: UUID) {
+        guard var op = activeFileOperation, op.id == operationID, !op.isCancelling else {
+            return
+        }
+        op.fractionCompleted = update.fractionCompleted
+        switch update.phase {
+        case .replayingFrames:
+            op.statusDetail = StudioL10n.string("Fotograma \(update.completed) de \(update.total)")
+        case .encodingVideo:
+            op.statusDetail = StudioL10n.string("Codificando vídeo…")
+        }
+        activeFileOperation = op
+    }
+
     @discardableResult
     public func exportImageAsync(to url: URL, format: ExportFormatChoice) async -> Result<Void, EngineError> {
         let standardized = url.standardizedFileURL
@@ -840,15 +913,35 @@ public final class DocumentController {
             reportError(busy, context: .export(url: standardized, format: format))
             return .failure(busy)
         }
-        let op = FileOperationProgress(kind: .exporting, documentName: standardized.lastPathComponent)
+        let op = FileOperationProgress(
+            kind: format.isTimelapse ? .exportingTimelapse : .exporting,
+            documentName: standardized.lastPathComponent,
+            fractionCompleted: format.isTimelapse ? 0.0 : nil,
+            isCancellable: format.isTimelapse
+        )
+        let cancellationToken = ExportCancellationToken()
         activeFileOperation = op
+        activeCancellationToken = format.isTimelapse ? cancellationToken : nil
         defer {
             if activeFileOperation?.id == op.id {
                 activeFileOperation = nil
             }
+            if activeCancellationToken === cancellationToken {
+                activeCancellationToken = nil
+            }
         }
 
-        let result = await ioHandlers.exportAsync(standardized, format)
+        let result: Result<Void, EngineError>
+        if let progressExport = ioHandlers.exportWithProgressAsync {
+            let opID = op.id
+            result = await progressExport(standardized, format, cancellationToken) { [weak self] update in
+                Task { @MainActor [weak self] in
+                    self?.applyExportProgress(update, operationID: opID)
+                }
+            }
+        } else {
+            result = await ioHandlers.exportAsync(standardized, format)
+        }
         handleExportResult(result, url: standardized, format: format)
         return result
     }
@@ -874,6 +967,13 @@ public final class DocumentController {
             onToast?(
                 format.isTimelapse ? StudioL10n.string("Time-lapse exportado") : StudioL10n.string("Imagen exportada"),
                 "\(standardized.lastPathComponent) · \(format.label)"
+            )
+        case .failure(let error) where error.isCancelled:
+            onToast?(
+                format.isTimelapse
+                    ? StudioL10n.string("Time-lapse cancelado")
+                    : StudioL10n.string("Exportación cancelada"),
+                standardized.lastPathComponent
             )
         case .failure(let error):
             reportError(error, context: .export(url: standardized, format: format))
@@ -981,6 +1081,8 @@ public final class DocumentController {
         stopAutosaveLoop()
         pendingOpenTask?.cancel()
         pendingOpenTask = nil
+        activeCancellationToken?.cancel()
+        activeCancellationToken = nil
         autosaveManager.clearRecovery()
         if let restoredURL = restoredRecoveryURL {
             autosaveManager.clearSnapshot(at: restoredURL)

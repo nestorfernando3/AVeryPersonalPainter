@@ -1769,6 +1769,23 @@
         }
       }
     },
+    "Cancelando…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancelling…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancelando…"
+          }
+        }
+      }
+    },
     "Cancelar": {
       "extractionState": "manual",
       "localizations": {
@@ -1782,6 +1799,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Cancelar"
+          }
+        }
+      }
+    },
+    "Cancelar exportación de time-lapse": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancel time-lapse export"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancelar exportación de time-lapse"
           }
         }
       }
@@ -2360,6 +2394,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Cobalto"
+          }
+        }
+      }
+    },
+    "Codificando vídeo…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Encoding video…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Codificando vídeo…"
           }
         }
       }
@@ -3244,6 +3295,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Desplegar paleta — %@"
+          }
+        }
+      }
+    },
+    "Detiene la exportación sin modificar la obra ni archivos previos": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stops the export without modifying the artwork or previous files"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Detiene la exportación sin modificar la obra ni archivos previos"
           }
         }
       }
@@ -4540,6 +4608,40 @@
         }
       }
     },
+    "Exportación cancelada": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Export cancelled"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Exportación cancelada"
+          }
+        }
+      }
+    },
+    "Exportación cancelada por el usuario.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Export cancelled by user."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Exportación cancelada por el usuario."
+          }
+        }
+      }
+    },
     "Exportando imagen…": {
       "extractionState": "manual",
       "localizations": {
@@ -4553,6 +4655,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Exportando imagen…"
+          }
+        }
+      }
+    },
+    "Exportando time-lapse…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Exporting time-lapse…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Exportando time-lapse…"
           }
         }
       }
@@ -4944,6 +5063,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Formato del pliego"
+          }
+        }
+      }
+    },
+    "Fotograma %lld de %lld": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Frame %lld of %lld"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fotograma %lld de %lld"
           }
         }
       }
@@ -6372,6 +6508,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "La configuración del estudio se ha conservado"
+          }
+        }
+      }
+    },
+    "La exportación de time-lapse requiere la ruta asíncrona.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Time-lapse export requires the asynchronous path."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La exportación de time-lapse requiere la ruta asíncrona."
           }
         }
       }
@@ -11285,6 +11438,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Tienes %lld capas (%lld húmedas en pausa). Secar capas inactivas libera memoria de fluidos."
+          }
+        }
+      }
+    },
+    "Time-lapse cancelado": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Time-lapse cancelled"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Time-lapse cancelado"
           }
         }
       }
