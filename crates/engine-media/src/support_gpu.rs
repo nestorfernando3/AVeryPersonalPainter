@@ -4,7 +4,7 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use bytemuck::{Pod, Zeroable};
-use engine_core::{SupportDescriptor, SupportMap};
+use engine_core::{SupportDescriptor, SupportKind, SupportMap};
 use half::f16;
 
 /// Resolution of the baked tileable low-frequency paper macro-noise & fiber anisotropy texture.
@@ -55,9 +55,11 @@ impl SupportGpuResources {
         let aux = support.aux_rg8_unorm();
         let desc = support.descriptor().clone();
 
-        // Calibrate subtle height contrast normalization so tactile cotton tooth spans ~[0.05..0.95]
-        // both with baseline and upgraded high-dynamic-range support maps without clipping.
-        let (height_bias, height_gain) = compute_height_calibration(heights);
+        // Respect the physical relief range calibrated by procedural `SupportMap` implementations
+        // (`(0.5, 1.0)`), while still auto-normalizing narrow uncalibrated external maps toward
+        // the target relief span of `desc.kind`.
+        let (height_bias, height_gain) =
+            compute_height_calibration(heights, desc.kind, support.has_calibrated_height_range());
 
         let use_r16_unorm = device
             .features()
@@ -223,7 +225,8 @@ impl SupportGpuResources {
             + std::mem::size_of::<SupportGpuUniform>() as u64;
 
         log::info!(
-            "Uploaded cold-press support {}x{} ({:?}, px/mm={:.2}, gain={:.2}, baked macro {}x{})",
+            "Uploaded {:?} support {}x{} ({:?}, px/mm={:.2}, gain={:.2}, baked macro {}x{})",
+            desc.kind,
             w,
             h,
             height_format,
@@ -345,10 +348,21 @@ impl SupportGpuResources {
     }
 }
 
-/// Compute `(center, gain)` stretching narrow procedural histograms toward `[0.06..0.94]`
-/// while leaving already full-range maps untouched (`gain ≈ 1.0`).
-fn compute_height_calibration(heights: &[u16]) -> (f32, f32) {
-    if heights.is_empty() {
+/// Compute `(center, gain)` for GPU heightfield sampling (`clamp(0.5 + (raw - bias) * gain, 0.02, 0.98)`).
+///
+/// - Pre-calibrated procedural studio supports (`precalibrated == true`, ADR-0005) already encode
+///   their physical relief amplitude (`HotPressCotton` `[0.30, 0.70]`, `WarmCreamCotton`
+///   `[0.14, 0.86]`, `ColdPressCotton` `[0.04, 0.96]`, `RoughCotton` `[0.01, 0.99]`) directly in
+///   `height_r16_unorm`, so they use identity `(0.5, 1.0)` without histogram re-stretching.
+/// - Uncalibrated external/photometric maps (`precalibrated == false`, e.g., raw `Cc0SupportMap`
+///   scans) gently stretch narrow `[p02, p98]` histograms toward the physical target span of
+///   `kind` without inflating smooth papers to cold-press amplitude.
+fn compute_height_calibration(
+    heights: &[u16],
+    kind: SupportKind,
+    precalibrated: bool,
+) -> (f32, f32) {
+    if precalibrated || heights.is_empty() {
         return (0.5, 1.0);
     }
     let mut hist = [0u32; 256];
@@ -375,8 +389,14 @@ fn compute_height_calibration(heights: &[u16]) -> (f32, f32) {
     }
     let span = (p98 - p02).max(0.12);
     let center = 0.5 * (p02 + p98);
-    let gain = if span < 0.78 {
-        (0.84 / span).clamp(1.0, 2.8)
+    let (threshold, target_span) = match kind {
+        SupportKind::HotPressCotton => (0.28, 0.32),
+        SupportKind::WarmCreamCotton => (0.52, 0.58),
+        SupportKind::ColdPressCotton => (0.70, 0.76),
+        SupportKind::RoughCotton => (0.80, 0.86),
+    };
+    let gain = if span < threshold {
+        (target_span / span).clamp(1.0, 2.8)
     } else {
         1.0
     };
@@ -570,4 +590,147 @@ fn bake_macro_noise_rgba8(seed: u32, fiber_aniso_ba: &[[u8; 2]]) -> Vec<u8> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_core::{ProceduralCottonSupport, SupportKind, SUPPORT_TEXTURE_SIZE};
+
+    /// Measure `(p02, p98, span)` on a `u16` heightfield mapped through the exact WGSL shader
+    /// calibration formula (`common.wgsl:270`): `clamp(0.5 + (raw_h - bias) * gain, 0.02, 0.98)`.
+    fn eval_gpu_height_percentiles(heights: &[u16], bias: f32, gain: f32) -> (f32, f32, f32) {
+        let mut hist = [0u32; 1024];
+        for &v in heights {
+            let raw_h = v as f32 / 65535.0;
+            let gpu_h = (0.5 + (raw_h - bias) * gain).clamp(0.02, 0.98);
+            let bin = ((gpu_h * 1023.0).round() as usize).min(1023);
+            hist[bin] += 1;
+        }
+        let total = heights.len() as u32;
+        let lo_target = total / 50;
+        let hi_target = total - lo_target;
+        let mut acc = 0u32;
+        let mut p02 = 0.0f32;
+        let mut p98 = 1.0f32;
+        let mut found_lo = false;
+        for (bin, &count) in hist.iter().enumerate() {
+            acc += count;
+            if !found_lo && acc >= lo_target {
+                p02 = bin as f32 / 1023.0;
+                found_lo = true;
+            }
+            if acc >= hi_target {
+                p98 = bin as f32 / 1023.0;
+                break;
+            }
+        }
+        (p02, p98, p98 - p02)
+    }
+
+    #[test]
+    fn gpu_height_calibration_preserves_distinct_relief_for_all_four_supports() {
+        let px_per_mm = 7.88;
+        let seed = 0x51A7_E90D;
+
+        let mut spans = [0.0f32; 4];
+        for (idx, kind) in [
+            SupportKind::HotPressCotton,
+            SupportKind::WarmCreamCotton,
+            SupportKind::ColdPressCotton,
+            SupportKind::RoughCotton,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let desc = SupportDescriptor::for_kind(kind, px_per_mm, kind.default_warmth(), seed);
+            let paper = ProceduralCottonSupport::generate(SUPPORT_TEXTURE_SIZE, desc);
+            let heights = paper.height_r16_unorm();
+            let (raw_p02, raw_p98, raw_span) = eval_gpu_height_percentiles(heights, 0.5, 1.0);
+            let (bias, gain) = compute_height_calibration(
+                heights,
+                paper.descriptor().kind,
+                paper.has_calibrated_height_range(),
+            );
+            let (gpu_p02, gpu_p98, gpu_span) = eval_gpu_height_percentiles(heights, bias, gain);
+            eprintln!(
+                "{kind:?}: raw=[{raw_p02:.4}, {raw_p98:.4}] (span={raw_span:.4}) | \
+                 cal=(bias={bias:.4}, gain={gain:.4}) -> gpu=[{gpu_p02:.4}, {gpu_p98:.4}] (span={gpu_span:.4})"
+            );
+            spans[idx] = gpu_span;
+        }
+
+        let [span_hot, span_warm, span_cold, span_rough] = spans;
+        assert!(
+            span_hot <= 0.45,
+            "HotPressCotton calendered relief must stay fine (<= 0.45), got {span_hot:.4}"
+        );
+        assert!(
+            span_hot < 0.65 * span_cold,
+            "HotPressCotton ({span_hot:.4}) must have < 65% of ColdPressCotton GPU span ({span_cold:.4})"
+        );
+        assert!(
+            0.65 * span_cold < span_rough && span_cold < span_rough,
+            "RoughCotton ({span_rough:.4}) must have deeper GPU span than ColdPressCotton ({span_cold:.4})"
+        );
+        assert!(
+            span_warm > span_hot + 0.15 && span_warm < span_cold - 0.08,
+            "WarmCreamCotton ({span_warm:.4}) must retain intermediate relief between HotPress ({span_hot:.4}) and ColdPress ({span_cold:.4})"
+        );
+    }
+
+    #[test]
+    fn uncalibrated_external_maps_normalize_toward_kind_target_span_and_handle_empty() {
+        use engine_core::Cc0SupportMap;
+
+        assert_eq!(
+            compute_height_calibration(&[], SupportKind::ColdPressCotton, false),
+            (0.5, 1.0)
+        );
+
+        // Synthetic compressed photometric scan in [0.35, 0.65] (span ~0.29).
+        let w = 64u32;
+        let h = 64u32;
+        let n = (w * h) as usize;
+        let heights: Vec<u16> = (0..n)
+            .map(|i| {
+                let t = (i as f32) / ((n - 1) as f32);
+                let v = 0.35 + 0.30 * t;
+                (v * 65535.0 + 0.5) as u16
+            })
+            .collect();
+        let aux = vec![[140u8, 80u8]; n];
+
+        let mut spans = [0.0f32; 4];
+        for (idx, kind) in [
+            SupportKind::HotPressCotton,
+            SupportKind::WarmCreamCotton,
+            SupportKind::ColdPressCotton,
+            SupportKind::RoughCotton,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let desc = SupportDescriptor::for_kind(kind, 7.88, kind.default_warmth(), 1);
+            let map = Cc0SupportMap::from_raw_r16_and_aux(w, h, heights.clone(), aux.clone(), desc)
+                .expect("valid synthetic Cc0SupportMap");
+            assert!(
+                !map.has_calibrated_height_range(),
+                "external Cc0SupportMap defaults to uncalibrated"
+            );
+            let (bias, gain) = compute_height_calibration(
+                map.height_r16_unorm(),
+                map.descriptor().kind,
+                map.has_calibrated_height_range(),
+            );
+            let (_, _, gpu_span) = eval_gpu_height_percentiles(map.height_r16_unorm(), bias, gain);
+            spans[idx] = gpu_span;
+        }
+        let [hot, warm, cold, rough] = spans;
+        assert!(
+            hot <= 0.40 && hot < warm && warm < cold && cold <= rough,
+            "uncalibrated external scans must preserve per-kind relief ordering: \
+             hot={hot:.4}, warm={warm:.4}, cold={cold:.4}, rough={rough:.4}"
+        );
+    }
 }
