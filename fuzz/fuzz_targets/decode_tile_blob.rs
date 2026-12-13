@@ -83,15 +83,30 @@ fn static_shell() -> &'static StaticShell {
     })
 }
 
-const CHANNEL_SLUGS: [(&str, SnapshotChannel); 7] = [
+const CHANNEL_SLUGS: [(&str, SnapshotChannel); 13] = [
     ("layers/1/tiles_dry_rt.lz4", SnapshotChannel::DryRt),
     ("layers/1/tiles_graphite.lz4", SnapshotChannel::Graphite),
     ("layers/1/tiles_fluid_half.lz4", SnapshotChannel::FluidHalf),
     ("layers/1/tiles_fluid_full.lz4", SnapshotChannel::FluidFull),
     ("layers/1/tiles_wet_bank_0.lz4", SnapshotChannel::WetBank(0)),
+    ("layers/1/tiles_wet_bank_1.lz4", SnapshotChannel::WetBank(1)),
+    ("layers/1/tiles_wet_bank_2.lz4", SnapshotChannel::WetBank(2)),
+    ("layers/1/tiles_wet_bank_3.lz4", SnapshotChannel::WetBank(3)),
     (
         "layers/1/tiles_settled_bank_0.lz4",
         SnapshotChannel::SettledBank(0),
+    ),
+    (
+        "layers/1/tiles_settled_bank_1.lz4",
+        SnapshotChannel::SettledBank(1),
+    ),
+    (
+        "layers/1/tiles_settled_bank_2.lz4",
+        SnapshotChannel::SettledBank(2),
+    ),
+    (
+        "layers/1/tiles_settled_bank_3.lz4",
+        SnapshotChannel::SettledBank(3),
     ),
     ("layers/1/tiles_mask.lz4", SnapshotChannel::Mask),
 ];

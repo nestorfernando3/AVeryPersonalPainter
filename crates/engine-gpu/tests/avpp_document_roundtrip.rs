@@ -1563,3 +1563,274 @@ fn avpp_budgets_cross_validation_and_schema_rejection() {
         assert_eq!(migrate_manifest(m_ok.clone()).unwrap(), m_ok);
     }
 }
+
+#[test]
+fn avpp_v1_archive_on_disk_migrates_to_v2_in_engine_and_resaves_as_v2() {
+    use engine_stroke::{PointerKind, StrokePhase, StrokeSample};
+
+    let dir = TempTestDir::new("v1_to_v2_migration");
+
+    // 1. Paint a representative 2-layer artwork with no masking fluid (matching a v1 studio session).
+    let mut source_engine =
+        engine_gpu::WatercolorEngine::new_headless(engine_gpu::EngineConfig::default())
+            .expect("headless GPU init");
+    source_engine.set_support(SupportKind::RoughCotton, 0.62);
+
+    let paint_line = |eng: &mut engine_gpu::WatercolorEngine, y: f32, t0: f64| {
+        let mut samples = Vec::new();
+        for i in 0..=16 {
+            let u = i as f32 / 16.0;
+            samples.push(StrokeSample {
+                x: 560.0 + 920.0 * u,
+                y,
+                pressure: 0.88,
+                altitude: 1.2,
+                azimuth: 0.0,
+                barrel_rotation: 0.0,
+                time_sec: t0 + i as f64 * 0.01,
+                phase: if i == 0 {
+                    StrokePhase::Down
+                } else if i == 16 {
+                    StrokePhase::Up
+                } else {
+                    StrokePhase::Move
+                },
+                pointer_kind: PointerKind::Pen,
+                buttons_mask: 1,
+            });
+        }
+        eng.push_stroke_samples(&samples);
+    };
+
+    source_engine.set_tool(engine_core::ToolKind::WatercolorRound);
+    source_engine.set_pigment(PigmentId::UltramarineBlue);
+    source_engine.set_brush_size(140.0);
+    source_engine.set_brush_water(0.76);
+    source_engine.set_brush_load(0.88);
+    paint_line(&mut source_engine, 760.0, 0.0);
+    source_engine.dry_instantly();
+
+    source_engine.set_tool(engine_core::ToolKind::Graphite6B);
+    source_engine.set_brush_size(32.0);
+    paint_line(&mut source_engine, 980.0, 1.0);
+
+    let l1_idx = source_engine.add_layer("Veladura Cielo");
+    assert_eq!(l1_idx, 1);
+    source_engine.set_layer_opacity(l1_idx, 0.72);
+    assert!(source_engine.set_layer_blend_mode(l1_idx, engine_core::LayerBlendMode::MultiplyGlaze));
+    source_engine.set_tool(engine_core::ToolKind::WatercolorRound);
+    source_engine.set_pigment(PigmentId::IndianYellow);
+    source_engine.set_brush_size(140.0);
+    paint_line(&mut source_engine, 820.0, 2.0);
+    source_engine.dry_instantly();
+
+    source_engine.deposit_pigment_on_mixing_tray(
+        PigmentId::PyrrolRed as u32,
+        140.0,
+        140.0,
+        0.74,
+        0.86,
+    );
+    source_engine
+        .tick_and_render(1.0 / 60.0)
+        .expect("render baseline");
+
+    let baseline_canvas = source_engine
+        .render_to_rgba8_display_p3(256, 256)
+        .expect("baseline canvas render");
+    let baseline_tray = source_engine
+        .render_mixing_tray_rgba8()
+        .expect("baseline tray render");
+    let baseline_l0 = source_engine.layer_info(0).expect("layer 0");
+    let baseline_l1 = source_engine.layer_info(1).expect("layer 1");
+
+    // 2. Save and rewrite on disk as a genuine schema v1 `.avpp` ZIP STORE archive (no tiles_mask.lz4).
+    let src_v2_path = dir.join("source_v2.avpp");
+    source_engine
+        .save_avpp(&src_v2_path)
+        .expect("save source .avpp");
+
+    let v1_path = dir.join("legacy_schema_v1.avpp");
+    {
+        let mut src_zip = ZipArchive::new(File::open(&src_v2_path).expect("open source zip"))
+            .expect("read source zip");
+        let mut entries: Vec<(String, Vec<u8>)> = Vec::with_capacity(src_zip.len());
+        for i in 0..src_zip.len() {
+            let mut entry = src_zip.by_index(i).expect("zip entry");
+            let name = entry.name().expect("entry name").to_string();
+            assert!(
+                !name.ends_with("tiles_mask.lz4"),
+                "unmasked source archive should not contain '{name}'"
+            );
+            let mut bytes = Vec::new();
+            entry.read_to_end(&mut bytes).expect("read entry bytes");
+            if name == "manifest.json" {
+                let mut val: serde_json::Value =
+                    serde_json::from_slice(&bytes).expect("parse manifest json");
+                val["schema_version"] = serde_json::json!(1);
+                bytes = serde_json::to_vec_pretty(&val).expect("serialize v1 manifest");
+            }
+            entries.push((name, bytes));
+        }
+
+        let out_file = File::create(&v1_path).expect("create v1 .avpp");
+        let mut writer = ZipWriter::new(out_file);
+        let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        for (name, bytes) in &entries {
+            writer.start_file(name, stored).expect("start v1 entry");
+            writer.write_all(bytes).expect("write v1 entry");
+        }
+        writer.finish().expect("finish v1 zip");
+    }
+
+    // Confirm raw file on disk genuinely carries schema_version == 1 and zero tiles_mask.lz4 entries.
+    {
+        let mut raw_zip =
+            ZipArchive::new(File::open(&v1_path).expect("open v1 zip")).expect("parse v1 zip");
+        let mut manifest_bytes = Vec::new();
+        raw_zip
+            .by_name("manifest.json")
+            .expect("v1 manifest.json")
+            .read_to_end(&mut manifest_bytes)
+            .expect("read v1 manifest.json");
+        let raw_json: serde_json::Value =
+            serde_json::from_slice(&manifest_bytes).expect("parse v1 json");
+        assert_eq!(raw_json["schema_version"], serde_json::json!(1));
+        for i in 0..raw_zip.len() {
+            let entry = raw_zip.by_index(i).expect("v1 entry");
+            assert!(!entry.name().unwrap_or_default().ends_with("tiles_mask.lz4"));
+        }
+    }
+
+    // 3. `load_avpp` migrates the on-disk v1 archive to AVPP_SCHEMA_VERSION (2).
+    let loaded_archive = load_avpp(&v1_path).expect("load_avpp must migrate v1 archive");
+    assert_eq!(loaded_archive.manifest.schema_version, AVPP_SCHEMA_VERSION);
+    assert_eq!(loaded_archive.layer_archives.len(), 2);
+    for layer in &loaded_archive.layer_archives {
+        assert!(
+            !layer
+                .tiles
+                .keys()
+                .any(|&(_, ch)| ch == SnapshotChannel::Mask),
+            "migrated v1 archive must not fabricate Mask tiles"
+        );
+    }
+
+    // 4. Load the on-disk v1 archive into a fresh WatercolorEngine initialized with a DIFFERENT preset/support.
+    let mut restored = engine_gpu::WatercolorEngine::new_headless(engine_gpu::EngineConfig {
+        canvas_preset: CanvasSizePreset::CanvasA4Portrait,
+        ..engine_gpu::EngineConfig::default()
+    })
+    .expect("fresh headless engine");
+    restored.set_support(SupportKind::HotPressCotton, 0.15);
+
+    restored
+        .load_avpp(&v1_path)
+        .expect("WatercolorEngine must load and migrate v1 .avpp from disk");
+    restored
+        .tick_and_render(1.0 / 60.0)
+        .expect("render migrated document");
+
+    let tel = restored.telemetry();
+    assert_eq!((tel.canvas_width, tel.canvas_height), (2048, 2048));
+    assert_eq!(restored.support_kind(), SupportKind::RoughCotton);
+    assert!((restored.support_warmth() - 0.62).abs() < 1e-4);
+    assert_eq!(restored.layer_count(), 2);
+    assert_eq!(restored.active_layer_index(), 1);
+    assert_eq!(restored.active_layer_mask_tiles(), 0);
+
+    let restored_l0 = restored.layer_info(0).expect("restored layer 0");
+    let restored_l1 = restored.layer_info(1).expect("restored layer 1");
+    assert_eq!(restored_l0.name, baseline_l0.name);
+    assert_eq!(restored_l1.name, baseline_l1.name);
+    assert!((restored_l1.opacity - baseline_l1.opacity).abs() < 1e-4);
+    assert_eq!(restored_l1.blend_mode, baseline_l1.blend_mode);
+
+    let restored_canvas = restored
+        .render_to_rgba8_display_p3(256, 256)
+        .expect("migrated canvas render");
+    assert_eq!(
+        restored_canvas, baseline_canvas,
+        "migrated v1 painting pixels must match original bit-for-bit"
+    );
+    let restored_tray = restored
+        .render_mixing_tray_rgba8()
+        .expect("migrated tray render");
+    assert_eq!(
+        restored_tray, baseline_tray,
+        "migrated v1 mixing tray pixels must match original bit-for-bit"
+    );
+
+    // 5. Re-saving writes schema v2, and adding v2 masking fluid roundtrips cleanly.
+    let resaved_v2_path = dir.join("resaved_v2.avpp");
+    restored
+        .save_avpp(&resaved_v2_path)
+        .expect("re-save migrated document as v2");
+    {
+        let mut raw_zip =
+            ZipArchive::new(File::open(&resaved_v2_path).expect("open resaved v2 zip"))
+                .expect("parse resaved v2 zip");
+        let mut manifest_bytes = Vec::new();
+        raw_zip
+            .by_name("manifest.json")
+            .expect("v2 manifest.json")
+            .read_to_end(&mut manifest_bytes)
+            .expect("read v2 manifest.json");
+        let raw_json: serde_json::Value =
+            serde_json::from_slice(&manifest_bytes).expect("parse v2 json");
+        assert_eq!(
+            raw_json["schema_version"],
+            serde_json::json!(AVPP_SCHEMA_VERSION)
+        );
+    }
+
+    restored.set_tool(engine_core::ToolKind::MaskingFluid);
+    restored.set_brush_size(140.0);
+    paint_line(&mut restored, 1280.0, 5.0);
+    let mask_cov = restored.probe_active_layer_pixel(1020, 1280).mask_coverage;
+    assert!(restored.active_layer_mask_tiles() > 0 && mask_cov > 0.90);
+
+    let resaved_mask_path = dir.join("resaved_with_mask_v2.avpp");
+    restored
+        .save_avpp(&resaved_mask_path)
+        .expect("save migrated document with new v2 mask");
+    {
+        let mut raw_zip =
+            ZipArchive::new(File::open(&resaved_mask_path).expect("open masked v2 zip"))
+                .expect("parse masked v2 zip");
+        let mut has_mask_entry = false;
+        for i in 0..raw_zip.len() {
+            let entry = raw_zip.by_index(i).expect("zip entry");
+            if entry.name().unwrap_or_default().ends_with("tiles_mask.lz4") {
+                has_mask_entry = true;
+            }
+        }
+        assert!(
+            has_mask_entry,
+            "re-saved v2 document with masking fluid must store tiles_mask.lz4"
+        );
+    }
+
+    let mut reloaded_v2 =
+        engine_gpu::WatercolorEngine::new_headless(engine_gpu::EngineConfig::default())
+            .expect("third headless engine");
+    reloaded_v2
+        .load_avpp(&resaved_mask_path)
+        .expect("reload re-saved v2 document with mask");
+    assert!(reloaded_v2.active_layer_mask_tiles() > 0);
+    assert!(
+        (reloaded_v2
+            .probe_active_layer_pixel(1020, 1280)
+            .mask_coverage
+            - mask_cov)
+            .abs()
+            < 1e-3
+    );
+    let reloaded_canvas = reloaded_v2
+        .render_to_rgba8_display_p3(256, 256)
+        .expect("reloaded v2 canvas render");
+    assert_eq!(
+        reloaded_canvas, baseline_canvas,
+        "export-clean render must remain identical after adding v2 mask to migrated v1 painting"
+    );
+}
