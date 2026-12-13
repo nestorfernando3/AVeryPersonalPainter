@@ -42,13 +42,16 @@ impl WatercolorEngine {
         self.flush_pending_dabs_on_active();
         self.finalize_active_stroke_undo();
         self.commit_mixing_tray_stroke();
-        self.composite_active_dirty_internal(true);
 
         let (cw, ch) = self.config.canvas_preset.dimensions();
         let max_dim = cw.max(ch).max(1) as f32;
         let preview_w = ((cw as f32 / max_dim) * 512.0).round().max(64.0) as u32;
         let preview_h = ((ch as f32 / max_dim) * 512.0).round().max(64.0) as u32;
-        let preview_rgba8_p3 = self.render_to_rgba8_display_p3(preview_w, preview_h)?;
+        let preview_rgba8_p3 = {
+            let mut eng = self.enter_studio_paper_guard();
+            eng.composite_active_dirty_internal(true);
+            eng.render_to_rgba8_display_p3(preview_w, preview_h)?
+        };
 
         let custom_pigments: Vec<CustomPigmentEntry> = self
             .custom_pigments
@@ -337,10 +340,11 @@ impl WatercolorEngine {
         }
         self.flush_pending_dabs_on_active();
         self.flush_pending_async_undo_blocking();
-        self.composite_active_dirty_internal(true);
-        self.compositor.with_composite_f16_mapped(
-            &self.gpu.device,
-            &self.gpu.queue,
+        let mut eng = self.enter_studio_paper_guard();
+        eng.composite_active_dirty_internal(true);
+        eng.compositor.with_composite_f16_mapped(
+            &eng.gpu.device,
+            &eng.gpu.queue,
             |cw, ch, padded_bpr, bytes| {
                 crate::export::export_rgba16f_p3_image(path, cw, ch, bytes, padded_bpr, format)
             },
@@ -351,32 +355,37 @@ impl WatercolorEngine {
     ///
     /// Each layer is rendered alone over the real paper and stored as the filter that reproduces
     /// that render under `svg:multiply` (or `svg:screen` for `ScreenLight` layers); the paper is the
-    /// opaque base layer and `mergedimage.png` is the true physical composite. Layer visibility is
-    /// toggled only transiently and restored before returning, so the open document, its undo
-    /// history and its on-screen composite are left untouched.
+    /// opaque base layer and `mergedimage.png` is the true physical composite. Layer visibility and
+    /// `RenderMode` are toggled only transiently and restored before returning, so the open
+    /// document, its undo history and its on-screen composite are left untouched.
     pub fn export_openraster(&mut self, path: &Path) -> Result<OraExportReport, EngineError> {
         self.flush_pending_dabs_on_active();
         self.flush_pending_async_undo_blocking();
-        self.composite_active_dirty_internal(true);
 
         let original_visibility: Vec<bool> = (0..self.layers.len())
             .map(|i| self.layers[i].visible)
             .collect();
         let mut report = OraExportReport::default();
-        let result = write_atomic_with(path, |file| {
-            let mut ora = OraZipWriter::new(BufWriter::with_capacity(256 * 1024, file))?;
-            report = self.write_openraster_entries(&mut ora, &original_visibility)?;
-            let buf = ora.finish()?;
-            buf.into_inner()
-                .map_err(|e| EngineError::Io(format!("ORA flush failed: {e}")))
-        });
+        let result = {
+            let mut eng = self.enter_studio_paper_guard();
+            eng.composite_active_dirty_internal(true);
+            let res = write_atomic_with(path, |file| {
+                let mut ora = OraZipWriter::new(BufWriter::with_capacity(256 * 1024, file))?;
+                report = eng.write_openraster_entries(&mut ora, &original_visibility)?;
+                let buf = ora.finish()?;
+                buf.into_inner()
+                    .map_err(|e| EngineError::Io(format!("ORA flush failed: {e}")))
+            });
 
-        // Restore the user's visibility and composite whatever happened above.
-        for (i, &visible) in original_visibility.iter().enumerate() {
-            if let Some(layer) = self.layers.get_mut(i) {
-                layer.visible = visible;
+            // Restore the user's visibility before the render-mode guard drops so any
+            // recomposite reflects the original visible stack.
+            for (i, &visible) in original_visibility.iter().enumerate() {
+                if let Some(layer) = eng.layers.get_mut(i) {
+                    layer.visible = visible;
+                }
             }
-        }
+            res
+        };
         self.rebuild_caches_and_recomposite();
         result?;
         Ok(report)
