@@ -389,31 +389,6 @@ pub(crate) fn choose_sparse_atlas_grid(tile_count: u32) -> (u32, u32) {
     (best_cols, best_rows)
 }
 
-/// Exact inverse Saunderson (1942) correction for one spectral band:
-/// converts measured external dry paper reflectance `r_ext` into internal reflectance `r_int`
-/// so forward Saunderson `k2(w)` is never double-applied to bare paper.
-pub(crate) fn saunderson_inverse_band(r_ext: f32, k1: f32, k2_dry: f32) -> f32 {
-    let k1 = k1.clamp(0.0, 0.2) as f64;
-    let k2 = k2_dry.clamp(0.0, 0.85) as f64;
-    let r = if r_ext.is_finite() {
-        r_ext.clamp(0.0, 1.0) as f64
-    } else {
-        0.0
-    };
-    let x = (r - k1).max(0.0);
-    let denom = ((1.0 - k1) * (1.0 - k2) + k2 * x).max(1e-7);
-    (x / denom).clamp(0.0, 1.0) as f32
-}
-
-/// Exact inverse Saunderson (1942) correction across all 8 canonical spectral bands.
-pub(crate) fn saunderson_inverse_spectral8(r_ext: &Spectral8, k1: f32, k2_dry: f32) -> Spectral8 {
-    let mut out = [0.0f32; 8];
-    for (dst, &src) in out.iter_mut().zip(r_ext.bands.iter()) {
-        *dst = saunderson_inverse_band(src, k1, k2_dry);
-    }
-    Spectral8::new(out)
-}
-
 /// Analytically invert one Kubelka-Munk band `(R, T) -> (K, S)` and scale optical thickness
 /// `(K, S) -> (opacity * K, opacity * S)`, returning physically consistent `(R', T')`.
 pub(crate) fn scale_spectral_pair_ks_cpu(pair: &SpectralPair, opacity: f32) -> SpectralPair {
@@ -3468,7 +3443,7 @@ mod tests {
         let k1 = 0.026f32;
         let k2_dry = saunderson_k2_for_water(0.0);
         let measured = Spectral8::new([0.82, 0.86, 0.89, 0.91, 0.93, 0.94, 0.95, 0.92]);
-        let internal = saunderson_inverse_spectral8(&measured, k1, k2_dry);
+        let internal = engine_core::saunderson_inverse(&measured, k1, k2_dry);
         let recovered = saunderson_apply(&internal, k1, k2_dry);
         for b in 0..8 {
             assert!(

@@ -283,6 +283,28 @@ pub fn saunderson_apply(r_internal: &Spectral8, k1: f32, k2: f32) -> Spectral8 {
     Spectral8::new(out)
 }
 
+/// Exact inverse Saunderson (1942) boundary correction converting measured external
+/// reflectance `r_ext` back into internal Kubelka-Munk reflectance `r_internal`.
+///
+/// Guards against non-finite inputs, values at or below the Fresnel floor `k1`,
+/// and near-zero denominators so every output band is finite and clamped to `[0, 1]`.
+pub fn saunderson_inverse(r_ext: &Spectral8, k1: f32, k2: f32) -> Spectral8 {
+    let k1 = if k1.is_nan() { 0.0 } else { k1.clamp(0.0, 0.2) } as f64;
+    let k2 = if k2.is_nan() {
+        0.0
+    } else {
+        k2.clamp(0.0, 0.85)
+    } as f64;
+    let mut out = [0.0f32; CANONICAL_BAND_COUNT];
+    for i in 0..CANONICAL_BAND_COUNT {
+        let r = sanitize_unit(r_ext.bands[i]) as f64;
+        let x = (r - k1).max(0.0);
+        let denom = ((1.0 - k1) * (1.0 - k2) + k2 * x).max(1e-7);
+        out[i] = (x / denom).clamp(0.0, 1.0) as f32;
+    }
+    Spectral8::new(out)
+}
+
 /// Preintegrated 3x8 matrix mapping 8 canonical spectral bands (400–700 nm, 37.5 nm each)
 /// under ISO 11664-1 CIE 1931 2° standard observer & CIE D65 illuminant directly to
 /// CIE XYZ (`Y_white = 1.0`, D65 chromaticity `x = 0.3127, y = 0.3290`).
@@ -760,6 +782,74 @@ mod tests {
                 r_dry.bands[i] > r_wet.bands[i],
                 "dry reflectance must be subtly lighter than wet film"
             );
+        }
+    }
+
+    #[test]
+    fn saunderson_apply_and_inverse_roundtrip_and_edge_guards() {
+        let samples = Spectral8::new([0.0, 0.0017, 0.02, 0.15, 0.45, 0.78, 0.958, 1.0]);
+        for &(k1, k2) in &[
+            (0.0, 0.0),
+            (0.03, saunderson_k2_for_water(0.0)),
+            (0.03, saunderson_k2_for_water(0.5)),
+            (0.03, saunderson_k2_for_water(1.0)),
+            (0.12, 0.60),
+            (0.20, 0.85),
+        ] {
+            let ext = saunderson_apply(&samples, k1, k2);
+            let recovered = saunderson_inverse(&ext, k1, k2);
+            for i in 0..CANONICAL_BAND_COUNT {
+                assert!(
+                    (recovered.bands[i] - samples.bands[i]).abs() < 1e-5,
+                    "roundtrip mismatch band {i} (k1={k1}, k2={k2}): {} -> {} -> {}",
+                    samples.bands[i],
+                    ext.bands[i],
+                    recovered.bands[i]
+                );
+            }
+            let re_ext = saunderson_apply(&recovered, k1, k2);
+            for i in 0..CANONICAL_BAND_COUNT {
+                assert!(
+                    (re_ext.bands[i] - ext.bands[i]).abs() < 1e-5,
+                    "reverse roundtrip mismatch band {i} (k1={k1}, k2={k2})"
+                );
+            }
+        }
+
+        // Values below the Fresnel floor k1 clamp cleanly to 0.0 internal reflectance.
+        let sub_floor = Spectral8::new([0.0, 0.01, 0.029, 0.03, 0.0301, 0.5, 0.95, 1.0]);
+        let inv = saunderson_inverse(&sub_floor, 0.03, 0.06);
+        assert_eq!(inv.bands[0], 0.0);
+        assert_eq!(inv.bands[1], 0.0);
+        assert_eq!(inv.bands[2], 0.0);
+        assert_eq!(inv.bands[3], 0.0);
+        assert!(inv.bands[4] > 0.0);
+        assert!((inv.bands[7] - 1.0).abs() < 1e-6);
+
+        // Non-finite and out-of-range inputs stay finite inside [0, 1].
+        let weird = Spectral8::new([
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            -2.0,
+            2.0,
+            0.0,
+            0.5,
+            1.0,
+        ]);
+        for &(k1, k2) in &[
+            (f32::NAN, f32::NAN),
+            (f32::INFINITY, f32::INFINITY),
+            (f32::NEG_INFINITY, -1.0),
+            (0.99, 0.999999),
+        ] {
+            let out = saunderson_inverse(&weird, k1, k2);
+            for (i, &v) in out.bands.iter().enumerate() {
+                assert!(
+                    v.is_finite() && (0.0..=1.0).contains(&v),
+                    "saunderson_inverse band {i} invalid ({v}) for k1={k1}, k2={k2}"
+                );
+            }
         }
     }
 }
