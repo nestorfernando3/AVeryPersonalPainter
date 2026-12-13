@@ -1,6 +1,6 @@
 //! Native `.avpp` save/load (atomic save + transactional load) and Display P3 / sRGB image export.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::BufWriter;
 use std::path::Path;
 use std::sync::Arc;
@@ -11,10 +11,11 @@ use engine_core::{
 };
 use engine_media::{
     CeramicMixingTray, MediumModule, SupportGpuResources, TileChannelKind, WatercolorSimParams,
-    MIXING_TRAY_SIZE,
+    MIXING_TRAY_SIZE, TILE_FLAG_ACTIVE_WET,
 };
 
 use crate::document::write_atomic_with;
+use crate::engine::stroke_undo::{conc_bank_lz4_has_nonzero_pigment, zero_conc_bank_lz4};
 use crate::engine::LayerState;
 use crate::export::{
     choose_ora_composite_op, derive_ora_filter_layer_rgba16be, encode_png_rgba16_srgb,
@@ -195,6 +196,8 @@ impl WatercolorEngine {
             ..WatercolorSimParams::default()
         };
         let mut restored_layers = Vec::with_capacity(archive.layer_archives.len());
+        let mut restored_wet_pigment_tiles: HashMap<u64, HashSet<u32>> = HashMap::new();
+        let zero_bank_lz4 = zero_conc_bank_lz4();
         let mut max_id = 0u64;
         for la in &archive.layer_archives {
             max_id = max_id.max(la.info.id);
@@ -235,6 +238,28 @@ impl WatercolorEngine {
                 layer.custom_slots_dirty_mask = 0b11;
             }
             layer.medium.refresh_wet_state();
+            // Reconstruct `wet_pigment_tiles` for active wet tiles that hold real non-zero
+            // pigment (ignoring all-zero banks preallocated by `wet_entire_support`).
+            let pool_entries = layer.medium.tile_pool().entries();
+            let mut layer_pigment_tiles = HashSet::new();
+            for (&(ti, ch), lz4) in &la.tiles {
+                if !matches!(
+                    ch,
+                    SnapshotChannel::WetBank(_) | SnapshotChannel::SettledBank(_)
+                ) {
+                    continue;
+                }
+                if pool_entries
+                    .get(ti as usize)
+                    .is_some_and(|e| (e.flags & TILE_FLAG_ACTIVE_WET) != 0)
+                    && conc_bank_lz4_has_nonzero_pigment(lz4, &zero_bank_lz4)
+                {
+                    layer_pigment_tiles.insert(ti);
+                }
+            }
+            if !layer_pigment_tiles.is_empty() {
+                restored_wet_pigment_tiles.insert(la.info.id, layer_pigment_tiles);
+            }
             restored_layers.push(layer);
         }
 
@@ -262,6 +287,7 @@ impl WatercolorEngine {
         self.pending_dabs.clear();
         self.stroke_pipeline.reset();
         self.stroke_undo.clear_active_stroke();
+        self.wet_pigment_tiles = restored_wet_pigment_tiles;
         self.pending_tray_undo = None;
         self.undo_history.clear();
         self.sim_accumulator = 0.0;
