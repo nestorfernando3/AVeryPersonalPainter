@@ -1,0 +1,17 @@
+[package]
+name = "engine-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "avpp_engine"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+engine-core.workspace = true
+engine-gpu.workspace = true
+engine-media.workspace = true
+engine-stroke.workspace = true
+env_logger.workspace = true
+log.workspace = true

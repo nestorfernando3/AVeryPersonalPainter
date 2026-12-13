@@ -1,0 +1,11 @@
+[package]
+name = "engine-stroke"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bytemuck.workspace = true
+engine-core.workspace = true
+glam.workspace = true
+kurbo.workspace = true

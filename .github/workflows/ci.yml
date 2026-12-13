@@ -1,0 +1,179 @@
+name: macOS CI
+
+on:
+  push:
+    branches: [main, "feat/**"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  build-and-test:
+    name: Rust + Metal + Swift 6 (${{ matrix.os }} arm64)
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, macos-15]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install pinned Rust toolchain (from rust-toolchain.toml)
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.100.1"
+          components: rustfmt, clippy
+
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Install pinned build-time tools (cbindgen, cargo-deny)
+        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2
+        with:
+          tool: cbindgen@0.29.4,cargo-deny@0.22.3
+
+      - name: Check formatting (cargo fmt)
+        run: cargo fmt --check
+
+      - name: Lint workspace (cargo clippy -D warnings)
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: Verify C ABI header drift (cbindgen)
+        run: |
+          cbindgen \
+            --config crates/engine-ffi/cbindgen.toml \
+            --crate engine-ffi \
+            --output apps/macos/Sources/CAvppEngine/include/avpp_engine.h
+          git diff --exit-code apps/macos/Sources/CAvppEngine/include/avpp_engine.h
+
+      - name: Verify localization tables match the String Catalog
+        run: python3 scripts/sync-localization.py --check
+
+      - name: Verify shell script syntax
+        run: bash -n scripts/build-rust.sh scripts/package-macos.sh scripts/verify-licenses.sh
+
+      - name: Run workspace unit & headless GPU tests
+        run: cargo test --locked --workspace
+
+      - name: Verify supply-chain & license policy (full cargo deny check)
+        run: ./scripts/verify-licenses.sh
+
+      - name: Package macOS .app bundle
+        run: ./scripts/package-macos.sh --release --zip
+
+      - name: Run macOS Swift 6 unit tests
+        run: AVPP_RUST_PROFILE=release swift test --package-path apps/macos
+
+      - name: Verify bundle metadata, version format, entitlements, Quick Look extension, and assets inside .app
+        run: |
+          test -f dist/AVeryPersonalPainter.app/Contents/Resources/AppIcon.icns
+          test -f dist/AVeryPersonalPainter.app/Contents/Resources/LICENSE
+          test -f dist/AVeryPersonalPainter.app/Contents/Resources/NOTICE
+          plutil -lint dist/AVeryPersonalPainter.app/Contents/Info.plist
+          SHORT_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' dist/AVeryPersonalPainter.app/Contents/Info.plist)"
+          BUILD_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' dist/AVeryPersonalPainter.app/Contents/Info.plist)"
+          echo "Packaged CFBundleShortVersionString=$SHORT_VER CFBundleVersion=$BUILD_VER"
+          [[ "$SHORT_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$BUILD_VER" =~ ^[0-9]+$ ]]
+
+          APPEX="dist/AVeryPersonalPainter.app/Contents/PlugIns/AvppThumbnail.appex"
+          test -d "$APPEX"
+          test -x "$APPEX/Contents/MacOS/AvppThumbnail"
+          plutil -lint "$APPEX/Contents/Info.plist"
+          APPEX_SHORT_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APPEX/Contents/Info.plist")"
+          APPEX_BUILD_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APPEX/Contents/Info.plist")"
+          APPEX_POINT="$(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPointIdentifier' "$APPEX/Contents/Info.plist")"
+          echo "Packaged AvppThumbnail.appex CFBundleShortVersionString=$APPEX_SHORT_VER CFBundleVersion=$APPEX_BUILD_VER point=$APPEX_POINT"
+          [[ "$APPEX_SHORT_VER" == "$SHORT_VER" ]]
+          [[ "$APPEX_BUILD_VER" == "$BUILD_VER" ]]
+          [[ "$APPEX_POINT" == "com.apple.quicklook.thumbnail" ]]
+          codesign --verify --strict --verbose=2 "$APPEX"
+          codesign --display --entitlements - "$APPEX" 2>/dev/null | grep -q "com.apple.security.app-sandbox"
+
+      - name: Upload macOS build artifact (macos-15)
+        if: matrix.os == 'macos-15'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: AVeryPersonalPainter-macos-arm64
+          path: dist/AVeryPersonalPainter-arm64.app.zip
+          retention-days: 14
+
+  # Compiles macOS 26 Liquid Glass branches guarded by `#if compiler(>=6.2)` whenever
+  # Xcode 26 / macos-26 runner is available in GitHub-hosted runners. Non-blocking until
+  # macos-26 GA runner capacity stabilizes.
+  swift-liquid-glass-xcode26:
+    name: Swift 6.2+ / macOS 26 Liquid Glass compile check
+    runs-on: macos-26
+    continue-on-error: true
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install pinned Rust toolchain (from rust-toolchain.toml)
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.100.1"
+          components: rustfmt, clippy
+
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Install pinned cbindgen
+        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2
+        with:
+          tool: cbindgen@0.29.4
+
+      - name: Build Rust static library (release)
+        run: cargo build --locked -p engine-ffi --release
+
+      - name: Build Swift package with Xcode 26 / Swift 6.2+ SDK
+        run: |
+          swift --version
+          AVPP_RUST_PROFILE=release swift build -c release --package-path apps/macos
+
+  benchmarks:
+    name: Headless GPU Benchmarks (non-blocking JSON report)
+    runs-on: macos-15
+    continue-on-error: true
+    timeout-minutes: 35
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install pinned Rust toolchain (from rust-toolchain.toml)
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.100.1"
+
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Run perf_bench and round2_bench (release)
+        run: |
+          mkdir -p dist/benchmarks
+          cargo run --release --locked -p engine-gpu --example perf_bench -- --json-out dist/benchmarks/perf_bench.json
+          cargo run --release --locked -p engine-gpu --example round2_bench -- --json-out dist/benchmarks/round2_bench.json
+
+      - name: Upload benchmark JSON artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: AVeryPersonalPainter-benchmarks-macos-arm64
+          path: dist/benchmarks/*.json
+          retention-days: 30
