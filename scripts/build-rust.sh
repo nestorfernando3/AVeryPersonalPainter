@@ -37,19 +37,27 @@ done
 cd "$ROOT_DIR"
 
 echo "==> Building engine-ffi staticlib ($PROFILE)..."
-cargo build -p engine-ffi ${CARGO_FLAGS[@]+"${CARGO_FLAGS[@]}"}
+cargo build --locked -p engine-ffi ${CARGO_FLAGS[@]+"${CARGO_FLAGS[@]}"}
 
 HEADER_OUT="$ROOT_DIR/apps/macos/Sources/CAvppEngine/include/avpp_engine.h"
-echo "==> Regenerating C ABI header ($HEADER_OUT)..."
+echo "==> Verifying/regenerating C ABI header ($HEADER_OUT)..."
 if ! command -v cbindgen >/dev/null 2>&1; then
-    echo "Error: cbindgen not found in PATH. Install with: cargo install cbindgen" >&2
+    echo "Error: cbindgen not found in PATH. Install with: cargo install cbindgen --version 0.29.4 --locked" >&2
     exit 1
 fi
 
+HEADER_TMP="$(mktemp "${TMPDIR:-/tmp}/avpp_engine.h.XXXXXX")"
+trap 'rm -f "$HEADER_TMP"' EXIT
 cbindgen \
     --config "$ROOT_DIR/crates/engine-ffi/cbindgen.toml" \
     --crate engine-ffi \
-    --output "$HEADER_OUT"
+    --output "$HEADER_TMP"
+
+if [[ ! -f "$HEADER_OUT" ]] || ! cmp -s "$HEADER_TMP" "$HEADER_OUT"; then
+    mv "$HEADER_TMP" "$HEADER_OUT"
+else
+    rm -f "$HEADER_TMP"
+fi
 
 STATIC_LIB="$ROOT_DIR/target/$PROFILE/libavpp_engine.a"
 if [[ ! -f "$STATIC_LIB" ]]; then

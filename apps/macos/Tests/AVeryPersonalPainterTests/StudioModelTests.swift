@@ -31,6 +31,22 @@ struct StudioModelTests {
         return (model, defaults, suiteName, tempDir)
     }
 
+    private func waitUntil(
+        timeout: Duration = .seconds(2),
+        pollInterval: Duration = .milliseconds(20),
+        condition: @MainActor () -> Bool
+    ) async throws -> Bool {
+        let clock = ContinuousClock()
+        let deadline = clock.now + timeout
+        while !condition() {
+            if clock.now >= deadline {
+                return false
+            }
+            try await Task.sleep(for: pollInterval)
+        }
+        return true
+    }
+
     @Test("Per-tool size, water, and load memory persists independently across watercolor and graphite tools")
     func perToolMemoryAcrossMedia() {
         let (model, defaults, suiteName, tempDir) = makeIsolatedModel()
@@ -1331,8 +1347,12 @@ struct StudioModelTests {
         }
         #expect(defaults.data(forKey: StudioModel.toolMemoriesDefaultsKey) == nil)
 
-        // After the debounce interval elapses, a single coalesced snapshot is persisted
-        try await Task.sleep(for: .milliseconds(120))
+        // After the debounce interval elapses, a single coalesced snapshot is persisted.
+        // Bounded polling avoids fixed-sleep flakes when CI/local hosts are under load.
+        let persisted = try await waitUntil(timeout: .seconds(2), pollInterval: .milliseconds(20)) {
+            defaults.data(forKey: StudioModel.toolMemoriesDefaultsKey) != nil
+        }
+        #expect(persisted, "Expected debounced tool memory snapshot to persist within 2 s")
         #expect(defaults.data(forKey: StudioModel.toolMemoriesDefaultsKey) != nil)
 
         let reloadedAfterDebounce = StudioModel(
