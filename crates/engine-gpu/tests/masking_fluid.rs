@@ -6,6 +6,9 @@
 //! 3. The mask channel survives `.avpp` save/load (schema v2) and stays a working wall.
 //! 4. Mask strokes are undoable and redoable through the per-tile CoW stroke undo.
 //! 5. Exports never carry the latex film; only the live viewport shows it.
+//! 6. Full consolidation (`DRYING_CONSOLIDATE_ALL`, e.g. `merge_layer_down`) preserves settled
+//!    low-staining pigment beneath the mask instead of discarding it when settled slots clear.
+//! 7. Masking applied over a still-wet wash conserves pigment mass across `dry_instantly`.
 
 use engine_core::{PigmentId, ToolKind};
 use engine_gpu::{EngineConfig, WatercolorEngine};
@@ -301,5 +304,165 @@ fn exports_never_show_the_mask_film() {
     assert!(
         changed > 100,
         "live viewport shows the latex film ({changed} px changed)"
+    );
+}
+
+fn lift_mask_band(e: &mut WatercolorEngine, t: &mut f64) {
+    e.set_tool(ToolKind::MaskRemover);
+    e.set_brush_size(220.0);
+    for _ in 0..3 {
+        for dy in [-30.0f32, 0.0, 30.0] {
+            stroke_line(
+                e,
+                [MASK_X0 - 40.0, MASK_Y + dy],
+                [MASK_X1 + 40.0, MASK_Y + dy],
+                48,
+                t,
+            );
+        }
+    }
+}
+
+#[test]
+fn consolidation_preserves_settled_pigment_under_mask() {
+    /// Pixel inside the masked band but well outside the vertical wash (reserved clean paper).
+    const CLEAN_MASKED: (u32, u32) = (460, 600);
+
+    // Control: identical low-staining PB29 wash consolidated via `merge_layer_down` with NO mask.
+    let mut ctrl = engine();
+    let mut t_ctrl = 0.0;
+    vertical_wash(&mut ctrl, PigmentId::UltramarineBlue, &mut t_ctrl);
+    ctrl.step_simulation_headless(12, 1.0 / 60.0);
+    ctrl.dry_instantly();
+    let ctrl_pre = ctrl.probe_active_layer_pixel(INSIDE.0, INSIDE.1);
+    assert!(
+        pigment_sum(&ctrl_pre) > 0.15,
+        "PB29 must retain substantial liftable settled_conc after first dry: {}",
+        pigment_sum(&ctrl_pre)
+    );
+    let ctrl_top = ctrl.add_layer("Superior");
+    assert_eq!(ctrl_top, 1);
+    assert!(ctrl.merge_layer_down(ctrl_top));
+    let ctrl_post = ctrl.probe_active_layer_pixel(INSIDE.0, INSIDE.1);
+    assert!(ctrl_post.has_dry_rt);
+    assert!(
+        pigment_sum(&ctrl_post) < 1e-4,
+        "control settled_conc cleared after consolidation"
+    );
+
+    // Masked: identical wash + reserve band applied after drying + merge_layer_down + lift reserve.
+    let mut e = engine();
+    let mut t = 0.0;
+    vertical_wash(&mut e, PigmentId::UltramarineBlue, &mut t);
+    e.step_simulation_headless(12, 1.0 / 60.0);
+    e.dry_instantly();
+    paint_mask_band(&mut e, &mut t);
+    assert!(mask_at(&mut e, INSIDE) > 0.95, "wash pixel sealed");
+    assert!(
+        mask_at(&mut e, CLEAN_MASKED) > 0.95,
+        "clean paper pixel sealed"
+    );
+
+    let top = e.add_layer("Superior");
+    assert_eq!(top, 1);
+    assert!(e.merge_layer_down(top));
+
+    lift_mask_band(&mut e, &mut t);
+    let revealed = e.probe_active_layer_pixel(INSIDE.0, INSIDE.1);
+    assert!(
+        revealed.mask_coverage < 0.03,
+        "mask lifted: {}",
+        revealed.mask_coverage
+    );
+    assert!(revealed.has_dry_rt, "consolidated dry_RT present");
+    assert!(
+        pigment_sum(&revealed) < 1e-4,
+        "settled_conc cleared after consolidation"
+    );
+    for b in 0..8 {
+        assert!(
+            (revealed.dry_r[b] - ctrl_post.dry_r[b]).abs() < 2e-3,
+            "band {b}: consolidated dry_r under mask diverged ({} vs control {})",
+            revealed.dry_r[b],
+            ctrl_post.dry_r[b]
+        );
+        assert!(
+            (revealed.dry_t[b] - ctrl_post.dry_t[b]).abs() < 2e-3,
+            "band {b}: consolidated dry_t under mask diverged ({} vs control {})",
+            revealed.dry_t[b],
+            ctrl_post.dry_t[b]
+        );
+    }
+
+    // Reserved clean paper outside the wash must stay untouched clean paper.
+    let clean = e.probe_active_layer_pixel(CLEAN_MASKED.0, CLEAN_MASKED.1);
+    if clean.has_dry_rt {
+        for b in 0..8 {
+            assert!(
+                clean.dry_r[b].abs() < 1e-3 && (clean.dry_t[b] - 1.0).abs() < 1e-3,
+                "band {b}: clean reserved pixel altered (r={}, t={})",
+                clean.dry_r[b],
+                clean.dry_t[b]
+            );
+        }
+    }
+}
+
+#[test]
+fn mask_over_wet_wash_conserves_pigment_on_dry_instantly() {
+    let mut e = engine();
+    let mut t = 0.0;
+
+    // Paint a heavily saturated wet wash of high-staining PB15:3 so wet pigment remains
+    // suspended through the instant-dry burst into `bake_dry_tiles`.
+    vertical_wash(&mut e, PigmentId::PhthaloBlue, &mut t);
+    vertical_wash(&mut e, PigmentId::PhthaloBlue, &mut t);
+    paint_mask_band(&mut e, &mut t);
+
+    let before = e.probe_active_layer_pixel(INSIDE.0, INSIDE.1);
+    let before_wet: f32 = before.wet_conc.iter().sum();
+    let before_mass = pigment_sum(&before);
+    assert!(before.mask_coverage > 0.95, "wet pixel sealed");
+    assert!(
+        before.free_water > 0.5,
+        "wash must be heavily wet before instant dry: free_water={}",
+        before.free_water
+    );
+    assert!(
+        before_wet > 0.25 && before_mass > 0.25,
+        "wash must carry substantial wet pigment: wet={before_wet}, total={before_mass}"
+    );
+    assert!(!before.has_dry_rt, "dry_RT not baked yet");
+
+    e.dry_instantly();
+
+    let after = e.probe_active_layer_pixel(INSIDE.0, INSIDE.1);
+    assert_eq!(after.free_water, 0.0, "water retired on dry_instantly");
+    assert_eq!(
+        after.cap_water, 0.0,
+        "capillary water retired on dry_instantly"
+    );
+    assert_eq!(
+        after.wet_conc.iter().sum::<f32>(),
+        0.0,
+        "wet_conc retired on dry_instantly"
+    );
+    // ADR-0009: normal drying leaves `dry_RT` on sealed pixels as untouched clean paper.
+    for b in 0..8 {
+        assert!(
+            after.dry_r[b].abs() < 1e-3 && (after.dry_t[b] - 1.0).abs() < 1e-3,
+            "band {b}: dry_RT on sealed pixel must stay identity (r={}, t={})",
+            after.dry_r[b],
+            after.dry_t[b]
+        );
+    }
+
+    // Because `INSIDE` sits deep inside a sealed latex wall (zero flux on all 4 faces),
+    // 100% of the pre-dry pigment mass must survive in `settled_conc`.
+    let after_mass = pigment_sum(&after);
+    let rel_err = (after_mass - before_mass).abs() / before_mass;
+    assert!(
+        rel_err < 0.03,
+        "pigment mass lost under mask during dry_instantly: before={before_mass}, after={after_mass} (rel_err={rel_err:.4})"
     );
 }
