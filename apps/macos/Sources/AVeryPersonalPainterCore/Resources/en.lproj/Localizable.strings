@@ -104,7 +104,9 @@
 "Cambiar imagen de referencia (PNG, JPEG, HEIC, WebP, TIFF)" = "Change reference image (PNG, JPEG, HEIC, WebP, TIFF)";
 "Cambiar imagen…" = "Change Image…";
 "Cambios sin guardar" = "Unsaved changes";
+"Cancelando…" = "Cancelling…";
 "Cancelar" = "Cancel";
+"Cancelar exportación de time-lapse" = "Cancel time-lapse export";
 "Cancelar renombrado" = "Cancel rename";
 "Capa %@, %@, opacidad %lld%%" = "Layer %@, %@, opacity %lld%%";
 "Capa %lld" = "Layer %lld";
@@ -139,6 +141,7 @@
 "Clásico" = "Classic";
 "Clásico (14)" = "Classic (14)";
 "Cobalto" = "Cobalt";
+"Codificando vídeo…" = "Encoding video…";
 "Color" = "Color";
 "Compatibilidad universal con mapeo perceptual OKLCh" = "Universal compatibility with perceptual OKLCh mapping";
 "Compone todas las capas visibles sobre el grano del soporte con colorimetría fiel." = "Composites all visible layers onto the paper grain with faithful colorimetry.";
@@ -191,6 +194,7 @@
 "Desplegar o plegar la paleta y su mesa de mezcla (P)" = "Unfold or fold the palette and its mixing table (P)";
 "Desplegar paleta (P)" = "Unfold Palette (P)";
 "Desplegar paleta — %@" = "Unfold palette — %@";
+"Detiene la exportación sin modificar la obra ni archivos previos" = "Stops the export without modifying the artwork or previous files";
 "Diestro" = "Right-Handed";
 "Diestro (útiles izq. · estudio der.)" = "Right-Handed (tools left · studio right)";
 "Dilución de pigmento" = "Pigment Dilution";
@@ -267,7 +271,10 @@
 "Estabilización del trazo" = "Stroke Stabilization";
 "Estuche de pigmentos" = "Pigment Case";
 "Estudio pictórico nativo de acuarela física (8 bandas Kubelka-Munk) y grafito seco, bajo licencia Apache-2.0." = "Native physical watercolor (8-band Kubelka-Munk) and dry graphite studio, under the Apache-2.0 license.";
+"Exportación cancelada" = "Export cancelled";
+"Exportación cancelada por el usuario." = "Export cancelled by user.";
 "Exportando imagen…" = "Exporting image…";
+"Exportando time-lapse…" = "Exporting time-lapse…";
 "Exportar" = "Export";
 "Exportar imagen" = "Export Image";
 "Exportar imagen (%@)" = "Export Image (%@)";
@@ -291,6 +298,7 @@
 "Flujo húmedo sobre húmedo" = "Wet-on-Wet Flow";
 "Formato %@, soporte %@, útil %@, pigmento %@, capa %@, estado %@, zoom %lld%%" = "Format %@, support %@, tool %@, pigment %@, layer %@, state %@, zoom %lld%%";
 "Formato del pliego" = "Sheet Format";
+"Fotograma %lld de %lld" = "Frame %lld of %lld";
 "Fricción pincel seco" = "Dry-Brush Friction";
 "Ftalo" = "Phthalo";
 "Fusionando capas…" = "Merging layers…";
@@ -375,6 +383,7 @@
 "JPEG · Display P3" = "JPEG · Display P3";
 "JPEG · sRGB perceptual" = "JPEG · Perceptual sRGB";
 "La configuración del estudio se ha conservado" = "Studio settings have been preserved";
+"La exportación de time-lapse requiere la ruta asíncrona." = "Time-lapse export requires the asynchronous path.";
 "La vista del lienzo Metal ya no está disponible." = "The Metal canvas view is no longer available.";
 "Lavado fluido" = "Fluid Wash";
 "Lavado fluido · alternar Mopa y Redondo" = "Fluid wash · toggle Mop and Round";
@@ -664,6 +673,7 @@
 "Textura seca / grafito · alternar Lápiz 2B y Cerda Seca" = "Dry texture / graphite · toggle 2B Pencil and Dry Bristle";
 "Textura seca o grafito" = "Dry texture or graphite";
 "Tienes %lld capas (%lld húmedas en pausa). Secar capas inactivas libera memoria de fluidos." = "You have %lld layers (%lld paused wet). Drying inactive layers frees fluid memory.";
+"Time-lapse cancelado" = "Time-lapse cancelled";
 "Time-lapse del proceso" = "Process Time-lapse";
 "Time-lapse exportado" = "Time-lapse exported";
 "Tinción alta" = "High staining";

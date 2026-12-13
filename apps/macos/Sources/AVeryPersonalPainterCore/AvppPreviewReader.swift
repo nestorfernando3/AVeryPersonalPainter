@@ -29,10 +29,12 @@ public enum AvppPreviewReader {
         let fileSize = try handle.seekToEnd()
 
         // End of central directory record: last 22 bytes + up to 64 KiB of comment.
+        // Scan backwards for an EOCD whose declared comment length matches EOF so a fake
+        // `PK\x05\x06` signature embedded inside a ZIP comment cannot shadow the real record.
         let tailLength = min(fileSize, 22 + 65_535)
         try handle.seek(toOffset: fileSize - tailLength)
         let tail = try handle.read(upToCount: Int(tailLength)) ?? Data()
-        guard let eocd = lastIndex(of: [0x50, 0x4B, 0x05, 0x06], in: tail), eocd + 22 <= tail.count else {
+        guard let eocd = locateEOCD(in: tail) else {
             throw ReadError.notAZipArchive
         }
         let entryCount = Int(le16(tail, eocd + 10))
@@ -54,9 +56,10 @@ public enum AvppPreviewReader {
             let extraLength = Int(le16(cd, cursor + 30))
             let commentLength = Int(le16(cd, cursor + 32))
             let localOffset = UInt64(le32(cd, cursor + 42))
-            guard cursor + 46 + nameLength <= cd.count else { throw ReadError.truncated }
+            let entryEnd = cursor + 46 + nameLength + extraLength + commentLength
+            guard entryEnd <= cd.count else { throw ReadError.truncated }
             let name = String(decoding: cd[cd.startIndex + cursor + 46 ..< cd.startIndex + cursor + 46 + nameLength], as: UTF8.self)
-            cursor += 46 + nameLength + extraLength + commentLength
+            cursor = entryEnd
             guard name == previewEntryName else { continue }
 
             guard method == 0 else { throw ReadError.unsupportedCompression(method) }
@@ -85,13 +88,37 @@ public enum AvppPreviewReader {
         return image
     }
 
-    /// Largest size with the image's aspect ratio that fits in `maximum` (never upscales past it).
+    /// Largest size with the image's aspect ratio that fits in `maximum` without upscaling past
+    /// the image's native dimensions, clamping extreme aspect ratios to at least 1×1 px.
     public static func fittedSize(for image: CGSize, in maximum: CGSize) -> CGSize {
-        guard image.width > 0, image.height > 0, maximum.width > 0, maximum.height > 0 else {
+        guard image.width.isFinite, image.height.isFinite,
+              maximum.width.isFinite, maximum.height.isFinite,
+              image.width > 0, image.height > 0,
+              maximum.width > 0, maximum.height > 0 else {
             return maximum
         }
-        let scale = min(maximum.width / image.width, maximum.height / image.height)
-        return CGSize(width: (image.width * scale).rounded(), height: (image.height * scale).rounded())
+        let scale = min(1.0, min(maximum.width / image.width, maximum.height / image.height))
+        let maxW = max(1.0, maximum.width.rounded(.down))
+        let maxH = max(1.0, maximum.height.rounded(.down))
+        let width = min(maxW, max(1.0, (image.width * scale).rounded()))
+        let height = min(maxH, max(1.0, (image.height * scale).rounded()))
+        return CGSize(width: width, height: height)
+    }
+
+    private static func locateEOCD(in tail: Data) -> Int? {
+        guard tail.count >= 22 else { return nil }
+        var i = tail.count - 22
+        while i >= 0 {
+            let b = tail.startIndex + i
+            if tail[b] == 0x50, tail[b + 1] == 0x4B, tail[b + 2] == 0x05, tail[b + 3] == 0x06 {
+                let commentLength = Int(le16(tail, i + 20))
+                if i + 22 + commentLength == tail.count {
+                    return i
+                }
+            }
+            i -= 1
+        }
+        return nil
     }
 
     private static func le16(_ d: Data, _ i: Int) -> UInt16 {
@@ -102,18 +129,5 @@ public enum AvppPreviewReader {
     private static func le32(_ d: Data, _ i: Int) -> UInt32 {
         let b = d.startIndex + i
         return UInt32(d[b]) | (UInt32(d[b + 1]) << 8) | (UInt32(d[b + 2]) << 16) | (UInt32(d[b + 3]) << 24)
-    }
-
-    private static func lastIndex(of signature: [UInt8], in data: Data) -> Int? {
-        guard data.count >= signature.count else { return nil }
-        var i = data.count - signature.count
-        while i >= 0 {
-            let b = data.startIndex + i
-            if data[b] == signature[0], data[b + 1] == signature[1], data[b + 2] == signature[2], data[b + 3] == signature[3] {
-                return i
-            }
-            i -= 1
-        }
-        return nil
     }
 }

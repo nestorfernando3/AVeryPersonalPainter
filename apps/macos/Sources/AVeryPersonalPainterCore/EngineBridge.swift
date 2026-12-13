@@ -119,6 +119,7 @@ public struct EngineError: LocalizedError, Equatable, Hashable, Sendable {
     public let gpuDiagnosticMessage: String?
     public let isPoisoned: Bool
     public let isDeviceLost: Bool
+    public let isCancelled: Bool
     public let expectedABIVersion: UInt32?
     public let actualABIVersion: UInt32?
 
@@ -128,6 +129,7 @@ public struct EngineError: LocalizedError, Equatable, Hashable, Sendable {
         gpuDiagnosticMessage: String? = nil,
         isPoisoned: Bool = false,
         isDeviceLost: Bool = false,
+        isCancelled: Bool = false,
         expectedABIVersion: UInt32? = nil,
         actualABIVersion: UInt32? = nil
     ) {
@@ -137,6 +139,7 @@ public struct EngineError: LocalizedError, Equatable, Hashable, Sendable {
         self.gpuDiagnosticMessage = (trimmedGPU?.isEmpty == false) ? trimmedGPU : nil
         self.isPoisoned = isPoisoned || status == .poisoned || status == .internalPanic
         self.isDeviceLost = isDeviceLost
+        self.isCancelled = isCancelled
         self.expectedABIVersion = expectedABIVersion
         self.actualABIVersion = actualABIVersion
     }
@@ -163,6 +166,14 @@ public struct EngineError: LocalizedError, Equatable, Hashable, Sendable {
         EngineError(
             status: .invalidArgument,
             diagnosticMessage: StudioL10n.string("Ya hay una operación de archivo en curso. Espera a que termine antes de iniciar otra.")
+        )
+    }
+
+    public static func operationCancelled() -> EngineError {
+        EngineError(
+            status: .ioError,
+            diagnosticMessage: StudioL10n.string("Exportación cancelada por el usuario."),
+            isCancelled: true
         )
     }
 
@@ -231,42 +242,159 @@ public typealias EngineFailure = EngineError
 
 // MARK: - Off-Main-Thread Serial Engine File I/O Actor
 
-/// Outcome of an off-main-thread serialized engine FFI file operation, capturing thread-local
-/// `engine_last_status()` / `engine_last_error_message()` on the exact worker thread that invoked Rust.
-/// Time-lapse export shared by the synchronous and background paths: the engine replays its undo
-/// history headlessly into PNG frames in a private temporary folder, then `TimelapseMovieWriter`
-/// encodes them to H.264. The open document is never modified.
+/// Thread-safe cancellation flag shared between `@MainActor` Cancel controls (`Esc`/button),
+/// Rust FFI `AvppProgressCallback`, and cooperative `TimelapseMovieWriter` encoding.
+public final class ExportCancellationToken: Sendable {
+    private let cancelledLock = OSAllocatedUnfairLock(initialState: false)
+
+    public init() {}
+
+    public var isCancelled: Bool {
+        cancelledLock.withLock { $0 }
+    }
+
+    public func cancel() {
+        cancelledLock.withLock { $0 = true }
+    }
+}
+
+/// Structured progress snapshot emitted during long-running exports (GPU history replay + H.264 encode).
+public struct ExportProgressUpdate: Equatable, Hashable, Sendable {
+    public enum Phase: Equatable, Hashable, Sendable {
+        case replayingFrames
+        case encodingVideo
+    }
+
+    public let phase: Phase
+    public let completed: Int
+    public let total: Int
+
+    public init(phase: Phase, completed: Int, total: Int) {
+        self.phase = phase
+        self.completed = max(0, completed)
+        self.total = max(1, total)
+    }
+
+    /// Normalized completion fraction in `0.0...1.0` (0%–80% replay frames, 80%–100% H.264 encode).
+    public var fractionCompleted: Double {
+        let ratio = min(max(Double(completed) / Double(total), 0.0), 1.0)
+        switch phase {
+        case .replayingFrames:
+            return ratio * 0.80
+        case .encodingVideo:
+            return 0.80 + ratio * 0.20
+        }
+    }
+}
+
+private final class TimelapseProgressCallbackContext: Sendable {
+    let cancellationToken: ExportCancellationToken?
+    let onProgress: (@Sendable (ExportProgressUpdate) -> Void)?
+
+    init(
+        cancellationToken: ExportCancellationToken?,
+        onProgress: (@Sendable (ExportProgressUpdate) -> Void)?
+    ) {
+        self.cancellationToken = cancellationToken
+        self.onProgress = onProgress
+    }
+}
+
+private let timelapseProgressCTrampoline: @convention(c) (UnsafeMutableRawPointer?, UInt32, UInt32) -> Bool = {
+    rawCtx, done, total in
+    guard let rawCtx else { return true }
+    let ctx = Unmanaged<TimelapseProgressCallbackContext>.fromOpaque(rawCtx).takeUnretainedValue()
+    ctx.onProgress?(
+        ExportProgressUpdate(
+            phase: .replayingFrames,
+            completed: Int(done),
+            total: Int(total)
+        )
+    )
+    return !(ctx.cancellationToken?.isCancelled ?? false)
+}
+
+/// Time-lapse export executed cooperatively on the background `EngineFileIOActor`: the engine
+/// replays its undo history headlessly into PNG frames in a private temporary folder (streaming
+/// progress and cancellation through `AvppProgressCallback`), then `TimelapseMovieWriter` encodes
+/// them atomically to H.264 without touching the open document or any pre-existing target `.mov`.
 enum TimelapseExportRunner {
     /// Longest side of the film (Full HD), kept small enough for fast encoding and sharing.
     static let maxSide: UInt32 = 1920
 
-    struct Run {
+    struct Run: Sendable {
         let engineOK: Bool
         let encodeError: EngineError?
         let frameCount: Int
+        let wasCancelled: Bool
     }
 
-    static func run(handle: OpaquePointer, movieURL: URL, maxSide: UInt32 = maxSide) -> Run {
+    static func runAsync(
+        handleAddress: UInt,
+        movieURL: URL,
+        maxSide: UInt32 = maxSide,
+        cancellationToken: ExportCancellationToken? = nil,
+        onProgress: (@Sendable (ExportProgressUpdate) -> Void)? = nil
+    ) async -> Run {
+        if cancellationToken?.isCancelled == true || Task.isCancelled {
+            return Run(engineOK: false, encodeError: nil, frameCount: 0, wasCancelled: true)
+        }
+        guard let handle = OpaquePointer(bitPattern: handleAddress) else {
+            return Run(engineOK: false, encodeError: nil, frameCount: 0, wasCancelled: false)
+        }
+
         let frames = FileManager.default.temporaryDirectory
             .appendingPathComponent("avpp-timelapse-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: frames) }
 
         var report = AvppTimelapseResultC()
-        let ok = frames.path.withCString { cDir in
-            engine_export_timelapse_frames(handle, cDir, maxSide, nil, nil, &report)
+        let callbackContext = TimelapseProgressCallbackContext(
+            cancellationToken: cancellationToken,
+            onProgress: onProgress
+        )
+        let ok = withExtendedLifetime(callbackContext) {
+            let userCtx = Unmanaged.passUnretained(callbackContext).toOpaque()
+            return frames.path.withCString { cDir in
+                engine_export_timelapse_frames(
+                    handle,
+                    cDir,
+                    maxSide,
+                    timelapseProgressCTrampoline,
+                    userCtx,
+                    &report
+                )
+            }
         }
         guard ok else {
-            return Run(engineOK: false, encodeError: nil, frameCount: 0)
+            let cancelled = (cancellationToken?.isCancelled == true) || Task.isCancelled
+            return Run(engineOK: false, encodeError: nil, frameCount: 0, wasCancelled: cancelled)
         }
+
+        if cancellationToken?.isCancelled == true || Task.isCancelled {
+            return Run(engineOK: true, encodeError: nil, frameCount: Int(report.frame_count), wasCancelled: true)
+        }
+
         do {
-            try TimelapseMovieWriter.encode(
+            try await TimelapseMovieWriter.encode(
                 frameDirectory: frames,
                 frameCount: Int(report.frame_count),
                 width: Int(report.width),
                 height: Int(report.height),
-                to: movieURL
+                to: movieURL,
+                isCancelled: { cancellationToken?.isCancelled ?? false },
+                onProgress: { encoded, total in
+                    onProgress?(
+                        ExportProgressUpdate(
+                            phase: .encodingVideo,
+                            completed: encoded,
+                            total: total
+                        )
+                    )
+                }
             )
-            return Run(engineOK: true, encodeError: nil, frameCount: Int(report.frame_count))
+            return Run(engineOK: true, encodeError: nil, frameCount: Int(report.frame_count), wasCancelled: false)
+        } catch is CancellationError {
+            return Run(engineOK: true, encodeError: nil, frameCount: Int(report.frame_count), wasCancelled: true)
         } catch {
             return Run(
                 engineOK: true,
@@ -274,7 +402,8 @@ enum TimelapseExportRunner {
                     status: .ioError,
                     diagnosticMessage: error.localizedDescription
                 ),
-                frameCount: Int(report.frame_count)
+                frameCount: Int(report.frame_count),
+                wasCancelled: false
             )
         }
     }
@@ -368,7 +497,12 @@ private actor EngineFileIOActor {
         return Self.captureOutcome(ok: ok, handle: handle, fallbackContext: "engine_load_avpp")
     }
 
-    func exportTimelapse(handleAddress: UInt, path: String) -> EngineFileIOOutcome {
+    func exportTimelapse(
+        handleAddress: UInt,
+        path: String,
+        cancellationToken: ExportCancellationToken?,
+        onProgress: (@Sendable (ExportProgressUpdate) -> Void)?
+    ) async -> EngineFileIOOutcome {
         guard let handle = OpaquePointer(bitPattern: handleAddress) else {
             return EngineFileIOOutcome(
                 result: .failure(.engineNotAttached(operation: StudioL10n.string("Exportar time-lapse"))),
@@ -377,7 +511,25 @@ private actor EngineFileIOActor {
                 gpuDiagnostic: nil
             )
         }
-        let run = TimelapseExportRunner.run(handle: handle, movieURL: URL(fileURLWithPath: path))
+        let token = cancellationToken ?? ExportCancellationToken()
+        let run = await withTaskCancellationHandler {
+            await TimelapseExportRunner.runAsync(
+                handleAddress: handleAddress,
+                movieURL: URL(fileURLWithPath: path),
+                cancellationToken: token,
+                onProgress: onProgress
+            )
+        } onCancel: {
+            token.cancel()
+        }
+        if run.wasCancelled {
+            return EngineFileIOOutcome(
+                result: .failure(.operationCancelled()),
+                isPoisoned: engine_is_poisoned(handle),
+                isDeviceLost: engine_is_device_lost(handle),
+                gpuDiagnostic: nil
+            )
+        }
         if let encodeError = run.encodeError {
             return EngineFileIOOutcome(
                 result: .failure(encodeError),
@@ -1701,12 +1853,12 @@ public final class EngineBridge {
         }
         drainStrokeSamples()
         if format.isTimelapse {
-            let run = TimelapseExportRunner.run(handle: handle, movieURL: URL(fileURLWithPath: path))
-            if let encodeError = run.encodeError {
-                lastError = encodeError
-                return .failure(encodeError)
-            }
-            return run.engineOK ? .success(()) : .failure(captureLastError(fallbackStatus: .ioError))
+            let error = EngineError(
+                status: .invalidArgument,
+                diagnosticMessage: StudioL10n.string("La exportación de time-lapse requiere la ruta asíncrona.")
+            )
+            lastError = error
+            return .failure(error)
         }
         let ok = path.withCString { cStr in
             engine_export_image(handle, cStr, format.ffiValue)
@@ -1830,14 +1982,24 @@ public final class EngineBridge {
         return result
     }
 
-    /// Non-blocking off-main-thread PNG/JPEG Display P3/sRGB export returning structured Rust diagnostics.
-    public func exportImageAsync(path: String, format: ExportFormatChoice) async -> Result<Void, EngineError> {
+    /// Non-blocking off-main-thread image, OpenRaster, or time-lapse export returning structured Rust diagnostics.
+    public func exportImageAsync(
+        path: String,
+        format: ExportFormatChoice,
+        cancellationToken: ExportCancellationToken? = nil,
+        onProgress: (@Sendable (ExportProgressUpdate) -> Void)? = nil
+    ) async -> Result<Void, EngineError> {
         if format.isTimelapse {
             return await performSerializedBackgroundIO(
                 operationName: StudioL10n.string("Exportar time-lapse"),
                 clearSamplesBeforeLease: false
             ) { actor, handleAddress in
-                await actor.exportTimelapse(handleAddress: handleAddress, path: path)
+                await actor.exportTimelapse(
+                    handleAddress: handleAddress,
+                    path: path,
+                    cancellationToken: cancellationToken,
+                    onProgress: onProgress
+                )
             }
         }
         let formatFFI = format.ffiValue
