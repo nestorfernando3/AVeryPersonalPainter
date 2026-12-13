@@ -1,13 +1,18 @@
 //! Engine-level CoW stroke undo capture, tile halo expansion, structural snapshot helpers,
 //! and async staging-ring polling/flushing orchestrated over [`crate::stroke_undo::StrokeUndoRecorder`].
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
-use engine_media::{MediumModule, MIXING_TRAY_SIZE};
+use engine_core::ToolKind;
+use engine_media::{
+    MediumModule, CONC_BANK_TILE_BYTES, MIXING_TRAY_SIZE, TILE_FLAG_ACTIVE_WET, UNALLOCATED_SLOT,
+};
 
 use crate::engine::LayerState;
+use crate::history::UndoHistory;
 use crate::snapshot::{
-    CompressedTilePayload, MixingTraySnapshot, StructuralStateSnapshot, TileChannelKey,
+    CompressedTilePayload, MixingTraySnapshot, SnapshotChannel, StructuralStateSnapshot,
+    TileChannelKey,
 };
 use crate::stroke_undo::{to_snapshot_channel, ALL_TILE_CHANNELS};
 use crate::WatercolorEngine;
@@ -131,9 +136,10 @@ impl WatercolorEngine {
         if gw == 0 || gh == 0 || tiles.is_empty() {
             return Vec::new();
         }
+        let total = (gw as usize).saturating_mul(gh as usize);
         let max_tx = gw - 1;
         let max_ty = gh - 1;
-        let mut halo = HashSet::with_capacity(tiles.len().saturating_mul(2));
+        let mut marked = vec![false; total];
         for &ti in tiles {
             let tx = ti % gw;
             let ty = ti / gw;
@@ -145,14 +151,17 @@ impl WatercolorEngine {
             let x1 = (tx + 1).min(max_tx);
             let y1 = (ty + 1).min(max_ty);
             for ny in y0..=y1 {
+                let row = (ny * gw) as usize;
                 for nx in x0..=x1 {
-                    halo.insert(ny * gw + nx);
+                    marked[row + nx as usize] = true;
                 }
             }
         }
-        let mut out: Vec<u32> = halo.into_iter().collect();
-        out.sort_unstable();
-        out
+        marked
+            .into_iter()
+            .enumerate()
+            .filter_map(|(idx, set)| set.then_some(idx as u32))
+            .collect()
     }
 
     pub(crate) fn encode_before_tiles_for_active_stroke(
@@ -211,6 +220,278 @@ impl WatercolorEngine {
 
     pub(crate) fn finalize_active_stroke_undo(&mut self) {
         self.flush_pending_async_undo_blocking();
+    }
+
+    /// Cancel an in-flight stroke (`StrokePhase::Cancel`): discard any queued `pending_dabs`,
+    /// revert every GPU tile already mutated during earlier frames of the cancelled stroke
+    /// (freeing newly allocated channels via CoW empty sentinels), and leave `self.undo_history`
+    /// (both undo and redo stacks) completely untouched.
+    pub(crate) fn cancel_active_stroke_and_revert(&mut self) {
+        self.pending_dabs.clear();
+        self.stroke_pipeline.reset();
+
+        if !self.stroke_undo.is_active() {
+            return;
+        }
+
+        // Flush any earlier completed strokes into the real undo stack first so they remain in
+        // strict FIFO order and are never mixed into the disposable cancel rollback history.
+        if self.stroke_undo.pending_count() > 0 {
+            let gpu = &self.gpu;
+            let mut record_err = |msg: String| gpu.record_error(msg);
+            self.stroke_undo.flush_pending_blocking(
+                &gpu.device,
+                &mut self.undo_history,
+                &mut record_err,
+            );
+        }
+
+        // Resolve the cancelled stroke's CoW delta into a temporary scratch history so
+        // `self.undo_history` (including its redo stack) is never modified.
+        let mut scratch_history = UndoHistory::new(usize::MAX);
+        let layer_tiles = self.stroke_undo.active_layer_id().and_then(|layer_id| {
+            self.layers
+                .iter()
+                .position(|l| l.id == layer_id)
+                .map(|idx| self.layers[idx].medium.tile_pool())
+        });
+        {
+            let gpu = &self.gpu;
+            let mut record_err = |msg: String| gpu.record_error(msg);
+            self.stroke_undo.enqueue_active_stroke_async(
+                &gpu.device,
+                &gpu.queue,
+                layer_tiles,
+                &mut scratch_history,
+                &mut record_err,
+            );
+            self.stroke_undo.flush_pending_blocking(
+                &gpu.device,
+                &mut scratch_history,
+                &mut record_err,
+            );
+        }
+
+        if let Some(delta) = scratch_history.pop_undo() {
+            if let Err(err) = self.apply_undo_state(None, &delta.before_tiles) {
+                self.record_gpu_error(format!(
+                    "failed to revert cancelled stroke '{}': {err}",
+                    delta.label
+                ));
+            }
+        }
+    }
+
+    /// Mark active-layer tiles touched by wet dabs as carrying real wet/settled pigment so CoW
+    /// undo above 64 active tiles captures pigmented washes of any extent without snapshotting
+    /// thousands of unpainted clear-water tiles from `wet_entire_support`.
+    pub(crate) fn mark_wet_pigment_tiles_on_active(&mut self, touched: &[u32]) {
+        if touched.is_empty() || self.brush.tool.is_dry_media() || self.brush.tool.is_masking() {
+            return;
+        }
+        let active_id = self.active_layer().id;
+        let is_clear_water_tool = matches!(
+            self.brush.tool,
+            ToolKind::WaterBrush | ToolKind::AbsorbentSponge
+        );
+        let seeds: Vec<u32> = if !is_clear_water_tool {
+            touched.to_vec()
+        } else {
+            // Clear water / sponge only mobilizes pigment on tiles that already carry settled
+            // or tracked wet pigment.
+            let entries = self.active_layer().medium.tile_pool().entries();
+            let tracked = self.wet_pigment_tiles.get(&active_id);
+            touched
+                .iter()
+                .copied()
+                .filter(|&ti| {
+                    tracked.is_some_and(|set| set.contains(&ti))
+                        || entries
+                            .get(ti as usize)
+                            .is_some_and(|e| e.settled_slots.iter().any(|&s| s != UNALLOCATED_SLOT))
+                })
+                .collect()
+        };
+        if seeds.is_empty() {
+            return;
+        }
+        let halo = self.expand_tiles_with_halo(&seeds);
+        self.wet_pigment_tiles
+            .entry(active_id)
+            .or_default()
+            .extend(halo);
+    }
+
+    /// Snapshot the active layer's currently-active tile mask before `step_simulation_batch` when
+    /// tracking flow expansion from pigmented tiles into newly activated neighbor tiles.
+    /// Returns `None` when no pigmented tiles are tracked or the entire grid is already active
+    /// (zero cost on 4K `wet_entire_support`).
+    pub(crate) fn snapshot_active_mask_for_pigment_flow(&self) -> Option<Vec<bool>> {
+        let active_id = self.active_layer().id;
+        if self
+            .wet_pigment_tiles
+            .get(&active_id)
+            .is_none_or(|set| set.is_empty())
+        {
+            return None;
+        }
+        let pool = self.active_layer().medium.tile_pool();
+        let (gw, gh) = pool.grid_dims();
+        let total = (gw as usize).saturating_mul(gh as usize);
+        let active_tiles = pool.active_tiles();
+        if total == 0 || active_tiles.len() >= total {
+            return None;
+        }
+        let mut mask = vec![false; total];
+        for &ti in active_tiles {
+            if let Some(slot) = mask.get_mut(ti as usize) {
+                *slot = true;
+            }
+        }
+        Some(mask)
+    }
+
+    /// Propagate `wet_pigment_tiles` across a 1-tile neighbor hop into any tile newly activated by
+    /// capillary/advection flow during `step_simulation_batch`, and prune the layer set if all
+    /// wet tiles retired.
+    pub(crate) fn update_wet_pigment_tiles_after_sim(&mut self, prev_active_mask: Option<&[bool]>) {
+        let active_id = self.active_layer().id;
+        let pool = self.active_layer().medium.tile_pool();
+        let active_tiles = pool.active_tiles();
+        if active_tiles.is_empty() {
+            self.wet_pigment_tiles.remove(&active_id);
+            return;
+        }
+        let Some(prev_mask) = prev_active_mask else {
+            return;
+        };
+        let (gw, gh) = pool.grid_dims();
+        if gw == 0 || gh == 0 {
+            return;
+        }
+        let max_tx = gw - 1;
+        let max_ty = gh - 1;
+        let Some(tracked) = self.wet_pigment_tiles.get(&active_id) else {
+            return;
+        };
+        let mut newly_pigmented = Vec::new();
+        for &ti in active_tiles {
+            if prev_mask.get(ti as usize).copied().unwrap_or(false) || tracked.contains(&ti) {
+                continue;
+            }
+            let tx = ti % gw;
+            let ty = ti / gw;
+            if ty >= gh {
+                continue;
+            }
+            let mut touches_pigment = false;
+            'neighbors: for ny in ty.saturating_sub(1)..=(ty + 1).min(max_ty) {
+                for nx in tx.saturating_sub(1)..=(tx + 1).min(max_tx) {
+                    if tracked.contains(&(ny * gw + nx)) {
+                        touches_pigment = true;
+                        break 'neighbors;
+                    }
+                }
+            }
+            if touches_pigment {
+                newly_pigmented.push(ti);
+            }
+        }
+        if !newly_pigmented.is_empty() {
+            self.wet_pigment_tiles
+                .entry(active_id)
+                .or_default()
+                .extend(newly_pigmented);
+        }
+    }
+
+    /// Record tiles from a pre-`wet_entire_support` snapshot that already held genuine non-zero
+    /// `WetBank`/`SettledBank` pigment (ignoring all-zero banks from earlier `wet_entire_support`).
+    pub(crate) fn mark_rewetted_pigment_tiles_from_snapshot(
+        &mut self,
+        layer_id: u64,
+        before_tiles: &BTreeMap<TileChannelKey, CompressedTilePayload>,
+    ) {
+        if before_tiles.is_empty() {
+            return;
+        }
+        let zero_lz4 = zero_conc_bank_lz4();
+        let mut seeds = Vec::new();
+        for (key, payload) in before_tiles {
+            if key.layer_id != layer_id {
+                continue;
+            }
+            if !matches!(
+                key.channel,
+                SnapshotChannel::WetBank(_) | SnapshotChannel::SettledBank(_)
+            ) {
+                continue;
+            }
+            if let Some(lz4) = payload.lz4_bytes.as_deref() {
+                if conc_bank_lz4_has_nonzero_pigment(lz4, &zero_lz4) {
+                    seeds.push(key.tile_idx);
+                }
+            }
+        }
+        if !seeds.is_empty() {
+            let halo = self.expand_tiles_with_halo(&seeds);
+            self.wet_pigment_tiles
+                .entry(layer_id)
+                .or_default()
+                .extend(halo);
+        }
+    }
+
+    /// Prune tiles that are no longer active wet from `wet_pigment_tiles[layer_id]`.
+    pub(crate) fn prune_inactive_wet_pigment_tiles(&mut self, layer_id: u64, layer_idx: usize) {
+        let entries = self.layers[layer_idx].medium.tile_pool().entries();
+        if let Some(set) = self.wet_pigment_tiles.get_mut(&layer_id) {
+            set.retain(|&ti| {
+                entries
+                    .get(ti as usize)
+                    .is_some_and(|e| (e.flags & TILE_FLAG_ACTIVE_WET) != 0)
+            });
+            if set.is_empty() {
+                self.wet_pigment_tiles.remove(&layer_id);
+            }
+        }
+    }
+}
+
+/// Precomputed LZ4 payload of an all-zero 32 KiB `WetBank`/`SettledBank` tile so clear-water
+/// tiles preallocated by `wet_entire_support` skip decompression in O(1).
+pub(crate) fn zero_conc_bank_lz4() -> Vec<u8> {
+    lz4_flex::compress_prepend_size(&vec![0u8; CONC_BANK_TILE_BYTES as usize])
+}
+
+/// Returns `true` if a raw `f16` concentration bank tile contains any non-zero pigment mass
+/// (ignoring signed zero `-0.0` bit patterns).
+pub(crate) fn conc_bank_has_nonzero_pigment(raw: &[u8]) -> bool {
+    let (chunks, rem) = raw.as_chunks::<8>();
+    for c in chunks {
+        let w = u64::from_ne_bytes(*c);
+        if (w & 0x7FFF_7FFF_7FFF_7FFF) != 0 {
+            return true;
+        }
+    }
+    for c in rem.as_chunks::<2>().0 {
+        let h = u16::from_le_bytes(*c);
+        if (h & 0x7FFF) != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Returns `true` if an LZ4-compressed `WetBank`/`SettledBank` tile contains any non-zero pigment,
+/// short-circuiting immediately when the payload matches `zero_bank_lz4`.
+pub(crate) fn conc_bank_lz4_has_nonzero_pigment(lz4_bytes: &[u8], zero_bank_lz4: &[u8]) -> bool {
+    if lz4_bytes == zero_bank_lz4 {
+        return false;
+    }
+    match lz4_flex::decompress_size_prepended(lz4_bytes) {
+        Ok(raw) => conc_bank_has_nonzero_pigment(&raw),
+        Err(_) => false,
     }
 }
 
@@ -324,5 +605,33 @@ mod tests {
         // Modified channel carries both before and after payloads.
         assert_eq!(diff_before.get(&k_modified), Some(&payload(20)));
         assert_eq!(diff_after.get(&k_modified), Some(&payload(21)));
+    }
+
+    #[test]
+    fn conc_bank_nonzero_detector_ignores_positive_and_negative_zero_and_detects_pigment() {
+        use engine_media::CONC_BANK_TILE_BYTES;
+
+        use super::{
+            conc_bank_has_nonzero_pigment, conc_bank_lz4_has_nonzero_pigment, zero_conc_bank_lz4,
+        };
+
+        let zero_lz4 = zero_conc_bank_lz4();
+        assert!(!conc_bank_lz4_has_nonzero_pigment(&zero_lz4, &zero_lz4));
+
+        // All signed negative zero (-0.0 = 0x8000 in f16) must still report zero pigment.
+        let mut neg_zero = vec![0u8; CONC_BANK_TILE_BYTES as usize];
+        for pair in neg_zero.as_chunks_mut::<2>().0 {
+            *pair = 0x8000u16.to_le_bytes();
+        }
+        assert!(!conc_bank_has_nonzero_pigment(&neg_zero));
+        let neg_zero_lz4 = lz4_flex::compress_prepend_size(&neg_zero);
+        assert!(!conc_bank_lz4_has_nonzero_pigment(&neg_zero_lz4, &zero_lz4));
+
+        // A single non-zero f16 pixel (0.25 = 0x3400) must be detected.
+        let mut with_pigment = vec![0u8; CONC_BANK_TILE_BYTES as usize];
+        with_pigment[1024..1026].copy_from_slice(&0x3400u16.to_le_bytes());
+        assert!(conc_bank_has_nonzero_pigment(&with_pigment));
+        let pigment_lz4 = lz4_flex::compress_prepend_size(&with_pigment);
+        assert!(conc_bank_lz4_has_nonzero_pigment(&pigment_lz4, &zero_lz4));
     }
 }
