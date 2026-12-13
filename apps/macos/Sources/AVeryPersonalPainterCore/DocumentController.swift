@@ -299,7 +299,7 @@ public struct StudioErrorAlertState: Identifiable, Equatable, Sendable {
             case .export:
                 self.actions = [.saveAs, .retry, .cancel]
             case .recovery:
-                self.actions = [.discardRecovery, .cancel]
+                self.actions = [.retry, .discardRecovery, .cancel]
             case .engineHealth:
                 self.actions = [.recreateEngine, .cancel]
             }
@@ -413,6 +413,9 @@ public final class DocumentController {
 
     @ObservationIgnored
     private var autosaveTask: Task<Void, Never>?
+
+    @ObservationIgnored
+    private var pendingOpenTask: Task<Void, Never>?
 
     @ObservationIgnored
     private var pendingRecoveryURL: URL? = nil
@@ -608,11 +611,18 @@ public final class DocumentController {
     public func handleEngineAttached() {
         startAutosaveLoop()
 
-        if !pendingOpenDocumentURLs.isEmpty {
-            let queued = pendingOpenDocumentURLs
-            pendingOpenDocumentURLs.removeAll()
-            for url in queued where url.pathExtension.lowercased() == "avpp" {
-                _ = loadDocument(from: url)
+        let queuedAvpp = pendingOpenDocumentURLs.filter {
+            $0.isFileURL && $0.pathExtension.lowercased() == "avpp"
+        }
+        pendingOpenDocumentURLs.removeAll()
+
+        // ADR-0007: single window, single open document. Open only the latest requested `.avpp`
+        // asynchronously off `@MainActor` instead of blocking launch in a synchronous loop.
+        if let targetURL = queuedAvpp.last {
+            pendingOpenTask?.cancel()
+            pendingOpenTask = Task { @MainActor [weak self] in
+                guard let self, !Task.isCancelled else { return }
+                _ = await self.loadDocumentAsync(from: targetURL)
             }
         } else if let candidateURL = autosaveManager.activeRecoverySnapshotURL {
             pendingRecoveryURL = candidateURL
@@ -921,6 +931,9 @@ public final class DocumentController {
     private func handleRecoveryResult(_ result: Result<Void, EngineError>, recoveryURL: URL) {
         switch result {
         case .success:
+            if case .recovery = pendingErrorAlert?.context {
+                pendingErrorAlert = nil
+            }
             currentDocumentURL = nil
             autosaveManager.bindToDocument(url: nil)
             restoredRecoveryURL = recoveryURL
@@ -935,10 +948,19 @@ public final class DocumentController {
                 StudioL10n.string("Guarda tu obra con ⌘S")
             )
         case .failure(let error):
-            autosaveManager.clearSnapshot(at: recoveryURL)
-            pendingRecoveryURL = nil
-            isRecoveryBannerVisible = false
-            recoveryTimestamp = nil
+            // Never delete a crash-recovery snapshot on a restore failure: transient GPU,
+            // engine-poison, or I/O errors must leave the `.avpp` intact on disk so the artist
+            // can retry or recreate the graphics engine, and only delete on explicit discard
+            // or once the restored artwork is safely saved/closed.
+            if FileManager.default.fileExists(atPath: recoveryURL.path) {
+                pendingRecoveryURL = recoveryURL
+                recoveryTimestamp = autosaveManager.recoveryTimestamp(for: recoveryURL) ?? recoveryTimestamp
+                isRecoveryBannerVisible = true
+            } else {
+                pendingRecoveryURL = nil
+                recoveryTimestamp = nil
+                isRecoveryBannerVisible = false
+            }
             reportError(error, context: .recovery(url: recoveryURL))
         }
     }
@@ -957,6 +979,8 @@ public final class DocumentController {
 
     public func prepareForCleanTermination() {
         stopAutosaveLoop()
+        pendingOpenTask?.cancel()
+        pendingOpenTask = nil
         autosaveManager.clearRecovery()
         if let restoredURL = restoredRecoveryURL {
             autosaveManager.clearSnapshot(at: restoredURL)
