@@ -360,6 +360,13 @@ impl WatercolorEngine {
     pub fn can_redo(&self) -> bool {
         self.undo_history.can_redo()
     }
+
+    /// Configure the CoW LZ4 undo history RAM budget ceiling (bytes) and immediately enforce
+    /// FIFO eviction on oldest undo entries (always retaining at least the newest step).
+    pub fn set_undo_budget_bytes(&mut self, budget_bytes: usize) {
+        self.undo_history.set_budget_bytes(budget_bytes);
+        self.refresh_telemetry(self.target_sim_hz());
+    }
 }
 
 #[cfg(test)]
