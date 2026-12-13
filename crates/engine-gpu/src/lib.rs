@@ -15,7 +15,7 @@ pub mod snapshot;
 mod stroke_undo;
 mod viewport;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use engine_core::{
@@ -245,6 +245,10 @@ pub struct WatercolorEngine {
     pub(crate) pending_tray_undo: Option<StructuralStateSnapshot>,
     pub(crate) undo_history: UndoHistory,
     pub(crate) stroke_undo: StrokeUndoRecorder,
+    /// Per-layer tiles holding real wet/settled pigment (excluding pure clear water from
+    /// `wet_entire_support`). Used to capture pigmented washes of any size (`> 64` active tiles)
+    /// without bloating 4K pre-wetted brushstroke undo deltas with unpainted clear-water tiles.
+    pub(crate) wet_pigment_tiles: HashMap<u64, HashSet<u32>>,
 
     pub(crate) compositor: SpectralCompositor,
     pub(crate) viewport_renderer: ViewportRenderer,
