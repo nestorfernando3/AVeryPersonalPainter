@@ -120,3 +120,27 @@ Añadido el 2026-12-11 tras corregir la degradación a 30 Hz (`plan_sim_steps`).
 | Después (1 subpaso por paso, sin deuda) | 52,1 / 18,2 ms | 77,0 / 34,8 ms | 120,7 / 37,4 ms |
 
 > **Advertencia de medición:** las dos parejas A/B se tomaron con la máquina cargada (*load average* entre 8 y 13), y la segunda pasada de «después» coincidió con una ventana más tranquila (`sim_and_composite_2k_30steps` volvió a `9,38 ms`, su valor de referencia). La dirección es consistente en ambas parejas, sobre todo en p95, pero las cifras absolutas deben repetirse en un equipo en reposo.
+
+---
+
+## Línea base limpia post-Ciclos 1–3 y canal de reserva (`12cb06a`, 2026-12-13)
+
+Medición en reposo sobre el mismo Apple M4 Pro (24 GB, macOS `aarch64`, `rustc 1.100.1`, `cargo run --release --locked -p engine-gpu --example perf_bench`) tras integrar el fluido de enmascarar ([ADR-0009](./adr/0009-masking-fluid-reserve-channel.md)), la exportación `.ora` ([ADR-0008](./adr/0008-layered-openraster-export-in-context-layer-filters.md)), la calibración real del relieve de los 4 soportes (`BL-017`) y las correcciones de integridad/FFI/física de los Ciclos 1–3 (`docs/agentes/ESTADO.md`):
+
+| Benchmark | Lienzo | Iters | Total (ms) | Media / iter (ms) | Salida / Memoria | Notas |
+| --- | --- | ---: | ---: | ---: | --- | --- |
+| `cpu_paper_synthesis_1024` | `1024×1024` | 3 | 58.81 | **19.60** | — | `ProceduralColdPressSupport::generate` (CPU paralelo) |
+| `startup_2k_headless_cold` | `2048×2048` | 1 | 1,480.06 | **1,480.06** | `91.90 MiB` VRAM | Primer arranque (compilación inicial Metal) |
+| `startup_2k_headless_warm` | `2048×2048` | 1 | 71.43 | **71.43** | `91.90 MiB` VRAM | Caché Metal caliente |
+| `stroke_ingest_and_sim_2k_60f` | `2048×2048` | 60 | 227.91 | **3.80** | `483` tiles · `647.72 MiB` VRAM | 4 bancos + *tracking* `wet_pigment_tiles` + canal de máscara en shaders |
+| `sim_and_composite_2k_30steps` | `2048×2048` | 30 | 363.52 | **12.12** | `198` tiles · `679.72 MiB` VRAM | Objetivo prioritario `BL-001a` / `BL-001b` (`< 8,3 ms`/paso) |
+| `paint_4k_zoomed_out_30f` | `4096×4096` | 30 | 34.23 | **1.14** | `423` tiles · `383.08 MiB` VRAM | Zoom `0.35×` + *mipmaps* incrementales |
+| `sim_4k_full_wet_120f` | `4096×4096` | 120 | 3,621.39 | **30.18** | `4096` tiles · `1,409.81 MiB` VRAM | 60 Hz pantalla / 30 Hz sim · **`p50 47.83 ms`, `p95 67.91 ms`** (sync) |
+| `dry_instantly_4k_full_wet` | `4096×4096` | 1 | 3,217.50 | **3,217.50** | `4096 → 0` tiles · `1,089.81 MiB` VRAM | Objetivo prioritario `BL-020` (capturas CoW paralelas in-place) |
+| `avpp_save_4k` | `4096×4096` | 1 | 122.21 | **122.21** | `20.31 MiB` | `.avpp` v2 atómico + LZ4 paralelo |
+| `avpp_load_4k` | `4096×4096` | 1 | 331.10 | **331.10** | `20.31 MiB` · `969.81 MiB` VRAM | Objetivo prioritario `BL-020` (evitar doble pico VRAM en capas inactivas) |
+| `export_4k_png8_display_p3` | `4096×4096` | 1 | 114.17 | **114.17** | `19.24 MiB` | PNG 8-bit Display P3 + ICC paralelo |
+| `export_4k_png16_display_p3` | `4096×4096` | 1 | 167.01 | **167.01** | `73.93 MiB` | PNG 16-bit Display P3 + ICC paralelo |
+| `export_4k_jpeg_srgb` | `4096×4096` | 1 | 123.19 | **123.19** | `2.13 MiB` | JPEG sRGB perceptual OKLCh (calidad 95) |
+
+> **Lectura directa para la siguiente fase (Nivel 4 · Rendimiento):** tras añadir el canal de máscara (`ADR-0009`) y el relieve calibrado (`BL-017`), `sim_and_composite_2k_30steps` se sitúa en **`12,12 ms`/paso** (`198` *tiles* activos) y `dry_instantly_4k_full_wet` en **`3.217,5 ms`**, lo que confirma la alta rentabilidad de los hallazgos abiertos `BL-001a` (eliminar ~284 KiB/tile/paso redundantes en `fluid_half.wgsl`, atajo `has_mask` cuando no hay reserva y guardia temprana multibanco), `BL-001b` (`TIMESTAMP_QUERY` por pase) y `BL-020` (capturas CoW paralelas in-place y carga `.avpp` directa a `PagedLayerArchive`).
