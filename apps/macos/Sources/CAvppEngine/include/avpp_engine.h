@@ -554,6 +554,25 @@ typedef struct EngineTelemetryC {
 } EngineTelemetryC;
 
 /**
+ * Physical and colorimetric metadata for one custom document pigment slot (`14` or `15`).
+ * `preview_r/g/b` are transfer-encoded Display P3 values in `[0.0, 1.0]`.
+ * `opacity` holds an `AvppCustomOpacityLevel` discriminant (`0 = Transparent`, `1 = SemiOpaque`, `2 = Opaque`).
+ */
+typedef struct AvppCustomPigmentMetaC {
+    uint32_t slot;
+    float preview_r;
+    float preview_g;
+    float preview_b;
+    uint32_t opacity;
+    float granulation;
+    float staining;
+    float transparency;
+    bool defined;
+    uint8_t _pad[3];
+    uint8_t name[64];
+} AvppCustomPigmentMetaC;
+
+/**
  * Zero-copy 40-byte aligned stylus/mouse sample matching Issue #13 contract.
  */
 typedef struct StrokeSampleC {
@@ -1038,6 +1057,21 @@ struct AvppSampledRecipeC engine_sample_canvas_physical(struct AvppEngine *engin
  * `engine` must be null or a valid pointer to `AvppEngine`.
  */
 struct EngineTelemetryC engine_get_telemetry(const struct AvppEngine *engine);
+
+/**
+ * Query custom pigment metadata for slot `14` or `15` on the active document.
+ *
+ * Returns `true` when the query succeeds (even if the slot is currently empty, in which case
+ * `out_meta->defined` is `false`). Returns `false` and sets `engine_last_status()` on a null or
+ * invalid handle, out-of-range `slot` (expected `14` or `15`), or null/misaligned `out_meta`.
+ *
+ * # Safety
+ * `engine` must be null or a valid live `AvppEngine` pointer; `out_meta` must be null or point
+ * to properly aligned writable storage for `AvppCustomPigmentMetaC`.
+ */
+bool engine_get_custom_pigment(const struct AvppEngine *engine,
+                               uint32_t slot,
+                               struct AvppCustomPigmentMetaC *out_meta);
 
 /**
  * Set stroke stabilization mode (Direct 1€ Filter vs. Smooth Circular).
