@@ -1111,6 +1111,10 @@ impl SparseTileManager {
     pub fn new(device: &wgpu::Device, canvas_width: u32, canvas_height: u32) -> Self {
         let (grid_w, grid_h) = tile_grid_dims(canvas_width, canvas_height);
         let total = (grid_w * grid_h) as usize;
+        debug_assert!(
+            total <= 4096,
+            "SparseTileManager total tiles ({total}) exceeds TileBitset capacity (4096)"
+        );
         let entries = vec![GpuTileEntry::default(); total];
 
         let tile_table_buffer = device.create_buffer(&wgpu::BufferDescriptor {

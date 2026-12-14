@@ -1160,9 +1160,11 @@ impl WatercolorMedium {
         queue.write_buffer(&self.dab_sim_uniform_buffer, 0, bytes);
     }
 
-    /// Command-stream-ordered upload via a persistent `COPY_SRC | COPY_DST` ring buffer so
-    /// multiple `apply_dabs` or `step_simulation` calls encoded into the SAME `CommandEncoder`
-    /// never overwrite each other AND incur ZERO per-step / per-dab `MTLBuffer` allocations!
+    /// Command-stream-ordered upload via a bump-allocated `COPY_SRC | COPY_DST` staging chunk.
+    /// Each chunk is written monotonically and rotated to a fresh buffer upon exhaustion so
+    /// `queue.write_buffer` (which runs prior to unsubmitted `CommandEncoder` execution) can NEVER
+    /// clobber earlier bytes encoded into the same `CommandEncoder`, while amortizing allocations
+    /// across hundreds to thousands of step/dab uploads (~256 KiB per chunk).
     fn encode_ring_upload(
         &mut self,
         device: &wgpu::Device,
@@ -1176,7 +1178,7 @@ impl WatercolorMedium {
             return;
         }
         let aligned_len = (data.len() as u64 + 3) & !3;
-        if aligned_len > self.upload_ring_size {
+        if self.upload_ring_cursor.saturating_add(aligned_len) > self.upload_ring_size {
             let new_size = aligned_len.next_power_of_two().max(UPLOAD_RING_INITIAL_BYTES);
             self.upload_ring_buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("watercolor_upload_ring"),
@@ -1185,9 +1187,6 @@ impl WatercolorMedium {
                 mapped_at_creation: false,
             });
             self.upload_ring_size = new_size;
-            self.upload_ring_cursor = 0;
-        }
-        if self.upload_ring_cursor + aligned_len > self.upload_ring_size {
             self.upload_ring_cursor = 0;
         }
         let src_offset = self.upload_ring_cursor;
@@ -3980,5 +3979,89 @@ mod tests {
             "only pigmented tiles should allocate DryRt (got {} of 16)",
             stats_after_pigment_dry.dry_rt_tiles
         );
+    }
+
+    #[test]
+    fn encode_ring_upload_wrap_within_single_encoder_preserves_earlier_writes() {
+        let (device, queue) = create_headless_device();
+        let support = ProceduralColdPressSupport::generate(
+            256,
+            SupportDescriptor::cold_press_cotton(2048.0 / 260.0, 0x51A7_E90D),
+        );
+        let catalog = PigmentCatalog::v1_full();
+        let mut medium = WatercolorMedium::new(
+            &device,
+            &queue,
+            256,
+            256,
+            &support,
+            &catalog,
+            WatercolorSimParams::default(),
+        );
+
+        let dst_a = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ring_test_dst_a"),
+            size: 128,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let dst_b = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ring_test_dst_b"),
+            size: UPLOAD_RING_INITIAL_BYTES,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let rb_a = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ring_test_rb_a"),
+            size: 128,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let rb_b = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ring_test_rb_b"),
+            size: 128,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+
+        let payload_a = vec![0xAAu8; 128];
+        let payload_b = vec![0x55u8; UPLOAD_RING_INITIAL_BYTES as usize];
+
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("ring_wrap_single_encoder"),
+        });
+        // Upload 1 writes 128 B at offset 0 of the initial ring buffer.
+        medium.encode_ring_upload(&device, &queue, &mut enc, &dst_a, 0, &payload_a);
+        // Upload 2 has size == UPLOAD_RING_INITIAL_BYTES, forcing rotation inside the SAME encoder.
+        medium.encode_ring_upload(&device, &queue, &mut enc, &dst_b, 0, &payload_b);
+        enc.copy_buffer_to_buffer(&dst_a, 0, &rb_a, 0, 128);
+        enc.copy_buffer_to_buffer(&dst_b, 0, &rb_b, 0, 128);
+        queue.submit(Some(enc.finish()));
+
+        let read_128 = |buf: &wgpu::Buffer| -> Vec<u8> {
+            let slice = buf.slice(..);
+            let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let flag = done.clone();
+            slice.map_async(wgpu::MapMode::Read, move |res| {
+                res.expect("map ring test readback");
+                flag.store(true, std::sync::atomic::Ordering::Release);
+            });
+            while !done.load(std::sync::atomic::Ordering::Acquire) {
+                let _ = device.poll(wgpu::PollType::Wait {
+                    submission_index: None,
+                    timeout: None,
+                });
+            }
+            let out = slice.get_mapped_range().expect("mapped ring readback range").to_vec();
+            buf.unmap();
+            out
+        };
+
+        assert_eq!(
+            read_128(&rb_a),
+            payload_a,
+            "rotating the upload ring inside one CommandEncoder must not clobber earlier uploads"
+        );
+        assert_eq!(read_128(&rb_b), &payload_b[..128]);
     }
 }
