@@ -91,17 +91,11 @@ var<workgroup> sh_h: array<f32, 100>;
 var<workgroup> sh_vel: array<vec2<f32>, 36>;
 var<workgroup> sh_seal: array<u32, 100>;
 
-struct FaceHydro {
-    // mode: 0 = dry/no-link, 1 = interior link, 2 = outside canvas drain
-    mode: u32,
-    v_base: f32,
-    valley_slope: f32,
-    diff_factor: f32,
-    diff_cap: f32,
-    cap_in: f32,
-    cap_out: f32,
-    outside_rate: f32,
-};
+// Compact 3-float face hydrodynamics (12 live registers total across all 4 faces vs 32!):
+//   .z < -1.5 (-2.0): outside-canvas drain (`outside_rate` stored in `.x`)
+//   .z < -0.5 (-1.0): dry / sealed / wall (zero flux)
+//   .z >= 0.0       : interior link (`x = v_base`, `y = valley_slope`, `z = diff_factor`)
+// Uniform per-step CFL caps (`diff_cap`, `cap_in`, `cap_out`) are computed once from `sim`.
 
 fn read_full_fast_m(
     px: i32,
@@ -134,7 +128,7 @@ fn read_full_fast_m(
     }
     let px_idx = full_tile_px_idx(slot, ux, uy);
     let w = fluid_water_f32_src[px_idx];
-    let zword = fluid_full_src[px_idx * 2u + 1u];
+    let zword = fluid_full_src[px_idx];
     if (w.x <= 0.0 && w.y <= 0.0 && zword == 0u) {
         return vec4<f32>(0.0);
     }
@@ -259,6 +253,34 @@ fn sample_vel_shared_m(px: i32, py: i32, base_hx: i32, base_hy: i32) -> vec2<f32
     return mix(mix(v00, v10, f.x), mix(v01, v11, f.x), f.y);
 }
 
+fn sample_vel_shared_x_m(px: i32, py: i32, base_hx: i32, base_hy: i32) -> f32 {
+    let hp = vec2<f32>(f32(px) + 0.5, f32(py) + 0.5) * 0.5 - vec2<f32>(0.5);
+    let i0 = vec2<i32>(floor(hp));
+    let f = fract(hp);
+    let sx = u32(i0.x - base_hx);
+    let sy = u32(i0.y - base_hy);
+    let row0 = sy * 6u + sx;
+    return mix(
+        mix(sh_vel[row0].x, sh_vel[row0 + 1u].x, f.x),
+        mix(sh_vel[row0 + 6u].x, sh_vel[row0 + 7u].x, f.x),
+        f.y,
+    );
+}
+
+fn sample_vel_shared_y_m(px: i32, py: i32, base_hx: i32, base_hy: i32) -> f32 {
+    let hp = vec2<f32>(f32(px) + 0.5, f32(py) + 0.5) * 0.5 - vec2<f32>(0.5);
+    let i0 = vec2<i32>(floor(hp));
+    let f = fract(hp);
+    let sx = u32(i0.x - base_hx);
+    let sy = u32(i0.y - base_hy);
+    let row0 = sy * 6u + sx;
+    return mix(
+        mix(sh_vel[row0].y, sh_vel[row0 + 1u].y, f.x),
+        mix(sh_vel[row0 + 6u].y, sh_vel[row0 + 7u].y, f.x),
+        f.y,
+    );
+}
+
 fn compute_face_hydro(
     ff_p: vec4<f32>,
     h_p: f32,
@@ -270,20 +292,20 @@ fn compute_face_hydro(
     dt: f32,
     is_outside_canvas: bool,
     is_unallocated_fluid_wall: bool,
-) -> FaceHydro {
+) -> vec3<f32> {
     if (is_unallocated_fluid_wall) {
-        return FaceHydro(0u, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        return vec3<f32>(0.0, 0.0, -1.0);
     }
     let step_scale = dt * REF_SIM_HZ;
     let v_face = v_face_px_per_sec * dt;
 
     if (is_outside_canvas) {
         let out_rate = clamp(v_face + max(grav_align, 0.0) * (0.30 * step_scale), 0.0, min(0.22 * step_scale, 0.22)) * smoothstep(0.02, 0.15, ff_p.x);
-        return FaceHydro(2u, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, out_rate);
+        return vec3<f32>(out_rate, 0.0, -2.0);
     }
     let wet_link = min(smoothstep(0.015, 0.10, ff_p.z), smoothstep(0.015, 0.10, ff_q.z));
     if (wet_link < 0.001) {
-        return FaceHydro(0u, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        return vec3<f32>(0.0, 0.0, -1.0);
     }
     let film_p = smoothstep(0.015, 0.16, ff_p.x + ff_p.y * 0.35);
     let film_q = smoothstep(0.015, 0.16, ff_q.x + ff_q.y * 0.35);
@@ -293,52 +315,49 @@ fn compute_face_hydro(
     let v_edge = 0.74 * step_scale * sim.edge_darkening_strength * (ff_q.w - ff_p.w);
     let backrun_tooth = 1.38 - 0.78 * h_mid;
     let v_backrun = 1.15 * step_scale * sim.backrun_strength * (ff_p.x - ff_q.x) * film_link * backrun_tooth;
-    let valley_mid = clamp(1.0 - h_mid, 0.0, 1.0);
-    let v_grav_out = max(grav_align, 0.0) * (0.95 + 0.60 * valley_mid) * smoothstep(0.05, 0.24, ff_p.x) * step_scale;
-    let v_grav_in = max(-grav_align, 0.0) * (0.95 + 0.60 * valley_mid) * smoothstep(0.05, 0.24, ff_q.x) * step_scale;
-    let v_slope = (h_p - h_q) * (0.28 * grav_mag * film_link * step_scale);
-    let v_base = (v_face + v_edge + v_backrun + v_slope + v_grav_out - v_grav_in) * wet_link;
-
+    var v_grav = 0.0;
+    if (grav_mag > 0.0001) {
+        let valley_mid = clamp(1.0 - h_mid, 0.0, 1.0);
+        let v_grav_out = max(grav_align, 0.0) * (0.95 + 0.60 * valley_mid) * smoothstep(0.05, 0.24, ff_p.x) * step_scale;
+        let v_grav_in = max(-grav_align, 0.0) * (0.95 + 0.60 * valley_mid) * smoothstep(0.05, 0.24, ff_q.x) * step_scale;
+        let v_slope = (h_p - h_q) * (0.28 * grav_mag * film_link * step_scale);
+        v_grav = v_slope + v_grav_out - v_grav_in;
+    }
+    let v_base = (v_face + v_edge + v_backrun + v_grav) * wet_link;
     let valley_slope = (h_p - h_q) * (0.34 * sim.granulation_strength * film_link * wet_link * step_scale);
-    let is_tilted = grav_mag > 0.10;
-    let is_diag_tilt = abs(sim.gravity.x) > 0.15 && abs(sim.gravity.y) > 0.15;
-    let base_cap_60 = select(0.185, select(0.13, 0.12, is_diag_tilt), is_tilted);
-    let down_cap_60 = select(0.36, 0.27, is_diag_tilt);
-    let cap_out_60 = select(base_cap_60, down_cap_60, grav_align > 0.15);
-    let cap_in_60 = select(base_cap_60, down_cap_60, grav_align < -0.15);
-    let cap_out = min(cap_out_60 * step_scale, cap_out_60);
-    let cap_in = min(cap_in_60 * step_scale, cap_in_60);
 
     let deep_wet = min(smoothstep(0.20, 0.52, ff_p.x), smoothstep(0.20, 0.52, ff_q.x));
     let diff_base = mix(0.105, 0.135, deep_wet) * step_scale;
     let diff_factor = diff_base * film_link * wet_link;
-    let diff_cap = min(0.135 * step_scale, 0.135);
-    return FaceHydro(1u, v_base, valley_slope, diff_factor, diff_cap, cap_in, cap_out, 0.0);
+    return vec3<f32>(v_base, valley_slope, diff_factor);
 }
 
 fn eval_bank_face_flux(
-    fh: FaceHydro,
+    fh: vec3<f32>,
     c_p: vec4<f32>,
     c_q: vec4<f32>,
     diff_rates: vec4<f32>,
     gran_drift_rates: vec4<f32>,
+    cap_in: f32,
+    cap_out: f32,
+    diff_cap: f32,
     is_bank_wall: bool,
 ) -> vec4<f32> {
-    if (is_bank_wall || fh.mode == 0u) {
+    if (is_bank_wall || (fh.z < -0.5 && fh.z > -1.5)) {
         return vec4<f32>(0.0);
     }
-    if (fh.mode == 2u) {
-        return c_p * fh.outside_rate;
+    if (fh.z < -1.5) {
+        return c_p * fh.x;
     }
     let v_slot = clamp(
-        vec4<f32>(fh.v_base) + gran_drift_rates * fh.valley_slope,
-        vec4<f32>(-fh.cap_in),
-        vec4<f32>(fh.cap_out),
+        vec4<f32>(fh.x) + gran_drift_rates * fh.y,
+        vec4<f32>(-cap_in),
+        vec4<f32>(cap_out),
     );
     let adv = max(v_slot, vec4<f32>(0.0)) * c_p + min(v_slot, vec4<f32>(0.0)) * c_q;
-    let d_coeff = clamp(diff_rates * fh.diff_factor, vec4<f32>(0.0), vec4<f32>(fh.diff_cap));
+    let d_coeff = clamp(diff_rates * fh.z, vec4<f32>(0.0), vec4<f32>(diff_cap));
     let diff = d_coeff * (c_p - c_q);
-    return clamp(adv + diff, -fh.cap_in * c_q, fh.cap_out * c_p);
+    return clamp(adv + diff, -cap_in * c_q, cap_out * c_p);
 }
 
 @compute @workgroup_size(8, 8, 1)
@@ -400,15 +419,34 @@ fn pigment_transport_multi_step(
     let base_hx = i32((tx * TILE_SIZE + wg_lx) >> 1u) - 1;
     let base_hy = i32((ty * TILE_SIZE + wg_ly) >> 1u) - 1;
 
+    // Precompute cooperative 32-pixel border halo coordinates for threads `tid < 32u`.
+    var halo_sx = 0u;
+    var halo_sy = 0u;
+    if (tid < 32u) {
+        let side = tid >> 3u;
+        let k = tid & 7u;
+        if (side == 0u) {
+            halo_sx = 0u; halo_sy = k + 1u;
+        } else if (side == 1u) {
+            halo_sx = 9u; halo_sy = k + 1u;
+        } else if (side == 2u) {
+            halo_sx = k + 1u; halo_sy = 0u;
+        } else {
+            halo_sx = k + 1u; halo_sy = 9u;
+        }
+    }
+    let halo_s_idx = halo_sy * 10u + halo_sx;
+    let halo_gx = base_px + i32(halo_sx);
+    let halo_gy = base_py + i32(halo_sy);
+
     // Phase 0: Scan active banks for ANY wet or settled pigment BEFORE fetching `sh_ff`,
-    // `sh_h` (288 tex fetches/wg), `sh_vel`, `sh_seal`, or running `compute_face_hydro`.
-    // Also caches per-bank `settled_conc` raw words in registers to avoid reading them twice.
-    var settled_words_all = array<vec2<u32>, 4>(
-        vec2<u32>(0u, 0u),
-        vec2<u32>(0u, 0u),
-        vec2<u32>(0u, 0u),
-        vec2<u32>(0u, 0u),
-    );
+    // `sh_h`, `sh_vel`, `sh_seal`, or running `compute_face_hydro`.
+    // Uses 4 scalar `vec2<u32>` locals (`wc0..wc3`) — ZERO dynamically indexed local arrays
+    // (eliminates Metal thread-local stack spills!) and ZERO interior re-reads in Phase 2!
+    var wc0 = vec2<u32>(0u, 0u);
+    var wc1 = vec2<u32>(0u, 0u);
+    var wc2 = vec2<u32>(0u, 0u);
+    var wc3 = vec2<u32>(0u, 0u);
     if (has_tile) {
         for (var bank = 0u; bank < 4u; bank = bank + 1u) {
             if ((active_mask & (1u << bank)) == 0u) {
@@ -424,26 +462,28 @@ fn pigment_transport_multi_step(
                 atomicOr(&wg_settled_checked, 1u << bank);
             }
             var found = false;
-            if (has_settled && in_canvas) {
-                let sc_idx = full_tile_u32_idx(settled_slot, lx, ly);
-                let sw = read_settled_bank_words(bank, sc_idx);
-                settled_words_all[bank] = sw;
-                if ((sw.x | sw.y) != 0u) {
+            if (in_canvas) {
+                let wc_idx = full_tile_u32_idx(wet_slot, lx, ly);
+                let ww = read_wet_bank_words(bank, wc_idx);
+                if (bank == 0u) { wc0 = ww; }
+                else if (bank == 1u) { wc1 = ww; }
+                else if (bank == 2u) { wc2 = ww; }
+                else { wc3 = ww; }
+                if ((ww.x | ww.y) != 0u) {
                     found = true;
                 }
-            }
-            if (!found) {
-                for (var idx = tid; idx < 100u; idx += 64u) {
-                    let sx = idx % 10u;
-                    let sy = idx / 10u;
-                    let is_corner = (sx == 0u || sx == 9u) && (sy == 0u || sy == 9u);
-                    if (!is_corner) {
-                        let words = read_conc_words_fast_m(base_px + i32(sx), base_py + i32(sy), tile_px0, tile_py0, wet_slot, bank);
-                        if ((words.x | words.y) != 0u) {
-                            found = true;
-                            break;
-                        }
+                if (!found && has_settled) {
+                    let sc_idx = full_tile_u32_idx(settled_slot, lx, ly);
+                    let sw = read_settled_bank_words(bank, sc_idx);
+                    if ((sw.x | sw.y) != 0u) {
+                        found = true;
                     }
+                }
+            }
+            if (!found && tid < 32u) {
+                let hw = read_conc_words_fast_m(halo_gx, halo_gy, tile_px0, tile_py0, wet_slot, bank);
+                if ((hw.x | hw.y) != 0u) {
+                    found = true;
                 }
             }
             if (found) {
@@ -482,12 +522,32 @@ fn pigment_transport_multi_step(
     }
     workgroupBarrier();
 
+    // Uniform CFL caps (identical across every thread & bank!).
+    let dt = clamp(sim.dt_sec, 0.0005, 0.05);
+    let step_scale = dt * REF_SIM_HZ;
+    let grav_mag = length(sim.gravity);
+    let is_tilted = grav_mag > 0.10;
+    let is_diag_tilt = abs(sim.gravity.x) > 0.15 && abs(sim.gravity.y) > 0.15;
+    let base_cap_60 = select(0.185, select(0.13, 0.12, is_diag_tilt), is_tilted);
+    let down_cap_60 = select(0.36, 0.27, is_diag_tilt);
+    let cap_base = min(base_cap_60 * step_scale, base_cap_60);
+    let cap_down = min(down_cap_60 * step_scale, down_cap_60);
+    let cap_out_r = select(cap_base, cap_down, sim.gravity.x > 0.15);
+    let cap_in_r = select(cap_base, cap_down, sim.gravity.x < -0.15);
+    let cap_out_l = cap_in_r;
+    let cap_in_l = cap_out_r;
+    let cap_out_d = select(cap_base, cap_down, sim.gravity.y > 0.15);
+    let cap_in_d = select(cap_base, cap_down, sim.gravity.y < -0.15);
+    let cap_out_u = cap_in_d;
+    let cap_in_u = cap_out_d;
+    let diff_cap = min(0.135 * step_scale, 0.135);
+
     // Precompute bank-independent hydrodynamics & settling scalars ONCE per pixel!
     let s_idx = (lid.y + 1u) * 10u + (lid.x + 1u);
-    var face_r = FaceHydro(0u, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-    var face_l = FaceHydro(0u, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-    var face_d = FaceHydro(0u, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-    var face_u = FaceHydro(0u, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    var face_r = vec3<f32>(0.0, 0.0, -1.0);
+    var face_l = vec3<f32>(0.0, 0.0, -1.0);
+    var face_d = vec3<f32>(0.0, 0.0, -1.0);
+    var face_u = vec3<f32>(0.0, 0.0, -1.0);
     var valley_factor = 0.0;
     var settle_common = 0.0;
     var rewet_drive = 0.0;
@@ -507,17 +567,10 @@ fn pigment_transport_multi_step(
         let h_u = sh_h[s_idx - 10u];
 
         let vel_c = sample_vel_shared_m(px, py, base_hx, base_hy);
-        let vel_r = sample_vel_shared_m(px + 1, py, base_hx, base_hy);
-        let vel_l = sample_vel_shared_m(px - 1, py, base_hx, base_hy);
-        let vel_d = sample_vel_shared_m(px, py + 1, base_hx, base_hy);
-        let vel_u = sample_vel_shared_m(px, py - 1, base_hx, base_hy);
-
-        let v_r = 0.5 * (vel_c.x + vel_r.x);
-        let v_l = -0.5 * (vel_c.x + vel_l.x);
-        let v_d = 0.5 * (vel_c.y + vel_d.y);
-        let v_u = -0.5 * (vel_c.y + vel_u.y);
-        let grav_mag = length(sim.gravity);
-        let dt = clamp(sim.dt_sec, 0.0005, 0.05);
+        let v_r = 0.5 * (vel_c.x + sample_vel_shared_x_m(px + 1, py, base_hx, base_hy));
+        let v_l = -0.5 * (vel_c.x + sample_vel_shared_x_m(px - 1, py, base_hx, base_hy));
+        let v_d = 0.5 * (vel_c.y + sample_vel_shared_y_m(px, py + 1, base_hx, base_hy));
+        let v_u = -0.5 * (vel_c.y + sample_vel_shared_y_m(px, py - 1, base_hx, base_hy));
 
         let tile_fwall_r = (lx == TILE_SIZE - 1u) && (tx + 1u < sim.grid_w)
             && (tile_table[tile_idx + 1u].fluid_full_slot == UNALLOCATED_SLOT);
@@ -569,7 +622,8 @@ fn pigment_transport_multi_step(
         }
     }
 
-    // Phase 2: Iterate uniformly over active global banks (0..4) reusing `sh_c` & precomputed `face_*`!
+    // Phase 2: Iterate uniformly over active global banks (0..4) reusing `sh_c`, scalar cached `wc0..wc3`
+    // (zero interior re-reads, zero stack spills!), and compact 3-float `face_*`!
     for (var bank = 0u; bank < 4u; bank = bank + 1u) {
         if ((active_mask & (1u << bank)) == 0u) {
             continue;
@@ -582,17 +636,21 @@ fn pigment_transport_multi_step(
         let bank_has_work = (work_mask & (1u << bank)) != 0u;
 
         if (bank_valid && bank_has_work) {
-            for (var idx = tid; idx < 100u; idx += 64u) {
-                let sx = idx % 10u;
-                let sy = idx / 10u;
-                let is_corner = (sx == 0u || sx == 9u) && (sy == 0u || sy == 9u);
-                if (!is_corner) {
-                    let words = read_conc_words_fast_m(base_px + i32(sx), base_py + i32(sy), tile_px0, tile_py0, wet_slot, bank);
-                    if ((words.x | words.y) != 0u) {
-                        sh_c[idx] = max(unpack_rgba16f(words), vec4<f32>(0.0));
-                    } else {
-                        sh_c[idx] = vec4<f32>(0.0);
-                    }
+            var cw = wc3;
+            if (bank == 0u) { cw = wc0; }
+            else if (bank == 1u) { cw = wc1; }
+            else if (bank == 2u) { cw = wc2; }
+            if ((cw.x | cw.y) != 0u) {
+                sh_c[s_idx] = max(unpack_rgba16f(cw), vec4<f32>(0.0));
+            } else {
+                sh_c[s_idx] = vec4<f32>(0.0);
+            }
+            if (tid < 32u) {
+                let hw = read_conc_words_fast_m(halo_gx, halo_gy, tile_px0, tile_py0, wet_slot, bank);
+                if ((hw.x | hw.y) != 0u) {
+                    sh_c[halo_s_idx] = max(unpack_rgba16f(hw), vec4<f32>(0.0));
+                } else {
+                    sh_c[halo_s_idx] = vec4<f32>(0.0);
                 }
             }
         }
@@ -640,17 +698,21 @@ fn pigment_transport_multi_step(
                     && (tile_table[tile_idx - sim.grid_w].wet_conc_slots[bank] == UNALLOCATED_SLOT);
 
                 let c_c = sh_c[s_idx];
-                let f_r = eval_bank_face_flux(face_r, c_c, sh_c[s_idx + 1u], diff_rates, gran_drift_rates, bwall_r);
-                let f_l = eval_bank_face_flux(face_l, c_c, sh_c[s_idx - 1u], diff_rates, gran_drift_rates, bwall_l);
-                let f_d = eval_bank_face_flux(face_d, c_c, sh_c[s_idx + 10u], diff_rates, gran_drift_rates, bwall_d);
-                let f_u = eval_bank_face_flux(face_u, c_c, sh_c[s_idx - 10u], diff_rates, gran_drift_rates, bwall_u);
+                let f_r = eval_bank_face_flux(face_r, c_c, sh_c[s_idx + 1u], diff_rates, gran_drift_rates, cap_in_r, cap_out_r, diff_cap, bwall_r);
+                let f_l = eval_bank_face_flux(face_l, c_c, sh_c[s_idx - 1u], diff_rates, gran_drift_rates, cap_in_l, cap_out_l, diff_cap, bwall_l);
+                let f_d = eval_bank_face_flux(face_d, c_c, sh_c[s_idx + 10u], diff_rates, gran_drift_rates, cap_in_d, cap_out_d, diff_cap, bwall_d);
+                let f_u = eval_bank_face_flux(face_u, c_c, sh_c[s_idx - 10u], diff_rates, gran_drift_rates, cap_in_u, cap_out_u, diff_cap, bwall_u);
 
                 var conc = clamp(c_c - (f_r + f_l + f_d + f_u), vec4<f32>(0.0), vec4<f32>(5.0));
 
-                let settled_words = settled_words_all[bank];
                 var settled = vec4<f32>(0.0);
-                if (has_settled && (settled_words.x | settled_words.y) != 0u) {
-                    settled = max(unpack_rgba16f(settled_words), vec4<f32>(0.0));
+                var sc_idx = 0u;
+                if (has_settled) {
+                    sc_idx = full_tile_u32_idx(settled_slot, lx, ly);
+                    let settled_words = read_settled_bank_words(bank, sc_idx);
+                    if ((settled_words.x | settled_words.y) != 0u) {
+                        settled = max(unpack_rgba16f(settled_words), vec4<f32>(0.0));
+                    }
                 }
                 let settled_orig = settled;
 
@@ -699,7 +761,6 @@ fn pigment_transport_multi_step(
 
                 write_wet_bank_words(bank, dst_idx, pack_rgba16f(conc));
                 if (has_settled && any(settled != settled_orig)) {
-                    let sc_idx = full_tile_u32_idx(settled_slot, lx, ly);
                     write_settled_bank_words(bank, sc_idx, pack_rgba16f(settled));
                 }
                 if (has_settled && (settled.x + settled.y + settled.z + settled.w > 1e-4)) {

@@ -8,7 +8,10 @@ use engine_core::{
     recipe_preview_p3, BrushConfig, BrushDynamics, CanvasSizePreset, EngineTelemetry, PigmentId,
     PigmentRecipe, ToolKind,
 };
-use engine_media::{MediumModule, TileChannelKind, WatercolorMedium, WatercolorSimParams};
+use engine_media::{
+    MediumModule, TileChannelKind, WatercolorMedium, WatercolorSimParams, SIM_TS_BIT_FLUID_FULL,
+    SIM_TS_BIT_FLUID_HALF, SIM_TS_BIT_PIGMENT,
+};
 use engine_stroke::{
     PointerKind, PressureCurvePreset, StabilizationMode, StrokePhase, StrokePipeline,
     StrokePipelineConfig, StrokeSample,
@@ -17,7 +20,10 @@ use glam::Vec2;
 
 use crate::compositor::MAX_LEVEL_BAKE_SLOTS;
 use crate::engine::{recipe_preview_cache_key, BrushPreviewScratch, OffscreenRgba8Scratch};
-use crate::gpu_context::read_buffer_blocking;
+use crate::gpu_context::{
+    read_buffer_blocking, TS_MASK_COMPOSITE, TS_MASK_FILTER_DIRTY, TS_MASK_FLUID_FULL,
+    TS_MASK_FLUID_HALF, TS_MASK_MIPMAP, TS_MASK_PIGMENT, TS_MASK_VIEWPORT,
+};
 use crate::{DisplayColorSpace, EngineError, RenderMode, WatercolorEngine};
 
 /// RAII guard that temporarily switches the engine to [`RenderMode::StudioPaper`] for image,
@@ -27,6 +33,7 @@ use crate::{DisplayColorSpace, EngineError, RenderMode, WatercolorEngine};
 pub(crate) struct StudioPaperGuard<'a> {
     engine: &'a mut WatercolorEngine,
     prev_mode: RenderMode,
+    recomposite_on_drop: bool,
 }
 
 impl<'a> StudioPaperGuard<'a> {
@@ -36,7 +43,18 @@ impl<'a> StudioPaperGuard<'a> {
             engine.render_mode = RenderMode::StudioPaper;
             engine.active_layer_mut().medium.mark_all_tiles_dirty();
         }
-        Self { engine, prev_mode }
+        Self {
+            engine,
+            prev_mode,
+            recomposite_on_drop: true,
+        }
+    }
+
+    /// Suppress the drop-time recomposite when the caller immediately performs a full
+    /// `rebuild_caches_and_recomposite()` right after the guard drops (still restores `render_mode`
+    /// and marks all tiles dirty).
+    pub(crate) fn skip_drop_recomposite(&mut self) {
+        self.recomposite_on_drop = false;
     }
 }
 
@@ -59,7 +77,9 @@ impl Drop for StudioPaperGuard<'_> {
         if self.prev_mode != RenderMode::StudioPaper {
             self.engine.render_mode = self.prev_mode;
             self.engine.active_layer_mut().medium.mark_all_tiles_dirty();
-            self.engine.composite_active_dirty_internal(true);
+            if self.recomposite_on_drop {
+                self.engine.composite_active_dirty_internal(true);
+            }
         }
     }
 }
@@ -428,6 +448,9 @@ impl WatercolorEngine {
             );
         }
 
+        let profiling_active = self.gpu.profiling_enabled();
+        let mut ts_mask = 0u16;
+
         // 3. Single Active Simulation Invariant (ADR-0003): ONLY active layer advances physics
         //    via the polymorphic `MediumModule::step_simulation_batch` contract!
         let mut stepped = false;
@@ -443,13 +466,28 @@ impl WatercolorEngine {
                             label: Some("watercolor_frame_encoder"),
                         })
                 });
-                self.layers.active_mut().medium.step_simulation_batch(
-                    &self.gpu.device,
-                    &self.gpu.queue,
-                    enc,
-                    plan.steps,
-                    plan.physical_dt,
-                );
+                let sim_ts = self.gpu.sim_timestamp_queries();
+                let sim_written = self
+                    .layers
+                    .active_mut()
+                    .medium
+                    .step_simulation_batch_with_timestamps(
+                        &self.gpu.device,
+                        &self.gpu.queue,
+                        enc,
+                        plan.steps,
+                        plan.physical_dt,
+                        sim_ts,
+                    );
+                if (sim_written & SIM_TS_BIT_FLUID_HALF) != 0 {
+                    ts_mask |= TS_MASK_FLUID_HALF;
+                }
+                if (sim_written & SIM_TS_BIT_FLUID_FULL) != 0 {
+                    ts_mask |= TS_MASK_FLUID_FULL;
+                }
+                if (sim_written & SIM_TS_BIT_PIGMENT) != 0 {
+                    ts_mask |= TS_MASK_PIGMENT;
+                }
                 self.update_wet_pigment_tiles_after_sim(prev_active_mask.as_deref());
                 stepped = true;
             }
@@ -479,8 +517,6 @@ impl WatercolorEngine {
         };
         let active_blend = self.active_layer().blend_mode;
         let eff_scale = self.current_effective_scale();
-        let profiling_active = self.gpu.profiling_enabled();
-        let mut ts_mask = 0u8;
 
         let dirty_dispatched = if self.active_layer().medium.tile_pool().has_dirty_tiles() {
             let enc = encoder.get_or_insert_with(|| {
@@ -490,8 +526,9 @@ impl WatercolorEngine {
                         label: Some("watercolor_frame_encoder"),
                     })
             });
+            let filter_ts = self.gpu.timestamp_query_ref(6, 7);
             let comp_ts = self.gpu.timestamp_query_ref(0, 1);
-            let n = self.compositor.composite_dirty_with_timestamps(
+            let n = self.compositor.composite_dirty_with_pass_timestamps(
                 &self.gpu.device,
                 &self.gpu.queue,
                 enc,
@@ -500,10 +537,11 @@ impl WatercolorEngine {
                 active_opacity,
                 active_blend,
                 self.render_mode,
+                filter_ts,
                 comp_ts,
             );
             if profiling_active && n > 0 {
-                ts_mask |= 1;
+                ts_mask |= TS_MASK_FILTER_DIRTY | TS_MASK_COMPOSITE;
             }
             n
         } else {
@@ -528,7 +566,7 @@ impl WatercolorEngine {
                 mip_ts,
             );
             if mip_updated && profiling_active {
-                ts_mask |= 2;
+                ts_mask |= TS_MASK_MIPMAP;
             }
         }
 
@@ -617,7 +655,7 @@ impl WatercolorEngine {
                         vp_ts,
                     );
                     if vp_ts_enabled {
-                        ts_mask |= 4;
+                        ts_mask |= TS_MASK_VIEWPORT;
                     }
                 }
             }
@@ -673,6 +711,12 @@ impl WatercolorEngine {
         while remaining > 0 && self.active_layer().medium.has_active_wet_tiles() {
             let batch = remaining.min(8);
             let prev_active_mask = self.snapshot_active_mask_for_pigment_flow();
+            // Drain any completed async readback first so a free staging slot is ready to fuse
+            // this batch's stats readback copy directly into the same command encoder.
+            self.layers
+                .active_mut()
+                .medium
+                .poll_async_readback(&self.gpu.device, &self.gpu.queue);
             let mut enc = self
                 .gpu
                 .device
@@ -686,7 +730,15 @@ impl WatercolorEngine {
                 batch,
                 step_dt,
             );
+            let readback_slot = self
+                .layers
+                .active_mut()
+                .medium
+                .encode_stats_readback_if_due(&mut enc, true);
             self.gpu.queue.submit(Some(enc.finish()));
+            if let Some(slot_idx) = readback_slot {
+                self.layers.active_mut().medium.arm_stats_readback(slot_idx);
+            }
             self.layers
                 .active_mut()
                 .medium

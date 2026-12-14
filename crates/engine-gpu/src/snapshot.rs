@@ -51,13 +51,16 @@ pub enum SnapshotChannel {
     Graphite,
     /// `32x32` half-res fluid velocity/pressure `RGBA16F` (8,192 bytes raw per tile).
     FluidHalf,
-    /// `64x64` full-res free/capillary water + wet_mask + evap_edge (32,768 bytes raw per tile).
+    /// `64x64` full-res wet mask + evap edge (`RG16F`, 16,384 bytes raw per tile).
     FluidFull,
     /// `64x64` active wet pigment bank `0..4` (`RGBA16F`, 32,768 bytes raw per tile).
     WetBank(u8),
     /// `64x64` masking-fluid reserve coverage `R8` (4,096 bytes raw per tile, ADR-0009).
     /// Appended last so the `bincode`/`serde` discriminants of older channels never shift.
     Mask,
+    /// `64x64` full-precision free/capillary water `2 x f32` (32,768 bytes raw per tile, lockstep with `FluidFull`).
+    /// Appended last so older `bincode`/`serde` discriminants never shift.
+    FluidWaterF32,
 }
 
 /// Key identifying one specific sparse tile and channel inside one layer.

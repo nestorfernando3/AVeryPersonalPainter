@@ -240,6 +240,13 @@ fn build_rich_sample_archive() -> AvppArchiveData {
             lz4_flex::compress_prepend_size(&synth_tile(SnapshotChannel::FluidFull, seed + 40)),
         );
         l2_tiles.insert(
+            (tile_idx, SnapshotChannel::FluidWaterF32),
+            lz4_flex::compress_prepend_size(&synth_tile(
+                SnapshotChannel::FluidWaterF32,
+                seed + 45,
+            )),
+        );
+        l2_tiles.insert(
             (tile_idx, SnapshotChannel::WetBank(0)),
             lz4_flex::compress_prepend_size(&synth_tile(SnapshotChannel::WetBank(0), seed + 50)),
         );
@@ -335,6 +342,7 @@ fn avpp_full_roundtrip_and_zip_store_structure_inspection() {
         assert!(names.contains(&"layers/2/tiles_settled_bank_3.lz4".to_string()));
         assert!(names.contains(&"layers/2/tiles_fluid_half.lz4".to_string()));
         assert!(names.contains(&"layers/2/tiles_fluid_full.lz4".to_string()));
+        assert!(names.contains(&"layers/2/tiles_fluid_water_f32.lz4".to_string()));
         assert!(names.contains(&"layers/2/tiles_wet_bank_0.lz4".to_string()));
         assert!(names.contains(&"layers/2/tiles_wet_bank_3.lz4".to_string()));
         assert!(names.contains(&"layers/7/tiles_dry_rt.lz4".to_string()));
@@ -1832,5 +1840,193 @@ fn avpp_v1_archive_on_disk_migrates_to_v2_in_engine_and_resaves_as_v2() {
     assert_eq!(
         reloaded_canvas, baseline_canvas,
         "export-clean render must remain identical after adding v2 mask to migrated v1 painting"
+    );
+}
+
+#[test]
+fn legacy_32k_rgba16f_fluid_full_avpp_loads_and_migrates_seamlessly() {
+    let dir = TempTestDir::new("legacy_32k_fluid_full");
+
+    // 1. Build a live wet painting and save it as a modern `.avpp` (16 KiB FluidFull + 32 KiB FluidWaterF32).
+    let mut engine = engine_gpu::WatercolorEngine::new_headless(engine_gpu::EngineConfig::default())
+        .expect("headless engine");
+    engine.set_tool(engine_core::ToolKind::WatercolorRound);
+    engine.set_pigment(PigmentId::UltramarineBlue);
+    engine.set_brush_size(110.0);
+    engine.set_brush_water(0.86);
+    engine.set_brush_load(0.82);
+
+    let mut samples = Vec::new();
+    for i in 0..=14 {
+        let u = i as f32 / 14.0;
+        samples.push(engine_stroke::StrokeSample {
+            x: 520.0 + u * 840.0,
+            y: 960.0,
+            pressure: 0.85,
+            altitude: 1.2,
+            azimuth: 0.0,
+            barrel_rotation: 0.0,
+            time_sec: 0.01 * i as f64,
+            phase: if i == 0 {
+                engine_stroke::StrokePhase::Down
+            } else if i == 14 {
+                engine_stroke::StrokePhase::Up
+            } else {
+                engine_stroke::StrokePhase::Move
+            },
+            pointer_kind: engine_stroke::PointerKind::Pen,
+            buttons_mask: 1,
+        });
+    }
+    engine.push_stroke_samples(&samples);
+    engine.step_simulation_headless(3, 1.0 / 60.0);
+
+    let probe_before = engine.probe_active_layer_pixel(940, 960);
+    assert!(
+        probe_before.free_water > 0.05,
+        "precondition: wet wash must have live free water (got {})",
+        probe_before.free_water
+    );
+    let baseline_render = engine
+        .render_to_rgba8_display_p3(256, 256)
+        .expect("baseline wet render");
+
+    let modern_path = dir.join("modern_wet.avpp");
+    engine.save_avpp(&modern_path).expect("save modern .avpp");
+
+    // 2. Construct a legacy pre-Wave-2 `.avpp` archive:
+    //    - Repack `FluidWaterF32` (word 0 as f16x2) + `FluidFull` (word 1 as f16x2) into a single
+    //      32 KiB RGBA16F `FluidFull` tile payload per tile.
+    //    - Strip `tiles_fluid_water_f32.lz4` completely (absent in legacy files).
+    let modern_archive = load_avpp(&modern_path).expect("load modern archive");
+    let mut legacy_archive = modern_archive.clone();
+    let mut repacked_count = 0usize;
+    for layer in &mut legacy_archive.layer_archives {
+        let fluid_tile_ids: Vec<u32> = layer
+            .tiles
+            .keys()
+            .filter_map(|&(ti, ch)| (ch == SnapshotChannel::FluidFull).then_some(ti))
+            .collect();
+        for ti in fluid_tile_ids {
+            let ff_lz4 = layer
+                .tiles
+                .remove(&(ti, SnapshotChannel::FluidFull))
+                .expect("FluidFull");
+            let fw_lz4 = layer
+                .tiles
+                .remove(&(ti, SnapshotChannel::FluidWaterF32))
+                .expect("FluidWaterF32");
+            let ff_raw = lz4_flex::decompress_size_prepended(&ff_lz4).expect("decompress 16 KiB");
+            let fw_raw = lz4_flex::decompress_size_prepended(&fw_lz4).expect("decompress 32 KiB");
+            assert_eq!(ff_raw.len(), engine_media::FLUID_FULL_TILE_BYTES as usize);
+            assert_eq!(
+                fw_raw.len(),
+                engine_media::FLUID_WATER_F32_TILE_BYTES as usize
+            );
+
+            let mut legacy_32k = vec![0u8; engine_media::LEGACY_FLUID_FULL_TILE_BYTES as usize];
+            for px in 0..(64 * 64) {
+                let fw = f32::from_le_bytes([
+                    fw_raw[px * 8],
+                    fw_raw[px * 8 + 1],
+                    fw_raw[px * 8 + 2],
+                    fw_raw[px * 8 + 3],
+                ]);
+                let cw = f32::from_le_bytes([
+                    fw_raw[px * 8 + 4],
+                    fw_raw[px * 8 + 5],
+                    fw_raw[px * 8 + 6],
+                    fw_raw[px * 8 + 7],
+                ]);
+                let w0 = engine_media::pack_f16x2(fw, cw).to_le_bytes();
+                legacy_32k[px * 8..px * 8 + 4].copy_from_slice(&w0);
+                legacy_32k[px * 8 + 4..px * 8 + 8].copy_from_slice(&ff_raw[px * 4..px * 4 + 4]);
+            }
+            layer.tiles.insert(
+                (ti, SnapshotChannel::FluidFull),
+                lz4_flex::compress_prepend_size(&legacy_32k),
+            );
+            repacked_count += 1;
+        }
+    }
+    assert!(repacked_count > 0, "expected at least one wet FluidFull tile");
+
+    let legacy_path = dir.join("legacy_32k_wet.avpp");
+    save_avpp_atomic(&legacy_path, &legacy_archive).expect("write legacy 32 KiB .avpp");
+
+    // Verify on-disk legacy ZIP has NO `tiles_fluid_water_f32.lz4` and 32 KiB declared FluidFull.
+    {
+        let mut zip =
+            ZipArchive::new(File::open(&legacy_path).expect("open legacy zip")).expect("zip");
+        let mut saw_ff = false;
+        for i in 0..zip.len() {
+            let e = zip.by_index(i).expect("entry");
+            let name = e.name().expect("name");
+            assert!(
+                !name.ends_with("tiles_fluid_water_f32.lz4"),
+                "legacy archive must not contain tiles_fluid_water_f32.lz4"
+            );
+            if name.ends_with("tiles_fluid_full.lz4") {
+                saw_ff = true;
+            }
+        }
+        assert!(saw_ff);
+    }
+
+    // 3. `load_avpp` must transparently split legacy 32 KiB FluidFull into 16 KiB FluidFull + 32 KiB FluidWaterF32.
+    let migrated = load_avpp(&legacy_path).expect("load_avpp must migrate legacy 32 KiB FluidFull");
+    let mig_layer = &migrated.layer_archives[0];
+    let mut checked_tiles = 0usize;
+    for (&(ti, ch), lz4) in &mig_layer.tiles {
+        if ch == SnapshotChannel::FluidFull {
+            let raw = lz4_flex::decompress_size_prepended(lz4).expect("decompress migrated 16 KiB");
+            assert_eq!(raw.len(), engine_media::FLUID_FULL_TILE_BYTES as usize);
+            let fw_lz4 = mig_layer
+                .tiles
+                .get(&(ti, SnapshotChannel::FluidWaterF32))
+                .expect("migrated archive must synthesize FluidWaterF32");
+            let fw_raw =
+                lz4_flex::decompress_size_prepended(fw_lz4).expect("decompress migrated 32 KiB");
+            assert_eq!(
+                fw_raw.len(),
+                engine_media::FLUID_WATER_F32_TILE_BYTES as usize
+            );
+            checked_tiles += 1;
+        }
+    }
+    assert_eq!(checked_tiles, repacked_count);
+
+    // 4. Live `WatercolorEngine::load_avpp` must restore water, wet state, and visuals seamlessly!
+    let mut restored =
+        engine_gpu::WatercolorEngine::new_headless(engine_gpu::EngineConfig::default())
+            .expect("second headless engine");
+    restored
+        .load_avpp(&legacy_path)
+        .expect("WatercolorEngine::load_avpp must load legacy 32 KiB FluidFull archive");
+    let probe_after = restored.probe_active_layer_pixel(940, 960);
+    assert!(
+        (probe_after.free_water - probe_before.free_water).abs() < 2e-3,
+        "migrated free_water must match legacy f16 value ({} vs {})",
+        probe_after.free_water,
+        probe_before.free_water
+    );
+    assert!(
+        (probe_after.cap_water - probe_before.cap_water).abs() < 2e-3,
+        "migrated cap_water must match legacy f16 value ({} vs {})",
+        probe_after.cap_water,
+        probe_before.cap_water
+    );
+    let restored_render = restored
+        .render_to_rgba8_display_p3(256, 256)
+        .expect("restored render");
+    let max_diff = baseline_render
+        .iter()
+        .zip(restored_render.iter())
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap_or(0);
+    assert!(
+        max_diff <= 1,
+        "migrated legacy 32 KiB FluidFull render must match baseline within 1 LSB (max_diff={max_diff})"
     );
 }

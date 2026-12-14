@@ -20,7 +20,8 @@ pub use crate::export::{
     export_rgba16f_p3_image, gamut_map_linear_p3_to_linear_srgb_oklch, linear_p3_to_linear_srgb,
 };
 use crate::snapshot::{
-    AvppArchiveData, DocumentManifest, LayerTileArchive, MixingTraySnapshot, SnapshotChannel,
+    compress_prepend_size_fast, AvppArchiveData, DocumentManifest, LayerTileArchive,
+    MixingTraySnapshot, SnapshotChannel,
 };
 use crate::EngineError;
 
@@ -280,6 +281,7 @@ fn channel_slug(channel: SnapshotChannel) -> Result<String, EngineError> {
         SnapshotChannel::Mask => Ok("mask".to_string()),
         SnapshotChannel::FluidHalf => Ok("fluid_half".to_string()),
         SnapshotChannel::FluidFull => Ok("fluid_full".to_string()),
+        SnapshotChannel::FluidWaterF32 => Ok("fluid_water_f32".to_string()),
         SnapshotChannel::WetBank(bank) => {
             if usize::from(bank) >= MAX_SLOT_BANKS {
                 return Err(EngineError::Io(format!(
@@ -298,6 +300,7 @@ fn parse_channel_slug(slug: &str) -> Result<SnapshotChannel, EngineError> {
         "mask" => Ok(SnapshotChannel::Mask),
         "fluid_half" => Ok(SnapshotChannel::FluidHalf),
         "fluid_full" => Ok(SnapshotChannel::FluidFull),
+        "fluid_water_f32" => Ok(SnapshotChannel::FluidWaterF32),
         _ => {
             if let Some(rest) = slug.strip_prefix("settled_bank_") {
                 let bank: u8 = rest.parse().map_err(|_| {
@@ -1190,6 +1193,8 @@ fn load_avpp_internal(
         )?;
     }
 
+    migrate_legacy_fluid_full_tiles(&mut layer_archives)?;
+
     Ok(AvppArchiveData {
         manifest,
         preview_width,
@@ -1198,6 +1203,80 @@ fn load_avpp_internal(
         mixing_tray,
         layer_archives,
     })
+}
+
+/// Transparently upgrade legacy pre-Wave-2 32 KiB (`RGBA16F`) `FluidFull` tile payloads into the
+/// compact 16 KiB (`RG16F`: `wet_m, evap_e`) `FluidFull` + 32 KiB (`2 x f32`: `free_w, cap_w`)
+/// `FluidWaterF32` layout. Zero allocations and O(N) 4-byte prefix check on modern `.avpp` files.
+fn migrate_legacy_fluid_full_tiles(
+    layer_archives: &mut [LayerTileArchive],
+) -> Result<(), EngineError> {
+    let legacy_len = engine_media::LEGACY_FLUID_FULL_TILE_BYTES as usize;
+    let rg16f_len = engine_media::FLUID_FULL_TILE_BYTES as usize;
+    let water_f32_len = engine_media::FLUID_WATER_F32_TILE_BYTES as usize;
+
+    let mut legacy_scratch: Vec<u8> = Vec::new();
+    let mut rg16f_scratch: Vec<u8> = Vec::new();
+    let mut water_f32_scratch: Vec<u8> = Vec::new();
+
+    for layer in layer_archives {
+        let legacy_tiles: Vec<u32> = layer
+            .tiles
+            .iter()
+            .filter_map(|(&(ti, ch), lz4)| {
+                if ch == SnapshotChannel::FluidFull && lz4.len() >= 4 {
+                    let declared = u32::from_le_bytes([lz4[0], lz4[1], lz4[2], lz4[3]]) as usize;
+                    if declared == legacy_len {
+                        return Some(ti);
+                    }
+                }
+                None
+            })
+            .collect();
+
+        if legacy_tiles.is_empty() {
+            continue;
+        }
+        if legacy_scratch.is_empty() {
+            legacy_scratch.resize(legacy_len, 0);
+            rg16f_scratch.resize(rg16f_len, 0);
+            water_f32_scratch.resize(water_f32_len, 0);
+        }
+
+        for ti in legacy_tiles {
+            let lz4 = layer
+                .tiles
+                .get(&(ti, SnapshotChannel::FluidFull))
+                .expect("collected from layer.tiles");
+            let written = lz4_flex::block::decompress_into(&lz4[4..], &mut legacy_scratch)
+                .map_err(|e| {
+                    EngineError::Io(format!(
+                        "legacy FluidFull tile {ti} on layer {} lz4 decompress failed: {e}",
+                        layer.info.id
+                    ))
+                })?;
+            if written != legacy_len {
+                return Err(EngineError::Io(format!(
+                    "legacy FluidFull tile {ti} on layer {} decompressed {written} bytes, expected {legacy_len}",
+                    layer.info.id
+                )));
+            }
+            engine_media::split_legacy_fluid_full_tile(
+                &legacy_scratch,
+                &mut rg16f_scratch,
+                &mut water_f32_scratch,
+            );
+            layer.tiles.insert(
+                (ti, SnapshotChannel::FluidFull),
+                compress_prepend_size_fast(&rg16f_scratch),
+            );
+            layer
+                .tiles
+                .entry((ti, SnapshotChannel::FluidWaterF32))
+                .or_insert_with(|| compress_prepend_size_fast(&water_f32_scratch));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

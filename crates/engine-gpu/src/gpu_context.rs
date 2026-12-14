@@ -6,14 +6,28 @@ use core::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use serde::Serialize;
+
 use crate::{DisplayColorSpace, EngineError};
 
-const TIMESTAMP_QUERY_COUNT: u32 = 6;
+const TIMESTAMP_QUERY_COUNT: u32 = 14;
 const TIMESTAMP_BUFFER_BYTES: u64 = (TIMESTAMP_QUERY_COUNT as u64) * 8;
 
-/// Optional GPU pass timings collected via `wgpu::Features::TIMESTAMP_QUERY` when enabled.
-#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub(crate) const TS_MASK_COMPOSITE: u16 = 1 << 0;
+pub(crate) const TS_MASK_MIPMAP: u16 = 1 << 1;
+pub(crate) const TS_MASK_VIEWPORT: u16 = 1 << 2;
+pub(crate) const TS_MASK_FILTER_DIRTY: u16 = 1 << 3;
+pub(crate) const TS_MASK_FLUID_HALF: u16 = 1 << 4;
+pub(crate) const TS_MASK_FLUID_FULL: u16 = 1 << 5;
+pub(crate) const TS_MASK_PIGMENT: u16 = 1 << 6;
+
+/// Optional GPU pass timings collected via `wgpu::Features::TIMESTAMP_QUERY` when enabled (`BL-001b`).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Serialize)]
 pub struct GpuPassTimings {
+    pub fluid_half_ms: f64,
+    pub fluid_full_ms: f64,
+    pub pigment_ms: f64,
+    pub filter_dirty_ms: f64,
     pub composite_ms: f64,
     pub mipmap_ms: f64,
     pub viewport_ms: f64,
@@ -118,7 +132,7 @@ pub(crate) struct SurfaceContext {
 struct TimestampStagingSlot {
     buffer: wgpu::Buffer,
     pending_ready: Option<Arc<AtomicBool>>,
-    mask: u8,
+    mask: u16,
 }
 
 pub(crate) struct GpuTimestampProfiler {
@@ -197,26 +211,56 @@ impl GpuTimestampProfiler {
                             0.0
                         }
                     };
-                    let comp_ms = if (slot.mask & 1) != 0 {
+                    let comp_ms = if (slot.mask & TS_MASK_COMPOSITE) != 0 {
                         delta_ms(ticks[0], ticks[1])
                     } else {
                         0.0
                     };
-                    let mip_ms = if (slot.mask & 2) != 0 {
+                    let mip_ms = if (slot.mask & TS_MASK_MIPMAP) != 0 {
                         delta_ms(ticks[2], ticks[3])
                     } else {
                         0.0
                     };
-                    let vp_ms = if (slot.mask & 4) != 0 {
+                    let vp_ms = if (slot.mask & TS_MASK_VIEWPORT) != 0 {
                         delta_ms(ticks[4], ticks[5])
                     } else {
                         0.0
                     };
+                    let filter_ms = if (slot.mask & TS_MASK_FILTER_DIRTY) != 0 {
+                        delta_ms(ticks[6], ticks[7])
+                    } else {
+                        0.0
+                    };
+                    let fluid_half_ms = if (slot.mask & TS_MASK_FLUID_HALF) != 0 {
+                        delta_ms(ticks[8], ticks[9])
+                    } else {
+                        0.0
+                    };
+                    let fluid_full_ms = if (slot.mask & TS_MASK_FLUID_FULL) != 0 {
+                        delta_ms(ticks[10], ticks[11])
+                    } else {
+                        0.0
+                    };
+                    let pigment_ms = if (slot.mask & TS_MASK_PIGMENT) != 0 {
+                        delta_ms(ticks[12], ticks[13])
+                    } else {
+                        0.0
+                    };
                     self.last_timings = GpuPassTimings {
+                        fluid_half_ms,
+                        fluid_full_ms,
+                        pigment_ms,
+                        filter_dirty_ms: filter_ms,
                         composite_ms: comp_ms,
                         mipmap_ms: mip_ms,
                         viewport_ms: vp_ms,
-                        total_gpu_ms: comp_ms + mip_ms + vp_ms,
+                        total_gpu_ms: fluid_half_ms
+                            + fluid_full_ms
+                            + pigment_ms
+                            + filter_ms
+                            + comp_ms
+                            + mip_ms
+                            + vp_ms,
                         sample_count: self.last_timings.sample_count.saturating_add(1),
                     };
                 }
@@ -230,7 +274,7 @@ impl GpuTimestampProfiler {
     pub(crate) fn encode_resolve(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
-        mask: u8,
+        mask: u16,
     ) -> Option<usize> {
         if !self.enabled || mask == 0 {
             return None;
@@ -546,10 +590,22 @@ impl GpuContext {
             .map(|p| (&p.query_set, start, end))
     }
 
+    pub(crate) fn sim_timestamp_queries(&self) -> Option<engine_media::SimPassTimestampQueries<'_>> {
+        self.profiler
+            .as_ref()
+            .filter(|p| p.enabled)
+            .map(|p| engine_media::SimPassTimestampQueries {
+                query_set: &p.query_set,
+                fluid_half: (8, 9),
+                fluid_full: (10, 11),
+                pigment: (12, 13),
+            })
+    }
+
     pub(crate) fn encode_timestamp_resolve(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
-        mask: u8,
+        mask: u16,
     ) -> Option<usize> {
         self.profiler
             .as_mut()

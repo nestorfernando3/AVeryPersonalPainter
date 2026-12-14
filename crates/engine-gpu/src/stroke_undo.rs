@@ -20,7 +20,7 @@ const IDLE_STAGING_KEEP_BYTES: u64 = 4 * 1024 * 1024;
 const BEFORE_STAGING_CHUNK_MIN_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_INFLIGHT_ASYNC_UNDO: usize = 4;
 
-pub(crate) const ALL_TILE_CHANNELS: [TileChannelKind; 13] = [
+pub(crate) const ALL_TILE_CHANNELS: [TileChannelKind; 14] = [
     TileChannelKind::DryRt,
     TileChannelKind::SettledBank(0),
     TileChannelKind::SettledBank(1),
@@ -29,6 +29,7 @@ pub(crate) const ALL_TILE_CHANNELS: [TileChannelKind; 13] = [
     TileChannelKind::Graphite,
     TileChannelKind::FluidHalf,
     TileChannelKind::FluidFull,
+    TileChannelKind::FluidWaterF32,
     TileChannelKind::WetBank(0),
     TileChannelKind::WetBank(1),
     TileChannelKind::WetBank(2),
@@ -38,7 +39,7 @@ pub(crate) const ALL_TILE_CHANNELS: [TileChannelKind; 13] = [
 
 /// Channels that wet watercolor/gouache/ink/water/sponge strokes can modify (excludes immutable
 /// `Graphite` & `Mask`, saving GPU copy bandwidth and undo staging VRAM on wet strokes).
-pub(crate) const WET_MEDIA_CHANNELS: [TileChannelKind; 11] = [
+pub(crate) const WET_MEDIA_CHANNELS: [TileChannelKind; 12] = [
     TileChannelKind::DryRt,
     TileChannelKind::SettledBank(0),
     TileChannelKind::SettledBank(1),
@@ -46,6 +47,7 @@ pub(crate) const WET_MEDIA_CHANNELS: [TileChannelKind; 11] = [
     TileChannelKind::SettledBank(3),
     TileChannelKind::FluidHalf,
     TileChannelKind::FluidFull,
+    TileChannelKind::FluidWaterF32,
     TileChannelKind::WetBank(0),
     TileChannelKind::WetBank(1),
     TileChannelKind::WetBank(2),
@@ -53,13 +55,14 @@ pub(crate) const WET_MEDIA_CHANNELS: [TileChannelKind; 11] = [
 ];
 
 /// Channels mutated by `wet_entire_support` (skips immutable `DryRt`, `Graphite`, and `Mask`!).
-pub(crate) const WET_ONLY_CHANNELS: [TileChannelKind; 10] = [
+pub(crate) const WET_ONLY_CHANNELS: [TileChannelKind; 11] = [
     TileChannelKind::SettledBank(0),
     TileChannelKind::SettledBank(1),
     TileChannelKind::SettledBank(2),
     TileChannelKind::SettledBank(3),
     TileChannelKind::FluidHalf,
     TileChannelKind::FluidFull,
+    TileChannelKind::FluidWaterF32,
     TileChannelKind::WetBank(0),
     TileChannelKind::WetBank(1),
     TileChannelKind::WetBank(2),
@@ -97,6 +100,7 @@ pub(crate) fn to_snapshot_channel(ch: TileChannelKind) -> SnapshotChannel {
         TileChannelKind::Graphite => SnapshotChannel::Graphite,
         TileChannelKind::FluidHalf => SnapshotChannel::FluidHalf,
         TileChannelKind::FluidFull => SnapshotChannel::FluidFull,
+        TileChannelKind::FluidWaterF32 => SnapshotChannel::FluidWaterF32,
         TileChannelKind::WetBank(b) => SnapshotChannel::WetBank(b),
         TileChannelKind::Mask => SnapshotChannel::Mask,
     }
@@ -109,6 +113,7 @@ pub(crate) fn from_snapshot_channel(ch: SnapshotChannel) -> TileChannelKind {
         SnapshotChannel::Graphite => TileChannelKind::Graphite,
         SnapshotChannel::FluidHalf => TileChannelKind::FluidHalf,
         SnapshotChannel::FluidFull => TileChannelKind::FluidFull,
+        SnapshotChannel::FluidWaterF32 => TileChannelKind::FluidWaterF32,
         SnapshotChannel::WetBank(b) => TileChannelKind::WetBank(b),
         SnapshotChannel::Mask => TileChannelKind::Mask,
     }

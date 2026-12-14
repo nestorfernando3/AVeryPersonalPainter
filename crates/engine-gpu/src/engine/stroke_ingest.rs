@@ -472,10 +472,17 @@ impl WatercolorEngine {
         self.sim_accumulator = 0.0;
         self.composite_active_dirty_now();
 
+        const POST_DRY_CHANNELS: [engine_media::TileChannelKind; 5] = [
+            engine_media::TileChannelKind::DryRt,
+            engine_media::TileChannelKind::SettledBank(0),
+            engine_media::TileChannelKind::SettledBank(1),
+            engine_media::TileChannelKind::SettledBank(2),
+            engine_media::TileChannelKind::SettledBank(3),
+        ];
         let after_tiles = self.capture_layer_channels_compressed(
             active_idx,
             Some(&wet_tiles),
-            &WET_MEDIA_CHANNELS,
+            &POST_DRY_CHANNELS,
         );
         let (diff_before, diff_after) = diff_layer_tile_maps(before_tiles, after_tiles);
         if !diff_before.is_empty() {

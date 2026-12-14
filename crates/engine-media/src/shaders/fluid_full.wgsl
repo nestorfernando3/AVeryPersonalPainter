@@ -26,11 +26,11 @@
 var<workgroup> wg_max_water: atomic<u32>;
 var<workgroup> wg_edge_flags: atomic<u32>;
 var<workgroup> wg_any_wet: atomic<u32>;
-var<workgroup> sh_ff: array<vec4<f32>, 100>;
-var<workgroup> sh_h: array<f32, 100>;
-var<workgroup> sh_c2: array<f32, 100>;
-var<workgroup> sh_vel: array<vec2<f32>, 36>;
-var<workgroup> sh_seal: array<u32, 100>;
+var<workgroup> sh_ff: array<vec4<f32>, 324>;
+var<workgroup> sh_h: array<f32, 324>;
+var<workgroup> sh_c2: array<f32, 324>;
+var<workgroup> sh_vel: array<vec2<f32>, 100>;
+var<workgroup> sh_seal: array<u32, 324>;
 
 // Fast local-tile-first check whether full-res pixel `(px, py)` is sealed by dried masking fluid.
 fn full_px_sealed_fast(
@@ -97,7 +97,7 @@ fn read_full_cell_f32_fast(
     }
     let px_idx = full_tile_px_idx(slot, ux, uy);
     let w = fluid_water_f32_src[px_idx];
-    let zword = fluid_full_src[px_idx * 2u + 1u];
+    let zword = fluid_full_src[px_idx];
     if (w.x <= 0.0 && w.y <= 0.0 && zword == 0u) {
         return vec4<f32>(0.0);
     }
@@ -137,19 +137,47 @@ fn read_half_vel_fast(
     return unpack_rgba16f(vec2<u32>(fluid_half_src[idx], fluid_half_src[idx + 1u])).xy;
 }
 
-// Bilinearly upsample half-res velocity (px/s) from the 6x6 workgroup shared velocity tile.
+// Bilinearly upsample half-res velocity (px/s) from the 10x10 workgroup shared velocity tile.
 fn sample_vel_shared(px: i32, py: i32, base_hx: i32, base_hy: i32) -> vec2<f32> {
     let hp = vec2<f32>(f32(px) + 0.5, f32(py) + 0.5) * 0.5 - vec2<f32>(0.5);
     let i0 = vec2<i32>(floor(hp));
     let f = fract(hp);
     let sx = u32(i0.x - base_hx);
     let sy = u32(i0.y - base_hy);
-    let row0 = sy * 6u + sx;
+    let row0 = sy * 10u + sx;
     let v00 = sh_vel[row0];
     let v10 = sh_vel[row0 + 1u];
-    let v01 = sh_vel[row0 + 6u];
-    let v11 = sh_vel[row0 + 7u];
+    let v01 = sh_vel[row0 + 10u];
+    let v11 = sh_vel[row0 + 11u];
     return mix(mix(v00, v10, f.x), mix(v01, v11, f.x), f.y);
+}
+
+fn sample_vel_shared_x(px: i32, py: i32, base_hx: i32, base_hy: i32) -> f32 {
+    let hp = vec2<f32>(f32(px) + 0.5, f32(py) + 0.5) * 0.5 - vec2<f32>(0.5);
+    let i0 = vec2<i32>(floor(hp));
+    let f = fract(hp);
+    let sx = u32(i0.x - base_hx);
+    let sy = u32(i0.y - base_hy);
+    let row0 = sy * 10u + sx;
+    return mix(
+        mix(sh_vel[row0].x, sh_vel[row0 + 1u].x, f.x),
+        mix(sh_vel[row0 + 10u].x, sh_vel[row0 + 11u].x, f.x),
+        f.y,
+    );
+}
+
+fn sample_vel_shared_y(px: i32, py: i32, base_hx: i32, base_hy: i32) -> f32 {
+    let hp = vec2<f32>(f32(px) + 0.5, f32(py) + 0.5) * 0.5 - vec2<f32>(0.5);
+    let i0 = vec2<i32>(floor(hp));
+    let f = fract(hp);
+    let sx = u32(i0.x - base_hx);
+    let sy = u32(i0.y - base_hy);
+    let row0 = sy * 10u + sx;
+    return mix(
+        mix(sh_vel[row0].y, sh_vel[row0 + 1u].y, f.x),
+        mix(sh_vel[row0 + 10u].y, sh_vel[row0 + 11u].y, f.x),
+        f.y,
+    );
 }
 
 // Symmetric conservative upwind + height-leveling + cohesive surface-tension gravity water flux.
@@ -183,10 +211,38 @@ fn water_face_flux(
         return min(out_v, min(0.28 * step_scale, 0.28)) * w_c;
     }
 
+    let wet_both = min(smoothstep(0.02, 0.14, m_c), smoothstep(0.02, 0.14, m_nb));
+    let diff_w = w_c - w_nb;
+    let diff_cap = min(0.165 * step_scale, 0.165);
+
+    // Uniform flat-board fast path (zero divergence when `sim.gravity == 0`): skips all 9 gravity/meniscus
+    // smoothsteps per face while staying bit-exact with the tilted formula at `grav_mag == 0`.
+    if (grav_mag <= 0.0001) {
+        if (wet_both <= 0.0) {
+            return 0.0;
+        }
+        let v_eff = select(v_face, 0.0, wet_both < 0.20);
+        let cap = min(0.19 * step_scale, 0.19);
+        var adv = 0.0;
+        if (v_eff > 0.0) {
+            adv = min(v_eff * wet_both, cap) * w_c;
+        } else {
+            adv = max(v_eff * wet_both, -cap) * w_nb;
+        }
+        var diff_rate = 0.0;
+        if (diff_w > 0.0) {
+            let semi_wet_boost = select(1.0, 1.0 + 0.45 * sim.backrun_strength, m_nb > 0.15 && w_c > w_nb * 1.40);
+            diff_rate = min(0.115 * step_scale * semi_wet_boost * wet_both, diff_cap);
+        } else {
+            let semi_wet_boost = select(1.0, 1.0 + 0.45 * sim.backrun_strength, m_c > 0.15 && w_nb > w_c * 1.40);
+            diff_rate = min(0.115 * step_scale * semi_wet_boost * wet_both, diff_cap);
+        }
+        return clamp(adv + diff_rate * diff_w, -cap * w_nb, cap * w_c);
+    }
+
     let h_mid = 0.5 * (h_c + h_nb);
     let grav_pos = max(grav_align, 0.0);
     let grav_neg = max(-grav_align, 0.0);
-    let wet_both = min(smoothstep(0.02, 0.14, m_c), smoothstep(0.02, 0.14, m_nb));
 
     // Cohesive surface-tension breakout: prevents 1px vertical comb/icicle filaments by requiring
     // transverse meniscus support (`transverse_wet`) and gentle macro valley guidance.
@@ -196,16 +252,12 @@ fn water_face_flux(
     let meniscus_in = smoothstep(0.28, 0.85, transverse_wet_nb);
     let down_pin = 0.30 + 0.24 * h_mid * sizing;
     let up_pin = 0.30 + 0.24 * h_mid * sizing;
-    let lat_break_out = select(
-        0.0,
-        smoothstep(0.42 + 0.24 * h_nb, 0.66 + 0.24 * h_nb, w_c) * smoothstep(0.35, 0.90, transverse_wet_c),
-        grav_mag > 0.2 && abs(grav_align) < 0.15,
-    );
-    let lat_break_in = select(
-        0.0,
-        smoothstep(0.42 + 0.24 * h_c, 0.66 + 0.24 * h_c, w_nb) * smoothstep(0.35, 0.90, transverse_wet_nb),
-        grav_mag > 0.2 && abs(grav_align) < 0.15,
-    );
+    var lat_break_out = 0.0;
+    var lat_break_in = 0.0;
+    if (grav_mag > 0.2 && abs(grav_align) < 0.15) {
+        lat_break_out = smoothstep(0.42 + 0.24 * h_nb, 0.66 + 0.24 * h_nb, w_c) * smoothstep(0.35, 0.90, transverse_wet_c);
+        lat_break_in = smoothstep(0.42 + 0.24 * h_c, 0.66 + 0.24 * h_c, w_nb) * smoothstep(0.35, 0.90, transverse_wet_nb);
+    }
     let dry_break_out = select(
         lat_break_out,
         smoothstep(down_pin, down_pin + 0.16, w_c) * meniscus_out,
@@ -246,8 +298,6 @@ fn water_face_flux(
     }
 
     // Diffusive water leveling inside wet regions (rate-independent, CFL-capped <= 0.165).
-    let diff_w = w_c - w_nb;
-    let diff_cap = min(0.165 * step_scale, 0.165);
     var diff_rate = 0.0;
     if (diff_w > 0.0) {
         let semi_wet_boost = select(1.0, 1.0 + 0.45 * sim.backrun_strength, m_nb > 0.15 && w_c > w_nb * 1.40);
@@ -301,13 +351,14 @@ fn cap_face_flux(
     return k_cap * (cap_c - cap_nb);
 }
 
-@compute @workgroup_size(8, 8, 1)
+@compute @workgroup_size(16, 16, 1)
 fn fluid_full_step(
     @builtin(global_invocation_id) gid: vec3<u32>,
     @builtin(local_invocation_id) lid: vec3<u32>,
     @builtin(workgroup_id) wid: vec3<u32>,
 ) {
-    if (lid.x == 0u && lid.y == 0u) {
+    let tid = lid.y * 16u + lid.x;
+    if (tid == 0u) {
         atomicStore(&wg_max_water, 0u);
         atomicStore(&wg_edge_flags, 0u);
         atomicStore(&wg_any_wet, 0u);
@@ -317,7 +368,6 @@ fn fluid_full_step(
     let has_mask = (sim.drying_mode & SIM_FLAG_HAS_MASK) != 0u;
     let drying_mode = sim.drying_mode & DRYING_MODE_MASK;
 
-    let tid = lid.y * 8u + lid.x;
     var valid_tile = false;
     var tile_idx = 0u;
     var full_slot = UNALLOCATED_SLOT;
@@ -340,22 +390,66 @@ fn fluid_full_step(
 
     let tile_px0 = i32(tx * TILE_SIZE);
     let tile_py0 = i32(ty * TILE_SIZE);
-    let wg_lx = wid.x * 8u;
-    let wg_ly = wid.y * 8u;
+    let wg_lx = wid.x * 16u;
+    let wg_ly = wid.y * 16u;
     let base_px = tile_px0 + i32(wg_lx) - 1;
     let base_py = tile_py0 + i32(wg_ly) - 1;
 
+    let lx = gid.x;
+    let ly = gid.y;
+    let px = tile_px0 + i32(lx);
+    let py = tile_py0 + i32(ly);
+    let s_idx = (lid.y + 1u) * 18u + (lid.x + 1u);
+
     if (valid_tile) {
-        // Cooperatively load 10x10 true-f32 fluid neighborhood into shared memory (100 loads vs 576!).
-        for (var idx = tid; idx < 100u; idx += 64u) {
-            let sx = idx % 10u;
-            let sy = idx / 10u;
+        // Direct interior load (zero bounds checks, zero div/mod-by-18) + single-pass 68-pixel halo.
+        let p_int = full_tile_px_idx(full_slot, lx, ly);
+        let fw_int = fluid_water_f32_src[p_int];
+        let zw_word = fluid_full_src[p_int];
+        var cell_int = vec4<f32>(max(fw_int.x, 0.0), max(fw_int.y, 0.0), 0.0, 0.0);
+        if (zw_word != 0u) {
+            let zw = unpack2x16float(zw_word);
+            cell_int.z = max(zw.x, 0.0);
+            cell_int.w = max(zw.y, 0.0);
+        }
+        sh_ff[s_idx] = cell_int;
+        if (has_mask) {
+            var sealed_int = 0u;
+            if (local_mask_slot != UNALLOCATED_SLOT) {
+                sealed_int = select(0u, 1u, unpack_mask_byte(mask_buf[mask_tile_word_idx(local_mask_slot, lx, ly)], lx) >= MASK_SEAL_THRESHOLD);
+            }
+            sh_seal[s_idx] = sealed_int;
+        }
+        if (cell_int.x > 0.0 || cell_int.y > 0.0 || cell_int.z > 0.0) {
+            atomicStore(&wg_any_wet, 1u);
+        }
+        if (tid < 68u) {
+            var sx = 0u;
+            var sy = 0u;
+            if (tid < 64u) {
+                let side = tid >> 4u;
+                let k = tid & 15u;
+                if (side == 0u) {
+                    sx = 0u; sy = k + 1u;
+                } else if (side == 1u) {
+                    sx = 17u; sy = k + 1u;
+                } else if (side == 2u) {
+                    sx = k + 1u; sy = 0u;
+                } else {
+                    sx = k + 1u; sy = 17u;
+                }
+            } else {
+                let c = tid - 64u;
+                sx = select(0u, 17u, (c & 1u) != 0u);
+                sy = select(0u, 17u, (c & 2u) != 0u);
+            }
+            let h_idx = sy * 18u + sx;
             let gx = base_px + i32(sx);
             let gy = base_py + i32(sy);
             let cell = read_full_cell_f32_fast(gx, gy, tile_px0, tile_py0, full_slot);
-            sh_ff[idx] = cell;
+            sh_ff[h_idx] = cell;
             if (has_mask) {
-                sh_seal[idx] = select(0u, 1u, full_px_sealed_fast(gx, gy, tile_px0, tile_py0, local_mask_slot));
+                sh_seal[h_idx] = select(0u, 1u, full_px_sealed_fast(gx, gy, tile_px0, tile_py0, local_mask_slot));
             }
             if (cell.x > 0.0 || cell.y > 0.0 || cell.z > 0.0) {
                 atomicStore(&wg_any_wet, 1u);
@@ -365,14 +459,9 @@ fn fluid_full_step(
     workgroupBarrier();
 
     let any_wet = atomicLoad(&wg_any_wet) != 0u;
-    let lx = gid.x;
-    let ly = gid.y;
-    let px = tile_px0 + i32(lx);
-    let py = tile_py0 + i32(ly);
     let pxf = vec2<f32>(f32(px) + 0.5, f32(py) + 0.5);
     let base_hx = i32((tx * TILE_SIZE + wg_lx) >> 1u) - 1;
     let base_hy = i32((ty * TILE_SIZE + wg_ly) >> 1u) - 1;
-    let s_idx = (lid.y + 1u) * 10u + (lid.x + 1u);
 
     var paper_h = 0.5;
     var paper_abs = 0.5;
@@ -386,56 +475,50 @@ fn fluid_full_step(
         sh_h[s_idx] = paper_h;
         sh_c2[s_idx] = paper_c2;
 
-        // Only the 32 border halo slots sample baked height + anisotropy (skipping aux_tex!).
-        if (lid.x == 0u) {
-            let ha = sample_paper_height_aniso_baked(pxf - vec2<f32>(1.0, 0.0), support_u, paper_height_tex, paper_macro_tex, paper_sampler);
-            sh_h[s_idx - 1u] = ha.x;
-            sh_c2[s_idx - 1u] = ha.y;
-        }
-        if (lid.x == 7u) {
-            let ha = sample_paper_height_aniso_baked(pxf + vec2<f32>(1.0, 0.0), support_u, paper_height_tex, paper_macro_tex, paper_sampler);
-            sh_h[s_idx + 1u] = ha.x;
-            sh_c2[s_idx + 1u] = ha.y;
-        }
-        if (lid.y == 0u) {
-            let ha = sample_paper_height_aniso_baked(pxf - vec2<f32>(0.0, 1.0), support_u, paper_height_tex, paper_macro_tex, paper_sampler);
-            sh_h[s_idx - 10u] = ha.x;
-            sh_c2[s_idx - 10u] = ha.y;
-        }
-        if (lid.y == 7u) {
-            let ha = sample_paper_height_aniso_baked(pxf + vec2<f32>(0.0, 1.0), support_u, paper_height_tex, paper_macro_tex, paper_sampler);
-            sh_h[s_idx + 10u] = ha.x;
-            sh_c2[s_idx + 10u] = ha.y;
+        // Cooperative zero-divergence 64-pixel border halo load (2 full SIMD groups, skipping aux_tex!).
+        if (tid < 64u) {
+            let side = tid >> 4u;
+            let k = tid & 15u;
+            var sx = 0u;
+            var sy = 0u;
+            if (side == 0u) {
+                sx = 0u; sy = k + 1u;
+            } else if (side == 1u) {
+                sx = 17u; sy = k + 1u;
+            } else if (side == 2u) {
+                sx = k + 1u; sy = 0u;
+            } else {
+                sx = k + 1u; sy = 17u;
+            }
+            let h_idx = sy * 18u + sx;
+            let hpxf = vec2<f32>(f32(base_px + i32(sx)) + 0.5, f32(base_py + i32(sy)) + 0.5);
+            let ha = sample_paper_height_aniso_baked(hpxf, support_u, paper_height_tex, paper_macro_tex, paper_sampler);
+            sh_h[h_idx] = ha.x;
+            sh_c2[h_idx] = ha.y;
         }
 
-        // Cooperatively load the 6x6 half-res velocity tile (36 loads vs 1,280!).
-        if (tid < 36u) {
+        // Cooperatively load the 10x10 half-res velocity tile (100 loads for 256 px!).
+        if (tid < 100u) {
             let tile_hx0 = i32(tx * HALF_TILE_SIZE);
             let tile_hy0 = i32(ty * HALF_TILE_SIZE);
-            let vx = base_hx + i32(tid % 6u);
-            let vy = base_hy + i32(tid / 6u);
+            let vx = base_hx + i32(tid % 10u);
+            let vy = base_hy + i32(tid / 10u);
             sh_vel[tid] = read_half_vel_fast(vx, vy, tile_hx0, tile_hy0, half_slot);
         }
     }
     workgroupBarrier();
 
     if (valid_tile) {
-        let dst_idx = full_tile_u32_idx(full_slot, lx, ly);
         let fw_dst_idx = full_tile_px_idx(full_slot, lx, ly);
         if (!any_wet || px >= i32(sim.canvas_w) || py >= i32(sim.canvas_h)) {
             fluid_water_f32_dst[fw_dst_idx] = vec2<f32>(0.0);
-            fluid_full_dst[dst_idx] = 0u;
-            fluid_full_dst[dst_idx + 1u] = 0u;
+            fluid_full_dst[fw_dst_idx] = 0u;
         } else {
             let c = sh_ff[s_idx];
             let l = sh_ff[s_idx - 1u];
             let r = sh_ff[s_idx + 1u];
-            let u = sh_ff[s_idx - 10u];
-            let d = sh_ff[s_idx + 10u];
-            let ul = sh_ff[s_idx - 11u];
-            let ur = sh_ff[s_idx - 9u];
-            let dl = sh_ff[s_idx + 9u];
-            let dr = sh_ff[s_idx + 11u];
+            let u = sh_ff[s_idx - 18u];
+            let d = sh_ff[s_idx + 18u];
 
             // Zero-flux reflective walls on unallocated neighbor tiles (inside canvas bounds).
             let wall_r = (lx == TILE_SIZE - 1u) && (tx + 1u < sim.grid_w)
@@ -458,8 +541,8 @@ fn fluid_full_step(
                 let sealed_c = sh_seal[s_idx] != 0u;
                 flow_wall_r = wall_r || sealed_c || sh_seal[s_idx + 1u] != 0u;
                 flow_wall_l = wall_l || sealed_c || sh_seal[s_idx - 1u] != 0u;
-                flow_wall_d = wall_d || sealed_c || sh_seal[s_idx + 10u] != 0u;
-                flow_wall_u = wall_u || sealed_c || sh_seal[s_idx - 10u] != 0u;
+                flow_wall_d = wall_d || sealed_c || sh_seal[s_idx + 18u] != 0u;
+                flow_wall_u = wall_u || sealed_c || sh_seal[s_idx - 18u] != 0u;
             }
 
             let out_r = px + 1 >= i32(sim.canvas_w);
@@ -467,37 +550,44 @@ fn fluid_full_step(
             let out_d = py + 1 >= i32(sim.canvas_h);
             let out_u = py - 1 < 0;
 
-            // Transverse neighbor wetness for surface-tension meniscus cohesion (strictly symmetric per face!).
-            let tw_vert_c = 0.5 * (l.z + r.z);
-            let tw_vert_d = 0.5 * (dl.z + dr.z);
-            let tw_vert_u = 0.5 * (ul.z + ur.z);
-            let tw_horiz_c = 0.5 * (u.z + d.z);
-            let tw_horiz_r = 0.5 * (ur.z + dr.z);
-            let tw_horiz_l = 0.5 * (ul.z + dl.z);
+            let grav_mag = length(sim.gravity);
+            // Diagonal neighbors & transverse meniscus averages are only needed when tilted (`grav_mag > 0`).
+            var tw_vert_c = 0.0;
+            var tw_vert_d = 0.0;
+            var tw_vert_u = 0.0;
+            var tw_horiz_c = 0.0;
+            var tw_horiz_r = 0.0;
+            var tw_horiz_l = 0.0;
+            if (grav_mag > 0.0001) {
+                let ul = sh_ff[s_idx - 19u];
+                let ur = sh_ff[s_idx - 17u];
+                let dl = sh_ff[s_idx + 17u];
+                let dr = sh_ff[s_idx + 19u];
+                tw_vert_c = 0.5 * (l.z + r.z);
+                tw_vert_d = 0.5 * (dl.z + dr.z);
+                tw_vert_u = 0.5 * (ul.z + ur.z);
+                tw_horiz_c = 0.5 * (u.z + d.z);
+                tw_horiz_r = 0.5 * (ur.z + dr.z);
+                tw_horiz_l = 0.5 * (ul.z + dl.z);
+            }
 
             let base_abs = support_u.phys_params.z;
             let sizing = support_u.phys_params.w;
             let h_r = sh_h[s_idx + 1u];
             let h_l = sh_h[s_idx - 1u];
-            let h_d = sh_h[s_idx + 10u];
-            let h_u = sh_h[s_idx - 10u];
+            let h_d = sh_h[s_idx + 18u];
+            let h_u = sh_h[s_idx - 18u];
 
             let c2_r = sh_c2[s_idx + 1u];
             let c2_l = sh_c2[s_idx - 1u];
-            let c2_d = sh_c2[s_idx + 10u];
-            let c2_u = sh_c2[s_idx - 10u];
+            let c2_d = sh_c2[s_idx + 18u];
+            let c2_u = sh_c2[s_idx - 18u];
 
             let vel_c = sample_vel_shared(px, py, base_hx, base_hy);
-            let vel_l = sample_vel_shared(px - 1, py, base_hx, base_hy);
-            let vel_r = sample_vel_shared(px + 1, py, base_hx, base_hy);
-            let vel_u = sample_vel_shared(px, py - 1, base_hx, base_hy);
-            let vel_d = sample_vel_shared(px, py + 1, base_hx, base_hy);
-
-            let v_r = 0.5 * (vel_c.x + vel_r.x);
-            let v_l = -0.5 * (vel_c.x + vel_l.x);
-            let v_d = 0.5 * (vel_c.y + vel_d.y);
-            let v_u = -0.5 * (vel_c.y + vel_u.y);
-            let grav_mag = length(sim.gravity);
+            let v_r = 0.5 * (vel_c.x + sample_vel_shared_x(px + 1, py, base_hx, base_hy));
+            let v_l = -0.5 * (vel_c.x + sample_vel_shared_x(px - 1, py, base_hx, base_hy));
+            let v_d = 0.5 * (vel_c.y + sample_vel_shared_y(px, py + 1, base_hx, base_hy));
+            let v_u = -0.5 * (vel_c.y + sample_vel_shared_y(px, py - 1, base_hx, base_hy));
             let dt = clamp(sim.dt_sec, 0.0005, 0.05);
 
             let flux_r = water_face_flux(c.x, c.z, r.x, r.z, v_r, sim.gravity.x, grav_mag, paper_h, h_r, tw_horiz_c, tw_horiz_r, sizing, dt, out_r, flow_wall_r);
@@ -589,11 +679,9 @@ fn fluid_full_step(
             }
             let final_evap_e = select(0.0, evap_e, wet_m > 0.01);
 
-            // Store true f32 water in `fluid_water_f32_dst` AND mirror RGBA16F in `fluid_full_dst`.
+            // Store true f32 `(free_w, cap_w)` in `fluid_water_f32_dst` and compact RG16F `(wet_m, evap_e)` in `fluid_full_dst`.
             fluid_water_f32_dst[fw_dst_idx] = vec2<f32>(free_w, cap_w);
-            let packed = pack_rgba16f(vec4<f32>(free_w, cap_w, wet_m, final_evap_e));
-            fluid_full_dst[dst_idx] = packed.x;
-            fluid_full_dst[dst_idx + 1u] = packed.y;
+            fluid_full_dst[fw_dst_idx] = pack_rg16f(vec2<f32>(wet_m, final_evap_e));
 
             // Reduce tile water max and boundary-wet frontier bits for sparse halo expansion & dry retirement.
             let w_sum = free_w + cap_w;

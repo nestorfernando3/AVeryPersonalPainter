@@ -39,8 +39,10 @@ fn estimate_archive_layer_gpu_vram(tiles: &BTreeMap<(u32, SnapshotChannel), Vec<
     for &(_, ch) in tiles.keys() {
         bytes += match ch {
             SnapshotChannel::DryRt => 131_072,
-            // Double-buffered FluidFull (32 KiB * 2) + FluidWaterF32 (32 KiB * 2).
-            SnapshotChannel::FluidFull => 131_072,
+            // Double-buffered RG16F FluidFull (16 KiB * 2).
+            SnapshotChannel::FluidFull => 32_768,
+            // Double-buffered 2 x f32 FluidWaterF32 (32 KiB * 2).
+            SnapshotChannel::FluidWaterF32 => 65_536,
             // Double-buffered WetBank (32 KiB * 2).
             SnapshotChannel::WetBank(_) => 65_536,
             SnapshotChannel::SettledBank(_) => 32_768,
@@ -405,6 +407,7 @@ impl WatercolorEngine {
                             has_paint = true;
                         }
                         SnapshotChannel::FluidFull
+                        | SnapshotChannel::FluidWaterF32
                         | SnapshotChannel::FluidHalf
                         | SnapshotChannel::WetBank(_) => {
                             has_any_wet = true;
@@ -687,13 +690,16 @@ impl WatercolorEngine {
             let mut eng = self.enter_studio_paper_guard();
             // Only mip 0 is read back during export — skip regenerating unused 5-level mipmaps.
             eng.composite_active_dirty_internal(false);
-            write_atomic_with(path, |file| {
+            let res = write_atomic_with(path, |file| {
                 let mut ora = OraZipWriter::new(BufWriter::with_capacity(256 * 1024, file))?;
                 report = eng.write_openraster_entries(&mut ora, &original_visibility)?;
                 let buf = ora.finish()?;
                 buf.into_inner()
                     .map_err(|e| EngineError::Io(format!("ORA flush failed: {e}")))
-            })
+            });
+            // `rebuild_caches_and_recomposite()` runs immediately after drop on both Ok and Err.
+            eng.skip_drop_recomposite();
+            res
         };
         self.compositor.release_level_scratch();
         self.rebuild_caches_and_recomposite();

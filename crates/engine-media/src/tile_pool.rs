@@ -154,8 +154,11 @@ pub const TILE_FLAG_HAS_MASK: u32 = 1 << 5;
 
 /// Packed bytes per tile for each channel family.
 pub const FLUID_HALF_TILE_BYTES: u64 = (HALF_TILE_SIZE as u64) * (HALF_TILE_SIZE as u64) * 8; // 8 KiB
-pub const FLUID_FULL_TILE_BYTES: u64 = (TILE_SIZE as u64) * (TILE_SIZE as u64) * 8; // 32 KiB
-/// Companion full-precision `2 x f32` (`[free_w, cap_w]`) slab tile bytes (32 KiB/tile, <= 128 MiB at 4K).
+/// Compact full-res fluid aux channel (`RG16F`: `[wet_m, evap_e]`, 16 KiB/tile).
+pub const FLUID_FULL_TILE_BYTES: u64 = (TILE_SIZE as u64) * (TILE_SIZE as u64) * 4; // 16 KiB
+/// Legacy pre-Wave-2 `RGBA16F` `FluidFull` tile size (32 KiB/tile) for `.avpp` backward compatibility.
+pub const LEGACY_FLUID_FULL_TILE_BYTES: u64 = (TILE_SIZE as u64) * (TILE_SIZE as u64) * 8; // 32 KiB
+/// Authoritative full-precision `2 x f32` (`[free_w, cap_w]`) slab tile bytes (32 KiB/tile, <= 128 MiB at 4K).
 pub const FLUID_WATER_F32_TILE_BYTES: u64 = (TILE_SIZE as u64) * (TILE_SIZE as u64) * 8; // 32 KiB
 pub const CONC_BANK_TILE_BYTES: u64 = (TILE_SIZE as u64) * (TILE_SIZE as u64) * 8; // 32 KiB
 pub const DRY_RT_TILE_BYTES: u64 = (TILE_SIZE as u64) * (TILE_SIZE as u64) * 32; // 128 KiB
@@ -170,7 +173,7 @@ pub const MAX_TILES_PER_DRY_SLAB: u32 = (MAX_SLAB_BYTES / DRY_RT_TILE_BYTES) as 
 pub const MAX_DRY_RT_CAPACITY_TILES: u32 = (MAX_DRY_RT_SLABS as u32) * MAX_TILES_PER_DRY_SLAB;
 
 /// Maximum tiles per 32 KiB slab (`4096 * 32 KiB = 128 MiB`).
-pub const MAX_TILES_PER_32K_SLAB: u32 = (MAX_SLAB_BYTES / FLUID_FULL_TILE_BYTES) as u32;
+pub const MAX_TILES_PER_32K_SLAB: u32 = (MAX_SLAB_BYTES / CONC_BANK_TILE_BYTES) as u32;
 
 /// Maximum tiles per 16 KiB graphite slab (`4096 * 16 KiB = 64 MiB`).
 pub const MAX_TILES_PER_16K_SLAB: u32 = 4096;
@@ -231,10 +234,13 @@ pub enum TileChannelKind {
     SettledBank(u8),
     Graphite,
     FluidHalf,
+    /// Compact `RG16F` `(wet_m, evap_e)` (16 KiB per tile).
     FluidFull,
     WetBank(u8),
     /// Masking-fluid reserve coverage (`R8`, 4 KiB per tile).
     Mask,
+    /// Authoritative `2 x f32` `(free_w, cap_w)` water slab (32 KiB per tile, lockstep with `FluidFull`).
+    FluidWaterF32,
 }
 
 impl TileChannelKind {
@@ -245,6 +251,7 @@ impl TileChannelKind {
             Self::Graphite => GRAPHITE_TILE_BYTES as usize,
             Self::FluidHalf => FLUID_HALF_TILE_BYTES as usize,
             Self::FluidFull => FLUID_FULL_TILE_BYTES as usize,
+            Self::FluidWaterF32 => FLUID_WATER_F32_TILE_BYTES as usize,
             Self::Mask => MASK_TILE_BYTES as usize,
         }
     }
@@ -268,7 +275,7 @@ impl ChannelRestoreCounts {
             TileChannelKind::Graphite => self.graphite += 1,
             TileChannelKind::Mask => self.mask += 1,
             TileChannelKind::FluidHalf => self.fluid_half += 1,
-            TileChannelKind::FluidFull => self.fluid_full += 1,
+            TileChannelKind::FluidFull | TileChannelKind::FluidWaterF32 => self.fluid_full += 1,
             TileChannelKind::WetBank(b) if (b as usize) < MAX_SLOT_BANKS => {
                 self.wet[b as usize] += 1;
             }
@@ -358,18 +365,21 @@ pub fn unpack_f16x2(v: u32) -> [f32; 2] {
     [f16::from_bits(lo).to_f32(), f16::from_bits(hi).to_f32()]
 }
 
-/// Convert a `64x64` packed `RGBA16F` `FluidFull` tile (32 KiB) into its companion `2 x f32`
-/// `FluidWaterF32` tile (`[free_w, cap_w]`, 32 KiB) for `.avpp` / CoW snapshot restoration.
+/// Convert a legacy `64x64` packed `RGBA16F` `FluidFull` tile (32 KiB) into its companion `2 x f32`
+/// `FluidWaterF32` tile (`[free_w, cap_w]`, 32 KiB) for legacy `.avpp` migration.
 pub fn unpack_fluid_full_tile_to_water_f32(
-    fluid_full_bytes: &[u8],
+    legacy_fluid_full_bytes: &[u8],
     dst_water_f32_bytes: &mut [u8],
 ) {
-    debug_assert_eq!(fluid_full_bytes.len(), FLUID_FULL_TILE_BYTES as usize);
+    debug_assert_eq!(
+        legacy_fluid_full_bytes.len(),
+        LEGACY_FLUID_FULL_TILE_BYTES as usize
+    );
     debug_assert_eq!(
         dst_water_f32_bytes.len(),
         FLUID_WATER_F32_TILE_BYTES as usize
     );
-    for (src_px, dst_px) in fluid_full_bytes
+    for (src_px, dst_px) in legacy_fluid_full_bytes
         .as_chunks::<8>()
         .0
         .iter()
@@ -381,6 +391,41 @@ pub fn unpack_fluid_full_tile_to_water_f32(
         let cw_clean = if cw.is_finite() { cw.max(0.0) } else { 0.0 };
         dst_px[0..4].copy_from_slice(&fw_clean.to_le_bytes());
         dst_px[4..8].copy_from_slice(&cw_clean.to_le_bytes());
+    }
+}
+
+/// Split a legacy `64x64` `RGBA16F` `FluidFull` tile (32 KiB: `[free_w, cap_w, wet_m, evap_e]`)
+/// into:
+/// - `dst_rg16f_bytes` (16 KiB `RG16F`: exact word 1 `[wet_m, evap_e]`)
+/// - `dst_water_f32_bytes` (32 KiB `2 x f32`: unpacked word 0 `[free_w, cap_w]`, non-negative finite).
+pub fn split_legacy_fluid_full_tile(
+    legacy_fluid_full_bytes: &[u8],
+    dst_rg16f_bytes: &mut [u8],
+    dst_water_f32_bytes: &mut [u8],
+) {
+    debug_assert_eq!(
+        legacy_fluid_full_bytes.len(),
+        LEGACY_FLUID_FULL_TILE_BYTES as usize
+    );
+    debug_assert_eq!(dst_rg16f_bytes.len(), FLUID_FULL_TILE_BYTES as usize);
+    debug_assert_eq!(
+        dst_water_f32_bytes.len(),
+        FLUID_WATER_F32_TILE_BYTES as usize
+    );
+    for ((src_px, dst_rg), dst_fw) in legacy_fluid_full_bytes
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .zip(dst_rg16f_bytes.as_chunks_mut::<4>().0.iter_mut())
+        .zip(dst_water_f32_bytes.as_chunks_mut::<8>().0.iter_mut())
+    {
+        let word0 = u32::from_le_bytes([src_px[0], src_px[1], src_px[2], src_px[3]]);
+        let [fw, cw] = unpack_f16x2(word0);
+        let fw_clean = if fw.is_finite() { fw.max(0.0) } else { 0.0 };
+        let cw_clean = if cw.is_finite() { cw.max(0.0) } else { 0.0 };
+        dst_fw[0..4].copy_from_slice(&fw_clean.to_le_bytes());
+        dst_fw[4..8].copy_from_slice(&cw_clean.to_le_bytes());
+        dst_rg.copy_from_slice(&src_px[4..8]);
     }
 }
 
@@ -1097,6 +1142,8 @@ pub struct SparseTileManager {
     active_tiles: Vec<u32>,
     active_set: TileBitset,
     active_tiles_buffer: wgpu::Buffer,
+    pigment_active_tiles: Vec<u32>,
+    pigment_active_tiles_buffer: wgpu::Buffer,
     active_tiles_dirty: bool,
 
     dirty_tiles: TileBitset,
@@ -1126,6 +1173,13 @@ impl SparseTileManager {
 
         let active_tiles_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("active_tiles_list"),
+            size: (total.max(1) * std::mem::size_of::<u32>()) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        let pigment_active_tiles_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("pigment_active_tiles_list"),
             size: (total.max(1) * std::mem::size_of::<u32>()) as u64,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
@@ -1171,6 +1225,8 @@ impl SparseTileManager {
             active_tiles: Vec::new(),
             active_set: TileBitset::new(),
             active_tiles_buffer,
+            pigment_active_tiles: Vec::new(),
+            pigment_active_tiles_buffer,
             active_tiles_dirty: true,
             dirty_tiles,
             dirty_tiles_scratch: Vec::with_capacity(total.min(512)),
@@ -1303,6 +1359,14 @@ impl SparseTileManager {
 
     pub fn active_tiles_buffer(&self) -> &wgpu::Buffer {
         &self.active_tiles_buffer
+    }
+
+    pub fn pigment_active_tiles(&self) -> &[u32] {
+        &self.pigment_active_tiles
+    }
+
+    pub fn pigment_active_tiles_buffer(&self) -> &wgpu::Buffer {
+        &self.pigment_active_tiles_buffer
     }
 
     pub fn dirty_tiles_buffer(&self) -> &wgpu::Buffer {
@@ -1633,7 +1697,7 @@ impl SparseTileManager {
                             "fluid_full_b",
                             FLUID_FULL_TILE_BYTES,
                             32,
-                            cap_32k,
+                            cap_16k,
                         )
                     });
                     let f32_pool = self.fluid_water_f32.get_or_insert_with(|| {
@@ -1690,6 +1754,7 @@ impl SparseTileManager {
                     self.entries[ti].wet_conc_slots[b] = slot;
                     realloc |= r;
                     entry_dirty = true;
+                    self.active_tiles_dirty = true;
                 }
             }
             TileChannelFamily::SettledConcBank(bank) if (bank as usize) < MAX_SLOT_BANKS => {
@@ -2075,7 +2140,26 @@ impl SparseTileManager {
         dropped
     }
 
-    /// Cheap check whether any active wet slab pool qualifies for hysteretic shrinking
+    /// Cheap check whether any active `settled_conc` slab pool qualifies for hysteretic shrinking
+    /// (`capacity >= 512 && live > 0 && live * 4 <= capacity`), avoiding unused `CommandEncoder`s.
+    pub fn needs_settled_pool_shrink(&self) -> bool {
+        for p in self.settled_conc_banks.iter().flatten() {
+            let live = p.live_tiles();
+            if p.capacity >= 512 && live > 0 && live.saturating_mul(4) <= p.capacity {
+                let target = live
+                    .saturating_mul(2)
+                    .max(256)
+                    .next_power_of_two()
+                    .min(p.max_tiles);
+                if target < p.capacity {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Cheap check whether any active wet or settled slab pool qualifies for hysteretic shrinking
     /// (`capacity >= 512 && live > 0 && live * 4 <= capacity`), avoiding unused `CommandEncoder`s.
     pub fn needs_wet_pool_shrink(&self) -> bool {
         let qualifies = |live: u32, cap: u32, max_tiles: u32| -> bool {
@@ -2103,7 +2187,74 @@ impl SparseTileManager {
                 return true;
             }
         }
-        false
+        self.needs_settled_pool_shrink()
+    }
+
+    /// Hysteretic `settled_conc` slab shrink: when empty settled halo slots are released (e.g.
+    /// after drying or lifting) and live tiles drop below 25% of slab capacity (`cap >= 512`),
+    /// compact surviving tiles into a smaller slab (`>= 2x live` headroom, floor 256) so settled
+    /// pigment banks reclaim idle VRAM without thrashing.
+    pub fn maybe_shrink_settled_pools(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> bool {
+        const MIN_SHRINK_CAP: u32 = 256;
+        const TRIGGER_CAP: u32 = 512;
+        let mut shrunk = false;
+
+        for b in 0..MAX_SLOT_BANKS {
+            if let Some(pool) = self.settled_conc_banks[b].as_mut() {
+                let live = pool.live_tiles();
+                if pool.capacity < TRIGGER_CAP || live == 0 || live.saturating_mul(4) > pool.capacity
+                {
+                    continue;
+                }
+                let new_cap = live
+                    .saturating_mul(2)
+                    .max(MIN_SHRINK_CAP)
+                    .next_power_of_two()
+                    .min(pool.max_tiles);
+                if new_cap >= pool.capacity {
+                    continue;
+                }
+                let size = new_cap as u64 * pool.tile_bytes;
+                let new_buf = SingleSlabPool::create_buffer(device, pool.label, size);
+                let mut next_slot = 0u32;
+                let mut dirty_lo = usize::MAX;
+                let mut dirty_hi = 0usize;
+                for (ti, e) in self.entries.iter_mut().enumerate() {
+                    if e.settled_slots[b] != UNALLOCATED_SLOT {
+                        let old_off = e.settled_slots[b] as u64 * pool.tile_bytes;
+                        let new_off = next_slot as u64 * pool.tile_bytes;
+                        encoder.copy_buffer_to_buffer(
+                            &pool.buffer,
+                            old_off,
+                            &new_buf,
+                            new_off,
+                            pool.tile_bytes,
+                        );
+                        e.settled_slots[b] = next_slot;
+                        dirty_lo = dirty_lo.min(ti);
+                        dirty_hi = dirty_hi.max(ti);
+                        next_slot += 1;
+                    }
+                }
+                pool.buffer = new_buf;
+                pool.capacity = new_cap;
+                pool.next_fresh = next_slot;
+                pool.free_list.clear();
+                if dirty_lo <= dirty_hi {
+                    self.mark_tile_table_entry_dirty(dirty_lo);
+                    self.mark_tile_table_entry_dirty(dirty_hi);
+                }
+                shrunk = true;
+            }
+        }
+        if shrunk {
+            self.pool_generation = self.pool_generation.wrapping_add(1);
+        }
+        shrunk
     }
 
     /// Hysteretic wet-slab shrink: when a large wet wash (e.g. 4K full-wet = 4096 tiles) dries
@@ -2301,6 +2452,7 @@ impl SparseTileManager {
         if shrunk {
             self.pool_generation = self.pool_generation.wrapping_add(1);
         }
+        shrunk |= self.maybe_shrink_settled_pools(device, encoder);
         shrunk
     }
 
@@ -2345,8 +2497,77 @@ impl SparseTileManager {
                     bytemuck::cast_slice(&self.active_tiles),
                 );
             }
+            self.pigment_active_tiles.clear();
+            for &ti in &self.active_tiles {
+                if self.entries[ti as usize]
+                    .wet_conc_slots
+                    .iter()
+                    .any(|&s| s != UNALLOCATED_SLOT)
+                {
+                    self.pigment_active_tiles.push(ti);
+                }
+            }
+            if !self.pigment_active_tiles.is_empty() {
+                queue.write_buffer(
+                    &self.pigment_active_tiles_buffer,
+                    0,
+                    bytemuck::cast_slice(&self.pigment_active_tiles),
+                );
+            }
             self.active_tiles_dirty = false;
         }
+    }
+
+    /// Temporarily restrict GPU `active_tiles_buffer`, `pigment_active_tiles_buffer`, and
+    /// `TILE_FLAG_ACTIVE_WET` bits to `burst_tiles` during chunked `dry_instantly` convergence.
+    /// Does not retire tiles or mutate `self.active_tiles`; caller must retire/sync afterward.
+    pub fn upload_burst_active_subset(
+        &mut self,
+        queue: &wgpu::Queue,
+        all_active: &[u32],
+        keep_mask: &[bool],
+        burst_tiles: &[u32],
+        burst_pigment_tiles: &[u32],
+    ) {
+        for &ti in all_active {
+            let idx = ti as usize;
+            let want_wet = keep_mask.get(idx).copied().unwrap_or(false);
+            let cur_wet = (self.entries[idx].flags & TILE_FLAG_ACTIVE_WET) != 0;
+            if want_wet != cur_wet {
+                if want_wet {
+                    self.entries[idx].flags |= TILE_FLAG_ACTIVE_WET;
+                } else {
+                    self.entries[idx].flags &= !TILE_FLAG_ACTIVE_WET;
+                }
+                self.mark_tile_table_entry_dirty(idx);
+            }
+        }
+        if let Some((lo, hi)) = self.tile_table_dirty_range.take() {
+            let clamped_hi = hi.min(self.entries.len().saturating_sub(1));
+            if lo <= clamped_hi {
+                let byte_off = (lo * std::mem::size_of::<GpuTileEntry>()) as u64;
+                queue.write_buffer(
+                    &self.tile_table_buffer,
+                    byte_off,
+                    bytemuck::cast_slice(&self.entries[lo..=clamped_hi]),
+                );
+            }
+        }
+        if !burst_tiles.is_empty() {
+            queue.write_buffer(
+                &self.active_tiles_buffer,
+                0,
+                bytemuck::cast_slice(burst_tiles),
+            );
+        }
+        if !burst_pigment_tiles.is_empty() {
+            queue.write_buffer(
+                &self.pigment_active_tiles_buffer,
+                0,
+                bytemuck::cast_slice(burst_pigment_tiles),
+            );
+        }
+        self.active_tiles_dirty = true;
     }
 
     /// Drain dirty tiles into the GPU `dirty_tiles_buffer` and return count to dispatch.
@@ -2453,6 +2674,7 @@ impl SparseTileManager {
             }
             if e.fluid_full_slot != UNALLOCATED_SLOT {
                 out.push((ti, TileChannelKind::FluidFull));
+                out.push((ti, TileChannelKind::FluidWaterF32));
             }
             for (b, &slot) in e.wet_conc_slots.iter().enumerate() {
                 if slot != UNALLOCATED_SLOT {
@@ -2538,6 +2760,17 @@ impl SparseTileManager {
                     pool.read_buffer(),
                     e.fluid_full_slot as u64 * FLUID_FULL_TILE_BYTES,
                     FLUID_FULL_TILE_BYTES,
+                ))
+            }
+            TileChannelKind::FluidWaterF32 => {
+                if e.fluid_full_slot == UNALLOCATED_SLOT {
+                    return None;
+                }
+                let pool = self.fluid_water_f32.as_ref()?;
+                Some((
+                    pool.read_buffer(),
+                    e.fluid_full_slot as u64 * FLUID_WATER_F32_TILE_BYTES,
+                    FLUID_WATER_F32_TILE_BYTES,
                 ))
             }
             TileChannelKind::WetBank(b) => {
@@ -2773,15 +3006,15 @@ impl SparseTileManager {
                     .fluid_full
                     .max(32)
                     .next_power_of_two()
-                    .min(cap_32k)
-                    .max(counts.fluid_full.min(cap_32k));
+                    .min(cap_16k)
+                    .max(counts.fluid_full.min(cap_16k));
                 self.fluid_full = Some(PingPongSlabPool::new(
                     device,
                     "fluid_full_a",
                     "fluid_full_b",
                     FLUID_FULL_TILE_BYTES,
                     cap,
-                    cap_32k,
+                    cap_16k,
                 ));
                 realloc = true;
             }
@@ -2958,7 +3191,7 @@ impl SparseTileManager {
                     entry_dirty = true;
                 }
             }
-            TileChannelKind::FluidFull => {
+            TileChannelKind::FluidFull | TileChannelKind::FluidWaterF32 => {
                 if self.entries[ti].fluid_full_slot == UNALLOCATED_SLOT {
                     if self.fluid_full.is_none() || self.fluid_water_f32.is_none() {
                         realloc = true;
@@ -2970,7 +3203,7 @@ impl SparseTileManager {
                             "fluid_full_b",
                             FLUID_FULL_TILE_BYTES,
                             32,
-                            cap_32k,
+                            cap_16k,
                         )
                     });
                     let f32_pool = self.fluid_water_f32.get_or_insert_with(|| {
@@ -3027,6 +3260,7 @@ impl SparseTileManager {
                     self.entries[ti].wet_conc_slots[b] = slot;
                     realloc |= r;
                     entry_dirty = true;
+                    self.active_tiles_dirty = true;
                 }
             }
             TileChannelKind::SettledBank(bank) if (bank as usize) < MAX_SLOT_BANKS => {
@@ -3240,22 +3474,25 @@ impl SparseTileManager {
                             len,
                         );
                     }
+                }
+            }
+            TileChannelKind::FluidWaterF32 => {
+                if e.fluid_full_slot != UNALLOCATED_SLOT {
                     if let Some(pool_f32) = self.fluid_water_f32.as_ref() {
-                        let f32_src_off = src_off + FLUID_FULL_TILE_BYTES;
                         let dst_off = e.fluid_full_slot as u64 * FLUID_WATER_F32_TILE_BYTES;
                         encoder.copy_buffer_to_buffer(
                             staging,
-                            f32_src_off,
+                            src_off,
                             pool_f32.read_buffer(),
                             dst_off,
-                            FLUID_WATER_F32_TILE_BYTES,
+                            len,
                         );
                         encoder.copy_buffer_to_buffer(
                             staging,
-                            f32_src_off,
+                            src_off,
                             pool_f32.write_buffer(),
                             dst_off,
-                            FLUID_WATER_F32_TILE_BYTES,
+                            len,
                         );
                     }
                 }
@@ -3332,6 +3569,9 @@ impl SparseTileManager {
             return;
         }
         let mut counts = ChannelRestoreCounts::default();
+        let mut counted_fluid_full = TileBitset::new();
+        let mut restore_has_ff = TileBitset::new();
+        let mut restore_has_fw = TileBitset::new();
         let mut upload_plan: Vec<(u32, TileChannelKind, &[u8], u64)> = Vec::new();
         let mut total_bytes = 0u64;
         for &((tile_idx, ch), payload_opt) in tiles {
@@ -3342,14 +3582,29 @@ impl SparseTileManager {
                 if raw.len() != ch.raw_byte_len() {
                     continue;
                 }
+                match ch {
+                    TileChannelKind::FluidFull => {
+                        restore_has_ff.insert(tile_idx);
+                    }
+                    TileChannelKind::FluidWaterF32 => {
+                        restore_has_fw.insert(tile_idx);
+                    }
+                    _ => {}
+                }
                 if !self.is_channel_allocated(tile_idx, ch) {
-                    counts.add(ch);
+                    if matches!(
+                        ch,
+                        TileChannelKind::FluidFull | TileChannelKind::FluidWaterF32
+                    ) {
+                        if counted_fluid_full.insert(tile_idx) {
+                            counts.fluid_full += 1;
+                        }
+                    } else {
+                        counts.add(ch);
+                    }
                 }
                 upload_plan.push((tile_idx, ch, raw, total_bytes));
                 total_bytes += raw.len() as u64;
-                if ch == TileChannelKind::FluidFull {
-                    total_bytes += FLUID_WATER_F32_TILE_BYTES;
-                }
             }
         }
 
@@ -3367,6 +3622,11 @@ impl SparseTileManager {
             touched_tiles.push(tile_idx);
             match payload_opt {
                 Some(raw) if raw.len() == ch.raw_byte_len() => {
+                    let was_unallocated_fluid = matches!(
+                        ch,
+                        TileChannelKind::FluidFull | TileChannelKind::FluidWaterF32
+                    ) && self.entries[tile_idx as usize].fluid_full_slot
+                        == UNALLOCATED_SLOT;
                     if let Err(err) = self.ensure_channel_uninitialized_for_restore(
                         tile_idx,
                         ch,
@@ -3374,6 +3634,41 @@ impl SparseTileManager {
                         &mut encoder,
                     ) {
                         log::error!("restore_tiles_bytes skipped tile ({tile_idx}, {ch:?}): {err}");
+                    } else if was_unallocated_fluid {
+                        // Zero-clear any companion lockstep channel that is not written in this batch.
+                        let slot = self.entries[tile_idx as usize].fluid_full_slot;
+                        if slot != UNALLOCATED_SLOT {
+                            if !restore_has_ff.contains(tile_idx) {
+                                if let Some(pool) = self.fluid_full.as_ref() {
+                                    let off = slot as u64 * FLUID_FULL_TILE_BYTES;
+                                    encoder.clear_buffer(
+                                        pool.read_buffer(),
+                                        off,
+                                        Some(FLUID_FULL_TILE_BYTES),
+                                    );
+                                    encoder.clear_buffer(
+                                        pool.write_buffer(),
+                                        off,
+                                        Some(FLUID_FULL_TILE_BYTES),
+                                    );
+                                }
+                            }
+                            if !restore_has_fw.contains(tile_idx) {
+                                if let Some(pool) = self.fluid_water_f32.as_ref() {
+                                    let off = slot as u64 * FLUID_WATER_F32_TILE_BYTES;
+                                    encoder.clear_buffer(
+                                        pool.read_buffer(),
+                                        off,
+                                        Some(FLUID_WATER_F32_TILE_BYTES),
+                                    );
+                                    encoder.clear_buffer(
+                                        pool.write_buffer(),
+                                        off,
+                                        Some(FLUID_WATER_F32_TILE_BYTES),
+                                    );
+                                }
+                            }
+                        }
                     }
                 }
                 Some(_) => {}
@@ -3396,17 +3691,9 @@ impl SparseTileManager {
                     .slice(..)
                     .get_mapped_range_mut()
                     .expect("mapped_at_creation");
-                let mut water_f32_scratch = vec![0u8; FLUID_WATER_F32_TILE_BYTES as usize];
-                for &(_, ch, raw, off) in &upload_plan {
+                for &(_, _, raw, off) in &upload_plan {
                     let s = off as usize;
                     mapped.slice(s..s + raw.len()).copy_from_slice(raw);
-                    if ch == TileChannelKind::FluidFull {
-                        unpack_fluid_full_tile_to_water_f32(raw, &mut water_f32_scratch);
-                        let f32_s = s + raw.len();
-                        mapped
-                            .slice(f32_s..f32_s + water_f32_scratch.len())
-                            .copy_from_slice(&water_f32_scratch);
-                    }
                 }
             }
             staging.unmap();
@@ -3434,7 +3721,9 @@ impl SparseTileManager {
             TileChannelKind::Graphite => e.graphite_slot != UNALLOCATED_SLOT,
             TileChannelKind::Mask => e.mask_slot != UNALLOCATED_SLOT,
             TileChannelKind::FluidHalf => e.fluid_half_slot != UNALLOCATED_SLOT,
-            TileChannelKind::FluidFull => e.fluid_full_slot != UNALLOCATED_SLOT,
+            TileChannelKind::FluidFull | TileChannelKind::FluidWaterF32 => {
+                e.fluid_full_slot != UNALLOCATED_SLOT
+            }
             TileChannelKind::WetBank(b) => {
                 (b as usize) < MAX_SLOT_BANKS && e.wet_conc_slots[b as usize] != UNALLOCATED_SLOT
             }
@@ -3455,9 +3744,10 @@ impl SparseTileManager {
             return Ok(());
         }
 
-        type Lz4RestorePlanItem<'a> = (u32, TileChannelKind, &'a [u8], u64, usize, usize);
+        type Lz4RestorePlanItem<'a> = (u32, TileChannelKind, &'a [u8], u64, usize);
         let mut counts = ChannelRestoreCounts::default();
-        // (tile_idx, ch, compressed, staging_offset, expected_raw_len, staging_len)
+        let mut counted_fluid_full = TileBitset::new();
+        // (tile_idx, ch, compressed, staging_offset, expected_raw_len)
         let mut plan: Vec<Lz4RestorePlanItem<'_>> = Vec::with_capacity(tiles.len());
         let mut total_bytes = 0u64;
         for &((tile_idx, ch), lz4_bytes) in tiles {
@@ -3479,21 +3769,18 @@ impl SparseTileManager {
                     self.entries.len()
                 ));
             }
-            let staging_len = if ch == TileChannelKind::FluidFull {
-                expected_len + FLUID_WATER_F32_TILE_BYTES as usize
-            } else {
-                expected_len
-            };
-            counts.add(ch);
-            plan.push((
-                tile_idx,
+            if matches!(
                 ch,
-                &lz4_bytes[4..],
-                total_bytes,
-                expected_len,
-                staging_len,
-            ));
-            total_bytes += staging_len as u64;
+                TileChannelKind::FluidFull | TileChannelKind::FluidWaterF32
+            ) {
+                if counted_fluid_full.insert(tile_idx) {
+                    counts.fluid_full += 1;
+                }
+            } else {
+                counts.add(ch);
+            }
+            plan.push((tile_idx, ch, &lz4_bytes[4..], total_bytes, expected_len));
+            total_bytes += expected_len as u64;
         }
         if counts.dry_rt > MAX_DRY_RT_CAPACITY_TILES {
             return Err(format!(
@@ -3525,12 +3812,12 @@ impl SparseTileManager {
                 let chunk_size = plan.len().div_ceil(threads);
 
                 // Split the write-only staging view into disjoint contiguous ranges per thread.
-                type Lz4PlanItem<'a> = (u32, TileChannelKind, &'a [u8], u64, usize, usize);
-                type Lz4ThreadChunk<'a, 'b> = (&'a [Lz4PlanItem<'a>], wgpu::WriteOnly<'b, [u8]>);
+                type Lz4ThreadChunk<'a, 'b> =
+                    (&'a [Lz4RestorePlanItem<'a>], wgpu::WriteOnly<'b, [u8]>);
                 let mut chunks_with_dst: Vec<Lz4ThreadChunk<'_, '_>> = Vec::with_capacity(threads);
                 let mut rest = mapped_wo;
                 for plan_chunk in plan.chunks(chunk_size) {
-                    let chunk_bytes: usize = plan_chunk.iter().map(|e| e.5).sum();
+                    let chunk_bytes: usize = plan_chunk.iter().map(|e| e.4).sum();
                     let (head, tail) = rest.split_at(chunk_bytes);
                     chunks_with_dst.push((plan_chunk, head));
                     rest = tail;
@@ -3541,12 +3828,10 @@ impl SparseTileManager {
                         .into_iter()
                         .map(|(plan_chunk, mut dst_wo)| {
                             scope.spawn(move || -> Result<(), String> {
-                                // Reusable L1-cache-resident scratch buffers so LZ4 back-reference
+                                // Reusable L1-cache-resident scratch buffer so LZ4 back-reference
                                 // reads never touch write-combining GPU memory.
                                 let mut scratch = vec![0u8; DRY_RT_TILE_BYTES as usize];
-                                let mut water_f32_scratch =
-                                    vec![0u8; FLUID_WATER_F32_TILE_BYTES as usize];
-                                for &(tile_idx, ch, compressed, _, expected_len, _) in plan_chunk {
+                                for &(tile_idx, ch, compressed, _, expected_len) in plan_chunk {
                                     let written = lz4_flex::block::decompress_into(
                                         compressed,
                                         &mut scratch[..expected_len],
@@ -3561,18 +3846,7 @@ impl SparseTileManager {
                                     }
                                     let (mut tile_dst, tail) = dst_wo.split_at(expected_len);
                                     tile_dst.copy_from_slice(&scratch[..expected_len]);
-                                    if ch == TileChannelKind::FluidFull {
-                                        unpack_fluid_full_tile_to_water_f32(
-                                            &scratch[..expected_len],
-                                            &mut water_f32_scratch,
-                                        );
-                                        let (mut f32_dst, tail2) =
-                                            tail.split_at(water_f32_scratch.len());
-                                        f32_dst.copy_from_slice(&water_f32_scratch);
-                                        dst_wo = tail2;
-                                    } else {
-                                        dst_wo = tail;
-                                    }
+                                    dst_wo = tail;
                                 }
                                 Ok(())
                             })
@@ -3586,9 +3860,8 @@ impl SparseTileManager {
                 })?;
             } else {
                 let mut scratch = vec![0u8; DRY_RT_TILE_BYTES as usize];
-                let mut water_f32_scratch = vec![0u8; FLUID_WATER_F32_TILE_BYTES as usize];
                 let mut dst_wo = mapped_wo;
-                for &(tile_idx, ch, compressed, _, expected_len, _) in &plan {
+                for &(tile_idx, ch, compressed, _, expected_len) in &plan {
                     let written =
                         lz4_flex::block::decompress_into(compressed, &mut scratch[..expected_len])
                             .map_err(|e| {
@@ -3601,17 +3874,7 @@ impl SparseTileManager {
                     }
                     let (mut tile_dst, tail) = dst_wo.split_at(expected_len);
                     tile_dst.copy_from_slice(&scratch[..expected_len]);
-                    if ch == TileChannelKind::FluidFull {
-                        unpack_fluid_full_tile_to_water_f32(
-                            &scratch[..expected_len],
-                            &mut water_f32_scratch,
-                        );
-                        let (mut f32_dst, tail2) = tail.split_at(water_f32_scratch.len());
-                        f32_dst.copy_from_slice(&water_f32_scratch);
-                        dst_wo = tail2;
-                    } else {
-                        dst_wo = tail;
-                    }
+                    dst_wo = tail;
                 }
             }
         }
@@ -3624,7 +3887,7 @@ impl SparseTileManager {
         self.pre_reserve_channels_for_restore(&counts, device, &mut encoder);
 
         let mut touched_tiles = Vec::with_capacity(plan.len());
-        for &(tile_idx, ch, _, off, _, _) in &plan {
+        for &(tile_idx, ch, _, off, _) in &plan {
             touched_tiles.push(tile_idx);
             self.ensure_channel_uninitialized_for_restore(tile_idx, ch, device, &mut encoder)?;
             self.copy_staged_slot_to_pool(&mut encoder, &staging, off, tile_idx, ch);
@@ -3689,7 +3952,7 @@ impl SparseTileManager {
                     changed = true;
                 }
             }
-            TileChannelKind::FluidFull => {
+            TileChannelKind::FluidFull | TileChannelKind::FluidWaterF32 => {
                 if e.fluid_full_slot != UNALLOCATED_SLOT {
                     if let Some(pool) = self.fluid_full.as_mut() {
                         pool.free(e.fluid_full_slot);
@@ -3709,6 +3972,7 @@ impl SparseTileManager {
                     }
                     e.wet_conc_slots[bi] = UNALLOCATED_SLOT;
                     changed = true;
+                    self.active_tiles_dirty = true;
                 }
             }
         }
@@ -3937,8 +4201,8 @@ impl SparseTileManager {
         };
         let pix_off_in_tile = (ly * TILE_SIZE + lx) as u64;
 
-        // Staging buffer layout (total 116 bytes, aligned to 4 bytes):
-        //   0..8:   fluid_full (8 B)
+        // Staging buffer layout (total 112 bytes, aligned to 4 bytes):
+        //   0..8:   fluid_water_f32 (8 B)
         //   8..40:  wet_conc[0..4] (4 * 8 B = 32 B)
         //  40..72:  settled[0..4] (4 * 8 B = 32 B)
         //  72..104: dry_rt (32 B)
@@ -3962,12 +4226,6 @@ impl SparseTileManager {
             if let Some(pool) = self.fluid_water_f32.as_ref() {
                 let off =
                     e.fluid_full_slot as u64 * FLUID_WATER_F32_TILE_BYTES + pix_off_in_tile * 8;
-                enc.copy_buffer_to_buffer(pool.read_buffer(), off, &staging, 0, 8);
-                has_any = true;
-            }
-        } else if e.fluid_full_slot != UNALLOCATED_SLOT {
-            if let Some(pool) = self.fluid_full.as_ref() {
-                let off = e.fluid_full_slot as u64 * FLUID_FULL_TILE_BYTES + pix_off_in_tile * 8;
                 enc.copy_buffer_to_buffer(pool.read_buffer(), off, &staging, 0, 8);
                 has_any = true;
             }
@@ -4042,10 +4300,6 @@ impl SparseTileManager {
                 let cw = f32::from_bits(u32s[1]);
                 out.free_water = if fw.is_finite() { fw.max(0.0) } else { 0.0 };
                 out.cap_water = if cw.is_finite() { cw.max(0.0) } else { 0.0 };
-            } else if e.fluid_full_slot != UNALLOCATED_SLOT {
-                let [fw, cw] = unpack_f16x2(u32s[0]);
-                out.free_water = fw.max(0.0);
-                out.cap_water = cw.max(0.0);
             }
             for b in 0..MAX_SLOT_BANKS {
                 if e.wet_conc_slots[b] != UNALLOCATED_SLOT {
@@ -4131,6 +4385,7 @@ impl SparseTileManager {
         }
         self.active_tiles.clear();
         self.active_set.clear();
+        self.pigment_active_tiles.clear();
         self.mark_tile_table_all_dirty();
         self.active_tiles_dirty = true;
         self.mark_all_tiles_dirty();
@@ -4175,6 +4430,7 @@ impl SparseTileManager {
         }
         self.active_tiles.clear();
         self.active_set.clear();
+        self.pigment_active_tiles.clear();
         self.mark_tile_table_all_dirty();
         self.active_tiles_dirty = true;
         self.mark_all_tiles_dirty();
@@ -4184,7 +4440,7 @@ impl SparseTileManager {
     pub fn stats(&self) -> TilePoolStats {
         let mut bytes = self.dry_rt.allocated_bytes()
             + (self.entries.len() * std::mem::size_of::<GpuTileEntry>()) as u64
-            + 2 * (self.entries.len() * std::mem::size_of::<u32>()) as u64;
+            + 3 * (self.entries.len() * std::mem::size_of::<u32>()) as u64;
         if let Some(p) = self.fluid_half.as_ref() {
             bytes += p.allocated_bytes();
         }
@@ -4227,7 +4483,7 @@ impl SparseTileManager {
 
     /// Write full-precision `[free_w, cap_w, wet_m, evap_e]` pixels (`64*64 = 4096` entries)
     /// into an already-allocated `FluidFull` tile, populating `fluid_water_f32` in full `f32`
-    /// and mirroring packed `RGBA16F` into `fluid_full`.
+    /// and compact `RG16F` `(wet_m, evap_e)` into `fluid_full`.
     pub fn write_fluid_tile_f32(
         &self,
         queue: &wgpu::Queue,
@@ -4248,7 +4504,7 @@ impl SparseTileManager {
         else {
             return false;
         };
-        let mut ff_u32 = vec![0u32; (TILE_SIZE * TILE_SIZE * 2) as usize];
+        let mut ff_u32 = vec![0u32; (TILE_SIZE * TILE_SIZE) as usize];
         let mut fw_f32 = vec![0.0f32; (TILE_SIZE * TILE_SIZE * 2) as usize];
         for (i, &[fw, cw, wm, ee]) in pixels.iter().enumerate() {
             let fw_c = if fw.is_finite() { fw.max(0.0) } else { 0.0 };
@@ -4265,8 +4521,7 @@ impl SparseTileManager {
             };
             fw_f32[i * 2] = fw_c;
             fw_f32[i * 2 + 1] = cw_c;
-            ff_u32[i * 2] = pack_f16x2(fw_c, cw_c);
-            ff_u32[i * 2 + 1] = pack_f16x2(wm_c, ee_c);
+            ff_u32[i] = pack_f16x2(wm_c, ee_c);
         }
         ff_pool.write_slot_bytes(queue, entry.fluid_full_slot, bytemuck::cast_slice(&ff_u32));
         fw_pool.write_slot_bytes(queue, entry.fluid_full_slot, bytemuck::cast_slice(&fw_f32));
@@ -4499,7 +4754,7 @@ mod tests {
 
     #[test]
     fn unpack_fluid_full_tile_to_water_f32_decodes_f16_and_clamps_negatives() {
-        let mut fluid_full_raw = vec![0u8; FLUID_FULL_TILE_BYTES as usize];
+        let mut fluid_full_raw = vec![0u8; LEGACY_FLUID_FULL_TILE_BYTES as usize];
         let samples: [(f32, f32, f32, f32); 4] = [
             (2.25, 0.375, 1.0, 0.5),
             (0.00390625, 0.125, 0.25, 0.0),
@@ -4514,7 +4769,11 @@ mod tests {
         }
 
         let mut water_f32_bytes = vec![0u8; FLUID_WATER_F32_TILE_BYTES as usize];
+        let mut rg16f_bytes = vec![0u8; FLUID_FULL_TILE_BYTES as usize];
         unpack_fluid_full_tile_to_water_f32(&fluid_full_raw, &mut water_f32_bytes);
+        let mut split_water_bytes = vec![0u8; FLUID_WATER_F32_TILE_BYTES as usize];
+        split_legacy_fluid_full_tile(&fluid_full_raw, &mut rg16f_bytes, &mut split_water_bytes);
+        assert_eq!(water_f32_bytes, split_water_bytes);
         let floats: &[f32] = bytemuck::cast_slice(&water_f32_bytes);
         assert_eq!(floats.len(), 4096 * 2);
 
@@ -4527,6 +4786,12 @@ mod tests {
         assert_eq!(floats[5], 0.0);
         assert_eq!(floats[6], 0.0);
         assert!((floats[7] - 0.625).abs() < 1e-4);
+        // Verify RG16F (wet_m, evap_e) extraction matches exact word 1.
+        let rg_u32: &[u32] = bytemuck::cast_slice(&rg16f_bytes);
+        let [wm0, ev0] = unpack_f16x2(rg_u32[0]);
+        assert!((wm0 - 1.0).abs() < 1e-4 && (ev0 - 0.5).abs() < 1e-4);
+        let [wm3, ev3] = unpack_f16x2(rg_u32[3]);
+        assert!((wm3 - 0.8).abs() < 1e-3 && (ev3 - 0.2).abs() < 1e-3);
     }
 
     #[test]
@@ -4577,23 +4842,30 @@ mod tests {
         assert!((cloned_read.free_water - exact_free).abs() < 1e-5);
         assert!((cloned_read.cap_water - exact_cap).abs() < 1e-5);
 
-        // Restoring a FluidFull tile from .avpp/undo bytes must automatically sync fluid_water_f32.
+        // Restoring FluidFull (16 KiB RG16F) + FluidWaterF32 (32 KiB 2xf32) must preserve exact f32 water.
         let mut ff_bytes = vec![0u8; FLUID_FULL_TILE_BYTES as usize];
-        let p0 = pack_f16x2(1.75, 0.4375).to_le_bytes();
+        let mut fw_bytes = vec![0u8; FLUID_WATER_F32_TILE_BYTES as usize];
         let p1 = pack_f16x2(0.9, 0.1).to_le_bytes();
-        let off = (5 * 64 + 7) * 8;
-        ff_bytes[off..off + 4].copy_from_slice(&p0);
-        ff_bytes[off + 4..off + 8].copy_from_slice(&p1);
+        let px_idx = 5 * 64 + 7;
+        ff_bytes[px_idx * 4..px_idx * 4 + 4].copy_from_slice(&p1);
+        fw_bytes[px_idx * 8..px_idx * 8 + 4].copy_from_slice(&1.750_123_f32.to_le_bytes());
+        fw_bytes[px_idx * 8 + 4..px_idx * 8 + 8].copy_from_slice(&0.437_891_f32.to_le_bytes());
 
         let mut restored = SparseTileManager::new(&device, 128, 128);
         restored.restore_tiles_bytes(
             &device,
             &queue,
-            &[((0, TileChannelKind::FluidFull), Some(ff_bytes.as_slice()))],
+            &[
+                ((0, TileChannelKind::FluidFull), Some(ff_bytes.as_slice())),
+                (
+                    (0, TileChannelKind::FluidWaterF32),
+                    Some(fw_bytes.as_slice()),
+                ),
+            ],
         );
         let restored_px = restored.read_pixel_physical(&device, &queue, 7, 5);
-        assert!((restored_px.free_water - 1.75).abs() < 1e-3);
-        assert!((restored_px.cap_water - 0.4375).abs() < 1e-3);
+        assert!((restored_px.free_water - 1.750_123_f32).abs() < 1e-6);
+        assert!((restored_px.cap_water - 0.437_891_f32).abs() < 1e-6);
     }
 
     #[test]
@@ -4693,16 +4965,59 @@ mod tests {
         mgr.sync_gpu_metadata(&queue);
 
         let vram_after_shrink = mgr.stats().vram_bytes;
-        // Wet slabs halve from cap=512 to MIN_SHRINK_CAP=256 (~52 MiB reclaimed), while settled_conc stays live.
+        // Wet slabs halve from cap=512 to MIN_SHRINK_CAP=256 (~44 MiB reclaimed: 8+16+32+32 KiB x 2 x 256), while settled_conc stays live.
         assert!(
-            vram_peak.saturating_sub(vram_after_shrink) >= 50 * 1024 * 1024,
-            "hysteretic shrink must reclaim >= 50 MiB of wet slab VRAM ({vram_after_shrink} vs peak {vram_peak})"
+            vram_peak.saturating_sub(vram_after_shrink) >= 42 * 1024 * 1024,
+            "hysteretic shrink must reclaim >= 42 MiB of wet slab VRAM ({vram_after_shrink} vs peak {vram_peak})"
         );
         assert!(!mgr.needs_wet_pool_shrink());
 
         let surviving = mgr.read_pixel_physical(&device, &queue, 5 * 64 + 4, 3);
         assert!((surviving.free_water - exact_free).abs() < 1e-5);
         assert!((surviving.cap_water - exact_cap).abs() < 1e-5);
+
+        // 2b. Hysteretic `settled_conc` slab shrink: write a settled pigment value to tile #5,
+        // release settled bank 0 on tiles 10..320 (live=10 < 512/4=128), shrink, and verify
+        // >= 7.5 MiB VRAM reclaimed while preserving exact settled pigment on tile #5!
+        let settled_slot_5 = mgr.entries()[5].settled_slots[0];
+        assert_ne!(settled_slot_5, UNALLOCATED_SLOT);
+        let mut settled_tile_bytes = vec![0u8; CONC_BANK_TILE_BYTES as usize];
+        let pix_idx = 3 * 64 + 4;
+        let expected_settled = [0.42f32, 0.18, 0.0, 0.0];
+        let packed_s = [
+            pack_f16x2(expected_settled[0], expected_settled[1]),
+            pack_f16x2(expected_settled[2], expected_settled[3]),
+        ];
+        settled_tile_bytes[pix_idx * 8..pix_idx * 8 + 8]
+            .copy_from_slice(bytemuck::bytes_of(&packed_s));
+        queue.write_buffer(
+            mgr.settled_buffer(0),
+            settled_slot_5 as u64 * CONC_BANK_TILE_BYTES,
+            &settled_tile_bytes,
+        );
+        for ti in 10..320u32 {
+            mgr.release_empty_settled_banks(ti, 0);
+        }
+        assert!(mgr.needs_settled_pool_shrink());
+        let vram_before_settled_shrink = mgr.stats().vram_bytes;
+        let mut settled_shrink_enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("test_settled_hysteretic_shrink"),
+        });
+        assert!(mgr.maybe_shrink_settled_pools(&device, &mut settled_shrink_enc));
+        queue.submit(Some(settled_shrink_enc.finish()));
+        mgr.sync_gpu_metadata(&queue);
+        let vram_after_settled_shrink = mgr.stats().vram_bytes;
+        assert!(
+            vram_before_settled_shrink.saturating_sub(vram_after_settled_shrink)
+                >= 7 * 1024 * 1024,
+            "hysteretic settled shrink must reclaim ~8 MiB (512 -> 256 slots of 32 KiB; {} vs {})",
+            vram_after_settled_shrink,
+            vram_before_settled_shrink
+        );
+        assert!(!mgr.needs_settled_pool_shrink());
+        let surviving_settled = mgr.read_pixel_physical(&device, &queue, 5 * 64 + 4, 3);
+        assert!((surviving_settled.settled_conc[0] - expected_settled[0]).abs() < 2e-3);
+        assert!((surviving_settled.settled_conc[1] - expected_settled[1]).abs() < 2e-3);
 
         // 3. Empty DryRt, graphite, and mask pools drop cleanly via compact_empty_pools.
         let mut aux_enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {

@@ -18,7 +18,7 @@ use engine_core::{
     CanvasSizePreset, ExportFormat, PigmentId, ProceduralColdPressSupport, SupportDescriptor,
     SupportKind, ToolKind, SUPPORT_TEXTURE_SIZE,
 };
-use engine_gpu::{EngineConfig, ViewportTransform, WatercolorEngine};
+use engine_gpu::{EngineConfig, GpuPassTimings, ViewportTransform, WatercolorEngine};
 use engine_stroke::{PointerKind, StrokePhase, StrokeSample};
 use serde::Serialize;
 
@@ -45,6 +45,8 @@ struct BenchMetric {
     active_tiles: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     vram_mib: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    gpu_pass_ms: Option<GpuPassTimings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     notes: Option<String>,
 }
@@ -94,9 +96,12 @@ fn parse_cli() -> Result<CliOptions, String> {
             "--json-only" => {
                 json_only = true;
             }
+            "--profile" => {
+                // GPU pass timestamp profiling is collected automatically whenever supported.
+            }
             "-h" | "--help" => {
                 println!(
-                    "Usage: perf_bench [--json-out <PATH>] [--json-only]\n\
+                    "Usage: perf_bench [--json-out <PATH>] [--json-only] [--profile]\n\
                      Runs reproducible headless GPU benchmarks for AVeryPersonalPainter."
                 );
                 std::process::exit(0);
@@ -166,6 +171,54 @@ fn round3(val: f64) -> f64 {
     (val * 1000.0).round() / 1000.0
 }
 
+fn sample_avg_gpu_pass_timings(
+    engine: &mut WatercolorEngine,
+    frames: usize,
+    dt_sec: f32,
+) -> Option<GpuPassTimings> {
+    if !engine.supports_gpu_timestamps() || frames == 0 {
+        return None;
+    }
+    if !engine.set_gpu_profiling_enabled(true) {
+        return None;
+    }
+    let mut sum = GpuPassTimings::default();
+    let mut count = 0u64;
+    for _ in 0..frames {
+        if engine.tick_and_render(dt_sec).is_err() {
+            break;
+        }
+        let t = engine.flush_gpu_timings();
+        if t.total_gpu_ms > 0.0 {
+            sum.fluid_half_ms += t.fluid_half_ms;
+            sum.fluid_full_ms += t.fluid_full_ms;
+            sum.pigment_ms += t.pigment_ms;
+            sum.filter_dirty_ms += t.filter_dirty_ms;
+            sum.composite_ms += t.composite_ms;
+            sum.mipmap_ms += t.mipmap_ms;
+            sum.viewport_ms += t.viewport_ms;
+            sum.total_gpu_ms += t.total_gpu_ms;
+            count += 1;
+        }
+    }
+    engine.set_gpu_profiling_enabled(false);
+    if count == 0 {
+        return None;
+    }
+    let inv = 1.0 / count as f64;
+    Some(GpuPassTimings {
+        fluid_half_ms: round3(sum.fluid_half_ms * inv),
+        fluid_full_ms: round3(sum.fluid_full_ms * inv),
+        pigment_ms: round3(sum.pigment_ms * inv),
+        filter_dirty_ms: round3(sum.filter_dirty_ms * inv),
+        composite_ms: round3(sum.composite_ms * inv),
+        mipmap_ms: round3(sum.mipmap_ms * inv),
+        viewport_ms: round3(sum.viewport_ms * inv),
+        total_gpu_ms: round3(sum.total_gpu_ms * inv),
+        sample_count: count,
+    })
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = parse_cli().map_err(|msg| {
         eprintln!("error: {msg}");
@@ -207,6 +260,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             output_bytes: None,
             active_tiles: None,
             vram_mib: None,
+            gpu_pass_ms: None,
             notes: Some("ProceduralColdPressSupport::generate (parallel CPU)".to_string()),
         });
     }
@@ -232,6 +286,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             output_bytes: None,
             active_tiles: Some(tel.active_tiles),
             vram_mib: Some(round3(tel.vram_bytes as f64 / (1024.0 * 1024.0))),
+            gpu_pass_ms: None,
             notes: Some("First-in-process WatercolorEngine::new_headless (Canvas2K)".to_string()),
         });
         engine
@@ -258,6 +313,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             output_bytes: None,
             active_tiles: Some(tel.active_tiles),
             vram_mib: Some(round3(tel.vram_bytes as f64 / (1024.0 * 1024.0))),
+            gpu_pass_ms: None,
             notes: Some(
                 "Warm Metal shader-cache WatercolorEngine::new_headless (Canvas2K)".to_string(),
             ),
@@ -325,6 +381,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             output_bytes: None,
             active_tiles: Some(tel.active_tiles),
             vram_mib: Some(round3(tel.vram_bytes as f64 / (1024.0 * 1024.0))),
+            gpu_pass_ms: None,
             notes: Some("4-bank multi-pigment wet strokes + tick_and_render(1/60s)".to_string()),
         });
     }
@@ -336,6 +393,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         engine_2k.step_simulation_headless(steps, 1.0 / 60.0);
         let total_ms = start.elapsed().as_secs_f64() * 1000.0;
         let tel = engine_2k.telemetry();
+        let gpu_pass_ms = sample_avg_gpu_pass_timings(&mut engine_2k, 6, 1.0 / 60.0);
         metrics.push(BenchMetric {
             name: "sim_and_composite_2k_30steps",
             canvas: "2048x2048",
@@ -345,6 +403,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             output_bytes: None,
             active_tiles: Some(tel.active_tiles),
             vram_mib: Some(round3(tel.vram_bytes as f64 / (1024.0 * 1024.0))),
+            gpu_pass_ms,
             notes: Some("step_simulation_headless(30, 1/60) with full GPU sync".to_string()),
         });
     }
@@ -409,6 +468,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             output_bytes: None,
             active_tiles: Some(tel.active_tiles),
             vram_mib: Some(round3(tel.vram_bytes as f64 / (1024.0 * 1024.0))),
+            gpu_pass_ms: None,
             notes: Some("Zoom 0.35x 4K stroke + incremental dirty-rect mipmap rebuild".to_string()),
         });
     }
@@ -464,6 +524,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let p50 = frame_ms[frames / 2];
         let p95 = frame_ms[(frames * 95) / 100];
         let tel = engine_4k.telemetry();
+        // Profile 6 live 30 Hz simulation frames (`dt = 1/30s` -> 1 sim step + filter + composite + mip).
+        let gpu_pass_ms = sample_avg_gpu_pass_timings(&mut engine_4k, 6, 1.0 / 30.0);
         metrics.push(BenchMetric {
             name: "sim_4k_full_wet_120f",
             canvas: "4096x4096",
@@ -473,6 +535,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             output_bytes: None,
             active_tiles: Some(tel.active_tiles),
             vram_mib: Some(round3(tel.vram_bytes as f64 / (1024.0 * 1024.0))),
+            gpu_pass_ms,
             notes: Some(format!(
                 "Full-wet 4K, 120 frames @ 60 Hz display, sim cadence {:.0} Hz, p50 {:.2} ms, p95 {:.2} ms (synced)",
                 tel.sim_hz, p50, p95
@@ -498,6 +561,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             output_bytes: None,
             active_tiles: Some(tel.active_tiles),
             vram_mib: Some(round3(tel.vram_bytes as f64 / (1024.0 * 1024.0))),
+            gpu_pass_ms: None,
             notes: Some(
                 "Full-wet 4096 tiles dry_instantly() + post-dry composite sync".to_string(),
             ),
@@ -520,6 +584,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             output_bytes: Some(avpp_bytes),
             active_tiles: None,
             vram_mib: None,
+            gpu_pass_ms: None,
             notes: Some("2-layer painted 4K document atomic ZIP-STORE + parallel LZ4".to_string()),
         });
 
@@ -536,6 +601,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             output_bytes: Some(avpp_bytes),
             active_tiles: Some(tel.active_tiles),
             vram_mib: Some(round3(tel.vram_bytes as f64 / (1024.0 * 1024.0))),
+            gpu_pass_ms: None,
             notes: Some("Parallel LZ4 decode + mapped_at_creation upload".to_string()),
         });
     }
@@ -577,6 +643,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             output_bytes: Some(out_bytes),
             active_tiles: None,
             vram_mib: None,
+            gpu_pass_ms: None,
             notes: Some(notes.to_string()),
         });
     }
