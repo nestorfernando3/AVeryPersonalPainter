@@ -252,8 +252,22 @@ public enum TimelapseMovieWriter {
                         continuation.resume(throwing: CancellationError())
                         return
                     }
-                    input.requestMediaDataWhenReady(on: writerQueue) { [weak self] in
-                        self?.drainReadyMedia()
+                    // Dispatch `requestMediaDataWhenReady` on `writerQueue` so every AVFoundation
+                    // interaction stays strictly serialized on `writerQueue` (never races `cancelWriting`).
+                    writerQueue.async { [weak self] in
+                        guard let self else { return }
+                        let current = self.isStoppedOrCancelled()
+                        guard !current.completed else { return }
+                        if current.cancelled || self.isCancelled?() == true {
+                            self.finish(with: .failure(CancellationError()))
+                            return
+                        }
+                        if self.failIfWriterNotWriting() {
+                            return
+                        }
+                        self.input.requestMediaDataWhenReady(on: self.writerQueue) { [weak self] in
+                            self?.drainReadyMedia()
+                        }
                     }
                 }
             } onCancel: {
@@ -272,6 +286,26 @@ public enum TimelapseMovieWriter {
 
         private func isStoppedOrCancelled() -> (completed: Bool, cancelled: Bool) {
             lock.withLock { ($0.completed, $0.taskCancelled) }
+        }
+
+        @discardableResult
+        private func failIfWriterNotWriting() -> Bool {
+            switch writer.status {
+            case .writing:
+                return false
+            case .failed:
+                finish(with: .failure(WriterError.writerFailed(writer.error?.localizedDescription ?? "failed")))
+                return true
+            case .cancelled:
+                finish(with: .failure(CancellationError()))
+                return true
+            case .completed, .unknown:
+                finish(with: .failure(WriterError.writerFailed("unexpected writer status \(writer.status.rawValue)")))
+                return true
+            @unknown default:
+                finish(with: .failure(WriterError.writerFailed("unexpected writer status \(writer.status.rawValue)")))
+                return true
+            }
         }
 
         private func finish(with result: Result<Void, any Error>) {
@@ -303,6 +337,12 @@ public enum TimelapseMovieWriter {
                 finish(with: .failure(CancellationError()))
                 return
             }
+            // Check writer status BEFORE the `isReadyForMoreMediaData` loop: when AVAssetWriter
+            // fails or cancels, `isReadyForMoreMediaData` becomes `false` and would otherwise skip
+            // the loop without ever resuming the continuation.
+            if failIfWriterNotWriting() {
+                return
+            }
 
             while input.isReadyForMoreMediaData {
                 let current = isStoppedOrCancelled()
@@ -311,21 +351,7 @@ public enum TimelapseMovieWriter {
                     finish(with: .failure(CancellationError()))
                     return
                 }
-
-                switch writer.status {
-                case .writing:
-                    break
-                case .failed:
-                    finish(with: .failure(WriterError.writerFailed(writer.error?.localizedDescription ?? "failed")))
-                    return
-                case .cancelled:
-                    finish(with: .failure(CancellationError()))
-                    return
-                case .completed, .unknown:
-                    finish(with: .failure(WriterError.writerFailed("unexpected writer status \(writer.status.rawValue)")))
-                    return
-                @unknown default:
-                    finish(with: .failure(WriterError.writerFailed("unexpected writer status \(writer.status.rawValue)")))
+                if failIfWriterNotWriting() {
                     return
                 }
 
@@ -358,6 +384,17 @@ public enum TimelapseMovieWriter {
                     }
                     nextFrameIndex += 1
                     onProgress?(index + 1, frameCount)
+
+                    // Finish immediately once the last required frame is appended (no extra
+                    // `isReadyForMoreMediaData` callback needed when no hold frame follows).
+                    if nextFrameIndex == frameCount && holdFrames <= 0 {
+                        if isStoppedOrCancelled().cancelled || isCancelled?() == true {
+                            finish(with: .failure(CancellationError()))
+                        } else {
+                            finish(with: .success(()))
+                        }
+                        return
+                    }
                 } else if holdFrames > 0 && !didAppendHoldFrame {
                     if let buffer = finalHoldBuffer {
                         let holdTime = CMTime(value: CMTimeValue(Int64(frameCount - 1) + holdFrames), timescale: fps)
@@ -375,6 +412,8 @@ public enum TimelapseMovieWriter {
                         }
                     }
                     didAppendHoldFrame = true
+                    finish(with: .success(()))
+                    return
                 } else {
                     finish(with: .success(()))
                     return

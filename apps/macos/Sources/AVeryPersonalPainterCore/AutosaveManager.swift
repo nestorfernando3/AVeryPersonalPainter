@@ -224,13 +224,6 @@ public final class AutosaveManager {
         removeSnapshotFiles(at: urls, inside: directory)
     }
 
-    /// Offloads directory scan for the newest recoverable snapshot + timestamp off the caller's actor.
-    public nonisolated static func activeRecoverySnapshotInfoOffMain(
-        in directory: URL
-    ) async -> (url: URL, timestamp: Date?)? {
-        await findNewestSnapshotInfoAsync(in: directory)
-    }
-
     /// Removes a legacy single-file `recovery.avpp` (and `recovery.avpp.tmp`) if present.
     public func clearLegacyRecovery() {
         removeIfExists(legacyRecoveryFileURL)
@@ -253,46 +246,6 @@ public final class AutosaveManager {
                 try? fm.removeItem(at: siblingTemp)
             }
         }
-    }
-
-    private nonisolated static func findNewestSnapshotInfoAsync(
-        in directory: URL
-    ) async -> (url: URL, timestamp: Date?)? {
-        let fm = FileManager.default
-        guard let entries = try? fm.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey],
-            options: [.skipsHiddenFiles]
-        ) else {
-            return nil
-        }
-
-        var newest: (url: URL, modified: Date)?
-        for url in entries {
-            let name = url.lastPathComponent
-            let isLegacy = name == Self.recoveryFilename
-            let isPerDocument = name.hasPrefix(Self.perDocumentPrefix)
-                && name.hasSuffix(Self.recoveryExtension)
-                && name.count > (Self.perDocumentPrefix.count + Self.recoveryExtension.count)
-            guard isLegacy || isPerDocument else { continue }
-
-            guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]),
-                  values.isRegularFile == true,
-                  let size = values.fileSize,
-                  size > 0 else {
-                continue
-            }
-            let modified = values.contentModificationDate ?? .distantPast
-            if let current = newest {
-                if modified > current.modified || (modified == current.modified && name < current.url.lastPathComponent) {
-                    newest = (url: url, modified: modified)
-                }
-            } else {
-                newest = (url: url, modified: modified)
-            }
-        }
-        guard let newest else { return nil }
-        return (newest.url, newest.modified == .distantPast ? nil : newest.modified)
     }
 
     private func isNonEmptyFile(at url: URL) -> Bool {
