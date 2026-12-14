@@ -35,7 +35,9 @@ pub(crate) use gpu_context::read_buffer_blocking;
 pub use gpu_context::GpuPassTimings;
 
 use crate::compositor::SpectralCompositor;
-use crate::engine::{BrushPreviewScratch, LayerState, RecipePreviewCacheKey};
+use crate::engine::{
+    BrushPreviewScratch, LayerState, OffscreenRgba8Scratch, RecipePreviewCacheKey,
+};
 use crate::gpu_context::GpuContext;
 use crate::history::UndoHistory;
 use crate::layer_stack::LayerStack;
@@ -234,12 +236,14 @@ pub struct WatercolorEngine {
     pub(crate) layer_eviction_count: u64,
     pub(crate) layer_page_in_count: u64,
 
-    // Live ceramic mixing tray (dirty-tracked readback cache) & non-blocking CoW LZ4 Undo/Redo
-    pub(crate) mixing_tray: CeramicMixingTray,
+    // Live ceramic mixing tray (lazily allocated on first tray use; dirty-tracked readback cache)
+    // & non-blocking CoW LZ4 Undo/Redo
+    pub(crate) mixing_tray: Option<CeramicMixingTray>,
     pub(crate) tray_render_dirty: bool,
     pub(crate) cached_tray_rgba8: Option<Vec<u8>>,
     pub(crate) tray_snapshot_dirty: bool,
-    pub(crate) cached_tray_lz4: Option<Vec<u8>>,
+    pub(crate) cached_tray_lz4: Option<Arc<[u8]>>,
+    pub(crate) cached_tray_snapshot: Option<Arc<crate::snapshot::MixingTraySnapshot>>,
     pub(crate) tray_render_readback_count: u64,
     pub(crate) tray_snapshot_readback_count: u64,
     pub(crate) pending_tray_undo: Option<StructuralStateSnapshot>,
@@ -252,9 +256,14 @@ pub struct WatercolorEngine {
 
     pub(crate) compositor: SpectralCompositor,
     pub(crate) viewport_renderer: ViewportRenderer,
+    pub(crate) offscreen_rgba8_scratch: Option<OffscreenRgba8Scratch>,
+    /// True whenever the swapchain presentation needs to redraw (`tick_and_render` idle gate).
+    pub(crate) surface_dirty: bool,
     pub(crate) sim_accumulator: f32,
     /// Coalescing key `(label, layer id, time)` of the last layer-property undo step.
     pub(crate) last_layer_props_undo: Option<(&'static str, u64, std::time::Instant)>,
+    /// Coalescing key `(support_kind, time)` of the last paper-warmth slider undo step.
+    pub(crate) last_support_undo: Option<(SupportKind, std::time::Instant)>,
     pub(crate) ema_fps: f32,
     pub(crate) ema_frame_ms: f32,
 }

@@ -203,6 +203,48 @@ pub(crate) fn write_bytes_atomic(target: &Path, bytes: &[u8]) -> Result<(), Engi
     })
 }
 
+/// Write a file cleanly via a sibling temp file + atomic `rename` WITHOUT calling per-file
+/// `file.sync_all()` or `sync_parent_dir()`. Used for high-volume batch outputs (e.g. time-lapse
+/// frame sequences) where partial/corrupt files must never appear on cancel or error, while
+/// avoiding hundreds of redundant APFS `fsync` barriers.
+pub(crate) fn write_atomic_no_fsync_with<F>(target: &Path, write_fn: F) -> Result<(), EngineError>
+where
+    F: FnOnce(File) -> Result<File, EngineError>,
+{
+    let temp_path = build_sibling_temp_path(target)?;
+    let mut guard = TempFileGuard::new(temp_path.clone());
+
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp_path)
+        .map_err(|e| {
+            EngineError::Io(format!(
+                "failed to create temp file '{}': {e}",
+                temp_path.display()
+            ))
+        })?;
+
+    let mut file = write_fn(file)?;
+    file.flush().map_err(|e| {
+        EngineError::Io(format!(
+            "failed to flush temp file '{}': {e}",
+            temp_path.display()
+        ))
+    })?;
+    drop(file);
+
+    fs::rename(&temp_path, target).map_err(|e| {
+        EngineError::Io(format!(
+            "rename '{}' -> '{}' failed: {e}",
+            temp_path.display(),
+            target.display()
+        ))
+    })?;
+    guard.disarm();
+    Ok(())
+}
+
 pub(crate) fn checked_rgba_len(
     width: u32,
     height: u32,
@@ -315,20 +357,39 @@ fn parse_layer_tile_entry_name(name: &str) -> Result<(u64, SnapshotChannel), Eng
     Ok((layer_id, channel))
 }
 
-fn encode_tile_channel_blob(tiles: &[(u32, &[u8])]) -> Result<Vec<u8>, EngineError> {
+fn write_tile_channel_blob<W: Write>(
+    writer: &mut W,
+    tiles: &[(u32, &[u8])],
+) -> Result<(), EngineError> {
     let count = u32::try_from(tiles.len())
         .map_err(|_| EngineError::Io("tile count exceeds u32::MAX".to_string()))?;
+    for &(_, lz4_bytes) in tiles {
+        if u32::try_from(lz4_bytes.len()).is_err() {
+            return Err(EngineError::Io(
+                "tile LZ4 payload exceeds u32::MAX".to_string(),
+            ));
+        }
+    }
+    writer
+        .write_all(&AVPP_TILE_MAGIC)
+        .and_then(|()| writer.write_all(&count.to_le_bytes()))
+        .map_err(|e| EngineError::Io(format!("failed to write AVPT header: {e}")))?;
+    for &(tile_idx, lz4_bytes) in tiles {
+        let len = lz4_bytes.len() as u32;
+        writer
+            .write_all(&tile_idx.to_le_bytes())
+            .and_then(|()| writer.write_all(&len.to_le_bytes()))
+            .and_then(|()| writer.write_all(lz4_bytes))
+            .map_err(|e| EngineError::Io(format!("failed to write AVPT tile record: {e}")))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+fn encode_tile_channel_blob(tiles: &[(u32, &[u8])]) -> Result<Vec<u8>, EngineError> {
     let total_payload: usize = tiles.iter().map(|(_, b)| b.len()).sum();
     let mut out = Vec::with_capacity(8 + tiles.len() * 8 + total_payload);
-    out.extend_from_slice(&AVPP_TILE_MAGIC);
-    out.extend_from_slice(&count.to_le_bytes());
-    for &(tile_idx, lz4_bytes) in tiles {
-        let len = u32::try_from(lz4_bytes.len())
-            .map_err(|_| EngineError::Io("tile LZ4 payload exceeds u32::MAX".to_string()))?;
-        out.extend_from_slice(&tile_idx.to_le_bytes());
-        out.extend_from_slice(&len.to_le_bytes());
-        out.extend_from_slice(lz4_bytes);
-    }
+    write_tile_channel_blob(&mut out, tiles)?;
     Ok(out)
 }
 
@@ -777,7 +838,8 @@ fn validate_manifest(manifest: &DocumentManifest) -> Result<(), EngineError> {
     validate_manifest_with_limit(manifest, MAX_LAYERS)
 }
 
-/// Save a complete AVeryPersonalPainter document atomically to a single `.avpp` ZIP `STORE` file.
+/// Save a complete AVeryPersonalPainter document atomically to a single `.avpp` ZIP `STORE` file,
+/// streaming `AVPT` tile blobs directly from borrowed slices into the ZIP writer (zero full-doc copy).
 pub fn save_avpp_atomic(path: &Path, archive: &AvppArchiveData) -> Result<(), EngineError> {
     validate_manifest(&archive.manifest)?;
     let max_tiles = max_tiles_for_dimensions(archive.manifest.width, archive.manifest.height)?;
@@ -802,7 +864,8 @@ pub fn save_avpp_atomic(path: &Path, archive: &AvppArchiveData) -> Result<(), En
         }
     }
 
-    // Prepare all in-memory payloads before touching disk so validation errors never create files.
+    // Validate all metadata & channel indices upfront BEFORE touching disk, holding ONLY borrowed
+    // `&[u8]` slices (eliminating the full-document `Vec<u8>` blob copy!).
     let manifest_bytes = serde_json::to_vec_pretty(&archive.manifest)
         .map_err(|e| EngineError::Io(format!("failed to serialize manifest.json: {e}")))?;
     let preview_png = encode_png_rgba8_display_p3(
@@ -812,8 +875,7 @@ pub fn save_avpp_atomic(path: &Path, archive: &AvppArchiveData) -> Result<(), En
     )?;
     let tray_blob = encode_mixing_tray_blob(&archive.mixing_tray)?;
 
-    // Build deterministic per-layer, per-channel binary tile blobs (`AVPT`).
-    let mut channel_entries: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut channel_plans: Vec<(String, Vec<(u32, &[u8])>)> = Vec::new();
     for layer in &archive.layer_archives {
         let mut by_channel: BTreeMap<SnapshotChannel, Vec<(u32, &[u8])>> = BTreeMap::new();
         for (&(tile_idx, channel), lz4_bytes) in &layer.tiles {
@@ -834,8 +896,7 @@ pub fn save_avpp_atomic(path: &Path, archive: &AvppArchiveData) -> Result<(), En
             records.sort_unstable_by_key(|(tile_idx, _)| *tile_idx);
             let slug = channel_slug(channel)?;
             let entry_name = format!("layers/{}/tiles_{slug}.lz4", layer.info.id);
-            let blob = encode_tile_channel_blob(&records)?;
-            channel_entries.push((entry_name, blob));
+            channel_plans.push((entry_name, records));
         }
     }
 
@@ -858,11 +919,89 @@ pub fn save_avpp_atomic(path: &Path, archive: &AvppArchiveData) -> Result<(), En
         zip.write_all(&tray_blob)
             .map_err(|e| EngineError::Io(format!("zip write mixing_tray.lz4 failed: {e}")))?;
 
-        for (entry_name, blob) in &channel_entries {
+        for (entry_name, records) in &channel_plans {
             zip.start_file(entry_name.as_str(), stored)
                 .map_err(|e| EngineError::Io(format!("zip start '{entry_name}' failed: {e}")))?;
-            zip.write_all(blob)
-                .map_err(|e| EngineError::Io(format!("zip write '{entry_name}' failed: {e}")))?;
+            write_tile_channel_blob(&mut zip, records)?;
+        }
+
+        let buf = zip
+            .finish()
+            .map_err(|e| EngineError::Io(format!("zip finish failed: {e}")))?;
+        buf.into_inner()
+            .map_err(|e| EngineError::Io(format!("zip flush failed: {e}")))
+    })
+}
+
+/// Stream-save an `.avpp` document atomically (sibling temp + `fsync` + `rename` + dir `fsync`),
+/// allowing `WatercolorEngine::save_avpp` to stream one layer at a time directly into `ZipWriter`
+/// (borrowing paged layers with zero clone and dropping each resident layer's captured tiles
+/// before capturing the next).
+pub(crate) fn save_avpp_streaming_atomic<F>(
+    path: &Path,
+    manifest: &DocumentManifest,
+    preview_width: u32,
+    preview_height: u32,
+    preview_rgba8_p3: &[u8],
+    mixing_tray: &MixingTraySnapshot,
+    mut stream_layers: F,
+) -> Result<(), EngineError>
+where
+    F: FnMut(
+        u32,
+        &mut dyn FnMut(u64, SnapshotChannel, &[(u32, &[u8])]) -> Result<(), EngineError>,
+    ) -> Result<(), EngineError>,
+{
+    validate_manifest(manifest)?;
+    let max_tiles = max_tiles_for_dimensions(manifest.width, manifest.height)?;
+    let manifest_bytes = serde_json::to_vec_pretty(manifest)
+        .map_err(|e| EngineError::Io(format!("failed to serialize manifest.json: {e}")))?;
+    let preview_png = encode_png_rgba8_display_p3(preview_width, preview_height, preview_rgba8_p3)?;
+    let tray_blob = encode_mixing_tray_blob(mixing_tray)?;
+
+    write_atomic_with(path, |file| {
+        let mut zip = ZipWriter::new(BufWriter::with_capacity(256 * 1024, file));
+        let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+
+        zip.start_file("manifest.json", stored)
+            .map_err(|e| EngineError::Io(format!("zip start manifest.json failed: {e}")))?;
+        zip.write_all(&manifest_bytes)
+            .map_err(|e| EngineError::Io(format!("zip write manifest.json failed: {e}")))?;
+
+        zip.start_file("preview.png", stored)
+            .map_err(|e| EngineError::Io(format!("zip start preview.png failed: {e}")))?;
+        zip.write_all(&preview_png)
+            .map_err(|e| EngineError::Io(format!("zip write preview.png failed: {e}")))?;
+
+        zip.start_file("palette/mixing_tray.lz4", stored)
+            .map_err(|e| EngineError::Io(format!("zip start mixing_tray.lz4 failed: {e}")))?;
+        zip.write_all(&tray_blob)
+            .map_err(|e| EngineError::Io(format!("zip write mixing_tray.lz4 failed: {e}")))?;
+
+        {
+            let mut write_channel =
+                |layer_id: u64,
+                 channel: SnapshotChannel,
+                 records: &[(u32, &[u8])]|
+                 -> Result<(), EngineError> {
+                    if records.is_empty() {
+                        return Ok(());
+                    }
+                    for &(tile_idx, _) in records {
+                        if tile_idx >= max_tiles {
+                            return Err(EngineError::Io(format!(
+                                "cannot save out-of-range tile_idx {tile_idx} (canvas tile grid max {max_tiles}) in {channel:?}"
+                            )));
+                        }
+                    }
+                    let slug = channel_slug(channel)?;
+                    let entry_name = format!("layers/{layer_id}/tiles_{slug}.lz4");
+                    zip.start_file(entry_name.as_str(), stored).map_err(|e| {
+                        EngineError::Io(format!("zip start '{entry_name}' failed: {e}"))
+                    })?;
+                    write_tile_channel_blob(&mut zip, records)
+                };
+            stream_layers(max_tiles, &mut write_channel)?;
         }
 
         let buf = zip

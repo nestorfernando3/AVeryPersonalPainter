@@ -38,6 +38,9 @@ struct MergeUniforms {
 @group(0) @binding(13) var<storage, read> top_graphite: array<u32>;
 
 fn merge_scale_rt_vec4_ks(r_in: vec4<f32>, t_in: vec4<f32>, alpha: f32) -> array<vec4<f32>, 2> {
+    if (all(r_in < vec4<f32>(1e-5)) && all(t_in > vec4<f32>(0.99999))) {
+        return array<vec4<f32>, 2>(vec4<f32>(0.0), vec4<f32>(1.0));
+    }
     let r = clamp(r_in, vec4<f32>(0.0), vec4<f32>(0.9999));
     let t = clamp(t_in, vec4<f32>(0.0), vec4<f32>(1.0) - r);
     let t_safe = max(t, vec4<f32>(1e-5));

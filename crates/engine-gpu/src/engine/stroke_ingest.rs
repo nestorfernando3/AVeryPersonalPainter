@@ -2,6 +2,7 @@
 //! brush/tool/viewport/physics setters, wetting, instant drying, and active-layer clearing.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use engine_core::{
     BrushDynamics, PigmentId, PigmentRecipe, ToolKind, ViewportSafeInsets, MAX_PIGMENT_SLOTS,
@@ -12,8 +13,9 @@ use engine_stroke::{
 };
 use glam::Vec2;
 
+use crate::engine::stroke_undo::diff_layer_tile_maps;
 use crate::snapshot::{CompressedTilePayload, TileChannelKey, UndoDelta};
-use crate::stroke_undo::StrokeCaptureScope;
+use crate::stroke_undo::{StrokeCaptureScope, WET_MEDIA_CHANNELS, WET_ONLY_CHANNELS};
 use crate::{RenderMode, ViewportTransform, WatercolorEngine};
 
 impl WatercolorEngine {
@@ -22,11 +24,18 @@ impl WatercolorEngine {
         if viewport.safe_insets == ViewportSafeInsets::default() {
             viewport.safe_insets = self.viewport.safe_insets;
         }
-        self.viewport = viewport;
+        if self.viewport != viewport {
+            self.viewport = viewport;
+            self.surface_dirty = true;
+        }
     }
 
     pub fn set_viewport_safe_insets(&mut self, insets: ViewportSafeInsets) {
-        self.viewport.safe_insets = insets.sanitized();
+        let sanitized = insets.sanitized();
+        if self.viewport.safe_insets != sanitized {
+            self.viewport.safe_insets = sanitized;
+            self.surface_dirty = true;
+        }
     }
 
     pub fn viewport(&self) -> ViewportTransform {
@@ -178,6 +187,7 @@ impl WatercolorEngine {
         if self.render_mode != mode {
             self.render_mode = mode;
             self.active_layer_mut().medium.mark_all_tiles_dirty();
+            self.surface_dirty = true;
         }
     }
 
@@ -219,18 +229,26 @@ impl WatercolorEngine {
         self.gpu.queue.submit(Some(enc.finish()));
     }
 
-    /// CoW undo capture scope for a stroke with the current tool on the active layer: dry
-    /// graphite and masking fluid only snapshot their own channel while the layer is dry.
+    /// CoW undo capture scope for a stroke with the current tool on the active layer:
+    /// - Dry graphite / masking fluid on a dry layer snapshot only their 1 channel.
+    /// - Wet media tools skip immutable `Graphite` & `Mask` (`WetMedia`, 11 channels).
+    /// - Dry graphite / masking fluid used while the layer is still wet snapshot all 13 channels.
     fn stroke_capture_scope(&self) -> StrokeCaptureScope {
         let wet = self.active_layer().medium.has_active_wet_tiles();
-        if wet {
-            StrokeCaptureScope::AllChannels
-        } else if self.brush.tool.is_masking() {
-            StrokeCaptureScope::MaskOnly
+        if self.brush.tool.is_masking() {
+            if wet {
+                StrokeCaptureScope::AllChannels
+            } else {
+                StrokeCaptureScope::MaskOnly
+            }
         } else if self.brush.tool.is_dry_media() {
-            StrokeCaptureScope::GraphiteOnly
+            if wet {
+                StrokeCaptureScope::AllChannels
+            } else {
+                StrokeCaptureScope::GraphiteOnly
+            }
         } else {
-            StrokeCaptureScope::AllChannels
+            StrokeCaptureScope::WetMedia
         }
     }
 
@@ -290,11 +308,78 @@ impl WatercolorEngine {
                         &self.brush,
                         &mut self.pending_dabs,
                     );
-                    self.flush_pending_dabs_on_active();
-                    // Non-blocking staging-buffer ring capture (ZERO blocking `device.poll` on pen-up!).
-                    self.enqueue_active_stroke_undo_async();
-                    // Refresh deferred mipmaps cleanly on stroke end so zoomed-out views stay crisp.
-                    self.composite_active_dirty_internal(true);
+                    // Coalesce pen-up `apply_dabs` + `cow_after_tile_capture` + `composite_dirty`
+                    // + `ensure_mipmaps_fresh` into ONE CommandEncoder and ONE `queue.submit()`!
+                    let mut enc = self.gpu.device.create_command_encoder(
+                        &wgpu::CommandEncoderDescriptor {
+                            label: Some("stroke_pen_up_coalesced"),
+                        },
+                    );
+                    let mut encoded_any = false;
+
+                    if !self.pending_dabs.is_empty() {
+                        self.record_active_custom_slot_usage();
+                        let dabs = core::mem::take(&mut self.pending_dabs);
+                        let touched = self.active_layer().medium.predict_touched_tiles(&dabs);
+                        if self.stroke_undo.active_footprint_only() == Some(false) {
+                            let halo = self.expand_tiles_with_halo(&touched);
+                            self.encode_before_tiles_for_active_stroke(&mut enc, &halo);
+                        } else {
+                            self.encode_before_tiles_for_active_stroke(&mut enc, &touched);
+                        }
+                        self.mark_wet_pigment_tiles_on_active(&touched);
+                        self.layers.active_mut().medium.apply_dabs(
+                            &self.gpu.device,
+                            &self.gpu.queue,
+                            &mut enc,
+                            &dabs,
+                        );
+                        encoded_any = true;
+                    }
+
+                    let prepared_undo = self.encode_active_stroke_after_tiles(&mut enc);
+                    if prepared_undo.is_some() {
+                        encoded_any = true;
+                    }
+
+                    let has_dirty = self.active_layer().medium.tile_pool().has_dirty_tiles();
+                    let active_id = self.active_layer().id;
+                    let active_opacity = if self.active_layer().visible {
+                        self.active_layer().opacity
+                    } else {
+                        0.0
+                    };
+                    let active_blend = self.active_layer().blend_mode;
+                    let render_mode = self.render_mode;
+                    let dirty_dispatched = if has_dirty {
+                        self.compositor.composite_dirty(
+                            &self.gpu.device,
+                            &self.gpu.queue,
+                            &mut enc,
+                            self.layers.active_mut().medium.as_module_mut(),
+                            active_id,
+                            active_opacity,
+                            active_blend,
+                            render_mode,
+                        )
+                    } else {
+                        0
+                    };
+                    let mip_updated = self
+                        .compositor
+                        .ensure_mipmaps_fresh(&self.gpu.queue, &mut enc);
+                    if dirty_dispatched > 0 || mip_updated {
+                        encoded_any = true;
+                        self.surface_dirty = true;
+                    }
+
+                    if encoded_any {
+                        self.gpu.queue.submit(Some(enc.finish()));
+                    }
+                    if let Some(prep) = prepared_undo {
+                        // Arm `map_async` immediately after the single coalesced submit!
+                        self.arm_and_enqueue_prepared_stroke(prep);
+                    }
                     self.refresh_telemetry(self.target_sim_hz());
                 }
             }
@@ -309,7 +394,9 @@ impl WatercolorEngine {
         self.flush_pending_async_undo_blocking();
         let active_idx = self.layers.active_index();
         let active_id = self.layers[active_idx].id;
-        let before_tiles = self.capture_all_layer_tiles_compressed(active_idx);
+        // Skip immutable `DryRt`, `Graphite`, and `Mask` channels on `wet_entire_support`!
+        let before_tiles =
+            self.capture_layer_channels_compressed(active_idx, None, &WET_ONLY_CHANNELS);
         // Any tiles already holding settled/wet pigment before `wet_entire_support` are now
         // mobilized in water, while freshly wetted blank clear-water tiles stay untracked.
         self.mark_rewetted_pigment_tiles_from_snapshot(active_id, &before_tiles);
@@ -329,19 +416,9 @@ impl WatercolorEngine {
         self.gpu.queue.submit(Some(enc.finish()));
         self.composite_active_dirty_now();
 
-        let after_tiles = self.capture_all_layer_tiles_compressed(active_idx);
-        let mut diff_before = BTreeMap::new();
-        let mut diff_after = BTreeMap::new();
-        for (k, a_val) in after_tiles {
-            let b_val = before_tiles
-                .get(&k)
-                .cloned()
-                .unwrap_or_else(CompressedTilePayload::empty);
-            if b_val != a_val {
-                diff_before.insert(k, b_val);
-                diff_after.insert(k, a_val);
-            }
-        }
+        let after_tiles =
+            self.capture_layer_channels_compressed(active_idx, None, &WET_ONLY_CHANNELS);
+        let (diff_before, diff_after) = diff_layer_tile_maps(before_tiles, after_tiles);
         if !diff_before.is_empty() {
             self.undo_history.push(UndoDelta {
                 label: "Humedecer soporte".to_string(),
@@ -372,35 +449,35 @@ impl WatercolorEngine {
                 .active_mut()
                 .medium
                 .dry_instantly(&self.gpu.device, &self.gpu.queue);
+            self.compositor.bump_dry_rt_gen();
             self.wet_pigment_tiles.remove(&active_id);
             self.refresh_telemetry(60.0);
             return;
         }
 
         let active_idx = self.layers.active_index();
-        let before_tiles = self.capture_layer_tiles_compressed(active_idx, &wet_tiles);
+        // Parallel zero-copy capture skipping immutable `Graphite` & `Mask` channels!
+        let before_tiles = self.capture_layer_channels_compressed(
+            active_idx,
+            Some(&wet_tiles),
+            &WET_MEDIA_CHANNELS,
+        );
 
         self.layers
             .active_mut()
             .medium
             .dry_instantly(&self.gpu.device, &self.gpu.queue);
+        self.compositor.bump_dry_rt_gen();
         self.wet_pigment_tiles.remove(&active_id);
         self.sim_accumulator = 0.0;
         self.composite_active_dirty_now();
 
-        let after_tiles = self.capture_layer_tiles_compressed(active_idx, &wet_tiles);
-        let mut diff_before = BTreeMap::new();
-        let mut diff_after = BTreeMap::new();
-        for (k, b_val) in before_tiles {
-            let a_val = after_tiles
-                .get(&k)
-                .cloned()
-                .unwrap_or_else(CompressedTilePayload::empty);
-            if b_val != a_val {
-                diff_before.insert(k, b_val);
-                diff_after.insert(k, a_val);
-            }
-        }
+        let after_tiles = self.capture_layer_channels_compressed(
+            active_idx,
+            Some(&wet_tiles),
+            &WET_MEDIA_CHANNELS,
+        );
+        let (diff_before, diff_after) = diff_layer_tile_maps(before_tiles, after_tiles);
         if !diff_before.is_empty() {
             self.undo_history.push(UndoDelta {
                 label: "Secar al instante".to_string(),
@@ -432,13 +509,14 @@ impl WatercolorEngine {
             .clear_all(&self.gpu.device, &self.gpu.queue);
         self.wet_pigment_tiles.remove(&active_id);
         self.active_layer_mut().custom_slots_dirty_mask = 0;
+        self.compositor.bump_dry_rt_gen();
         self.compositor.invalidate_bind_group();
         self.composite_active_dirty_now();
 
         if !before_tiles.is_empty() {
-            let after_tiles: BTreeMap<TileChannelKey, CompressedTilePayload> = before_tiles
+            let after_tiles: BTreeMap<TileChannelKey, Arc<CompressedTilePayload>> = before_tiles
                 .keys()
-                .map(|&k| (k, CompressedTilePayload::empty()))
+                .map(|&k| (k, CompressedTilePayload::empty_arc()))
                 .collect();
             self.undo_history.push(UndoDelta {
                 label: "Limpiar capa".to_string(),

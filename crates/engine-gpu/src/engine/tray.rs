@@ -2,6 +2,7 @@
 //! render cache, and dirty-tracked LZ4 snapshot cache for undo/save.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use engine_core::{MixingTrayToolMode, PigmentRecipe};
 use engine_media::{
@@ -9,10 +10,16 @@ use engine_media::{
     MIXING_TRAY_WELL_CENTERS, MIXING_TRAY_WELL_COUNT,
 };
 
-use crate::snapshot::UndoDelta;
+use crate::snapshot::{MixingTraySnapshot, UndoDelta};
 use crate::{EngineError, WatercolorEngine};
 
 impl WatercolorEngine {
+    pub(crate) fn mixing_tray_vram_bytes(&self) -> u64 {
+        self.mixing_tray
+            .as_ref()
+            .map_or(0, CeramicMixingTray::vram_bytes)
+    }
+
     /// Number of blocking GPU readbacks performed by `render_mixing_tray_rgba8`.
     pub fn tray_render_readback_count(&self) -> u64 {
         self.tray_render_readback_count
@@ -23,19 +30,52 @@ impl WatercolorEngine {
         self.tray_snapshot_readback_count
     }
 
-    pub(crate) fn capture_tray_lz4_cached(&mut self) -> Vec<u8> {
+    pub(crate) fn capture_tray_lz4_cached(&mut self) -> Arc<[u8]> {
+        if self.mixing_tray.is_none() {
+            // Untouched clean porcelain tray: empty LZ4 slice represents a pristine tray
+            // with 0 GPU readbacks and 0 VRAM allocation.
+            return Arc::from(&[][..]);
+        }
         if !self.tray_snapshot_dirty {
             if let Some(cached) = self.cached_tray_lz4.as_ref() {
-                return cached.clone();
+                return Arc::clone(cached);
             }
         }
-        let lz4 = self
+        let lz4_vec = self
             .mixing_tray
+            .as_ref()
+            .expect("checked is_some above")
             .capture_lz4_snapshot(&self.gpu.device, &self.gpu.queue);
+        let shared: Arc<[u8]> = Arc::from(lz4_vec);
         self.tray_snapshot_readback_count = self.tray_snapshot_readback_count.saturating_add(1);
-        self.cached_tray_lz4 = Some(lz4.clone());
+        self.cached_tray_lz4 = Some(Arc::clone(&shared));
+        self.cached_tray_snapshot = None;
         self.tray_snapshot_dirty = false;
-        lz4
+        shared
+    }
+
+    /// Capture a shared `Arc<MixingTraySnapshot>` for undo metadata, reusing the exact same
+    /// `Arc` across consecutive snapshots when neither tray pixels nor recipe/pigment-set changed.
+    pub(crate) fn capture_tray_snapshot_shared(&mut self) -> Arc<MixingTraySnapshot> {
+        if !self.tray_snapshot_dirty {
+            if let Some(cached) = self.cached_tray_snapshot.as_ref() {
+                if cached.pigment_set == self.pigment_set
+                    && cached.active_recipe == self.brush.recipe
+                {
+                    return Arc::clone(cached);
+                }
+            }
+        }
+        let tray_lz4 = self.capture_tray_lz4_cached();
+        let snap = Arc::new(MixingTraySnapshot {
+            width: MIXING_TRAY_SIZE,
+            height: MIXING_TRAY_SIZE,
+            pigment_set: self.pigment_set,
+            active_recipe: self.brush.recipe,
+            tray_lz4: tray_lz4.to_vec(),
+        });
+        self.cached_tray_snapshot = Some(Arc::clone(&snap));
+        snap
     }
 
     pub fn deposit_pigment_on_mixing_tray(
@@ -51,17 +91,18 @@ impl WatercolorEngine {
             self.commit_mixing_tray_stroke();
         }
         let before_meta = self.capture_structural_snapshot(true);
-        let picked = self.mixing_tray.deposit_pigment_dollop(
-            &self.gpu.device,
-            &self.gpu.queue,
-            slot,
-            x,
-            y,
-            water,
-            load,
-        );
+        let picked = {
+            let device = &self.gpu.device;
+            let queue = &self.gpu.queue;
+            let pigment_buf = &self.pigment_uniform_buffer;
+            let tray = self
+                .mixing_tray
+                .get_or_insert_with(|| CeramicMixingTray::new(device, Arc::clone(pigment_buf)));
+            tray.deposit_pigment_dollop(device, queue, slot, x, y, water, load)
+        };
         self.tray_render_dirty = true;
         self.tray_snapshot_dirty = true;
+        self.cached_tray_snapshot = None;
         self.set_pigment_recipe(picked);
         let after_meta = self.capture_structural_snapshot(true);
         self.undo_history.push(UndoDelta {
@@ -132,21 +173,22 @@ impl WatercolorEngine {
             }
             self.pending_tray_undo = Some(self.capture_structural_snapshot(true));
         }
-        let picked = self.mixing_tray.stroke_with_mode(
-            &self.gpu.device,
-            &self.gpu.queue,
-            x,
-            y,
-            prev_x,
-            prev_y,
-            pressure,
-            is_start,
-            mode,
-            &self.brush.recipe,
-        );
+        let picked = {
+            let device = &self.gpu.device;
+            let queue = &self.gpu.queue;
+            let pigment_buf = &self.pigment_uniform_buffer;
+            let recipe = self.brush.recipe;
+            let tray = self
+                .mixing_tray
+                .get_or_insert_with(|| CeramicMixingTray::new(device, Arc::clone(pigment_buf)));
+            tray.stroke_with_mode(
+                device, queue, x, y, prev_x, prev_y, pressure, is_start, mode, &recipe,
+            )
+        };
         if mode != MixingTrayToolMode::SampleOnly {
             self.tray_render_dirty = true;
             self.tray_snapshot_dirty = true;
+            self.cached_tray_snapshot = None;
         }
         if matches!(
             mode,
@@ -173,9 +215,10 @@ impl WatercolorEngine {
     }
 
     pub fn sample_mixing_tray(&mut self, x: f32, y: f32) -> PigmentRecipe {
-        let sampled =
-            self.mixing_tray
-                .sample(&self.gpu.device, &self.gpu.queue, x, y, &self.brush.recipe);
+        let Some(tray) = self.mixing_tray.as_ref() else {
+            return self.brush.recipe;
+        };
+        let sampled = tray.sample(&self.gpu.device, &self.gpu.queue, x, y, &self.brush.recipe);
         self.set_pigment_recipe(sampled);
         sampled
     }
@@ -186,9 +229,12 @@ impl WatercolorEngine {
             self.commit_mixing_tray_stroke();
         }
         let before_meta = self.capture_structural_snapshot(true);
-        self.mixing_tray.clear(&self.gpu.device, &self.gpu.queue);
+        if let Some(tray) = self.mixing_tray.as_mut() {
+            tray.clear(&self.gpu.device, &self.gpu.queue);
+        }
         self.tray_render_dirty = true;
         self.tray_snapshot_dirty = true;
+        self.cached_tray_snapshot = None;
         let after_meta = self.capture_structural_snapshot(true);
         self.undo_history.push(UndoDelta {
             label: "Limpiar bandeja de mezcla".to_string(),
@@ -200,20 +246,32 @@ impl WatercolorEngine {
         self.refresh_telemetry(self.telemetry.sim_hz.max(30.0));
     }
 
-    pub fn render_mixing_tray_rgba8(&mut self) -> Result<Vec<u8>, EngineError> {
-        if !self.tray_render_dirty {
-            if let Some(cached) = self.cached_tray_rgba8.as_ref() {
-                return Ok(cached.clone());
-            }
+    /// Render the ceramic mixing tray and return a borrowed RGBA8 slice (zero-clone cache hit
+    /// and zero extra 1.81 MiB copy across FFI).
+    pub fn render_mixing_tray_rgba8_slice(&mut self) -> Result<&[u8], EngineError> {
+        if self.tray_render_dirty || self.cached_tray_rgba8.is_none() {
+            let rendered = {
+                let device = &self.gpu.device;
+                let queue = &self.gpu.queue;
+                let pigment_buf = &self.pigment_uniform_buffer;
+                let tray = self
+                    .mixing_tray
+                    .get_or_insert_with(|| CeramicMixingTray::new(device, Arc::clone(pigment_buf)));
+                tray.render_rgba8(device, queue)
+                    .map_err(EngineError::Readback)?
+            };
+            self.tray_render_readback_count = self.tray_render_readback_count.saturating_add(1);
+            self.cached_tray_rgba8 = Some(rendered);
+            self.tray_render_dirty = false;
         }
-        let rendered = self
-            .mixing_tray
-            .render_rgba8(&self.gpu.device, &self.gpu.queue)
-            .map_err(EngineError::Readback)?;
-        self.tray_render_readback_count = self.tray_render_readback_count.saturating_add(1);
-        self.cached_tray_rgba8 = Some(rendered.clone());
-        self.tray_render_dirty = false;
-        Ok(rendered)
+        Ok(self
+            .cached_tray_rgba8
+            .as_deref()
+            .expect("cached_tray_rgba8 populated above"))
+    }
+
+    pub fn render_mixing_tray_rgba8(&mut self) -> Result<Vec<u8>, EngineError> {
+        self.render_mixing_tray_rgba8_slice().map(|s| s.to_vec())
     }
 }
 
@@ -240,13 +298,13 @@ mod tests {
             engine.clear_mixing_tray();
             let ([sx, sy], well_id) = snap_logical_point_into_nearest_well(x, y);
             engine.deposit_pigment_on_mixing_tray(PigmentId::PyrrolRed as u32, x, y, 0.76, 0.90);
-            let conc_snapped = engine.mixing_tray.sample_total_concentration_at(
+            let conc_snapped = engine.mixing_tray.as_ref().unwrap().sample_total_concentration_at(
                 &engine.gpu.device,
                 &engine.gpu.queue,
                 sx,
                 sy,
             );
-            let conc_divider = engine.mixing_tray.sample_total_concentration_at(
+            let conc_divider = engine.mixing_tray.as_ref().unwrap().sample_total_concentration_at(
                 &engine.gpu.device,
                 &engine.gpu.queue,
                 x,
@@ -276,7 +334,7 @@ mod tests {
         engine.deposit_pigment_on_mixing_tray(PigmentId::PyrrolRed as u32, cx, cy, 0.78, 0.90);
         assert!(engine.can_undo());
         assert_eq!(engine.telemetry().undo_steps, 1);
-        let conc_after_deposit = engine.mixing_tray.sample_total_concentration_at(
+        let conc_after_deposit = engine.mixing_tray.as_ref().unwrap().sample_total_concentration_at(
             &engine.gpu.device,
             &engine.gpu.queue,
             cx,
@@ -335,7 +393,7 @@ mod tests {
             after_undo2_rgba, clean_rgba,
             "second undo must restore pristine clean white porcelain"
         );
-        let conc_clean = engine.mixing_tray.sample_total_concentration_at(
+        let conc_clean = engine.mixing_tray.as_ref().unwrap().sample_total_concentration_at(
             &engine.gpu.device,
             &engine.gpu.queue,
             cx,
@@ -388,7 +446,7 @@ mod tests {
             0.90,
         );
 
-        let before_rim_conc = engine.mixing_tray.sample_total_concentration_at(
+        let before_rim_conc = engine.mixing_tray.as_ref().unwrap().sample_total_concentration_at(
             &engine.gpu.device,
             &engine.gpu.queue,
             118.0,
@@ -416,19 +474,19 @@ mod tests {
             engine.commit_mixing_tray_stroke();
         }
 
-        let after_rim_conc = engine.mixing_tray.sample_total_concentration_at(
+        let after_rim_conc = engine.mixing_tray.as_ref().unwrap().sample_total_concentration_at(
             &engine.gpu.device,
             &engine.gpu.queue,
             118.0,
             128.0,
         );
-        let after_wall_conc = engine.mixing_tray.sample_total_concentration_at(
+        let after_wall_conc = engine.mixing_tray.as_ref().unwrap().sample_total_concentration_at(
             &engine.gpu.device,
             &engine.gpu.queue,
             121.0,
             128.0,
         );
-        let neighbor_well1_conc = engine.mixing_tray.sample_total_concentration_at(
+        let neighbor_well1_conc = engine.mixing_tray.as_ref().unwrap().sample_total_concentration_at(
             &engine.gpu.device,
             &engine.gpu.queue,
             168.0,

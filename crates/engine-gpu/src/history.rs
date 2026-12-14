@@ -5,7 +5,8 @@
 //! (`DEFAULT_UNDO_BUDGET_BYTES` = 1.5 GiB) with deterministic FIFO eviction that always
 //! retains at least the newest undo step.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::{Arc, Weak};
 
 use crate::snapshot::{CompressedTilePayload, SnapshotChannel, TileChannelKey, UndoDelta};
 use crate::EngineError;
@@ -79,11 +80,19 @@ pub fn build_tile_undo_delta<S: Into<String>>(
 ) -> UndoDelta {
     let mut before_tiles = BTreeMap::new();
     for &(key, raw) in before_raw {
-        before_tiles.insert(key, compress_tile_delta(raw));
+        let payload = match raw {
+            None => CompressedTilePayload::empty_arc(),
+            Some(bytes) => Arc::new(CompressedTilePayload::from_raw(bytes)),
+        };
+        before_tiles.insert(key, payload);
     }
     let mut after_tiles = BTreeMap::new();
     for &(key, raw) in after_raw {
-        after_tiles.insert(key, compress_tile_delta(raw));
+        let payload = match raw {
+            None => CompressedTilePayload::empty_arc(),
+            Some(bytes) => Arc::new(CompressedTilePayload::from_raw(bytes)),
+        };
+        after_tiles.insert(key, payload);
     }
     UndoDelta {
         label: label.into(),
@@ -145,6 +154,10 @@ fn delta_non_empty_tile_count(delta: &UndoDelta) -> usize {
 pub struct UndoHistory {
     undo_stack: VecDeque<UndoDelta>,
     redo_stack: Vec<UndoDelta>,
+    /// Weak index of the most recent compressed payload per `(layer_id, tile_idx, channel)`
+    /// so overlapping strokes (`before[k+1] == after[k]`) share the same `Arc` instead of
+    /// retaining two identical LZ4 buffers in RAM.
+    latest_tile_arcs: HashMap<TileChannelKey, Weak<CompressedTilePayload>>,
     budget_bytes: usize,
     undo_bytes: usize,
     redo_bytes: usize,
@@ -163,6 +176,7 @@ impl UndoHistory {
         Self {
             undo_stack: VecDeque::new(),
             redo_stack: Vec::new(),
+            latest_tile_arcs: HashMap::new(),
             budget_bytes: budget_bytes.max(1),
             undo_bytes: 0,
             redo_bytes: 0,
@@ -171,8 +185,12 @@ impl UndoHistory {
         }
     }
 
-    /// Clone of the undo stack, oldest step first (used by the time-lapse replay, which must not
-    /// touch the live history).
+    /// Borrow undo steps from newest to oldest without cloning (used by zero-copy timelapse replay).
+    pub fn undo_steps_rev(&self) -> impl Iterator<Item = &UndoDelta> {
+        self.undo_stack.iter().rev()
+    }
+
+    /// Clone of the undo stack, oldest step first.
     pub fn cloned_undo_steps(&self) -> Vec<UndoDelta> {
         self.undo_stack.iter().cloned().collect()
     }
@@ -186,8 +204,40 @@ impl UndoHistory {
         history
     }
 
-    pub fn push(&mut self, delta: UndoDelta) {
+    fn deduplicate_and_index_delta(&mut self, delta: &mut UndoDelta) {
+        for (key, payload) in &mut delta.before_tiles {
+            if payload.lz4_bytes.is_none() {
+                *payload = CompressedTilePayload::empty_arc();
+                continue;
+            }
+            if let Some(existing) = self.latest_tile_arcs.get(key).and_then(Weak::upgrade) {
+                if *existing == **payload {
+                    *payload = existing;
+                }
+            }
+        }
+        for (&key, payload) in &mut delta.after_tiles {
+            if payload.lz4_bytes.is_none() {
+                *payload = CompressedTilePayload::empty_arc();
+                continue;
+            }
+            if let Some(existing) = self.latest_tile_arcs.get(&key).and_then(Weak::upgrade) {
+                if *existing == **payload {
+                    *payload = existing;
+                    continue;
+                }
+            }
+            self.latest_tile_arcs.insert(key, Arc::downgrade(payload));
+        }
+        // Periodically prune dead weak refs if map grows large.
+        if self.latest_tile_arcs.len() > 8192 {
+            self.latest_tile_arcs.retain(|_, w| w.strong_count() > 0);
+        }
+    }
+
+    pub fn push(&mut self, mut delta: UndoDelta) {
         self.clear_redo();
+        self.deduplicate_and_index_delta(&mut delta);
         let bytes = delta.estimated_bytes();
         let tiles = delta_non_empty_tile_count(&delta);
         self.undo_stack.push_back(delta);
@@ -234,6 +284,7 @@ impl UndoHistory {
     pub fn clear(&mut self) {
         self.undo_stack.clear();
         self.redo_stack.clear();
+        self.latest_tile_arcs.clear();
         self.undo_bytes = 0;
         self.redo_bytes = 0;
         self.compressed_tile_count = 0;

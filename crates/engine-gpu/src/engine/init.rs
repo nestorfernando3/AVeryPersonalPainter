@@ -11,8 +11,8 @@ use engine_core::{
     SupportDescriptor, SupportKind, SUPPORT_TEXTURE_SIZE,
 };
 use engine_media::{
-    create_pigment_table_buffer, tile_grid_dims, CeramicMixingTray, DryingMode, LayerMedium,
-    MediumModule, SupportGpuResources, WatercolorMedium, WatercolorPipelines, WatercolorSimParams,
+    create_pigment_table_buffer, tile_grid_dims, DryingMode, LayerMedium, MediumModule,
+    SupportGpuResources, WatercolorMedium, WatercolorPipelines, WatercolorSimParams,
 };
 use engine_stroke::{StrokePipeline, StrokePipelineConfig};
 use glam::Vec2;
@@ -30,6 +30,10 @@ use crate::{
     DisplayColorSpace, EngineConfig, EngineError, RenderMode, ViewportTransform, WatercolorEngine,
     DEFAULT_INACTIVE_LAYER_VRAM_BUDGET_BYTES, DEFAULT_MAX_TOTAL_VRAM_BUDGET_BYTES,
 };
+
+const SUPPORT_UNDO_LABEL: &str = "Cambiar soporte";
+const SUPPORT_WARMTH_UNDO_LABEL: &str = "Calidez del papel";
+const MAX_SUPPORT_CACHE_ENTRIES: usize = 4;
 
 impl WatercolorEngine {
     /// Initialize a headless GPU watercolor engine (used for testing, validation, and offline export).
@@ -86,32 +90,25 @@ impl WatercolorEngine {
 
         // Compile independent WGSL/Metal pipeline groups in parallel across threads while the
         // background paper thread finishes synthesizing the 1024x1024 cotton sheet!
+        // `CeramicMixingTray` (~44.8 MiB VRAM) is allocated lazily on first tray interaction,
+        // render, or non-empty tray restore so startup, idle, and timelapse replay pay 0 B!
         let paper_seed_u32 = config.paper_seed as u32;
         let device_ref = &gpu.device;
         let queue_ref = &gpu.queue;
-        let (pipelines, mut compositor, viewport_renderer, mixing_tray) =
-            std::thread::scope(|scope| {
-                let comp_handle = scope.spawn(|| {
-                    let comp =
-                        SpectralCompositor::new(device_ref, queue_ref, cw, ch, paper_seed_u32);
-                    let mut vp = ViewportRenderer::new(device_ref, surface_format);
-                    vp.bind_composite(device_ref, comp.composite_view());
-                    (comp, vp)
-                });
-                let tray_buf = Arc::clone(&pigment_uniform_buffer);
-                let tray_handle = scope.spawn(|| CeramicMixingTray::new(device_ref, tray_buf));
-                let pipes = Arc::new(WatercolorPipelines::new(device_ref, queue_ref));
-                // A panicking init thread surfaces as a typed error instead of unwinding through FFI.
-                let (comp, vp) = comp_handle.join().map_err(|_| {
-                    EngineError::Io(
-                        "compositor pipeline initialization thread panicked".to_string(),
-                    )
-                })?;
-                let tray = tray_handle.join().map_err(|_| {
-                    EngineError::Io("mixing tray initialization thread panicked".to_string())
-                })?;
-                Ok::<_, EngineError>((pipes, comp, vp, tray))
+        let (pipelines, mut compositor, viewport_renderer) = std::thread::scope(|scope| {
+            let comp_handle = scope.spawn(|| {
+                let comp = SpectralCompositor::new(device_ref, queue_ref, cw, ch, paper_seed_u32);
+                let mut vp = ViewportRenderer::new(device_ref, surface_format);
+                vp.bind_composite(device_ref, comp.composite_view());
+                (comp, vp)
+            });
+            let pipes = Arc::new(WatercolorPipelines::new(device_ref, queue_ref));
+            // A panicking init thread surfaces as a typed error instead of unwinding through FFI.
+            let (comp, vp) = comp_handle.join().map_err(|_| {
+                EngineError::Io("compositor pipeline initialization thread panicked".to_string())
             })?;
+            Ok::<_, EngineError>((pipes, comp, vp))
+        })?;
 
         let support_map = paper_thread.join().unwrap_or_else(|_| {
             ProceduralColdPressSupport::generate(SUPPORT_TEXTURE_SIZE, support_desc)
@@ -167,8 +164,7 @@ impl WatercolorEngine {
         let (tx, ty) = tile_grid_dims(cw, ch);
         let vram_bytes = layer0_medium.estimated_vram_bytes()
             + support_gpu.vram_bytes
-            + compositor.estimated_vram_bytes()
-            + mixing_tray.vram_bytes();
+            + compositor.estimated_vram_bytes();
         log::info!(
             "Initialized WatercolorEngine v1 ({}x{}, adapter={:?}, vram={:.1} MiB, rgba16f_px_bytes={})",
             cw,
@@ -255,11 +251,12 @@ impl WatercolorEngine {
             max_vram_budget_bytes: DEFAULT_MAX_TOTAL_VRAM_BUDGET_BYTES,
             layer_eviction_count: 0,
             layer_page_in_count: 0,
-            mixing_tray,
+            mixing_tray: None,
             tray_render_dirty: true,
             cached_tray_rgba8: None,
             tray_snapshot_dirty: true,
             cached_tray_lz4: None,
+            cached_tray_snapshot: None,
             tray_render_readback_count: 0,
             tray_snapshot_readback_count: 0,
             pending_tray_undo: None,
@@ -268,8 +265,11 @@ impl WatercolorEngine {
             wet_pigment_tiles: HashMap::new(),
             compositor,
             viewport_renderer,
+            offscreen_rgba8_scratch: None,
+            surface_dirty: true,
             sim_accumulator: 0.0,
             last_layer_props_undo: None,
+            last_support_undo: None,
             ema_fps: 120.0,
             ema_frame_ms: 0.0,
         })
@@ -291,7 +291,10 @@ impl WatercolorEngine {
 
     /// Set the target display color space (`DisplayP3` vs `Srgb`) for viewport presentation.
     pub fn set_display_color_space(&mut self, color_space: DisplayColorSpace) {
-        self.display_color_space = color_space;
+        if self.display_color_space != color_space {
+            self.display_color_space = color_space;
+            self.surface_dirty = true;
+        }
     }
 
     /// Current target display color space for viewport presentation.
@@ -369,6 +372,7 @@ impl WatercolorEngine {
             self.viewport_renderer
                 .ensure_surface_format(&self.gpu.device, format);
         }
+        self.surface_dirty = true;
     }
 
     pub fn set_canvas_preset(&mut self, preset: CanvasSizePreset) {
@@ -409,7 +413,10 @@ impl WatercolorEngine {
         self.wet_pigment_tiles.clear();
         self.pending_tray_undo = None;
         self.undo_history.clear();
+        self.last_layer_props_undo = None;
+        self.last_support_undo = None;
         self.sim_accumulator = 0.0;
+        self.surface_dirty = true;
 
         self.compositor.resize_canvas(&self.gpu.device, cw, ch);
         self.compositor
@@ -431,11 +438,15 @@ impl WatercolorEngine {
 
     pub fn new_document(&mut self, preset: CanvasSizePreset, support: SupportKind, warmth: f32) {
         self.flush_pending_async_undo_blocking();
-        self.mixing_tray.clear(&self.gpu.device, &self.gpu.queue);
+        // Drop the ceramic mixing tray completely so a fresh document reclaims ~44.8 MiB VRAM
+        // until the user opens/interacts with the mixing tray again.
+        self.mixing_tray = None;
         self.tray_render_dirty = true;
         self.tray_snapshot_dirty = true;
         self.cached_tray_rgba8 = None;
         self.cached_tray_lz4 = None;
+        self.cached_tray_snapshot = None;
+        self.offscreen_rgba8_scratch = None;
         self.custom_pigments = [None, None];
         self.custom_pigment_gen = self.custom_pigment_gen.wrapping_add(1);
         self.upload_pigment_table();
@@ -443,7 +454,10 @@ impl WatercolorEngine {
     }
 
     pub fn set_studio_theme(&mut self, theme: StudioTheme) {
-        self.studio_theme = theme;
+        if self.studio_theme != theme {
+            self.studio_theme = theme;
+            self.surface_dirty = true;
+        }
     }
 
     pub fn set_support(&mut self, kind: SupportKind, warmth: f32) {
@@ -455,18 +469,64 @@ impl WatercolorEngine {
         if self.support_kind == kind && (self.support_warmth - w).abs() < 1e-4 {
             return;
         }
+        let is_warmth_only = self.support_kind == kind;
         self.flush_pending_async_undo_blocking();
         let before_meta = self.capture_structural_snapshot(false);
         self.apply_support_internal(kind, w);
         let after_meta = self.capture_structural_snapshot(false);
-        self.undo_history.push(UndoDelta {
-            label: "Cambiar soporte".to_string(),
-            before_tiles: BTreeMap::new(),
-            after_tiles: BTreeMap::new(),
-            before_meta: Some(before_meta),
-            after_meta: Some(after_meta),
-        });
+        if is_warmth_only {
+            let now = std::time::Instant::now();
+            let coalesce = matches!(
+                self.last_support_undo,
+                Some((prev_kind, at))
+                    if prev_kind == kind
+                        && now.duration_since(at) <= crate::engine::layers::LAYER_PROPS_COALESCE_WINDOW
+            ) && self.undo_history.peek_undo_label() == Some(SUPPORT_WARMTH_UNDO_LABEL)
+                && self.undo_history.redo_is_empty();
+            if !(coalesce && self.undo_history.amend_top_after_meta(after_meta.clone())) {
+                self.undo_history.push(UndoDelta {
+                    label: SUPPORT_WARMTH_UNDO_LABEL.to_string(),
+                    before_tiles: BTreeMap::new(),
+                    after_tiles: BTreeMap::new(),
+                    before_meta: Some(before_meta),
+                    after_meta: Some(after_meta),
+                });
+            }
+            self.last_support_undo = Some((kind, now));
+        } else {
+            self.last_support_undo = None;
+            self.undo_history.push(UndoDelta {
+                label: SUPPORT_UNDO_LABEL.to_string(),
+                before_tiles: BTreeMap::new(),
+                after_tiles: BTreeMap::new(),
+                before_meta: Some(before_meta),
+                after_meta: Some(after_meta),
+            });
+        }
         self.refresh_telemetry(self.telemetry.sim_hz.max(30.0));
+    }
+
+    pub(crate) fn insert_support_cache_bounded(
+        &mut self,
+        key: (SupportKind, u64),
+        res: Arc<SupportGpuResources>,
+    ) {
+        if !self.support_cache.contains_key(&key)
+            && self.support_cache.len() >= MAX_SUPPORT_CACHE_ENTRIES
+        {
+            let active_key = (self.support_kind, self.config.paper_seed);
+            if let Some(evict_key) = self
+                .support_cache
+                .keys()
+                .copied()
+                .find(|&k| k != active_key && k != key)
+            {
+                self.support_cache.remove(&evict_key);
+            } else {
+                self.support_cache.clear();
+            }
+        }
+        self.support_cache.insert(key, res);
     }
 
     pub(crate) fn get_or_upload_support_gpu(
@@ -484,10 +544,7 @@ impl WatercolorEngine {
             &self.gpu.queue,
             &support_map,
         ));
-        if self.support_cache.len() >= 8 {
-            self.support_cache.clear();
-        }
-        self.support_cache.insert(key, Arc::clone(&uploaded));
+        self.insert_support_cache_bounded(key, Arc::clone(&uploaded));
         uploaded
     }
 
@@ -496,7 +553,8 @@ impl WatercolorEngine {
         let px_per_mm = self.config.canvas_preset.px_per_mm();
         let desc = SupportDescriptor::for_kind(kind, px_per_mm, w, self.config.paper_seed);
 
-        if kind == self.support_kind {
+        let is_warmth_only = kind == self.support_kind;
+        if is_warmth_only {
             // Live warmth slider fast path: rewrites the shared 64-byte uniform buffer and
             // interior-mutable descriptor in <0.01ms without regenerating 1024² maps or BindGroups!
             self.support_warmth = w;
@@ -515,7 +573,13 @@ impl WatercolorEngine {
         self.compositor
             .set_optical_state_generations(self.support_state_gen, self.custom_pigment_gen);
         self.active_layer_mut().medium.mark_all_tiles_dirty();
-        self.composite_active_dirty_now();
+        self.surface_dirty = true;
+        // Defer synchronous recomposite for live warmth drags so rapid slider events coalesce onto
+        // the next `tick_and_render`, `render_offscreen_rgba8`, or `export_image` pass; full
+        // support swaps still recomposite immediately.
+        if !is_warmth_only {
+            self.composite_active_dirty_now();
+        }
     }
 
     pub fn support_kind(&self) -> SupportKind {
