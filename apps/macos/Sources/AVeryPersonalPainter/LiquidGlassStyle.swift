@@ -424,18 +424,90 @@ private struct StudioBehindWindowBlurRepresentable: NSViewRepresentable {
     func makeNSView(context: Context) -> NSVisualEffectView {
         let view = NSVisualEffectView()
         view.blendingMode = .behindWindow
-        view.state = .active
-        view.material = (theme == .lightStone ? .hudWindow : .hudWindow)
+        view.state = .followsWindowActiveState
+        view.material = .hudWindow
         view.appearance = NSAppearance(named: theme == .lightStone ? .aqua : .darkAqua)
         view.isEmphasized = false
         return view
     }
 
     func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
-        nsView.blendingMode = .behindWindow
-        nsView.state = .active
-        nsView.material = (theme == .lightStone ? .hudWindow : .hudWindow)
-        nsView.appearance = NSAppearance(named: theme == .lightStone ? .aqua : .darkAqua)
+        if nsView.blendingMode != .behindWindow {
+            nsView.blendingMode = .behindWindow
+        }
+        if nsView.state != .followsWindowActiveState {
+            nsView.state = .followsWindowActiveState
+        }
+        if nsView.material != .hudWindow {
+            nsView.material = .hudWindow
+        }
+        let targetAppearanceName: NSAppearance.Name = theme == .lightStone ? .aqua : .darkAqua
+        if nsView.appearance?.name != targetAppearanceName {
+            nsView.appearance = NSAppearance(named: targetAppearanceName)
+        }
+    }
+}
+
+/// Single-tree replacement for `ViewThatFits(in: .vertical) { content; ScrollView { content } }`:
+/// hugs natural content height up to `maxHeight` and enables scrolling only on overflow without
+/// instantiating/measuring two complete copies of heavy subtrees (such as `MixingTrayCanvasView`
+/// or multi-slider popovers).
+struct AdaptiveVerticalScrollContainer<Content: View>: View {
+    let maxHeight: CGFloat
+    var showsIndicators: Bool = false
+    var showOverflowEdgeMask: Bool = false
+    @ViewBuilder let content: () -> Content
+
+    private var _measuredHeight = SwiftUI.State<CGFloat?>(initialValue: nil)
+    private var measuredHeight: CGFloat? {
+        get { _measuredHeight.wrappedValue }
+        nonmutating set { _measuredHeight.wrappedValue = newValue }
+    }
+
+    var body: some View {
+        let needsScroll = (measuredHeight ?? 0) > maxHeight + 0.5
+        let scroll = ScrollView(.vertical, showsIndicators: showsIndicators && needsScroll) {
+            content()
+                .background(
+                    GeometryReader { proxy in
+                        Color.clear
+                            .onAppear { updateMeasuredHeight(proxy.size.height) }
+                            .onChange(of: proxy.size.height) { _, newHeight in
+                                updateMeasuredHeight(newHeight)
+                            }
+                    }
+                )
+                .padding(.vertical, showOverflowEdgeMask && needsScroll ? 8 : 0)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .scrollDisabled(!needsScroll)
+        .frame(height: measuredHeight.map { min($0, maxHeight) })
+        .frame(maxHeight: maxHeight)
+
+        if showOverflowEdgeMask && needsScroll {
+            scroll.mask(
+                LinearGradient(
+                    stops: [
+                        .init(color: .clear, location: 0.0),
+                        .init(color: .black, location: 0.03),
+                        .init(color: .black, location: 0.97),
+                        .init(color: .clear, location: 1.0),
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
+        } else {
+            scroll
+        }
+    }
+
+    private func updateMeasuredHeight(_ height: CGFloat) {
+        guard height.isFinite, height > 0 else { return }
+        if let current = measuredHeight, abs(current - height) < 0.5 {
+            return
+        }
+        measuredHeight = height
     }
 }
 

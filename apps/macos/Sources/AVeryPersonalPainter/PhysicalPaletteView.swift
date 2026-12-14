@@ -30,15 +30,10 @@ struct PhysicalPaletteView: View {
     }
 
     var body: some View {
-        ViewThatFits(in: .vertical) {
+        AdaptiveVerticalScrollContainer(maxHeight: maxAvailableHeight) {
             paletteContent
-                .fixedSize(horizontal: false, vertical: true)
-
-            ScrollView(.vertical, showsIndicators: false) {
-                paletteContent
-            }
-            .frame(width: Self.panelWidth, height: maxAvailableHeight)
         }
+        .frame(width: Self.panelWidth)
         .liquidGlassAttachedPanel(sidebarOnRight: sidebarOnRight)
         .onAppear {
             model.refreshMixingTrayImage()

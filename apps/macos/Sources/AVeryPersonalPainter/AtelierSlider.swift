@@ -306,69 +306,36 @@ private struct WaterDropletThumbView: View {
             endPoint: .bottomTrailing
         )
 
-        #if compiler(>=6.2)
-        if #available(macOS 26.0, *) {
-            let base: Glass = .clear
-            let tinted: Glass = tintColor.map { base.tint($0) } ?? base
-            let resolved: Glass = tinted.interactive()
+        // Lightweight specular crystal droplet fill inside already-glass sidebars/popovers
+        // (avoids 7 nested `.glassEffect` GPU passes & dual stacked shadows per sidebar slider).
+        let dropletBackdrop = LinearGradient(
+            colors: dark
+                ? [
+                    Color.white.opacity(reduceTransparency ? 0.24 : 0.20),
+                    (tintColor ?? LiquidGlassTokens.aquaCeruleanLight).opacity(0.24),
+                    LiquidGlassTokens.Ramp.slate295.opacity(reduceTransparency ? 0.92 : 0.56),
+                ]
+                : [
+                    Color.white.opacity(reduceTransparency ? 0.96 : 0.88),
+                    (tintColor ?? LiquidGlassTokens.aquaCeruleanLight).opacity(0.22),
+                    Color.white.opacity(reduceTransparency ? 0.90 : 0.54),
+                ],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
 
-            bodyContent
-                .glassEffect(resolved, in: shape)
-                .overlay(
-                    shape
-                        .strokeBorder(rimGradient, lineWidth: dragging ? 1.15 : 0.95)
-                        .allowsHitTesting(false)
-                )
-                .shadow(
-                    color: (dragging ? causticColor : Color.black)
-                        .opacity(dark ? (dragging ? 0.52 : 0.40) : (dragging ? 0.34 : 0.20)),
-                    radius: dragging ? 6.0 : 3.4,
-                    y: dragging ? 2.6 : 1.7
-                )
-                .shadow(
-                    color: Color.black.opacity(dark ? 0.30 : 0.11),
-                    radius: 1.4,
-                    y: 0.9
-                )
-        } else {
-            fallbackDropletBody(bodyContent: bodyContent, shape: shape, rimGradient: rimGradient, dark: dark)
-        }
-        #else
-        fallbackDropletBody(bodyContent: bodyContent, shape: shape, rimGradient: rimGradient, dark: dark)
-        #endif
-    }
-
-    @ViewBuilder
-    private func fallbackDropletBody<Content: View>(
-        bodyContent: Content,
-        shape: WaterDropletShape,
-        rimGradient: LinearGradient,
-        dark: Bool
-    ) -> some View {
-        bodyContent
-            .background(
-                ZStack {
-                    if reduceTransparency {
-                        shape.fill(
-                            dark
-                                ? LiquidGlassTokens.Ramp.slate295.opacity(0.95)
-                                : LiquidGlassTokens.Ramp.slate975.opacity(0.96)
-                        )
-                    } else {
-                        shape.fill(.ultraThinMaterial)
-                    }
-                }
-            )
+        return bodyContent
+            .background(shape.fill(dropletBackdrop))
             .overlay(
                 shape
-                    .strokeBorder(rimGradient, lineWidth: isDragging ? 1.15 : 0.95)
+                    .strokeBorder(rimGradient, lineWidth: dragging ? 1.15 : 0.95)
                     .allowsHitTesting(false)
             )
             .shadow(
-                color: (isDragging ? causticColor : Color.black)
-                    .opacity(dark ? 0.44 : 0.22),
-                radius: isDragging ? 5.5 : 3.2,
-                y: isDragging ? 2.4 : 1.6
+                color: (dragging ? causticColor : Color.black)
+                    .opacity(dark ? (dragging ? 0.46 : 0.34) : (dragging ? 0.30 : 0.18)),
+                radius: dragging ? 5.2 : 3.0,
+                y: dragging ? 2.2 : 1.5
             )
     }
 }

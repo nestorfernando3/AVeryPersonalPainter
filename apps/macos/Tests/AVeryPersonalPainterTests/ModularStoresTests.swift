@@ -59,8 +59,13 @@ struct ModularStoresTests {
         #expect(store.favoriteTools.count == BrushSettingsStore.maxFavoriteTools)
         #expect(store.isFavoriteTool(.dipPenInk))
 
-        // Wait for debounced save and reload a fresh store
-        try await Task.sleep(for: .milliseconds(80))
+        // Wait (bounded) for debounced save and reload a fresh store without flaky fixed-sleep races.
+        let deadline = ContinuousClock().now + .seconds(2)
+        while defaults.data(forKey: BrushSettingsStore.toolMemoriesDefaultsKey) == nil,
+              ContinuousClock().now < deadline {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        #expect(defaults.data(forKey: BrushSettingsStore.toolMemoriesDefaultsKey) != nil)
         let reloaded = BrushSettingsStore(engineBridge: bridge, userDefaults: defaults)
         reloaded.selectTool(.watercolorFlat)
         #expect(abs(reloaded.brushSize - 72.0) < 1e-4)

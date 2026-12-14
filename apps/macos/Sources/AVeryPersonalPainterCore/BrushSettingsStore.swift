@@ -711,6 +711,18 @@ public final class BrushSettingsStore {
     @ObservationIgnored
     private var suppressToolMemoryPersistence: Bool = false
 
+    /// Set to `true` during high-frequency continuous drags (e.g. Option+drag brush sizing at
+    /// 120–240 Hz) so tool-memory changes mark dirty without cancelling/spawning a debounce
+    /// `Task` on every pointer event; setting back to `false` schedules a single debounced write.
+    @ObservationIgnored
+    public var isInteractiveBrushAdjustmentActive: Bool = false {
+        didSet {
+            if oldValue && !isInteractiveBrushAdjustmentActive && hasPendingToolMemoryPersistence {
+                scheduleToolMemoryPersistence()
+            }
+        }
+    }
+
     @ObservationIgnored
     private var preFrictionDynamicsByTool: [ToolChoice: (spacingScale: Float, jitter: Float)] = [:]
 
@@ -876,13 +888,16 @@ public final class BrushSettingsStore {
 
     /// Schedules a debounced JSON write of per-tool memories so high-frequency slider drags
     /// coalesce cleanly into a single `UserDefaults` write.
+    /// Captures `self` strongly for the short debounce window (cleared immediately on flush or
+    /// cancellation) so an imminent owner release never silently drops unsaved tool memories.
     private func scheduleToolMemoryPersistence() {
         hasPendingToolMemoryPersistence = true
+        guard !isInteractiveBrushAdjustmentActive else { return }
         toolMemoryPersistTask?.cancel()
         let delay = toolMemoryDebounceInterval
-        toolMemoryPersistTask = Task { [weak self] in
+        toolMemoryPersistTask = Task {
             try? await Task.sleep(for: delay)
-            guard !Task.isCancelled, let self else { return }
+            guard !Task.isCancelled else { return }
             self.flushPendingToolMemoryPersistence()
         }
     }
@@ -1055,7 +1070,7 @@ public final class BrushSettingsStore {
                 load: brushLoad,
                 dynamics: brushDynamics
             )
-            persistToolMemoriesNow()
+            scheduleToolMemoryPersistence()
         }
 
         selectedTool = tool
