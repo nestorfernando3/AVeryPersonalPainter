@@ -1,17 +1,20 @@
 //! Engine-level CoW stroke undo capture, tile halo expansion, structural snapshot helpers,
 //! and async staging-ring polling/flushing orchestrated over [`crate::stroke_undo::StrokeUndoRecorder`].
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::sync::{Arc, OnceLock};
 
 use engine_core::ToolKind;
 use engine_media::{
-    MediumModule, CONC_BANK_TILE_BYTES, MIXING_TRAY_SIZE, TILE_FLAG_ACTIVE_WET, UNALLOCATED_SLOT,
+    MediumModule, TileChannelKind, CONC_BANK_TILE_BYTES, TILE_FLAG_ACTIVE_WET, UNALLOCATED_SLOT,
 };
 
 use crate::engine::LayerState;
+use crate::gpu_context::read_buffer_blocking;
 use crate::history::UndoHistory;
 use crate::snapshot::{
-    CompressedTilePayload, MixingTraySnapshot, SnapshotChannel, StructuralStateSnapshot,
+    compress_prepend_size_fast, CompressedTilePayload, SnapshotChannel, StructuralStateSnapshot,
     TileChannelKey,
 };
 use crate::stroke_undo::{to_snapshot_channel, ALL_TILE_CHANNELS};
@@ -39,14 +42,7 @@ impl WatercolorEngine {
         include_tray: bool,
     ) -> StructuralStateSnapshot {
         let tray = if include_tray {
-            let tray_lz4 = self.capture_tray_lz4_cached();
-            Some(MixingTraySnapshot {
-                width: MIXING_TRAY_SIZE,
-                height: MIXING_TRAY_SIZE,
-                pigment_set: self.pigment_set,
-                active_recipe: self.brush.recipe,
-                tray_lz4,
-            })
+            Some(self.capture_tray_snapshot_shared())
         } else {
             None
         };
@@ -59,76 +55,156 @@ impl WatercolorEngine {
         }
     }
 
-    pub(crate) fn capture_layer_tiles_compressed(
+    /// Zero-copy parallel GPU->LZ4 capture for selected tiles and channels on `layer_idx`:
+    /// packs all requested allocated channels into ONE staging buffer, submits ONCE, and runs
+    /// multi-threaded LZ4 compression directly off the mapped readback range (0 intermediate Vecs!).
+    pub(crate) fn capture_layer_channels_compressed(
         &self,
         layer_idx: usize,
-        tile_indices: &[u32],
-    ) -> BTreeMap<TileChannelKey, CompressedTilePayload> {
+        tile_indices: Option<&[u32]>,
+        channels: &[TileChannelKind],
+    ) -> BTreeMap<TileChannelKey, Arc<CompressedTilePayload>> {
         let layer = &self.layers[layer_idx];
-        let mut reqs = Vec::with_capacity(tile_indices.len() * ALL_TILE_CHANNELS.len());
-        for &ti in tile_indices {
-            for &ch in &ALL_TILE_CHANNELS {
-                reqs.push((ti, ch));
+        let layer_id = layer.id;
+
+        if let Some(paged) = layer.paged_out.as_ref() {
+            let mut map = BTreeMap::new();
+            for ((ti, ch), lz4_bytes) in &paged.tiles_lz4 {
+                if !channels.contains(ch) {
+                    continue;
+                }
+                if let Some(filter) = tile_indices {
+                    if !filter.contains(ti) {
+                        continue;
+                    }
+                }
+                map.insert(
+                    TileChannelKey {
+                        layer_id,
+                        tile_idx: *ti,
+                        channel: to_snapshot_channel(*ch),
+                    },
+                    Arc::new(CompressedTilePayload {
+                        lz4_bytes: Some(lz4_bytes.clone()),
+                    }),
+                );
+            }
+            return map;
+        }
+
+        let pool = layer.medium.tile_pool();
+        let mut copy_plan: Vec<(TileChannelKey, u32, TileChannelKind, u64, u64)> = Vec::new();
+        let mut total_bytes = 0u64;
+
+        let mut push_tile = |ti: u32| {
+            for &ch in channels {
+                if let Some((_, _, len)) = pool.locate_channel_buffer(ti, ch) {
+                    let key = TileChannelKey {
+                        layer_id,
+                        tile_idx: ti,
+                        channel: to_snapshot_channel(ch),
+                    };
+                    copy_plan.push((key, ti, ch, total_bytes, len));
+                    total_bytes += len;
+                }
+            }
+        };
+
+        if let Some(indices) = tile_indices {
+            for &ti in indices {
+                push_tile(ti);
+            }
+        } else {
+            let total_tiles = pool.total_tiles();
+            for ti in 0..total_tiles {
+                push_tile(ti);
             }
         }
-        let captured =
-            layer
-                .medium
-                .tile_pool()
-                .capture_tiles_bytes(&self.gpu.device, &self.gpu.queue, &reqs);
-        let mut map = BTreeMap::new();
-        for ((ti, ch), bytes_opt) in captured {
-            let key = TileChannelKey {
-                layer_id: layer.id,
-                tile_idx: ti,
-                channel: to_snapshot_channel(ch),
-            };
-            let payload = match bytes_opt {
-                Some(raw) => CompressedTilePayload::from_raw(&raw),
-                None => CompressedTilePayload::empty(),
-            };
-            map.insert(key, payload);
+
+        if copy_plan.is_empty() || total_bytes == 0 {
+            return BTreeMap::new();
         }
-        map
+
+        let staging = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("capture_layer_channels_lz4_staging"),
+            size: total_bytes,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut enc = self
+            .gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("capture_layer_channels_lz4"),
+            });
+        for &(_, ti, ch, dst_off, len) in &copy_plan {
+            if let Some((src_buf, src_off, _)) = pool.locate_channel_buffer(ti, ch) {
+                enc.copy_buffer_to_buffer(src_buf, src_off, &staging, dst_off, len);
+            }
+        }
+        self.gpu.queue.submit(Some(enc.finish()));
+
+        let res = read_buffer_blocking(
+            &self.gpu.device,
+            &staging,
+            "capture_layer_channels_lz4",
+            |mapped| {
+                let mut map = BTreeMap::new();
+                if copy_plan.len() < 8 {
+                    for &(key, _, _, off, len) in &copy_plan {
+                        let s = off as usize;
+                        let raw = &mapped[s..s + len as usize];
+                        map.insert(key, Arc::new(CompressedTilePayload::from_raw(raw)));
+                    }
+                } else {
+                    let threads = std::thread::available_parallelism()
+                        .map(|n| n.get())
+                        .unwrap_or(4)
+                        .min(8)
+                        .min(copy_plan.len());
+                    let chunk_size = copy_plan.len().div_ceil(threads);
+                    std::thread::scope(|scope| {
+                        let handles: Vec<_> = copy_plan
+                            .chunks(chunk_size)
+                            .map(|chunk| {
+                                scope.spawn(move || {
+                                    chunk
+                                        .iter()
+                                        .map(|&(key, _, _, off, len)| {
+                                            let s = off as usize;
+                                            let raw = &mapped[s..s + len as usize];
+                                            (key, Arc::new(CompressedTilePayload::from_raw(raw)))
+                                        })
+                                        .collect::<Vec<_>>()
+                                })
+                            })
+                            .collect();
+                        for h in handles {
+                            if let Ok(part) = h.join() {
+                                for (key, payload) in part {
+                                    map.insert(key, payload);
+                                }
+                            }
+                        }
+                    });
+                }
+                Ok(map)
+            },
+        );
+        match res {
+            Ok(map) => map,
+            Err(err) => {
+                self.record_gpu_error(err.to_string());
+                BTreeMap::new()
+            }
+        }
     }
 
     pub(crate) fn capture_all_layer_tiles_compressed(
         &self,
         layer_idx: usize,
-    ) -> BTreeMap<TileChannelKey, CompressedTilePayload> {
-        let layer = &self.layers[layer_idx];
-        if let Some(paged) = layer.paged_out.as_ref() {
-            let mut map = BTreeMap::new();
-            for ((ti, ch), lz4_bytes) in &paged.tiles_lz4 {
-                map.insert(
-                    TileChannelKey {
-                        layer_id: layer.id,
-                        tile_idx: *ti,
-                        channel: to_snapshot_channel(*ch),
-                    },
-                    CompressedTilePayload {
-                        lz4_bytes: Some(lz4_bytes.clone()),
-                    },
-                );
-            }
-            return map;
-        }
-        let captured = layer
-            .medium
-            .tile_pool()
-            .capture_layer_tile_bytes(&self.gpu.device, &self.gpu.queue);
-        let mut map = BTreeMap::new();
-        for ((ti, ch), raw) in captured {
-            map.insert(
-                TileChannelKey {
-                    layer_id: layer.id,
-                    tile_idx: ti,
-                    channel: to_snapshot_channel(ch),
-                },
-                CompressedTilePayload::from_raw(&raw),
-            );
-        }
-        map
+    ) -> BTreeMap<TileChannelKey, Arc<CompressedTilePayload>> {
+        self.capture_layer_channels_compressed(layer_idx, None, &ALL_TILE_CHANNELS)
     }
 
     pub(crate) fn expand_tiles_with_halo(&self, tiles: &[u32]) -> Vec<u32> {
@@ -178,6 +254,34 @@ impl WatercolorEngine {
         let tiles = self.layers[layer_idx].medium.tile_pool();
         self.stroke_undo
             .encode_before_tiles(&self.gpu.device, encoder, tiles, tile_indices);
+    }
+
+    pub(crate) fn encode_active_stroke_after_tiles(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> Option<crate::stroke_undo::PreparedStrokeEnqueue> {
+        let layer_tiles = self.stroke_undo.active_layer_id().and_then(|layer_id| {
+            self.layers
+                .iter()
+                .position(|l| l.id == layer_id)
+                .map(|idx| self.layers[idx].medium.tile_pool())
+        });
+        self.stroke_undo
+            .encode_after_tiles_for_submit(&self.gpu.device, encoder, layer_tiles)
+    }
+
+    pub(crate) fn arm_and_enqueue_prepared_stroke(
+        &mut self,
+        prepared: crate::stroke_undo::PreparedStrokeEnqueue,
+    ) {
+        let gpu = &self.gpu;
+        let mut record_err = |msg: String| gpu.record_error(msg);
+        self.stroke_undo.arm_and_enqueue_prepared(
+            &gpu.device,
+            prepared,
+            &mut self.undo_history,
+            &mut record_err,
+        );
     }
 
     pub(crate) fn enqueue_active_stroke_undo_async(&mut self) {
@@ -410,7 +514,7 @@ impl WatercolorEngine {
     pub(crate) fn mark_rewetted_pigment_tiles_from_snapshot(
         &mut self,
         layer_id: u64,
-        before_tiles: &BTreeMap<TileChannelKey, CompressedTilePayload>,
+        before_tiles: &BTreeMap<TileChannelKey, Arc<CompressedTilePayload>>,
     ) {
         if before_tiles.is_empty() {
             return;
@@ -428,7 +532,7 @@ impl WatercolorEngine {
                 continue;
             }
             if let Some(lz4) = payload.lz4_bytes.as_deref() {
-                if conc_bank_lz4_has_nonzero_pigment(lz4, &zero_lz4) {
+                if conc_bank_lz4_has_nonzero_pigment(lz4, zero_lz4) {
                     seeds.push(key.tile_idx);
                 }
             }
@@ -460,8 +564,10 @@ impl WatercolorEngine {
 
 /// Precomputed LZ4 payload of an all-zero 32 KiB `WetBank`/`SettledBank` tile so clear-water
 /// tiles preallocated by `wet_entire_support` skip decompression in O(1).
-pub(crate) fn zero_conc_bank_lz4() -> Vec<u8> {
-    lz4_flex::compress_prepend_size(&vec![0u8; CONC_BANK_TILE_BYTES as usize])
+pub(crate) fn zero_conc_bank_lz4() -> &'static [u8] {
+    static ZERO: OnceLock<Vec<u8>> = OnceLock::new();
+    ZERO.get_or_init(|| compress_prepend_size_fast(&vec![0u8; CONC_BANK_TILE_BYTES as usize]))
+        .as_slice()
 }
 
 /// Returns `true` if a raw `f16` concentration bank tile contains any non-zero pigment mass
@@ -484,32 +590,39 @@ pub(crate) fn conc_bank_has_nonzero_pigment(raw: &[u8]) -> bool {
 }
 
 /// Returns `true` if an LZ4-compressed `WetBank`/`SettledBank` tile contains any non-zero pigment,
-/// short-circuiting immediately when the payload matches `zero_bank_lz4`.
+/// short-circuiting immediately when the payload matches `zero_bank_lz4` and using a strictly
+/// bounded thread-local 32 KiB scratch buffer (never unbounded `decompress_size_prepended`).
 pub(crate) fn conc_bank_lz4_has_nonzero_pigment(lz4_bytes: &[u8], zero_bank_lz4: &[u8]) -> bool {
-    if lz4_bytes == zero_bank_lz4 {
+    if lz4_bytes == zero_bank_lz4 || lz4_bytes.len() < 4 {
         return false;
     }
-    match lz4_flex::decompress_size_prepended(lz4_bytes) {
-        Ok(raw) => conc_bank_has_nonzero_pigment(&raw),
-        Err(_) => false,
+    let expected = CONC_BANK_TILE_BYTES as usize;
+    let declared = u32::from_le_bytes([lz4_bytes[0], lz4_bytes[1], lz4_bytes[2], lz4_bytes[3]])
+        as usize;
+    if declared != expected {
+        return false;
     }
+    thread_local! {
+        static BANK_SCRATCH: RefCell<Vec<u8>> = RefCell::new(vec![0u8; CONC_BANK_TILE_BYTES as usize]);
+    }
+    BANK_SCRATCH.with(|cell| {
+        let mut scratch = cell.borrow_mut();
+        match lz4_flex::block::decompress_into(&lz4_bytes[4..], &mut scratch[..expected]) {
+            Ok(written) if written == expected => conc_bank_has_nonzero_pigment(&scratch[..expected]),
+            _ => false,
+        }
+    })
 }
 
 /// Compute symmetric CoW undo/redo tile deltas for a surviving layer whose allocated
 /// `(tile_idx, channel)` set may have both gained new slots (`after \ before`) and released old
 /// slots (`before \ after`).
-///
-/// - Keys present only in `after` receive [`CompressedTilePayload::empty()`] in `before` so
-///   `undo()` explicitly frees the newly allocated channel.
-/// - Keys present only in `before` receive [`CompressedTilePayload::empty()`] in `after` so
-///   `redo()` explicitly frees the released channel.
-/// - Keys present in both maps with identical payloads are omitted to keep undo RAM compact.
 pub(crate) fn diff_layer_tile_maps(
-    before: BTreeMap<TileChannelKey, CompressedTilePayload>,
-    after: BTreeMap<TileChannelKey, CompressedTilePayload>,
+    before: BTreeMap<TileChannelKey, Arc<CompressedTilePayload>>,
+    after: BTreeMap<TileChannelKey, Arc<CompressedTilePayload>>,
 ) -> (
-    BTreeMap<TileChannelKey, CompressedTilePayload>,
-    BTreeMap<TileChannelKey, CompressedTilePayload>,
+    BTreeMap<TileChannelKey, Arc<CompressedTilePayload>>,
+    BTreeMap<TileChannelKey, Arc<CompressedTilePayload>>,
 ) {
     let mut diff_before = BTreeMap::new();
     let mut diff_after = BTreeMap::new();
@@ -517,19 +630,19 @@ pub(crate) fn diff_layer_tile_maps(
     for (key, before_payload) in before {
         match after_remaining.remove(&key) {
             Some(after_payload) => {
-                if before_payload != after_payload {
+                if *before_payload != *after_payload {
                     diff_before.insert(key, before_payload);
                     diff_after.insert(key, after_payload);
                 }
             }
             None => {
                 diff_before.insert(key, before_payload);
-                diff_after.insert(key, CompressedTilePayload::empty());
+                diff_after.insert(key, CompressedTilePayload::empty_arc());
             }
         }
     }
     for (key, after_payload) in after_remaining {
-        diff_before.insert(key, CompressedTilePayload::empty());
+        diff_before.insert(key, CompressedTilePayload::empty_arc());
         diff_after.insert(key, after_payload);
     }
     (diff_before, diff_after)
@@ -538,6 +651,7 @@ pub(crate) fn diff_layer_tile_maps(
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::sync::Arc;
 
     use crate::snapshot::{CompressedTilePayload, SnapshotChannel, TileChannelKey};
 
@@ -551,10 +665,10 @@ mod tests {
         }
     }
 
-    fn payload(tag: u8) -> CompressedTilePayload {
-        CompressedTilePayload {
+    fn payload(tag: u8) -> Arc<CompressedTilePayload> {
+        Arc::new(CompressedTilePayload {
             lz4_bytes: Some(vec![tag, tag.wrapping_add(1)]),
-        }
+        })
     }
 
     #[test]
@@ -587,18 +701,18 @@ mod tests {
         assert_eq!(diff_before.get(&k_freed), Some(&payload(10)));
         assert_eq!(
             diff_after.get(&k_freed),
-            Some(&CompressedTilePayload::empty())
+            Some(&CompressedTilePayload::empty_arc())
         );
 
         // Newly allocated channels (after \ before) get empty sentinels in before for undo().
         assert_eq!(
             diff_before.get(&k_added_dry),
-            Some(&CompressedTilePayload::empty())
+            Some(&CompressedTilePayload::empty_arc())
         );
         assert_eq!(diff_after.get(&k_added_dry), Some(&payload(40)));
         assert_eq!(
             diff_before.get(&k_added_graphite),
-            Some(&CompressedTilePayload::empty())
+            Some(&CompressedTilePayload::empty_arc())
         );
         assert_eq!(diff_after.get(&k_added_graphite), Some(&payload(50)));
 

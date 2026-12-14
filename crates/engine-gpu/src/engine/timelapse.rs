@@ -1,17 +1,19 @@
 //! Time-lapse replay of the CoW undo history in an isolated headless engine.
 //!
-//! The open document is captured losslessly in memory (the same archive `save_avpp` writes), loaded
-//! into a second, headless [`WatercolorEngine`] together with a clone of the undo stack, and the
-//! replay engine is walked backwards one undo step at a time. Each state is rendered to an sRGB PNG
-//! frame; frames are numbered chronologically (`frame_00000.png` is the oldest retained state, the
-//! last frame is the current painting). The live engine, its layers, its composite and its undo /
-//! redo stacks are never modified.
+//! The open document is captured losslessly in memory (skipping the unused 512px preview and
+//! ceramic mixing tray), loaded into a second, headless [`WatercolorEngine`], and walked
+//! backwards directly from borrowed `&self.undo_history` (zero undo-stack cloning, zero redo
+//! accumulation, single reused offscreen render target + staging buffer, and clean atomic-rename
+//! frame writes without per-frame `fsync` stalls). Each state is rendered to an sRGB PNG frame;
+//! frames are numbered chronologically (`frame_00000.png` is the oldest retained state, the last
+//! frame is the current painting). The live engine, its layers, its composite and its undo / redo
+//! stacks are never modified.
 
+use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 
-use crate::document::write_bytes_atomic;
-use crate::export::encode_png_rgba8_srgb_bytes;
-use crate::history::UndoHistory;
+use crate::document::write_atomic_no_fsync_with;
+use crate::export::encode_png_rgba8_srgb_to_writer;
 use crate::{EngineConfig, EngineError, WatercolorEngine};
 
 /// Result of [`WatercolorEngine::export_timelapse_frames`].
@@ -50,10 +52,13 @@ impl WatercolorEngine {
             .map_err(|e| EngineError::Io(format!("cannot create time-lapse folder: {e}")))?;
 
         // Same finalisation as saving: pending dabs and staged async undo become real history.
+        // Skip the unused 512px preview render & readback during replay capture.
         self.flush_pending_async_undo_blocking();
-        let archive = self.capture_archive_data()?;
+        let mut archive = self.capture_archive_data_internal(false)?;
         self.flush_pending_async_undo_blocking();
-        let steps = self.undo_history.cloned_undo_steps();
+        // Time-lapse renders only the canvas sheet, never the ceramic mixing tray — clear tray
+        // LZ4 so `replay` keeps `mixing_tray: None` (saving 44.8 MiB VRAM!).
+        archive.mixing_tray.tray_lz4.clear();
         let starts_mid_history = self.undo_history.evicted_steps() > 0;
 
         let (cw, ch) = (
@@ -74,17 +79,24 @@ impl WatercolorEngine {
         })?;
         replay.apply_archive_data(archive)?;
         replay.set_render_mode(crate::RenderMode::StudioPaper);
-        replay.undo_history = UndoHistory::from_undo_steps(steps);
 
-        let total = replay.undo_history.undo_len() as u32 + 1;
+        // Borrow `&self.undo_history` backwards directly (zero `cloned_undo_steps()` RAM spike!).
+        let total = self.undo_history.undo_len() as u32 + 1;
+        let mut steps_rev = self.undo_history.undo_steps_rev();
         let frame_path = |index: u32| -> PathBuf { out_dir.join(timelapse_frame_name(index)) };
+        let mut rgba_buf = Vec::with_capacity((fw as usize) * (fh as usize) * 4);
         let mut index = total;
         let mut done = 0u32;
         loop {
             index -= 1;
-            let rgba = replay.render_to_rgba8_srgb(fw, fh)?;
-            let png = encode_png_rgba8_srgb_bytes(fw, fh, &rgba)?;
-            write_bytes_atomic(&frame_path(index), &png)?;
+            replay.render_to_rgba8_srgb_into(fw, fh, &mut rgba_buf)?;
+            write_atomic_no_fsync_with(&frame_path(index), |file| {
+                let mut writer = BufWriter::with_capacity(256 * 1024, file);
+                encode_png_rgba8_srgb_to_writer(&mut writer, fw, fh, &rgba_buf)?;
+                writer
+                    .into_inner()
+                    .map_err(|e| EngineError::Io(format!("time-lapse PNG flush failed: {e}")))
+            })?;
             done += 1;
             if !progress(done, total) {
                 return Err(EngineError::Io("cancelled".to_string()));
@@ -92,11 +104,18 @@ impl WatercolorEngine {
             if index == 0 {
                 break;
             }
-            if !replay.undo() {
-                return Err(EngineError::Io(format!(
-                    "time-lapse replay could not undo step {index} of {total}"
-                )));
-            }
+            let step = steps_rev.next().ok_or_else(|| {
+                EngineError::Io(format!(
+                    "time-lapse replay missing undo step {index} of {total}"
+                ))
+            })?;
+            replay
+                .apply_undo_state_internal(step.before_meta.as_ref(), &step.before_tiles, false)
+                .map_err(|err| {
+                    EngineError::Io(format!(
+                        "time-lapse replay could not undo step {index} of {total}: {err}"
+                    ))
+                })?;
         }
 
         Ok(TimelapseReport {

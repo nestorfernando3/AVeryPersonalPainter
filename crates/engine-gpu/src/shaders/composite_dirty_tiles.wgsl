@@ -66,28 +66,30 @@ struct CompositorUniforms {
 @group(0) @binding(18) var<storage, read> graphite: array<u32>;
 
 @group(0) @binding(19) var paper_height_tex: texture_2d<f32>;
-@group(0) @binding(20) var paper_aux_tex: texture_2d<f32>;
-@group(0) @binding(21) var paper_sampler: sampler;
-@group(0) @binding(22) var paper_macro_noise_tex: texture_2d<f32>;
+@group(0) @binding(20) var paper_sampler: sampler;
+@group(0) @binding(21) var paper_macro_noise_tex: texture_2d<f32>;
 
-@group(0) @binding(23) var below_cache_tex: texture_2d_array<f32>;
-@group(0) @binding(24) var<storage, read> below_tile_table: array<u32>;
-@group(0) @binding(25) var<storage, read> below_aux_buf: array<u32>;
+@group(0) @binding(22) var below_cache_tex: texture_2d_array<f32>;
+@group(0) @binding(23) var<storage, read> below_tile_table: array<u32>;
+@group(0) @binding(24) var<storage, read> below_aux_buf: array<u32>;
 
-@group(0) @binding(26) var above_cache_tex: texture_2d_array<f32>;
-@group(0) @binding(27) var<storage, read> above_tile_table: array<u32>;
-@group(0) @binding(28) var<storage, read> above_aux_buf: array<u32>;
+@group(0) @binding(25) var above_cache_tex: texture_2d_array<f32>;
+@group(0) @binding(26) var<storage, read> above_tile_table: array<u32>;
+@group(0) @binding(27) var<storage, read> above_aux_buf: array<u32>;
 
-@group(0) @binding(29) var out_composite: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(28) var out_composite: texture_storage_2d<rgba16float, write>;
 // Masking fluid of the active layer (R8 packed 4 px/u32). Encoded into the composite alpha
 // as `1 + coverage` (ADR-0009): every export path clamps alpha to [0, 1], so the film can only
 // ever appear in the live viewport, which opts in through `VIEWPORT_FLAG_MASK_OVERLAY`.
-@group(0) @binding(30) var<storage, read> mask_buf: array<u32>;
+@group(0) @binding(29) var<storage, read> mask_buf: array<u32>;
 
 // Physical period of the pre-baked tileable 256x256 paper macro-noise texture (in millimeters).
 const PAPER_MACRO_NOISE_PERIOD_MM: f32 = 256.0;
 
 fn comp_scale_rt_vec4_ks(r_in: vec4<f32>, t_in: vec4<f32>, alpha: f32) -> array<vec4<f32>, 2> {
+    if (all(r_in < vec4<f32>(1e-5)) && all(t_in > vec4<f32>(0.99999))) {
+        return array<vec4<f32>, 2>(vec4<f32>(0.0), vec4<f32>(1.0));
+    }
     let r = clamp(r_in, vec4<f32>(0.0), vec4<f32>(0.9999));
     let t = clamp(t_in, vec4<f32>(0.0), vec4<f32>(1.0) - r);
     let t_safe = max(t, vec4<f32>(1e-5));
@@ -322,9 +324,22 @@ fn compose_three_levels_over_paper(
     active_rt: SpectralPair8,
     above_rt: SpectralPair8,
     active_blend_mode: u32,
+    tile_has_below: bool,
+    active_has_media: bool,
+    tile_has_above: bool,
 ) -> array<vec4<f32>, 2> {
-    let stack_ba = compose_spectral_blend(below_rt, active_rt, active_blend_mode);
-    let stack = kubelka_compose_8(stack_ba, above_rt);
+    var stack_ba: SpectralPair8;
+    if (!active_has_media) {
+        stack_ba = below_rt;
+    } else if (!tile_has_below && active_blend_mode == 0u) {
+        stack_ba = active_rt;
+    } else {
+        stack_ba = compose_spectral_blend(below_rt, active_rt, active_blend_mode);
+    }
+    var stack = stack_ba;
+    if (tile_has_above) {
+        stack = kubelka_compose_8(stack_ba, above_rt);
+    }
 
     let d_lo = max(vec4<f32>(1.0) - paper_int_lo * stack.r_lo, vec4<f32>(1e-5));
     let d_hi = max(vec4<f32>(1.0) - paper_int_hi * stack.r_hi, vec4<f32>(1e-5));
@@ -567,25 +582,37 @@ fn composite_dirty_tiles(
     let wet_paper_darken = 1.0 - 0.048 * smoothstep(0.0, 0.55, max(free_w + cap_w, wet_optical * 0.45));
     let paper_ext_lo = clamp(support_u.paper_refl_lo * (sheet_tone * wet_paper_darken), vec4<f32>(0.0), vec4<f32>(1.0));
     let paper_ext_hi = clamp(support_u.paper_refl_hi * (sheet_tone * wet_paper_darken), vec4<f32>(0.0), vec4<f32>(1.0));
-    let paper_int_lo = saunderson_inverse4(paper_ext_lo, k1, k2_dry);
-    let paper_int_hi = saunderson_inverse4(paper_ext_hi, k1, k2_dry);
 
-    var refl_internal = array<vec4<f32>, 2>(paper_int_lo, paper_int_hi);
-    if (tile_has_below || tile_has_above || active_has_media) {
-        refl_internal = compose_three_levels_over_paper(
-            paper_int_lo,
-            paper_int_hi,
-            below_rt,
-            active_rt,
-            above_rt,
-            comp_u.active_blend_mode,
-        );
+    var refl_lo: vec4<f32>;
+    var refl_hi: vec4<f32>;
+    if (!tile_has_below && !tile_has_above && !active_has_media && wet_optical <= 0.0) {
+        // Bare dry cotton paper: `saunderson_apply4(saunderson_inverse4(paper_ext, k1, k2_dry), k1, k2_dry) == paper_ext`.
+        refl_lo = paper_ext_lo;
+        refl_hi = paper_ext_hi;
+    } else {
+        let paper_int_lo = saunderson_inverse4(paper_ext_lo, k1, k2_dry);
+        let paper_int_hi = saunderson_inverse4(paper_ext_hi, k1, k2_dry);
+
+        var refl_internal = array<vec4<f32>, 2>(paper_int_lo, paper_int_hi);
+        if (tile_has_below || tile_has_above || active_has_media) {
+            refl_internal = compose_three_levels_over_paper(
+                paper_int_lo,
+                paper_int_hi,
+                below_rt,
+                active_rt,
+                above_rt,
+                comp_u.active_blend_mode,
+                tile_has_below,
+                active_has_media,
+                tile_has_above,
+            );
+        }
+
+        // Continuous Saunderson boundary shift `k2(w)` (smooth matte-to-satin wet darkening, zero dry pop!).
+        let k2 = saunderson_k2_for_water(wet_optical);
+        refl_lo = saunderson_apply4(refl_internal[0], k1, k2);
+        refl_hi = saunderson_apply4(refl_internal[1], k1, k2);
     }
-
-    // Continuous Saunderson boundary shift `k2(w)` (smooth matte-to-satin wet darkening, zero dry pop!).
-    let k2 = saunderson_k2_for_water(wet_optical);
-    let refl_lo = saunderson_apply4(refl_internal[0], k1, k2);
-    let refl_hi = saunderson_apply4(refl_internal[1], k1, k2);
 
     // Exact 8-band -> Linear Display P3 tristimulus conversion + perceptual OKLCh gamut mapping.
     let raw_p3 = vec3<f32>(

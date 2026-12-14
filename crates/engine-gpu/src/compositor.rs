@@ -59,16 +59,11 @@ struct DirtyFilterUniforms {
 @group(0) @binding(10) var<storage, read> settled_conc2: array<u32>;
 @group(0) @binding(11) var<storage, read> settled_conc3: array<u32>;
 
-@group(0) @binding(12) var<storage, read> dry_rt_slab0: array<u32>;
-@group(0) @binding(13) var<storage, read> dry_rt_slab1: array<u32>;
-@group(0) @binding(14) var<storage, read> dry_rt_slab2: array<u32>;
-@group(0) @binding(15) var<storage, read> dry_rt_slab3: array<u32>;
-
-@group(0) @binding(16) var<storage, read> graphite: array<u32>;
-@group(0) @binding(17) var<storage, read_write> tile_hashes: array<vec2<u32>>;
-@group(0) @binding(18) var<storage, read_write> filtered_tiles: array<u32>;
-@group(0) @binding(19) var<storage, read_write> indirect_args: array<atomic<u32>>;
-@group(0) @binding(20) var<storage, read> mask_buf: array<u32>;
+@group(0) @binding(12) var<storage, read> graphite: array<u32>;
+@group(0) @binding(13) var<storage, read_write> tile_hashes: array<vec2<u32>>;
+@group(0) @binding(14) var<storage, read_write> filtered_tiles: array<u32>;
+@group(0) @binding(15) var<storage, read_write> indirect_args: array<atomic<u32>>;
+@group(0) @binding(16) var<storage, read> mask_buf: array<u32>;
 
 var<workgroup> sh_h0: array<u32, 64>;
 var<workgroup> sh_h1: array<u32, 64>;
@@ -77,13 +72,6 @@ fn mix_u32(h: u32, v: u32) -> u32 {
     var x = h ^ (v * 0x9E3779B1u + 0x85EBCA77u);
     x = (x ^ (x >> 15u)) * 0x2C1B3C6Du;
     return x ^ (x >> 12u);
-}
-
-fn read_dry_word(slab_idx: u32, idx: u32) -> u32 {
-    if (slab_idx == 0u) { return dry_rt_slab0[idx]; }
-    if (slab_idx == 1u) { return dry_rt_slab1[idx]; }
-    if (slab_idx == 2u) { return dry_rt_slab2[idx]; }
-    return dry_rt_slab3[idx];
 }
 
 @compute @workgroup_size(64, 1, 1)
@@ -104,7 +92,9 @@ fn filter_dirty_tiles(
     if (lid == 0u) {
         h0 = mix_u32(h0, entry.flags);
         h1 = mix_u32(h1, u32(entry.fluid_full_slot != UNALLOCATED_SLOT));
-        h0 = mix_u32(h0, u32(entry.dry_rt_slot != UNALLOCATED_SLOT));
+        // Hash full dry_rt_slot (immutable between dry_rt_state_gen bumps) instead of scanning
+        // 128 KiB/tile of dry_rt on every live fluid simulation frame.
+        h0 = mix_u32(h0, entry.dry_rt_slot ^ 0x445259u);
         h1 = mix_u32(h1, u32(entry.graphite_slot != UNALLOCATED_SLOT));
         h0 = mix_u32(h0, u32(entry.mask_slot != UNALLOCATED_SLOT) + 0x4D41u);
     }
@@ -252,21 +242,6 @@ fn filter_dirty_tiles(
         }
     }
 
-    if (entry.dry_rt_slot != UNALLOCATED_SLOT && (entry.flags & TILE_FLAG_DRY_RT_NEEDS_INIT) == 0u) {
-        let slab_idx = (entry.dry_rt_slot >> 24u) & 0xFFu;
-        let local_slot = entry.dry_rt_slot & 0x00FFFFFFu;
-        let base_slot = local_slot * 4096u;
-        for (var k = lid; k < 4096u; k = k + 64u) {
-            let base = (base_slot + k) * 8u;
-            let a0 = read_dry_word(slab_idx, base + 0u) ^ read_dry_word(slab_idx, base + 2u);
-            let a1 = read_dry_word(slab_idx, base + 1u) ^ read_dry_word(slab_idx, base + 3u);
-            let b0 = read_dry_word(slab_idx, base + 4u) ^ read_dry_word(slab_idx, base + 6u);
-            let b1 = read_dry_word(slab_idx, base + 5u) ^ read_dry_word(slab_idx, base + 7u);
-            h0 = mix_u32(h0, (a0 ^ b0) + k * 61u);
-            h1 = mix_u32(h1, (a1 ^ b1) + k * 67u);
-        }
-    }
-
     if (entry.graphite_slot != UNALLOCATED_SLOT) {
         let base_slot = entry.graphite_slot * 4096u;
         for (var k = lid; k < 4096u; k = k + 64u) {
@@ -310,6 +285,7 @@ fn filter_dirty_tiles(
         if (filter_u.force_all != 0u || new_hash.x != prev_hash.x || new_hash.y != prev_hash.y) {
             tile_hashes[tile_idx] = new_hash;
             let out_idx = atomicAdd(&indirect_args[2], 1u);
+            atomicStore(&indirect_args[3], 1u);
             filtered_tiles[out_idx] = tile_idx;
         }
     }
@@ -327,10 +303,11 @@ struct MipRectUniform {
 @group(0) @binding(0) var src_mip: texture_2d<f32>;
 @group(0) @binding(1) var dst_mip: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(2) var<uniform> mip_rect: MipRectUniform;
+@group(0) @binding(3) var<storage, read> indirect_args: array<u32>;
 
 @compute @workgroup_size(8, 8, 1)
 fn downsample_composite_mip(@builtin(global_invocation_id) gid: vec3<u32>) {
-    if (gid.x >= mip_rect.width || gid.y >= mip_rect.height) {
+    if (indirect_args[3] == 0u || gid.x >= mip_rect.width || gid.y >= mip_rect.height) {
         return;
     }
     let dst_x = mip_rect.origin_x + gid.x;
@@ -362,6 +339,8 @@ pub(crate) const PAPER_MACRO_NOISE_SIZE: u32 = 256;
 
 const MAX_COMPOSITE_MIPS: u32 = 6;
 const MIP_RECT_STRIDE: usize = 256;
+pub(crate) const LEVEL_CACHE_UNIFORM_STRIDE: usize = 256;
+pub(crate) const MAX_LEVEL_BAKE_SLOTS: usize = 64;
 
 /// Choose a tight `(atlas_cols, atlas_rows)` tile grid for `tile_count` sparse level-cache tiles.
 /// Returns `(0, 0)` for blank stacks (`tile_count == 0`).
@@ -598,6 +577,7 @@ struct MergeUniformsGpu {
 /// Allocates GPU memory strictly proportional to painted tiles (0 bytes when blank!).
 pub(crate) struct SparseLevelCache {
     atlas_cols: u32,
+    atlas_rows: u32,
     capacity_tiles: u32,
     allocated_tiles: u32,
     total_grid_tiles: u32,
@@ -665,6 +645,7 @@ impl SparseLevelCache {
         let vram_bytes = rt_bytes + aux_bytes + table_bytes + bake_list_bytes;
         Self {
             atlas_cols,
+            atlas_rows,
             capacity_tiles: actual_cap,
             allocated_tiles: 0,
             total_grid_tiles: total_grid_tiles.max(1),
@@ -866,17 +847,107 @@ impl PaperMacroNoiseGpu {
     }
 }
 
+/// Lightweight ping-pong scratch atlas for multi-layer sparse level-cache baking.
+/// Holds ONLY `rt_atlas` + `aux_buffer` (no unused `tile_table` or `bake_tiles` buffers),
+/// sized to match or bound the target cache's `(atlas_cols, atlas_rows)` and reused across rebuilds.
+struct SparseLevelScratch {
+    atlas_cols: u32,
+    atlas_rows: u32,
+    capacity_tiles: u32,
+    _rt_atlas: wgpu::Texture,
+    rt_view: wgpu::TextureView,
+    aux_buffer: wgpu::Buffer,
+    vram_bytes: u64,
+}
+
+impl SparseLevelScratch {
+    fn with_grid(device: &wgpu::Device, atlas_cols: u32, atlas_rows: u32) -> Self {
+        let atlas_cols = atlas_cols.max(1);
+        let atlas_rows = atlas_rows.max(1);
+        let actual_cap = atlas_cols * atlas_rows;
+        let rt_atlas = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("level_cache_sparse_scratch_rt"),
+            size: wgpu::Extent3d {
+                width: atlas_cols * TILE_SIZE,
+                height: atlas_rows * TILE_SIZE,
+                depth_or_array_layers: LEVEL_CACHE_RT_SLICES,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2Array),
+        });
+        let rt_view = rt_atlas.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        let aux_bytes = (actual_cap as u64) * LEVEL_CACHE_AUX_TILE_BYTES;
+        let aux_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("level_cache_sparse_scratch_aux"),
+            size: aux_bytes,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let vram_bytes = (actual_cap as u64) * LEVEL_CACHE_RT_TILE_BYTES + aux_bytes;
+        Self {
+            atlas_cols,
+            atlas_rows,
+            capacity_tiles: actual_cap,
+            _rt_atlas: rt_atlas,
+            rt_view,
+            aux_buffer,
+            vram_bytes,
+        }
+    }
+
+    /// Ensure scratch has at least `req_cols x req_rows` (since `choose_sparse_atlas_grid` is
+    /// non-monotonic in width/height) and shrinks when capacity exceeds 2x `req_cols * req_rows`.
+    fn ensure_dims(slot: &mut Option<Self>, device: &wgpu::Device, req_cols: u32, req_rows: u32) {
+        let req_cols = req_cols.max(1);
+        let req_rows = req_rows.max(1);
+        let req_cap = req_cols.saturating_mul(req_rows);
+        let needs_new = match slot.as_ref() {
+            None => true,
+            Some(sc) => {
+                sc.atlas_cols < req_cols
+                    || sc.atlas_rows < req_rows
+                    || (sc.capacity_tiles > 64 && sc.capacity_tiles > req_cap.saturating_mul(2))
+            }
+        };
+        if needs_new {
+            *slot = Some(Self::with_grid(device, req_cols, req_rows));
+        }
+    }
+
+    /// Ensure scratch matches `cols x rows` exactly so `_rt_atlas`/`rt_view`/`aux_buffer` can be
+    /// swapped in O(1) with `SparseLevelCache` during incremental bottom-to-top ORA stack baking.
+    fn ensure_exact_grid(slot: &mut Option<Self>, device: &wgpu::Device, cols: u32, rows: u32) {
+        let cols = cols.max(1);
+        let rows = rows.max(1);
+        let needs_new = match slot.as_ref() {
+            None => true,
+            Some(sc) => sc.atlas_cols != cols || sc.atlas_rows != rows,
+        };
+        if needs_new {
+            *slot = Some(Self::with_grid(device, cols, rows));
+        }
+    }
+}
+
 /// Active multi-layer sparse level-cache bake session supporting streaming page-in/out of
 /// LZ4-paginated inactive layers without ever spiking VRAM.
 pub(crate) struct LevelCacheBakeSession {
     is_below: bool,
     layer_count: usize,
     tile_count: u32,
-    scratch: Option<SparseLevelCache>,
+    uses_scratch: bool,
 }
 
-type CompCacheKey = (u64, u64, usize, usize, [usize; 4], u64);
-type FilterCacheKey = (u64, u64, usize, usize, [usize; 4], u64);
+type CompCacheKey = (u64, u64, usize, [usize; 4], u64);
+type FilterCacheKey = (u64, u64, usize, [usize; 4], u64);
 
 fn mix_scene_hash(mut h: u64, val: u64) -> u64 {
     h ^= val.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -909,12 +980,17 @@ pub struct SpectralCompositor {
 
     below_cache: Option<SparseLevelCache>,
     above_cache: Option<SparseLevelCache>,
+    level_scratch: Option<SparseLevelScratch>,
     dummy_cache: DummyLevelCache,
     has_below: bool,
     has_above: bool,
     cache_generation: u64,
     support_state_gen: u64,
     pigment_state_gen: u64,
+    dry_rt_state_gen: u64,
+    last_filter_layer_id: u64,
+    last_filter_dry_rt_tiles: u32,
+    last_filter_wet_tiles: u32,
 
     // GPU selective dirty-tile hash filter & indirect dispatch state
     filter_uniform_buffer: wgpu::Buffer,
@@ -993,6 +1069,7 @@ impl SpectralCompositor {
                     },
                     count: None,
                 },
+                bgl_storage_ro(3),
             ],
         });
         let downsample_rect_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -1020,6 +1097,30 @@ impl SpectralCompositor {
                 cache: None,
             });
 
+        let indirect_dispatch_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("composite_indirect_dispatch_args"),
+            size: 16,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::INDIRECT
+                | wgpu::BufferUsages::COPY_DST
+                | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let indirect_init_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("composite_indirect_init_args"),
+            size: 16,
+            usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let init_args: [u32; 4] = [TILE_SIZE / 8, TILE_SIZE / 8, 0, 0];
+        let initial_dispatch_args: [u32; 4] = [TILE_SIZE / 8, TILE_SIZE / 8, 0, 1];
+        queue.write_buffer(&indirect_init_buffer, 0, bytemuck::cast_slice(&init_args));
+        queue.write_buffer(
+            &indirect_dispatch_buffer,
+            0,
+            bytemuck::cast_slice(&initial_dispatch_args),
+        );
+
         let (
             composite_texture,
             composite_mip_count,
@@ -1030,6 +1131,7 @@ impl SpectralCompositor {
             device,
             &downsample_bgl,
             &downsample_rect_buffer,
+            &indirect_dispatch_buffer,
             canvas_width,
             canvas_height,
         );
@@ -1064,14 +1166,10 @@ impl SpectralCompositor {
                 bgl_storage_ro(10),
                 bgl_storage_ro(11),
                 bgl_storage_ro(12),
-                bgl_storage_ro(13),
-                bgl_storage_ro(14),
-                bgl_storage_ro(15),
+                bgl_storage_rw(13),
+                bgl_storage_rw(14),
+                bgl_storage_rw(15),
                 bgl_storage_ro(16),
-                bgl_storage_rw(17),
-                bgl_storage_rw(18),
-                bgl_storage_rw(19),
-                bgl_storage_ro(20),
             ],
         });
         let filter_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -1089,28 +1187,6 @@ impl SpectralCompositor {
         });
         let (tile_hash_buffer, filtered_dirty_tiles_buffer) =
             Self::create_dirty_filter_buffers(device, total_grid_tiles);
-        let indirect_dispatch_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("composite_indirect_dispatch_args"),
-            size: 16,
-            usage: wgpu::BufferUsages::STORAGE
-                | wgpu::BufferUsages::INDIRECT
-                | wgpu::BufferUsages::COPY_DST
-                | wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
-        let indirect_init_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("composite_indirect_init_args"),
-            size: 16,
-            usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let init_args: [u32; 4] = [TILE_SIZE / 8, TILE_SIZE / 8, 0, 0];
-        queue.write_buffer(&indirect_init_buffer, 0, bytemuck::cast_slice(&init_args));
-        queue.write_buffer(
-            &indirect_dispatch_buffer,
-            0,
-            bytemuck::cast_slice(&init_args),
-        );
 
         // --- Dirty-Tile Spectral Compositor Pipeline ---
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -1149,17 +1225,16 @@ impl SpectralCompositor {
                 bgl_storage_ro(17),
                 bgl_storage_ro(18),
                 bgl_tex2d(19),
-                bgl_tex2d(20),
-                bgl_sampler(21),
-                bgl_tex2d(22),
-                bgl_tex2d_array(23),
+                bgl_sampler(20),
+                bgl_tex2d(21),
+                bgl_tex2d_array(22),
+                bgl_storage_ro(23),
                 bgl_storage_ro(24),
-                bgl_storage_ro(25),
-                bgl_tex2d_array(26),
+                bgl_tex2d_array(25),
+                bgl_storage_ro(26),
                 bgl_storage_ro(27),
-                bgl_storage_ro(28),
                 wgpu::BindGroupLayoutEntry {
-                    binding: 29,
+                    binding: 28,
                     visibility: wgpu::ShaderStages::COMPUTE,
                     ty: wgpu::BindingType::StorageTexture {
                         access: wgpu::StorageTextureAccess::WriteOnly,
@@ -1168,7 +1243,7 @@ impl SpectralCompositor {
                     },
                     count: None,
                 },
-                bgl_storage_ro(30),
+                bgl_storage_ro(29),
             ],
         });
 
@@ -1190,7 +1265,7 @@ impl SpectralCompositor {
         // --- 3-Level Sparse Spectral Cache Builder Pipeline ---
         let level_cache_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("level_cache_uniform_buffer"),
-            size: std::mem::size_of::<LevelCacheUniformsGpu>() as u64,
+            size: (MAX_LEVEL_BAKE_SLOTS * LEVEL_CACHE_UNIFORM_STRIDE) as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -1202,7 +1277,19 @@ impl SpectralCompositor {
         let level_cache_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("level_cache_bgl"),
             entries: &[
-                bgl_uniform(0),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: true,
+                        min_binding_size: std::num::NonZeroU64::new(std::mem::size_of::<
+                            LevelCacheUniformsGpu,
+                        >()
+                            as u64),
+                    },
+                    count: None,
+                },
                 bgl_uniform(1),
                 bgl_storage_ro(2),
                 bgl_storage_ro(3),
@@ -1320,12 +1407,17 @@ impl SpectralCompositor {
             mipmap_regen_count: 0,
             below_cache: None,
             above_cache: None,
+            level_scratch: None,
             dummy_cache,
             has_below: false,
             has_above: false,
             cache_generation: 1,
             support_state_gen: 1,
             pigment_state_gen: 1,
+            dry_rt_state_gen: 1,
+            last_filter_layer_id: 0,
+            last_filter_dry_rt_tiles: 0,
+            last_filter_wet_tiles: 0,
             filter_uniform_buffer,
             filter_bgl,
             filter_pipeline,
@@ -1381,6 +1473,7 @@ impl SpectralCompositor {
         device: &wgpu::Device,
         downsample_bgl: &wgpu::BindGroupLayout,
         downsample_rect_buffer: &wgpu::Buffer,
+        indirect_dispatch_buffer: &wgpu::Buffer,
         width: u32,
         height: u32,
     ) -> (
@@ -1452,6 +1545,10 @@ impl SpectralCompositor {
                                 ),
                             }),
                         },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: indirect_dispatch_buffer.as_entire_binding(),
+                        },
                     ],
                 })
             })
@@ -1486,37 +1583,53 @@ impl SpectralCompositor {
     }
 
     pub fn resize_canvas(&mut self, device: &wgpu::Device, width: u32, height: u32) {
-        self.canvas_width = width;
-        self.canvas_height = height;
-        self.total_grid_tiles =
-            width.max(1).div_ceil(TILE_SIZE) * height.max(1).div_ceil(TILE_SIZE);
-        let (tex, mip_count, full_view, mip_views, downsample_bgs) =
-            Self::create_mipmapped_composite(
-                device,
-                &self.downsample_bgl,
-                &self.downsample_rect_buffer,
-                width,
-                height,
-            );
-        self.composite_texture = tex;
-        self.composite_mip_count = mip_count;
-        self.composite_full_view = full_view;
-        self.composite_mip_views = mip_views;
-        self.downsample_bgs = downsample_bgs;
+        let dims_changed = self.canvas_width != width || self.canvas_height != height;
+        if dims_changed {
+            self.canvas_width = width;
+            self.canvas_height = height;
+            self.total_grid_tiles =
+                width.max(1).div_ceil(TILE_SIZE) * height.max(1).div_ceil(TILE_SIZE);
+            let (tex, mip_count, full_view, mip_views, downsample_bgs) =
+                Self::create_mipmapped_composite(
+                    device,
+                    &self.downsample_bgl,
+                    &self.downsample_rect_buffer,
+                    &self.indirect_dispatch_buffer,
+                    width,
+                    height,
+                );
+            self.composite_texture = tex;
+            self.composite_mip_count = mip_count;
+            self.composite_full_view = full_view;
+            self.composite_mip_views = mip_views;
+            self.downsample_bgs = downsample_bgs;
+            let (tile_hash_buf, filtered_buf) =
+                Self::create_dirty_filter_buffers(device, self.total_grid_tiles);
+            self.tile_hash_buffer = tile_hash_buf;
+            self.filtered_dirty_tiles_buffer = filtered_buf;
+        }
         self.mipmaps_dirty = true;
         self.mip_dirty_rect = None;
         self.below_cache = None;
         self.above_cache = None;
+        self.level_scratch = None;
         self.has_below = false;
         self.has_above = false;
-        let (tile_hash_buf, filtered_buf) =
-            Self::create_dirty_filter_buffers(device, self.total_grid_tiles);
-        self.tile_hash_buffer = tile_hash_buf;
-        self.filtered_dirty_tiles_buffer = filtered_buf;
         self.filter_state_gen = self.filter_state_gen.wrapping_add(1);
         self.cache_generation = self.cache_generation.wrapping_add(1);
+        self.dry_rt_state_gen = self.dry_rt_state_gen.wrapping_add(1);
+        self.last_filter_layer_id = 0;
+        self.last_filter_dry_rt_tiles = 0;
+        self.last_filter_wet_tiles = 0;
         self.cached_bgs.clear();
         self.filter_cached_bgs.clear();
+    }
+
+    /// Notify compositor that active or resident `dry_rt` tile data changed (bake, dry_instantly,
+    /// undo/redo restore, merge, clear, load) so `filter_dirty_tiles` invalidates affected tiles
+    /// without scanning 128 KiB/tile of immutable `dry_rt` slabs on every simulation frame.
+    pub fn bump_dry_rt_gen(&mut self) {
+        self.dry_rt_state_gen = self.dry_rt_state_gen.wrapping_add(1);
     }
 
     /// Notify compositor when shared support uniform (e.g. warmth) or pigment table changes so
@@ -1559,6 +1672,11 @@ impl SpectralCompositor {
                 .above_cache
                 .as_ref()
                 .map_or(0, SparseLevelCache::vram_bytes)
+    }
+
+    /// Whether mip levels `1..composite_mip_count` are stale relative to mip 0.
+    pub(crate) fn is_mipmaps_dirty(&self) -> bool {
+        self.mipmaps_dirty
     }
 
     /// Whether mip levels `1..composite_mip_count` are stale relative to mip 0.
@@ -1657,6 +1775,16 @@ impl SpectralCompositor {
             mip_pass.set_bind_group(0, &self.downsample_bgs[idx], &[dyn_offset]);
             mip_pass.dispatch_workgroups(r.width.div_ceil(8), r.height.div_ceil(8), 1);
         }
+        // Clear persistent `mip_any_filtered` flag (word 3 of `indirect_dispatch_buffer`) after
+        // downsampling so subsequent frames where `filter_dirty_tiles` rejects 100% of candidates
+        // short-circuit `downsample_composite_mip` on the GPU with zero texture bandwidth.
+        encoder.copy_buffer_to_buffer(
+            &self.indirect_init_buffer,
+            12,
+            &self.indirect_dispatch_buffer,
+            12,
+            4,
+        );
         self.mipmaps_dirty = false;
         self.mip_dirty_rect = None;
         self.mipmap_regen_count = self.mipmap_regen_count.wrapping_add(1);
@@ -1665,7 +1793,7 @@ impl SpectralCompositor {
 
     /// Exact estimated GPU VRAM consumed by the compositor:
     /// `composite_texture` mip pyramid + `paper_macro_noise` + sparse `below_cache` + sparse
-    /// `above_cache` + dirty-tile hash/filter buffers.
+    /// `above_cache` + reusable scratch (if any) + dirty-tile hash/filter buffers.
     pub fn estimated_vram_bytes(&self) -> u64 {
         let mut bytes = 0u64;
         for lvl in 0..self.composite_mip_count {
@@ -1675,6 +1803,7 @@ impl SpectralCompositor {
         }
         bytes += self.paper_macro_noise.vram_bytes;
         bytes += self.level_cache_vram_bytes();
+        bytes += self.level_scratch.as_ref().map_or(0, |s| s.vram_bytes);
         // Dirty-tile fingerprint & indirect compaction buffers (12 B/tile = 48 KiB at 4K).
         bytes += (self.total_grid_tiles.max(1) as u64) * 12;
         bytes
@@ -1715,6 +1844,9 @@ impl SpectralCompositor {
             } else {
                 self.has_above = false;
             }
+            if !self.has_below && !self.has_above {
+                self.level_scratch = None;
+            }
             return None;
         }
         SparseLevelCache::reconcile(
@@ -1725,37 +1857,36 @@ impl SpectralCompositor {
             self.total_grid_tiles,
             union_tiles,
         );
+        let (req_cols, req_rows) = target_slot
+            .as_ref()
+            .map_or((1, 1), |c| (c.atlas_cols, c.atlas_rows));
         let tile_count = union_tiles.len() as u32;
-        let scratch = if layer_count > 1 {
-            let target = target_slot.as_ref()?;
-            let mut sc = SparseLevelCache::new(
-                device,
-                "level_cache_sparse_scratch_rt",
-                target.capacity_tiles,
-                self.total_grid_tiles,
-            );
-            sc.allocated_tiles = tile_count;
-            Some(sc)
-        } else {
-            None
-        };
+        let uses_scratch = layer_count > 1;
+        if uses_scratch {
+            // Allocate or reuse lightweight ping-pong scratch bounded to target's exact grid
+            // (no unused `tile_table` or `bake_tiles` buffers, no 576 MiB churn per rebuild!).
+            SparseLevelScratch::ensure_dims(&mut self.level_scratch, device, req_cols, req_rows);
+        }
         Some(LevelCacheBakeSession {
             is_below,
             layer_count,
             tile_count,
-            scratch,
+            uses_scratch,
         })
     }
 
-    /// Bake a single layer (`pass_idx` in `0..session.layer_count`) into the active sparse
-    /// level-cache bake session, dispatching strictly `session.tile_count` tiles.
+    /// Encode baking a single layer (`pass_idx` in `0..session.layer_count`) into `encoder`
+    /// using dynamic uniform slot `uniform_slot` (`0..MAX_LEVEL_BAKE_SLOTS`), enabling callers to
+    /// coalesce N consecutive resident layers into a single `CommandEncoder` + `queue.submit`.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn bake_layer_into_session(
+    pub(crate) fn encode_bake_layer_into_session(
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
         session: &LevelCacheBakeSession,
         pass_idx: usize,
+        uniform_slot: usize,
         medium: &dyn MediumModule,
         opacity: f32,
         blend_mode: LayerBlendMode,
@@ -1783,12 +1914,22 @@ impl SpectralCompositor {
             _pad2: 0.0,
             _pad3: 0.0,
         };
-        queue.write_buffer(&self.level_cache_uniform_buffer, 0, bytemuck::bytes_of(&u));
+        let dyn_offset = ((uniform_slot % MAX_LEVEL_BAKE_SLOTS) * LEVEL_CACHE_UNIFORM_STRIDE) as u64;
+        queue.write_buffer(
+            &self.level_cache_uniform_buffer,
+            dyn_offset,
+            bytemuck::bytes_of(&u),
+        );
 
         // Choose ping-pong parity so the final pass (`pass_idx == layer_count - 1`) ALWAYS writes to `final_target`!
         let write_to_final = (session.layer_count - 1 - pass_idx).is_multiple_of(2);
+        let scratch_opt = if session.uses_scratch {
+            self.level_scratch.as_ref()
+        } else {
+            None
+        };
         let (prev_rt_view, prev_aux_buf, dst_rt_view, dst_aux_buf) =
-            if let Some(sc) = session.scratch.as_ref() {
+            if let Some(sc) = scratch_opt {
                 if write_to_final {
                     if pass_idx == 0 {
                         (
@@ -1837,7 +1978,13 @@ impl SpectralCompositor {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: self.level_cache_uniform_buffer.as_entire_binding(),
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &self.level_cache_uniform_buffer,
+                        offset: 0,
+                        size: std::num::NonZeroU64::new(
+                            std::mem::size_of::<LevelCacheUniformsGpu>() as u64,
+                        ),
+                    }),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -1926,18 +2073,42 @@ impl SpectralCompositor {
             ],
         });
 
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("bake_level_cache_sparse"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(&self.level_cache_pipeline);
+        pass.set_bind_group(0, &bg, &[dyn_offset as u32]);
+        pass.dispatch_workgroups(TILE_SIZE / 8, TILE_SIZE / 8, session.tile_count);
+    }
+
+    /// Bake a single layer (`pass_idx` in `0..session.layer_count`) into the active sparse
+    /// level-cache bake session, dispatching strictly `session.tile_count` tiles.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn bake_layer_into_session(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        session: &LevelCacheBakeSession,
+        pass_idx: usize,
+        medium: &dyn MediumModule,
+        opacity: f32,
+        blend_mode: LayerBlendMode,
+    ) {
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("bake_level_cache_sparse_pass"),
         });
-        {
-            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("bake_level_cache_sparse"),
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(&self.level_cache_pipeline);
-            pass.set_bind_group(0, &bg, &[]);
-            pass.dispatch_workgroups(TILE_SIZE / 8, TILE_SIZE / 8, session.tile_count);
-        }
+        self.encode_bake_layer_into_session(
+            device,
+            queue,
+            &mut enc,
+            session,
+            pass_idx,
+            0,
+            medium,
+            opacity,
+            blend_mode,
+        );
         queue.submit(Some(enc.finish()));
     }
 
@@ -1947,12 +2118,255 @@ impl SpectralCompositor {
         session: Option<LevelCacheBakeSession>,
     ) {
         let active = session.is_some();
-        drop(session); // Immediately release temporary sparse scratch atlas!
+        drop(session);
         if is_below {
             self.has_below = active;
         } else {
             self.has_above = active;
         }
+        if !self.has_below && !self.has_above {
+            self.level_scratch = None;
+        }
+        self.cache_generation = self.cache_generation.wrapping_add(1);
+        self.cached_bgs.clear();
+    }
+
+    /// Release the reusable multi-layer level-cache scratch buffer (reclaims transient VRAM
+    /// when a multi-layer stack shrinks or finishes a multi-layer export).
+    pub(crate) fn release_level_scratch(&mut self) {
+        self.level_scratch = None;
+    }
+
+    /// Prepare `below_cache` + exact-grid `level_scratch` ONCE before an O(N) bottom-to-top
+    /// incremental OpenRaster stack export. Disables both `has_below` and `has_above` so the
+    /// caller can render bare paper first and then append each visible non-empty layer in O(1)
+    /// GPU dispatches + O(1) texture/buffer swaps.
+    pub(crate) fn prepare_incremental_below_cache(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        union_tiles: &[u32],
+    ) {
+        SparseLevelCache::reconcile(
+            &mut self.above_cache,
+            device,
+            queue,
+            "above_sparse_cache_rt",
+            self.total_grid_tiles,
+            &[],
+        );
+        SparseLevelCache::reconcile(
+            &mut self.below_cache,
+            device,
+            queue,
+            "below_sparse_cache_rt",
+            self.total_grid_tiles,
+            union_tiles,
+        );
+        if let Some(below) = self.below_cache.as_ref() {
+            SparseLevelScratch::ensure_exact_grid(
+                &mut self.level_scratch,
+                device,
+                below.atlas_cols,
+                below.atlas_rows,
+            );
+        } else {
+            self.level_scratch = None;
+        }
+        self.has_below = false;
+        self.has_above = false;
+        self.cache_generation = self.cache_generation.wrapping_add(1);
+        self.cached_bgs.clear();
+    }
+
+    /// Encode appending ONE visible layer onto the running incremental `below_cache`:
+    /// - `has_prev == false`: bakes directly into `below_cache` (no prior stack).
+    /// - `has_prev == true`: reads current `below_cache`, composes `medium` on top, and writes
+    ///   to `level_scratch` (caller must invoke [`Self::commit_incremental_below_cache_append`]
+    ///   immediately after encoding/submission to swap the new stack into `below_cache` in O(1)).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn encode_append_layer_to_below_cache(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        medium: &dyn MediumModule,
+        opacity: f32,
+        blend_mode: LayerBlendMode,
+        has_prev: bool,
+    ) {
+        let Some(below) = self.below_cache.as_ref() else {
+            return;
+        };
+        if below.allocated_tiles == 0 {
+            return;
+        }
+        let (gw, gh) = medium.tile_pool().grid_dims();
+        let u = LevelCacheUniformsGpu {
+            canvas_w: self.canvas_width,
+            canvas_h: self.canvas_height,
+            grid_w: gw,
+            grid_h: gh,
+            tile_count: below.allocated_tiles,
+            atlas_cols: below.atlas_cols,
+            has_prev: u32::from(has_prev),
+            blend_mode: blend_mode as u32,
+            layer_opacity: opacity.clamp(0.0, 1.0),
+            _pad1: 0.0,
+            _pad2: 0.0,
+            _pad3: 0.0,
+        };
+        queue.write_buffer(&self.level_cache_uniform_buffer, 0, bytemuck::bytes_of(&u));
+
+        let (prev_rt_view, prev_aux_buf, dst_rt_view, dst_aux_buf) = if has_prev {
+            let Some(sc) = self.level_scratch.as_ref() else {
+                return;
+            };
+            (
+                &below.rt_view,
+                &below.aux_buffer,
+                &sc.rt_view,
+                &sc.aux_buffer,
+            )
+        } else {
+            (
+                &self.dummy_cache.rt_view,
+                &self.dummy_cache.aux_buffer,
+                &below.rt_view,
+                &below.aux_buffer,
+            )
+        };
+
+        let slabs = medium.dry_rt_slab_buffers();
+        let tiles = medium.tile_pool();
+        let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("level_cache_incremental_append_bg"),
+            layout: &self.level_cache_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &self.level_cache_uniform_buffer,
+                        offset: 0,
+                        size: std::num::NonZeroU64::new(
+                            std::mem::size_of::<LevelCacheUniformsGpu>() as u64,
+                        ),
+                    }),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: medium.pigment_uniform_buffer().as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: tiles.tile_table_buffer().as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: tiles.fluid_full_read_buffer().as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: tiles.wet_conc_read_buffer(0).as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: tiles.wet_conc_read_buffer(1).as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: tiles.wet_conc_read_buffer(2).as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: tiles.wet_conc_read_buffer(3).as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 8,
+                    resource: tiles.settled_buffer(0).as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 9,
+                    resource: tiles.settled_buffer(1).as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 10,
+                    resource: tiles.settled_buffer(2).as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 11,
+                    resource: tiles.settled_buffer(3).as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 12,
+                    resource: slabs[0].as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 13,
+                    resource: slabs[1].as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 14,
+                    resource: slabs[2].as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 15,
+                    resource: slabs[3].as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 16,
+                    resource: tiles.graphite_buffer().as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 17,
+                    resource: below.bake_tiles_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 18,
+                    resource: wgpu::BindingResource::TextureView(prev_rt_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 19,
+                    resource: prev_aux_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 20,
+                    resource: wgpu::BindingResource::TextureView(dst_rt_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 21,
+                    resource: dst_aux_buf.as_entire_binding(),
+                },
+            ],
+        });
+
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("bake_level_cache_incremental_append"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(&self.level_cache_pipeline);
+        pass.set_bind_group(0, &bg, &[0]);
+        pass.dispatch_workgroups(TILE_SIZE / 8, TILE_SIZE / 8, below.allocated_tiles);
+    }
+
+    /// Commit an encoded [`Self::encode_append_layer_to_below_cache`] pass by swapping the
+    /// exact-grid scratch atlas into `below_cache` in O(1) (zero GPU copy).
+    pub(crate) fn commit_incremental_below_cache_append(&mut self, has_prev: bool) {
+        if has_prev {
+            if let (Some(below), Some(sc)) =
+                (self.below_cache.as_mut(), self.level_scratch.as_mut())
+            {
+                debug_assert_eq!(below.atlas_cols, sc.atlas_cols);
+                debug_assert_eq!(below.atlas_rows, sc.atlas_rows);
+                std::mem::swap(&mut below._rt_atlas, &mut sc._rt_atlas);
+                std::mem::swap(&mut below.rt_view, &mut sc.rt_view);
+                std::mem::swap(&mut below.aux_buffer, &mut sc.aux_buffer);
+            }
+        }
+        self.has_below = self
+            .below_cache
+            .as_ref()
+            .is_some_and(|b| b.allocated_tiles > 0);
         self.cache_generation = self.cache_generation.wrapping_add(1);
         self.cached_bgs.clear();
     }
@@ -1987,9 +2401,22 @@ impl SpectralCompositor {
         let below_session =
             self.begin_level_cache_bake(device, queue, true, &below_union, visible_below.len());
         if let Some(ref sess) = below_session {
+            let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("rebuild_below_level_cache"),
+            });
             for (i, &(med, op, bm)) in visible_below.iter().enumerate() {
-                self.bake_layer_into_session(device, queue, sess, i, med, op, bm);
+                let slot = i % MAX_LEVEL_BAKE_SLOTS;
+                if i > 0 && slot == 0 {
+                    queue.submit(Some(enc.finish()));
+                    enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("rebuild_below_level_cache_cont"),
+                    });
+                }
+                self.encode_bake_layer_into_session(
+                    device, queue, &mut enc, sess, i, slot, med, op, bm,
+                );
             }
+            queue.submit(Some(enc.finish()));
         }
         self.finish_level_cache_bake(true, below_session);
 
@@ -2002,9 +2429,22 @@ impl SpectralCompositor {
         let above_session =
             self.begin_level_cache_bake(device, queue, false, &above_union, visible_above.len());
         if let Some(ref sess) = above_session {
+            let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("rebuild_above_level_cache"),
+            });
             for (i, &(med, op, bm)) in visible_above.iter().enumerate() {
-                self.bake_layer_into_session(device, queue, sess, i, med, op, bm);
+                let slot = i % MAX_LEVEL_BAKE_SLOTS;
+                if i > 0 && slot == 0 {
+                    queue.submit(Some(enc.finish()));
+                    enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("rebuild_above_level_cache_cont"),
+                    });
+                }
+                self.encode_bake_layer_into_session(
+                    device, queue, &mut enc, sess, i, slot, med, op, bm,
+                );
             }
+            queue.submit(Some(enc.finish()));
         }
         self.finish_level_cache_bake(false, above_session);
     }
@@ -2066,9 +2506,20 @@ impl SpectralCompositor {
         let below_atlas_cols = self.below_cache.as_ref().map_or(1, |c| c.atlas_cols);
         let above_atlas_cols = self.above_cache.as_ref().map_or(1, |c| c.atlas_cols);
 
+        let stats = active_medium.tile_stats();
+        if self.last_filter_layer_id == active_layer_id
+            && (stats.dry_rt_tiles != self.last_filter_dry_rt_tiles
+                || stats.active_wet_tiles < self.last_filter_wet_tiles)
+        {
+            self.dry_rt_state_gen = self.dry_rt_state_gen.wrapping_add(1);
+        }
+        self.last_filter_layer_id = active_layer_id;
+        self.last_filter_dry_rt_tiles = stats.dry_rt_tiles;
+        self.last_filter_wet_tiles = stats.active_wet_tiles;
+
         // Build global optical scene fingerprint so ANY change in layer, medium optical descriptor,
-        // opacity, blend mode, render mode, paper seed, gravity, support warmth/kind, pigments, or
-        // level caches automatically invalidates affected tiles in `filter_dirty_tiles`.
+        // opacity, blend mode, render mode, paper seed, gravity, support warmth/kind, pigments,
+        // dry_rt_state_gen, or level caches automatically invalidates affected tiles in `filter_dirty_tiles`.
         let mut sh = 0x517C_C1B7_2722_0A95u64;
         sh = mix_scene_hash(sh, active_layer_id);
         sh = mix_scene_hash(sh, active_medium.kind() as u64);
@@ -2087,6 +2538,8 @@ impl SpectralCompositor {
         sh = mix_scene_hash(sh, self.cache_generation);
         sh = mix_scene_hash(sh, self.support_state_gen);
         sh = mix_scene_hash(sh, self.pigment_state_gen);
+        sh = mix_scene_hash(sh, self.dry_rt_state_gen);
+        sh = mix_scene_hash(sh, self.filter_state_gen);
         sh = mix_scene_hash(
             sh,
             u64::from(self.has_below) | (u64::from(self.has_above) << 1),
@@ -2134,13 +2587,12 @@ impl SpectralCompositor {
         };
         queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&u));
 
-        let (pool_gen, fh_idx, ff_idx, wc_idxs) = active_medium.tile_pool().pool_state_key();
+        let (pool_gen, _fh_idx, ff_idx, wc_idxs) = active_medium.tile_pool().pool_state_key();
 
         // 1. Bind & run lightweight GPU dirty-tile fingerprint filter pass -> fills indirect args!
         let filter_key = (
             active_layer_id,
             pool_gen,
-            fh_idx,
             ff_idx,
             wc_idxs,
             self.filter_state_gen,
@@ -2152,7 +2604,6 @@ impl SpectralCompositor {
         {
             pos
         } else {
-            let slabs = active_medium.dry_rt_slab_buffers();
             let tiles = active_medium.tile_pool();
             let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("filter_dirty_tiles_bg"),
@@ -2208,38 +2659,22 @@ impl SpectralCompositor {
                     },
                     wgpu::BindGroupEntry {
                         binding: 12,
-                        resource: slabs[0].as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 13,
-                        resource: slabs[1].as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 14,
-                        resource: slabs[2].as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 15,
-                        resource: slabs[3].as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 16,
                         resource: tiles.graphite_buffer().as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
-                        binding: 17,
+                        binding: 13,
                         resource: self.tile_hash_buffer.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
-                        binding: 18,
+                        binding: 14,
                         resource: self.filtered_dirty_tiles_buffer.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
-                        binding: 19,
+                        binding: 15,
                         resource: self.indirect_dispatch_buffer.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
-                        binding: 20,
+                        binding: 16,
                         resource: tiles.mask_buffer().as_entire_binding(),
                     },
                 ],
@@ -2255,7 +2690,6 @@ impl SpectralCompositor {
         let key = (
             active_layer_id,
             pool_gen,
-            fh_idx,
             ff_idx,
             wc_idxs,
             self.cache_generation,
@@ -2401,46 +2835,42 @@ impl SpectralCompositor {
                     },
                     wgpu::BindGroupEntry {
                         binding: 20,
-                        resource: wgpu::BindingResource::TextureView(&support.aux_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 21,
                         resource: wgpu::BindingResource::Sampler(&support.sampler),
                     },
                     wgpu::BindGroupEntry {
-                        binding: 22,
+                        binding: 21,
                         resource: wgpu::BindingResource::TextureView(&self.paper_macro_noise.view),
                     },
                     wgpu::BindGroupEntry {
-                        binding: 23,
+                        binding: 22,
                         resource: wgpu::BindingResource::TextureView(below_rt_view),
                     },
                     wgpu::BindGroupEntry {
-                        binding: 24,
+                        binding: 23,
                         resource: below_table_buf.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
-                        binding: 25,
+                        binding: 24,
                         resource: below_aux_buf.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
-                        binding: 26,
+                        binding: 25,
                         resource: wgpu::BindingResource::TextureView(above_rt_view),
                     },
                     wgpu::BindGroupEntry {
-                        binding: 27,
+                        binding: 26,
                         resource: above_table_buf.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
-                        binding: 28,
+                        binding: 27,
                         resource: above_aux_buf.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
-                        binding: 29,
+                        binding: 28,
                         resource: wgpu::BindingResource::TextureView(&self.composite_mip_views[0]),
                     },
                     wgpu::BindGroupEntry {
-                        binding: 30,
+                        binding: 29,
                         resource: active_medium.tile_pool().mask_buffer().as_entire_binding(),
                     },
                 ],
@@ -2452,13 +2882,14 @@ impl SpectralCompositor {
             self.cached_bgs.len() - 1
         };
 
-        // Reset indirect dispatch count to `[TILE_SIZE/8, TILE_SIZE/8, 0, 0]` in-order inside encoder.
+        // Reset indirect dispatch count words 0..3 (`[TILE_SIZE/8, TILE_SIZE/8, 0]`) while
+        // preserving word 3 (`mip_any_filtered`) across frames until `ensure_mipmaps_fresh`.
         encoder.copy_buffer_to_buffer(
             &self.indirect_init_buffer,
             0,
             &self.indirect_dispatch_buffer,
             0,
-            16,
+            12,
         );
 
         let filter_bg = &self.filter_cached_bgs[filter_bg_idx].1;
@@ -2693,17 +3124,40 @@ impl SpectralCompositor {
             bottom.tile_pool_mut().mark_tile_dirty(ti);
         }
         bottom.tile_pool_mut().sync_gpu_metadata(queue);
+        self.dry_rt_state_gen = self.dry_rt_state_gen.wrapping_add(1);
         self.cached_bgs.clear();
         self.filter_cached_bgs.clear();
     }
 
-    /// Map the composite `Rgba16Float` GPU texture into CPU-readable memory and pass `(width,
-    /// height, padded_bytes_per_row, mapped_bytes)` directly to `f`, avoiding intermediate `Vec<f32>`
-    /// copies during 4K export.
-    pub fn with_composite_f16_mapped<R, F>(
+    /// Allocate a reusable `MAP_READ` staging buffer sized for full-resolution mip-0 composite
+    /// readbacks (`Rgba16Float`, 8 bytes/pixel, padded to `COPY_BYTES_PER_ROW_ALIGNMENT`).
+    pub(crate) fn create_composite_readback_staging(
+        &self,
+        device: &wgpu::Device,
+    ) -> (wgpu::Buffer, u32) {
+        let w = self.canvas_width;
+        let h = self.canvas_height;
+        let unpadded_bpr = w * 8; // Rgba16Float = 8 bytes/pixel
+        let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let padded_bpr = unpadded_bpr.div_ceil(align) * align;
+        let buf_size = (padded_bpr as u64) * (h as u64);
+        let staging = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("composite_linear_p3_readback"),
+            size: buf_size,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        (staging, padded_bpr)
+    }
+
+    /// Map the composite `Rgba16Float` GPU texture into CPU-readable memory using a caller-supplied
+    /// reusable `staging` buffer (zero per-pass allocation during multi-layer OpenRaster export).
+    pub(crate) fn with_composite_f16_mapped_using<R, F>(
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
+        staging: &wgpu::Buffer,
+        padded_bpr: u32,
         f: F,
     ) -> Result<R, EngineError>
     where
@@ -2711,18 +3165,6 @@ impl SpectralCompositor {
     {
         let w = self.canvas_width;
         let h = self.canvas_height;
-        let unpadded_bpr = w * 8; // Rgba16Float = 8 bytes/pixel
-        let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-        let padded_bpr = unpadded_bpr.div_ceil(align) * align;
-        let buf_size = (padded_bpr as u64) * (h as u64);
-
-        let staging = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("composite_linear_p3_readback"),
-            size: buf_size,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("copy_composite_linear_p3"),
         });
@@ -2734,7 +3176,7 @@ impl SpectralCompositor {
                 aspect: wgpu::TextureAspect::All,
             },
             wgpu::TexelCopyBufferInfo {
-                buffer: &staging,
+                buffer: staging,
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(padded_bpr),
@@ -2749,9 +3191,25 @@ impl SpectralCompositor {
         );
         queue.submit(Some(encoder.finish()));
 
-        read_buffer_blocking(device, &staging, "composite_linear_p3", |mapped| {
+        read_buffer_blocking(device, staging, "composite_linear_p3", |mapped| {
             f(w, h, padded_bpr, mapped)
         })
+    }
+
+    /// Map the composite `Rgba16Float` GPU texture into CPU-readable memory and pass `(width,
+    /// height, padded_bytes_per_row, mapped_bytes)` directly to `f`, avoiding intermediate `Vec<f32>`
+    /// copies during 4K export.
+    pub fn with_composite_f16_mapped<R, F>(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        f: F,
+    ) -> Result<R, EngineError>
+    where
+        F: FnOnce(u32, u32, u32, &[u8]) -> Result<R, EngineError>,
+    {
+        let (staging, padded_bpr) = self.create_composite_readback_staging(device);
+        self.with_composite_f16_mapped_using(device, queue, &staging, padded_bpr, f)
     }
 
     #[allow(dead_code)]
@@ -3001,46 +3459,42 @@ impl SpectralCompositor {
                     },
                     wgpu::BindGroupEntry {
                         binding: 20,
-                        resource: wgpu::BindingResource::TextureView(&support.aux_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 21,
                         resource: wgpu::BindingResource::Sampler(&support.sampler),
                     },
                     wgpu::BindGroupEntry {
-                        binding: 22,
+                        binding: 21,
                         resource: wgpu::BindingResource::TextureView(&self.paper_macro_noise.view),
                     },
                     wgpu::BindGroupEntry {
-                        binding: 23,
+                        binding: 22,
                         resource: wgpu::BindingResource::TextureView(&self.dummy_cache.rt_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 23,
+                        resource: self.dummy_cache.tile_table_buffer.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 24,
-                        resource: self.dummy_cache.tile_table_buffer.as_entire_binding(),
+                        resource: self.dummy_cache.aux_buffer.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 25,
-                        resource: self.dummy_cache.aux_buffer.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 26,
                         resource: wgpu::BindingResource::TextureView(&self.dummy_cache.rt_view),
                     },
                     wgpu::BindGroupEntry {
-                        binding: 27,
+                        binding: 26,
                         resource: self.dummy_cache.tile_table_buffer.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
-                        binding: 28,
+                        binding: 27,
                         resource: self.dummy_cache.aux_buffer.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
-                        binding: 29,
+                        binding: 28,
                         resource: wgpu::BindingResource::TextureView(&scratch.out_view),
                     },
                     wgpu::BindGroupEntry {
-                        binding: 30,
+                        binding: 29,
                         resource: tiles.mask_buffer().as_entire_binding(),
                     },
                 ],
@@ -3082,14 +3536,24 @@ impl SpectralCompositor {
         );
     }
 
-    /// Map the standalone preview staging buffer after submission and convert directly from `f16`
-    /// Display P3 to RGBA8 via L1-resident LUTs (or exact linear bilinear resampling if resized).
-    pub fn finish_standalone_preview_rgba8(
+    /// Map the standalone preview staging buffer after submission and write RGBA8 Display P3
+    /// directly into `dst` (length must be `out_w * out_h * 4`) via L1-resident LUTs, avoiding
+    /// temporary `Vec<u8>` allocations across FFI.
+    pub fn finish_standalone_preview_rgba8_into(
         &self,
         device: &wgpu::Device,
         out_w: u32,
         out_h: u32,
-    ) -> Result<Vec<u8>, EngineError> {
+        dst: &mut [u8],
+    ) -> Result<(), EngineError> {
+        let needed = (out_w as usize) * (out_h as usize) * 4;
+        if dst.len() < needed {
+            return Err(EngineError::Readback(format!(
+                "preview destination buffer too small: {} < {needed}",
+                dst.len()
+            )));
+        }
+        let rgba = &mut dst[..needed];
         let scratch_guard = self.preview_scratch.borrow();
         let scratch = scratch_guard.as_ref().ok_or_else(|| {
             EngineError::Readback("preview scratch buffer not initialized".to_string())
@@ -3102,7 +3566,6 @@ impl SpectralCompositor {
 
         read_buffer_blocking(device, staging, "standalone_preview", |mapped| {
             let oetf_f16 = crate::export::f16_oetf_u8_lut();
-            let mut rgba = vec![0u8; (out_w as usize) * (out_h as usize) * 4];
             if out_w == cw && out_h == ch {
                 for row in 0..ch as usize {
                     let row_bytes = &mapped[row * padded_bpr..row * padded_bpr + unpadded_bpr];
@@ -3158,7 +3621,7 @@ impl SpectralCompositor {
                     }
                 }
             }
-            Ok(rgba)
+            Ok(())
         })
     }
 

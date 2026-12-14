@@ -12,7 +12,10 @@ use engine_media::{
 };
 
 use crate::engine::{LayerState, PagedLayerArchive};
-use crate::snapshot::{StructuralStateSnapshot, UndoDelta};
+use crate::snapshot::{
+    CompressedTilePayload, StructuralStateSnapshot, TileChannelKey, UndoDelta,
+};
+use crate::stroke_undo::to_snapshot_channel;
 use crate::{EngineError, WatercolorEngine};
 
 /// Undo labels for metadata-only layer-property steps (shown as `⌘Z` titles).
@@ -37,10 +40,18 @@ impl WatercolorEngine {
             .iter()
             .map(|l| l.medium.estimated_vram_bytes())
             .sum();
+        let active_support_ptr = Arc::as_ptr(&self.support_gpu) as usize;
+        let cached_supports_vram: u64 = self
+            .support_cache
+            .values()
+            .filter(|s| Arc::as_ptr(s) as usize != active_support_ptr)
+            .map(|s| s.vram_bytes)
+            .sum();
         layers_vram
             + self.support_gpu.vram_bytes
+            + cached_supports_vram
             + self.compositor.estimated_vram_bytes()
-            + self.mixing_tray.vram_bytes()
+            + self.mixing_tray_vram_bytes()
             + self.stroke_undo.vram_bytes()
     }
 
@@ -101,7 +112,7 @@ impl WatercolorEngine {
     pub fn effective_max_layers(&self) -> usize {
         let base_overhead = self.support_gpu.vram_bytes
             + self.compositor.estimated_vram_bytes()
-            + self.mixing_tray.vram_bytes();
+            + self.mixing_tray_vram_bytes();
         let per_layer_floor = self.per_layer_metadata_vram_bytes().max(64 * 1024);
         if self.max_vram_budget_bytes <= base_overhead {
             return 1;
@@ -205,8 +216,9 @@ impl WatercolorEngine {
         Ok(())
     }
 
-    /// Enforce `inactive_layer_vram_budget_bytes` by evicting the least-recently-used inactive
-    /// painted layers to LZ4 CPU RAM until resident inactive GPU memory fits within budget.
+    /// Enforce `inactive_layer_vram_budget_bytes` by evicting inactive painted layers to LZ4 CPU
+    /// RAM until resident inactive GPU memory fits within budget, strictly prioritizing hidden
+    /// layers before visible inactive layers (then LRU within each group).
     pub(crate) fn enforce_inactive_layer_vram_budget(&mut self) {
         let active_idx = self.layers.active_index();
         while self.inactive_layers_vram_bytes() > self.inactive_layer_vram_budget_bytes {
@@ -219,7 +231,7 @@ impl WatercolorEngine {
                         && !l.is_paged_out()
                         && !l.medium.tile_pool().non_empty_tile_indices().is_empty()
                 })
-                .min_by_key(|&(_, l)| l.last_used_epoch)
+                .min_by_key(|&(_, l)| (l.visible, l.last_used_epoch))
                 .map(|(i, _)| i);
             let Some(victim_idx) = victim else {
                 break;
@@ -242,7 +254,7 @@ impl WatercolorEngine {
                         && !l.is_paged_out()
                         && !l.medium.tile_pool().non_empty_tile_indices().is_empty()
                 })
-                .min_by_key(|&(_, l)| l.last_used_epoch)
+                .min_by_key(|&(_, l)| (l.visible, l.last_used_epoch))
                 .map(|(i, _)| i);
             let Some(victim_idx) = victim else {
                 break;
@@ -400,11 +412,17 @@ impl WatercolorEngine {
         } else {
             name.trim().to_string()
         };
+        let prev_active_tiles = self.active_layer().non_empty_tile_indices();
         let new_layer = self.create_fresh_layer(id, clean_name);
         let insert_idx = self.layers.insert_above_active(new_layer);
         self.touch_layer(insert_idx);
         self.sync_active_layer_controls();
-        self.rebuild_caches_and_recomposite();
+        // Adding a blank layer above active leaves `above_cache` intact and only shifts the
+        // previous active layer into `below_cache` (0 GPU work if previous active was blank!).
+        if !prev_active_tiles.is_empty() {
+            self.rebuild_single_level_cache(true);
+            self.mark_active_tiles_dirty_and_recomposite(&prev_active_tiles);
+        }
         self.enforce_inactive_layer_vram_budget();
 
         let after_meta = self.capture_structural_snapshot(false);
@@ -460,7 +478,27 @@ impl WatercolorEngine {
         dup.custom_slots_dirty_mask = src_custom_mask;
         dup.medium.set_kind(src_kind);
 
+        let mut precomputed_after_tiles: Option<
+            BTreeMap<TileChannelKey, Arc<CompressedTilePayload>>,
+        > = None;
         if let Some(paged) = self.layers[idx].paged_out.as_ref() {
+            // Copy LZ4 payloads directly for undo `after_tiles` instead of uploading to GPU and
+            // reading back + re-compressing on CPU!
+            let mut map = BTreeMap::new();
+            for ((ti, ch), lz4_bytes) in &paged.tiles_lz4 {
+                map.insert(
+                    TileChannelKey {
+                        layer_id: id,
+                        tile_idx: *ti,
+                        channel: to_snapshot_channel(*ch),
+                    },
+                    Arc::new(CompressedTilePayload {
+                        lz4_bytes: Some(lz4_bytes.clone()),
+                    }),
+                );
+            }
+            precomputed_after_tiles = Some(map);
+
             let work: Vec<((u32, TileChannelKind), &[u8])> = paged
                 .tiles_lz4
                 .iter()
@@ -502,7 +540,8 @@ impl WatercolorEngine {
         self.rebuild_caches_and_recomposite();
         self.enforce_inactive_layer_vram_budget();
 
-        let after_tiles = self.capture_all_layer_tiles_compressed(insert_idx);
+        let after_tiles = precomputed_after_tiles
+            .unwrap_or_else(|| self.capture_all_layer_tiles_compressed(insert_idx));
         let after_meta = self.capture_structural_snapshot(false);
         self.undo_history.push(UndoDelta {
             label: "Duplicar capa".to_string(),
@@ -599,22 +638,29 @@ impl WatercolorEngine {
     }
 
     pub fn set_layer_visibility(&mut self, idx: usize, visible: bool) {
-        let Some(layer) = self.layers.get_mut(idx) else {
+        let Some(layer) = self.layers.get(idx) else {
             return;
         };
         if layer.visible == visible {
             return;
         }
         let before_meta = self.begin_layer_props_change();
-        let Some(layer) = self.layers.get_mut(idx) else {
-            return;
+        let affected_tiles = match self.layers.get_mut(idx) {
+            Some(layer) => {
+                layer.visible = visible;
+                layer.non_empty_tile_indices()
+            }
+            None => return,
         };
-        layer.visible = visible;
-        if idx == self.layers.active_index() {
-            self.active_layer_mut().medium.mark_all_tiles_dirty();
-            self.composite_active_dirty_now();
+        let active_idx = self.layers.active_index();
+        if idx == active_idx {
+            self.mark_active_tiles_dirty_and_recomposite(&affected_tiles);
         } else {
-            self.rebuild_caches_and_recomposite();
+            self.rebuild_single_level_cache(idx < active_idx);
+            self.mark_active_tiles_dirty_and_recomposite(&affected_tiles);
+            if !visible {
+                self.enforce_inactive_layer_vram_budget();
+            }
         }
         self.record_layer_props_undo(LAYER_UNDO_VISIBILITY, idx, before_meta);
     }
@@ -625,22 +671,28 @@ impl WatercolorEngine {
         } else {
             1.0
         };
-        let Some(layer) = self.layers.get_mut(idx) else {
+        let Some(layer) = self.layers.get(idx) else {
             return;
         };
         if (layer.opacity - op).abs() < 1e-4 {
             return;
         }
         let before_meta = self.begin_layer_props_change();
-        let Some(layer) = self.layers.get_mut(idx) else {
-            return;
+        let (is_visible, affected_tiles) = match self.layers.get_mut(idx) {
+            Some(layer) => {
+                layer.opacity = op;
+                (layer.visible, layer.non_empty_tile_indices())
+            }
+            None => return,
         };
-        layer.opacity = op;
-        if idx == self.layers.active_index() {
-            self.active_layer_mut().medium.mark_all_tiles_dirty();
-            self.composite_active_dirty_now();
-        } else {
-            self.rebuild_caches_and_recomposite();
+        if is_visible && !affected_tiles.is_empty() {
+            let active_idx = self.layers.active_index();
+            if idx == active_idx {
+                self.mark_active_tiles_dirty_and_recomposite(&affected_tiles);
+            } else {
+                self.rebuild_single_level_cache(idx < active_idx);
+                self.mark_active_tiles_dirty_and_recomposite(&affected_tiles);
+            }
         }
         self.record_layer_props_undo(LAYER_UNDO_OPACITY, idx, before_meta);
     }
@@ -658,22 +710,28 @@ impl WatercolorEngine {
     }
 
     pub fn set_layer_blend_mode(&mut self, idx: usize, blend_mode: LayerBlendMode) -> bool {
-        let Some(layer) = self.layers.get_mut(idx) else {
+        let Some(layer) = self.layers.get(idx) else {
             return false;
         };
         if layer.blend_mode == blend_mode {
             return true;
         }
         let before_meta = self.begin_layer_props_change();
-        let Some(layer) = self.layers.get_mut(idx) else {
-            return false;
+        let (is_visible, affected_tiles) = match self.layers.get_mut(idx) {
+            Some(layer) => {
+                layer.blend_mode = blend_mode;
+                (layer.visible, layer.non_empty_tile_indices())
+            }
+            None => return false,
         };
-        layer.blend_mode = blend_mode;
-        if idx == self.layers.active_index() {
-            self.active_layer_mut().medium.mark_all_tiles_dirty();
-            self.composite_active_dirty_now();
-        } else {
-            self.rebuild_caches_and_recomposite();
+        if is_visible && !affected_tiles.is_empty() {
+            let active_idx = self.layers.active_index();
+            if idx == active_idx {
+                self.mark_active_tiles_dirty_and_recomposite(&affected_tiles);
+            } else {
+                self.rebuild_single_level_cache(idx < active_idx);
+                self.mark_active_tiles_dirty_and_recomposite(&affected_tiles);
+            }
         }
         self.record_layer_props_undo(LAYER_UNDO_BLEND, idx, before_meta);
         true
@@ -768,6 +826,7 @@ impl WatercolorEngine {
             .medium
             .consolidate_settled_into_dry_rt(&self.gpu.device, &self.gpu.queue);
         self.layers[idx - 1].custom_slots_dirty_mask = 0;
+        self.compositor.bump_dry_rt_gen();
 
         let top_opacity = if self.layers[idx].visible {
             self.layers[idx].opacity

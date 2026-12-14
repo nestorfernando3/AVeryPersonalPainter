@@ -6,39 +6,83 @@ use std::path::Path;
 use std::sync::Arc;
 
 use engine_core::{
-    CustomPigmentEntry, ExportFormat, ProceduralColdPressSupport, SupportDescriptor,
+    CustomPigmentEntry, ExportFormat, LayerWetState, ProceduralColdPressSupport, SupportDescriptor,
     SUPPORT_TEXTURE_SIZE,
 };
+use engine_media::tile_pool::MAX_DRY_RT_CAPACITY_TILES;
 use engine_media::{
     CeramicMixingTray, MediumModule, SupportGpuResources, TileChannelKind, WatercolorSimParams,
     MIXING_TRAY_SIZE, TILE_FLAG_ACTIVE_WET,
 };
 
 use crate::document::write_atomic_with;
-use crate::engine::stroke_undo::{conc_bank_lz4_has_nonzero_pigment, zero_conc_bank_lz4};
-use crate::engine::LayerState;
+use crate::engine::stroke_undo::{
+    conc_bank_has_nonzero_pigment, conc_bank_lz4_has_nonzero_pigment, zero_conc_bank_lz4,
+};
+use crate::engine::{LayerState, PagedLayerArchive};
 use crate::export::{
-    choose_ora_composite_op, derive_ora_filter_layer_rgba16be, encode_png_rgba16_srgb,
-    encode_png_rgba8_srgb_bytes, mapped_f16_p3_to_srgb_rgb16, opaque_rgb16_to_rgba16be,
+    choose_ora_composite_op, encode_png_rgba8_srgb_bytes, mapped_f16_p3_to_srgb_rgb16,
     ora_stack_xml, thumbnail_rgba8_from_rgb16, OraCompositeOp, OraExportReport, OraLayerEntry,
     OraZipWriter, ORA_THUMBNAIL_MAX_SIDE,
 };
+use crate::history::expected_raw_tile_bytes;
 use crate::layer_stack::LayerStack;
 use crate::snapshot::{
     AvppArchiveData, DocumentManifest, LayerTileArchive, MixingTraySnapshot, SnapshotChannel,
+    MAX_SNAPSHOT_TILE_BYTES,
 };
 use crate::stroke_undo::{from_snapshot_channel, to_snapshot_channel};
-use crate::{EngineError, WatercolorEngine};
+use crate::{EngineError, RenderMode, WatercolorEngine};
+
+fn estimate_archive_layer_gpu_vram(tiles: &BTreeMap<(u32, SnapshotChannel), Vec<u8>>) -> u64 {
+    let mut bytes = 0u64;
+    for &(_, ch) in tiles.keys() {
+        bytes += match ch {
+            SnapshotChannel::DryRt => 131_072,
+            // Double-buffered FluidFull (32 KiB * 2) + FluidWaterF32 (32 KiB * 2).
+            SnapshotChannel::FluidFull => 131_072,
+            // Double-buffered WetBank (32 KiB * 2).
+            SnapshotChannel::WetBank(_) => 65_536,
+            SnapshotChannel::SettledBank(_) => 32_768,
+            // Double-buffered FluidHalf (8 KiB * 2).
+            SnapshotChannel::FluidHalf => 16_384,
+            SnapshotChannel::Graphite => 16_384,
+            SnapshotChannel::Mask => 4_096,
+        };
+    }
+    bytes
+}
+
+fn stream_tile_pairs_by_channel<F>(
+    layer_id: u64,
+    pairs: &[((u32, TileChannelKind), Vec<u8>)],
+    write_channel: &mut F,
+) -> Result<(), EngineError>
+where
+    F: FnMut(u64, SnapshotChannel, &[(u32, &[u8])]) -> Result<(), EngineError> + ?Sized,
+{
+    let mut by_channel: BTreeMap<SnapshotChannel, Vec<(u32, &[u8])>> = BTreeMap::new();
+    for ((tile_idx, ch), lz4_bytes) in pairs {
+        if lz4_bytes.is_empty() {
+            continue;
+        }
+        by_channel
+            .entry(to_snapshot_channel(*ch))
+            .or_default()
+            .push((*tile_idx, lz4_bytes.as_slice()));
+    }
+    for (channel, mut records) in by_channel {
+        records.sort_unstable_by_key(|(tile_idx, _)| *tile_idx);
+        write_channel(layer_id, channel, &records)?;
+    }
+    Ok(())
+}
 
 impl WatercolorEngine {
+    /// Save the document atomically to `.avpp`, streaming one layer at a time directly into the
+    /// ZIP writer (borrowing paginated layers with zero clone and freeing each resident layer's
+    /// captured tiles before capturing the next — eliminating 2x-3x peak RAM spikes).
     pub fn save_avpp(&mut self, path: &Path) -> Result<(), EngineError> {
-        let archive = self.capture_archive_data()?;
-        crate::document::save_avpp_atomic(path, &archive)
-    }
-
-    /// Capture the complete document (manifest, preview, tray, lossless layer tiles) in memory,
-    /// exactly as [`Self::save_avpp`] would write it.
-    pub(crate) fn capture_archive_data(&mut self) -> Result<AvppArchiveData, EngineError> {
         self.flush_pending_dabs_on_active();
         self.finalize_active_stroke_undo();
         self.commit_mixing_tray_stroke();
@@ -75,7 +119,90 @@ impl WatercolorEngine {
             layers: self.layers.iter().map(LayerState::info).collect(),
         };
 
-        let tray_lz4 = self.capture_tray_lz4_cached();
+        let tray_lz4 = self.capture_tray_lz4_cached().to_vec();
+        let mixing_tray = MixingTraySnapshot {
+            width: MIXING_TRAY_SIZE,
+            height: MIXING_TRAY_SIZE,
+            pigment_set: self.pigment_set,
+            active_recipe: self.brush.recipe,
+            tray_lz4,
+        };
+
+        let gpu = &self.gpu;
+        let layers = &self.layers;
+        crate::document::save_avpp_streaming_atomic(
+            path,
+            &manifest,
+            preview_w,
+            preview_h,
+            &preview_rgba8_p3,
+            &mixing_tray,
+            |_max_tiles, write_channel| {
+                for layer in layers {
+                    if let Some(paged) = layer.paged_out.as_ref() {
+                        stream_tile_pairs_by_channel(layer.id, &paged.tiles_lz4, write_channel)?;
+                    } else {
+                        let lz4_tiles = layer
+                            .medium
+                            .tile_pool()
+                            .capture_layer_tile_lz4(&gpu.device, &gpu.queue);
+                        stream_tile_pairs_by_channel(layer.id, &lz4_tiles, write_channel)?;
+                    }
+                }
+                Ok(())
+            },
+        )
+    }
+
+    /// Capture the complete document (manifest, optional 512px preview, tray, lossless layer tiles)
+    /// in memory. Time-lapse replay passes `include_preview = false` to skip the unused GPU preview
+    /// render and readback.
+    pub(crate) fn capture_archive_data_internal(
+        &mut self,
+        include_preview: bool,
+    ) -> Result<AvppArchiveData, EngineError> {
+        self.flush_pending_dabs_on_active();
+        self.finalize_active_stroke_undo();
+        self.commit_mixing_tray_stroke();
+
+        let (cw, ch) = self.config.canvas_preset.dimensions();
+        let (preview_w, preview_h, preview_rgba8_p3) = if include_preview {
+            let max_dim = cw.max(ch).max(1) as f32;
+            let pw = ((cw as f32 / max_dim) * 512.0).round().max(64.0) as u32;
+            let ph = ((ch as f32 / max_dim) * 512.0).round().max(64.0) as u32;
+            let bytes = {
+                let mut eng = self.enter_studio_paper_guard();
+                eng.composite_active_dirty_internal(true);
+                eng.render_to_rgba8_display_p3(pw, ph)?
+            };
+            (pw, ph, bytes)
+        } else {
+            (0, 0, Vec::new())
+        };
+
+        let custom_pigments: Vec<CustomPigmentEntry> = self
+            .custom_pigments
+            .iter()
+            .filter_map(Clone::clone)
+            .collect();
+
+        let manifest = DocumentManifest {
+            schema_version: crate::document::AVPP_SCHEMA_VERSION,
+            app_version: env!("CARGO_PKG_VERSION").to_string(),
+            canvas_preset: self.config.canvas_preset,
+            width: cw,
+            height: ch,
+            px_per_mm: self.config.canvas_preset.px_per_mm(),
+            support_kind: self.support_kind,
+            support_warmth: self.support_warmth,
+            support_seed: self.config.paper_seed,
+            pigment_set: self.pigment_set,
+            custom_pigments,
+            active_layer_index: self.layers.active_index(),
+            layers: self.layers.iter().map(LayerState::info).collect(),
+        };
+
+        let tray_lz4 = self.capture_tray_lz4_cached().to_vec();
         let mixing_tray = MixingTraySnapshot {
             width: MIXING_TRAY_SIZE,
             height: MIXING_TRAY_SIZE,
@@ -190,7 +317,9 @@ impl WatercolorEngine {
             (uploaded, false)
         };
 
-        // 4. Build all restored layers and decompress/upload their LZ4 tiles into fresh local GPU pools.
+        // 4. Build all restored layers: keep active + within-budget visible inactive layers on GPU,
+        //    and populate hidden or over-budget inactive layers directly as `PagedLayerArchive`
+        //    after parallel bounded CPU LZ4 validation (zero GPU upload-then-readback round-trip!).
         let load_sim_params = WatercolorSimParams {
             drying_rate: self.drying_speed,
             gravity: [self.gravity.x, self.gravity.y],
@@ -198,11 +327,17 @@ impl WatercolorEngine {
             paper_seed: m.support_seed as u32,
             ..WatercolorSimParams::default()
         };
+        let (gw, gh) = engine_media::tile_grid_dims(cw, ch);
+        let total_tiles = gw.saturating_mul(gh);
+        let active_layer_idx = m.active_layer_index;
+        let active_recipe = archive.mixing_tray.active_recipe;
         let mut restored_layers = Vec::with_capacity(archive.layer_archives.len());
         let mut restored_wet_pigment_tiles: HashMap<u64, HashSet<u32>> = HashMap::new();
         let zero_bank_lz4 = zero_conc_bank_lz4();
+        let mut inactive_vram_used = 0u64;
         let mut max_id = 0u64;
-        for la in &archive.layer_archives {
+
+        for (layer_idx, la) in archive.layer_archives.into_iter().enumerate() {
             max_id = max_id.max(la.info.id);
             let mut layer = self.create_layer_with_params(
                 la.info.id,
@@ -210,7 +345,7 @@ impl WatercolorEngine {
                 (cw, ch),
                 Arc::clone(&new_support_gpu),
                 load_sim_params,
-                archive.mixing_tray.active_recipe,
+                active_recipe,
             );
             layer.visible = la.info.visible;
             layer.opacity = if la.info.opacity.is_finite() {
@@ -221,47 +356,216 @@ impl WatercolorEngine {
             layer.locked = la.info.locked;
             layer.blend_mode = la.info.blend_mode;
 
+            let is_active = layer_idx == active_layer_idx;
             let has_bank3_tiles = la.tiles.keys().any(|&(_, ch)| {
                 matches!(
                     ch,
                     SnapshotChannel::WetBank(3) | SnapshotChannel::SettledBank(3)
                 )
             });
-            let work: Vec<((u32, TileChannelKind), &[u8])> = la
-                .tiles
-                .iter()
-                .map(|(&(ti, ch), v)| ((ti, from_snapshot_channel(ch)), v.as_slice()))
-                .collect();
-            layer
-                .medium
-                .tile_pool_mut()
-                .restore_layer_tile_lz4(&self.gpu.device, &self.gpu.queue, &work)
-                .map_err(EngineError::Io)?;
             if has_bank3_tiles {
                 layer.custom_slots_dirty_mask = 0b11;
             }
-            layer.medium.refresh_wet_state();
-            // Reconstruct `wet_pigment_tiles` for active wet tiles that hold real non-zero
-            // pigment (ignoring all-zero banks preallocated by `wet_entire_support`).
-            let pool_entries = layer.medium.tile_pool().entries();
-            let mut layer_pigment_tiles = HashSet::new();
-            for (&(ti, ch), lz4) in &la.tiles {
-                if !matches!(
-                    ch,
-                    SnapshotChannel::WetBank(_) | SnapshotChannel::SettledBank(_)
-                ) {
-                    continue;
+
+            let est_vram = estimate_archive_layer_gpu_vram(&la.tiles);
+            let load_directly_paged = !is_active
+                && !la.tiles.is_empty()
+                && (!layer.visible
+                    || inactive_vram_used.saturating_add(est_vram)
+                        > self.inactive_layer_vram_budget_bytes);
+
+            if load_directly_paged {
+                // Validate every tile boundedly on CPU (preserving 100% transactional rollback)
+                // and build `PagedLayerArchive` + `wet_pigment_tiles` in a single pass.
+                let mut dry_rt_count = 0u32;
+                let mut has_any_wet = false;
+                let mut has_graphite = false;
+                let mut has_paint = false;
+                let mut active_wet_tiles: HashSet<u32> = HashSet::new();
+                let mut non_empty_set: HashSet<u32> = HashSet::new();
+                let mut compressed_bytes = 0u64;
+
+                for (&(ti, ch), lz4) in &la.tiles {
+                    if ti >= total_tiles {
+                        return Err(EngineError::Io(format!(
+                            "tile_idx {ti} out of bounds for layer tile grid (len {total_tiles})"
+                        )));
+                    }
+                    non_empty_set.insert(ti);
+                    compressed_bytes = compressed_bytes.saturating_add(lz4.len() as u64);
+                    match ch {
+                        SnapshotChannel::DryRt => {
+                            dry_rt_count += 1;
+                            has_paint = true;
+                        }
+                        SnapshotChannel::Graphite => {
+                            has_graphite = true;
+                        }
+                        SnapshotChannel::SettledBank(_) => {
+                            has_paint = true;
+                        }
+                        SnapshotChannel::FluidFull
+                        | SnapshotChannel::FluidHalf
+                        | SnapshotChannel::WetBank(_) => {
+                            has_any_wet = true;
+                            has_paint = true;
+                            active_wet_tiles.insert(ti);
+                        }
+                        SnapshotChannel::Mask => {}
+                    }
                 }
-                if pool_entries
-                    .get(ti as usize)
-                    .is_some_and(|e| (e.flags & TILE_FLAG_ACTIVE_WET) != 0)
-                    && conc_bank_lz4_has_nonzero_pigment(lz4, &zero_bank_lz4)
-                {
-                    layer_pigment_tiles.insert(ti);
+                if dry_rt_count > MAX_DRY_RT_CAPACITY_TILES {
+                    return Err(EngineError::Io(format!(
+                        "layer archive requires {dry_rt_count} DryRt tiles, exceeding pool capacity {MAX_DRY_RT_CAPACITY_TILES}"
+                    )));
                 }
-            }
-            if !layer_pigment_tiles.is_empty() {
-                restored_wet_pigment_tiles.insert(la.info.id, layer_pigment_tiles);
+
+                // Parallel bounded LZ4 validation + single-pass wet pigment detection (zero GPU upload!).
+                let work: Vec<(u32, SnapshotChannel, &[u8])> = la
+                    .tiles
+                    .iter()
+                    .map(|(&(ti, ch), v)| (ti, ch, v.as_slice()))
+                    .collect();
+                let threads = std::thread::available_parallelism()
+                    .map(|n| n.get())
+                    .unwrap_or(4)
+                    .min(8)
+                    .min(work.len().max(1));
+                let chunk_size = work.len().div_ceil(threads);
+                let active_wet_ref = &active_wet_tiles;
+                let zero_ref = zero_bank_lz4;
+                let layer_pigment_tiles: HashSet<u32> =
+                    std::thread::scope(|scope| -> Result<HashSet<u32>, EngineError> {
+                        let handles: Vec<_> = work
+                            .chunks(chunk_size)
+                            .map(|chunk| {
+                                scope.spawn(move || -> Result<Vec<u32>, EngineError> {
+                                    let mut scratch = vec![0u8; MAX_SNAPSHOT_TILE_BYTES];
+                                    let mut pigment_hits = Vec::new();
+                                    for &(ti, ch, lz4) in chunk {
+                                        let expected = expected_raw_tile_bytes(ch);
+                                        if lz4.len() < 4 {
+                                            return Err(EngineError::Io(
+                                                "truncated LZ4 tile payload (< 4 byte length prefix)"
+                                                    .to_string(),
+                                            ));
+                                        }
+                                        let declared = u32::from_le_bytes([
+                                            lz4[0], lz4[1], lz4[2], lz4[3],
+                                        ])
+                                            as usize;
+                                        if declared != expected {
+                                            return Err(EngineError::Io(format!(
+                                                "LZ4 tile size mismatch for ({ti}, {ch:?}): declared {declared}, expected {expected}"
+                                            )));
+                                        }
+                                        let written = lz4_flex::block::decompress_into(
+                                            &lz4[4..],
+                                            &mut scratch[..expected],
+                                        )
+                                        .map_err(|e| {
+                                            EngineError::Io(format!(
+                                                "layer tile ({ti}, {ch:?}) lz4 decompress: {e}"
+                                            ))
+                                        })?;
+                                        if written != expected {
+                                            return Err(EngineError::Io(format!(
+                                                "layer tile ({ti}, {ch:?}) decompressed {written} bytes, expected {expected}"
+                                            )));
+                                        }
+                                        if matches!(
+                                            ch,
+                                            SnapshotChannel::WetBank(_)
+                                                | SnapshotChannel::SettledBank(_)
+                                        ) && active_wet_ref.contains(&ti)
+                                            && lz4 != zero_ref
+                                            && conc_bank_has_nonzero_pigment(&scratch[..expected])
+                                        {
+                                            pigment_hits.push(ti);
+                                        }
+                                    }
+                                    Ok(pigment_hits)
+                                })
+                            })
+                            .collect();
+                        let mut merged = HashSet::new();
+                        for h in handles {
+                            let hits = h.join().map_err(|_| {
+                                EngineError::Io(
+                                    "paged layer LZ4 validation thread panicked".to_string(),
+                                )
+                            })??;
+                            merged.extend(hits);
+                        }
+                        Ok(merged)
+                    })?;
+
+                if !layer_pigment_tiles.is_empty() {
+                    restored_wet_pigment_tiles.insert(la.info.id, layer_pigment_tiles);
+                }
+
+                let mut non_empty_tiles: Vec<u32> = non_empty_set.into_iter().collect();
+                non_empty_tiles.sort_unstable();
+                let tiles_lz4: Vec<((u32, TileChannelKind), Vec<u8>)> = la
+                    .tiles
+                    .into_iter()
+                    .map(|((ti, ch), v)| ((ti, from_snapshot_channel(ch)), v))
+                    .collect();
+                let medium_kind = layer.medium.kind();
+                let optical_descriptor = layer.medium.optical_descriptor();
+                layer.paged_out = Some(PagedLayerArchive {
+                    tiles_lz4,
+                    non_empty_tiles,
+                    wet_state: if has_any_wet {
+                        LayerWetState::WetPaused
+                    } else {
+                        LayerWetState::Dry
+                    },
+                    medium_kind,
+                    optical_descriptor,
+                    has_graphite,
+                    has_paint,
+                    has_bank3_wet_or_settled: has_bank3_tiles,
+                    compressed_bytes,
+                });
+            } else {
+                let work: Vec<((u32, TileChannelKind), &[u8])> = la
+                    .tiles
+                    .iter()
+                    .map(|(&(ti, ch), v)| ((ti, from_snapshot_channel(ch)), v.as_slice()))
+                    .collect();
+                layer
+                    .medium
+                    .tile_pool_mut()
+                    .restore_layer_tile_lz4(&self.gpu.device, &self.gpu.queue, &work)
+                    .map_err(EngineError::Io)?;
+                layer.medium.refresh_wet_state();
+                if !is_active {
+                    inactive_vram_used =
+                        inactive_vram_used.saturating_add(layer.medium.estimated_vram_bytes());
+                }
+                // Reconstruct `wet_pigment_tiles` for active wet tiles that hold real non-zero
+                // pigment (ignoring all-zero banks preallocated by `wet_entire_support`).
+                let pool_entries = layer.medium.tile_pool().entries();
+                let mut layer_pigment_tiles = HashSet::new();
+                for (&(ti, ch), lz4) in &la.tiles {
+                    if !matches!(
+                        ch,
+                        SnapshotChannel::WetBank(_) | SnapshotChannel::SettledBank(_)
+                    ) {
+                        continue;
+                    }
+                    if pool_entries
+                        .get(ti as usize)
+                        .is_some_and(|e| (e.flags & TILE_FLAG_ACTIVE_WET) != 0)
+                        && conc_bank_lz4_has_nonzero_pigment(lz4, zero_bank_lz4)
+                    {
+                        layer_pigment_tiles.insert(ti);
+                    }
+                }
+                if !layer_pigment_tiles.is_empty() {
+                    restored_wet_pigment_tiles.insert(la.info.id, layer_pigment_tiles);
+                }
             }
             restored_layers.push(layer);
         }
@@ -279,11 +583,7 @@ impl WatercolorEngine {
         if support_was_cached {
             new_support_gpu.write_descriptor_uniform(&self.gpu.queue, &support_desc);
         } else {
-            if self.support_cache.len() >= 8 {
-                self.support_cache.clear();
-            }
-            self.support_cache
-                .insert(support_key, Arc::clone(&new_support_gpu));
+            self.insert_support_cache_bounded(support_key, Arc::clone(&new_support_gpu));
         }
         self.support_gpu = new_support_gpu;
 
@@ -307,20 +607,32 @@ impl WatercolorEngine {
         self.upload_pigment_table();
         self.compositor
             .set_optical_state_generations(self.support_state_gen, self.custom_pigment_gen);
+        self.compositor.bump_dry_rt_gen();
 
         match decoded_tray {
             Some(raw) => {
-                if let Err(err) = self.mixing_tray.upload_raw_snapshot(&self.gpu.queue, &raw) {
+                let device = &self.gpu.device;
+                let queue = &self.gpu.queue;
+                let pigment_buf = &self.pigment_uniform_buffer;
+                let gpu_tray = self
+                    .mixing_tray
+                    .get_or_insert_with(|| CeramicMixingTray::new(device, Arc::clone(pigment_buf)));
+                if let Err(err) = gpu_tray.upload_raw_snapshot(queue, &raw) {
                     log::error!("unexpected tray upload mismatch after decode: {err}");
-                    self.mixing_tray.clear(&self.gpu.device, &self.gpu.queue);
+                    gpu_tray.clear(device, queue);
                 }
             }
-            None => self.mixing_tray.clear(&self.gpu.device, &self.gpu.queue),
+            None => {
+                // Document has a pristine clean tray — drop GPU tray allocation to save ~44.8 MiB!
+                self.mixing_tray = None;
+            }
         }
         self.tray_render_dirty = true;
         self.tray_snapshot_dirty = true;
         self.cached_tray_rgba8 = None;
         self.cached_tray_lz4 = None;
+        self.cached_tray_snapshot = None;
+        self.surface_dirty = true;
 
         self.layers.replace(new_layer_stack);
         self.next_layer_id = max_id.saturating_add(1);
@@ -340,24 +652,29 @@ impl WatercolorEngine {
         }
         self.flush_pending_dabs_on_active();
         self.flush_pending_async_undo_blocking();
-        let mut eng = self.enter_studio_paper_guard();
-        eng.composite_active_dirty_internal(true);
-        eng.compositor.with_composite_f16_mapped(
-            &eng.gpu.device,
-            &eng.gpu.queue,
-            |cw, ch, padded_bpr, bytes| {
-                crate::export::export_rgba16f_p3_image(path, cw, ch, bytes, padded_bpr, format)
-            },
-        )
+        // Phase 1: Composite mip 0 ONLY (skip unused 5-level mipmaps) and read/compress from the
+        // mapped GPU staging buffer, then immediately unmap & free the 128 MiB staging buffer
+        // BEFORE running JPEG encoding and atomic disk `fsync`!
+        let prepared = {
+            let mut eng = self.enter_studio_paper_guard();
+            eng.composite_active_dirty_internal(false);
+            eng.compositor.with_composite_f16_mapped(
+                &eng.gpu.device,
+                &eng.gpu.queue,
+                |cw, ch, padded_bpr, bytes| {
+                    crate::export::prepare_rgba16f_p3_export(cw, ch, bytes, padded_bpr, format)
+                },
+            )?
+        };
+        crate::export::finish_rgba16f_p3_export(path, prepared)
     }
 
     /// Export the document as a layered OpenRaster archive (ADR-0008).
     ///
-    /// Each layer is rendered alone over the real paper and stored as the filter that reproduces
-    /// that render under `svg:multiply` (or `svg:screen` for `ScreenLight` layers); the paper is the
-    /// opaque base layer and `mergedimage.png` is the true physical composite. Layer visibility and
-    /// `RenderMode` are toggled only transiently and restored before returning, so the open
-    /// document, its undo history and its on-screen composite are left untouched.
+    /// Uses an O(N) incremental bottom-to-top sparse `below_cache` stack, single reused readback
+    /// staging buffer, blank/zero-opacity layer short-circuit, and streaming PNG compression
+    /// directly into the ORA ZIP writer. The open document, its undo history, layer visibility,
+    /// and on-screen composite are left completely untouched.
     pub fn export_openraster(&mut self, path: &Path) -> Result<OraExportReport, EngineError> {
         self.flush_pending_dabs_on_active();
         self.flush_pending_async_undo_blocking();
@@ -368,57 +685,34 @@ impl WatercolorEngine {
         let mut report = OraExportReport::default();
         let result = {
             let mut eng = self.enter_studio_paper_guard();
-            eng.composite_active_dirty_internal(true);
-            let res = write_atomic_with(path, |file| {
+            // Only mip 0 is read back during export — skip regenerating unused 5-level mipmaps.
+            eng.composite_active_dirty_internal(false);
+            write_atomic_with(path, |file| {
                 let mut ora = OraZipWriter::new(BufWriter::with_capacity(256 * 1024, file))?;
                 report = eng.write_openraster_entries(&mut ora, &original_visibility)?;
                 let buf = ora.finish()?;
                 buf.into_inner()
                     .map_err(|e| EngineError::Io(format!("ORA flush failed: {e}")))
-            });
-
-            // Restore the user's visibility before the render-mode guard drops so any
-            // recomposite reflects the original visible stack.
-            for (i, &visible) in original_visibility.iter().enumerate() {
-                if let Some(layer) = eng.layers.get_mut(i) {
-                    layer.visible = visible;
-                }
-            }
-            res
+            })
         };
+        self.compositor.release_level_scratch();
         self.rebuild_caches_and_recomposite();
         result?;
         Ok(report)
     }
 
-    fn read_composite_srgb_rgb16(&mut self) -> Result<(u32, u32, Vec<u16>), EngineError> {
-        self.compositor.with_composite_f16_mapped(
+    fn read_composite_srgb_rgb16_with_staging(
+        &self,
+        staging: &wgpu::Buffer,
+        padded_bpr: u32,
+    ) -> Result<(u32, u32, Vec<u16>), EngineError> {
+        self.compositor.with_composite_f16_mapped_using(
             &self.gpu.device,
             &self.gpu.queue,
-            |cw, ch, padded_bpr, bytes| {
-                Ok((
-                    cw,
-                    ch,
-                    mapped_f16_p3_to_srgb_rgb16(cw, ch, bytes, padded_bpr)?,
-                ))
-            },
+            staging,
+            padded_bpr,
+            |cw, ch, bpr, bytes| Ok((cw, ch, mapped_f16_p3_to_srgb_rgb16(cw, ch, bytes, bpr)?)),
         )
-    }
-
-    /// Show the layers in `0..=upto` that are visible in `original` (plus `upto` itself when
-    /// `force_upto`), hide everything else, and recomposite. `None` shows the bare paper.
-    fn set_export_visibility(&mut self, original: &[bool], upto: Option<usize>, force_upto: bool) {
-        for i in 0..self.layers.len() {
-            let visible = match upto {
-                Some(u) if i < u => original.get(i).copied().unwrap_or(true),
-                Some(u) if i == u => force_upto || original.get(i).copied().unwrap_or(true),
-                _ => false,
-            };
-            if let Some(layer) = self.layers.get_mut(i) {
-                layer.visible = visible;
-            }
-        }
-        self.rebuild_caches_and_recomposite();
     }
 
     fn write_openraster_entries<W: std::io::Write + std::io::Seek>(
@@ -427,13 +721,13 @@ impl WatercolorEngine {
         original_visibility: &[bool],
     ) -> Result<OraExportReport, EngineError> {
         let mut report = OraExportReport::default();
+        let (staging, padded_bpr) = self
+            .compositor
+            .create_composite_readback_staging(&self.gpu.device);
 
         // 1. True physical composite (document state as the user sees it).
-        let (w, h, merged) = self.read_composite_srgb_rgb16()?;
-        ora.add(
-            "mergedimage.png",
-            &encode_png_rgba16_srgb(w, h, &opaque_rgb16_to_rgba16be(&merged))?,
-        )?;
+        let (w, h, merged) = self.read_composite_srgb_rgb16_with_staging(&staging, padded_bpr)?;
+        ora.add_opaque_rgb16_png("mergedimage.png", w, h, &merged)?;
         let (tw, th, thumb) = thumbnail_rgba8_from_rgb16(w, h, &merged, ORA_THUMBNAIL_MAX_SIDE);
         ora.add(
             "Thumbnails/thumbnail.png",
@@ -441,17 +735,76 @@ impl WatercolorEngine {
         )?;
         drop(merged);
 
-        // 2. Bare paper: the opaque base and the first backdrop.
-        self.set_export_visibility(original_visibility, None, false);
-        let (_, _, mut backdrop) = self.read_composite_srgb_rgb16()?;
-        ora.add(
-            "data/paper.png",
-            &encode_png_rgba16_srgb(w, h, &opaque_rgb16_to_rgba16be(&backdrop))?,
-        )?;
+        let layer_count = self.layers.len();
+        let layer_non_empty_tiles: Vec<Vec<u32>> = (0..layer_count)
+            .map(|i| self.layers[i].non_empty_tile_indices())
+            .collect();
+        let layer_is_effective: Vec<bool> = (0..layer_count)
+            .map(|i| !layer_non_empty_tiles[i].is_empty() && self.layers[i].opacity > 0.001)
+            .collect();
 
-        // 3. Each layer as the change it makes over the visible stack below it, bottom to top.
-        //    Telescoping makes the recomposition of the visible stack exact up to quantization.
-        let mut entries = Vec::with_capacity(self.layers.len() + 1);
+        // Determine for each layer whether ANY layer above it is effective (non-empty & opacity > 0).
+        let mut has_more_effective_after = vec![false; layer_count];
+        let mut any_after = false;
+        for i in (0..layer_count).rev() {
+            has_more_effective_after[i] = any_after;
+            any_after |= layer_is_effective[i];
+        }
+
+        // Precompute union of painted tiles across visible layers that will actually be baked into
+        // the running incremental `below_cache`, allocating it ONCE for the entire O(N) export.
+        let mut visible_union_tiles: Vec<u32> = Vec::new();
+        for i in 0..layer_count {
+            if original_visibility.get(i).copied().unwrap_or(true)
+                && layer_is_effective[i]
+                && has_more_effective_after[i]
+            {
+                visible_union_tiles.extend_from_slice(&layer_non_empty_tiles[i]);
+            }
+        }
+        visible_union_tiles.sort_unstable();
+        visible_union_tiles.dedup();
+        self.compositor.prepare_incremental_below_cache(
+            &self.gpu.device,
+            &self.gpu.queue,
+            &visible_union_tiles,
+        );
+
+        // 2. Bare paper: render with `has_below = false, has_above = false, active_opacity = 0.0`.
+        {
+            let active_id = self.active_layer().id;
+            let active_blend = self.active_layer().blend_mode;
+            self.active_layer_mut().medium.mark_all_tiles_dirty();
+            let mut enc = self
+                .gpu
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("ora_bare_paper_composite"),
+                });
+            let dispatched = self.compositor.composite_dirty(
+                &self.gpu.device,
+                &self.gpu.queue,
+                &mut enc,
+                self.layers.active_mut().medium.as_module_mut(),
+                active_id,
+                0.0,
+                active_blend,
+                RenderMode::StudioPaper,
+            );
+            if dispatched > 0 {
+                self.gpu.queue.submit(Some(enc.finish()));
+            }
+        }
+        let (_, _, mut backdrop) =
+            self.read_composite_srgb_rgb16_with_staging(&staging, padded_bpr)?;
+        ora.add_opaque_rgb16_png("data/paper.png", w, h, &backdrop)?;
+
+        // 3. Each layer bottom-to-top in O(N) total GPU bakes:
+        //    - Empty / zero-opacity layers emit a transparent PNG directly (0 GPU work).
+        //    - Non-empty layers composite ONLY their painted tiles (+ any tiles dirtied by a
+        //      preceding hidden layer) over the incremental `below_cache`, and visible layers
+        //      append onto `below_cache` in 1 GPU dispatch + O(1) swap.
+        let mut entries = Vec::with_capacity(layer_count + 1);
         entries.push(OraLayerEntry {
             name: "Paper".to_string(),
             src: "data/paper.png".to_string(),
@@ -459,18 +812,113 @@ impl WatercolorEngine {
             op: OraCompositeOp::SrcOver,
             locked: true,
         });
-        for i in 0..self.layers.len() {
-            let (name, id) = {
+
+        let mut below_has_layers = false;
+        let mut dirty_from_prev_hidden: Vec<u32> = Vec::new();
+        for i in 0..layer_count {
+            let (name, id, opacity, blend_mode) = {
                 let layer = &self.layers[i];
-                (layer.name.clone(), layer.id)
+                (layer.name.clone(), layer.id, layer.opacity, layer.blend_mode)
             };
             let visible = original_visibility.get(i).copied().unwrap_or(true);
-            self.set_export_visibility(original_visibility, Some(i), true);
-            let (_, _, target) = self.read_composite_srgb_rgb16()?;
-            let op = choose_ora_composite_op(&backdrop, &target);
-            let (rgba16, clipped) = derive_ora_filter_layer_rgba16be(w, h, &backdrop, &target, op)?;
             let src = format!("data/layer_{i:03}_{id}.png");
-            ora.add(&src, &encode_png_rgba16_srgb(w, h, &rgba16)?)?;
+
+            if !layer_is_effective[i] {
+                ora.add_transparent_rgba16_png(&src, w, h)?;
+                report.layer_count += 1;
+                entries.push(OraLayerEntry {
+                    name,
+                    src,
+                    visible,
+                    op: OraCompositeOp::Multiply,
+                    locked: false,
+                });
+                continue;
+            }
+
+            let was_paged_out = self.layers[i].is_paged_out();
+            if was_paged_out {
+                let mut restore_err: Option<EngineError> = None;
+                {
+                    let layer = &mut self.layers[i];
+                    if let Some(archive) = layer.paged_out.as_ref() {
+                        let work: Vec<((u32, TileChannelKind), &[u8])> = archive
+                            .tiles_lz4
+                            .iter()
+                            .map(|(k, v)| (*k, v.as_slice()))
+                            .collect();
+                        if let Err(err) = layer.medium.tile_pool_mut().restore_layer_tile_lz4(
+                            &self.gpu.device,
+                            &self.gpu.queue,
+                            &work,
+                        ) {
+                            restore_err = Some(EngineError::Io(format!(
+                                "failed to hydrate paged layer {} ('{}') for OpenRaster export: {err}",
+                                layer.id, layer.name
+                            )));
+                        }
+                    }
+                }
+                if let Some(err) = restore_err {
+                    return Err(err);
+                }
+            }
+
+            let will_append = visible && has_more_effective_after[i];
+            {
+                let pool = self.layers[i].medium.tile_pool_mut();
+                for &ti in &layer_non_empty_tiles[i] {
+                    pool.mark_tile_dirty(ti);
+                }
+                for &ti in &dirty_from_prev_hidden {
+                    pool.mark_tile_dirty(ti);
+                }
+            }
+            {
+                let mut enc =
+                    self.gpu
+                        .device
+                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("ora_layer_composite_and_append"),
+                        });
+                self.compositor.composite_dirty(
+                    &self.gpu.device,
+                    &self.gpu.queue,
+                    &mut enc,
+                    self.layers[i].medium.as_module_mut(),
+                    id,
+                    opacity,
+                    blend_mode,
+                    RenderMode::StudioPaper,
+                );
+                if will_append {
+                    self.compositor.encode_append_layer_to_below_cache(
+                        &self.gpu.device,
+                        &self.gpu.queue,
+                        &mut enc,
+                        self.layers[i].medium.as_module(),
+                        opacity,
+                        blend_mode,
+                        below_has_layers,
+                    );
+                }
+                self.gpu.queue.submit(Some(enc.finish()));
+            }
+            if will_append {
+                self.compositor
+                    .commit_incremental_below_cache_append(below_has_layers);
+                below_has_layers = true;
+            }
+            if was_paged_out {
+                self.layers[i]
+                    .medium
+                    .clear_all(&self.gpu.device, &self.gpu.queue);
+            }
+
+            let (_, _, target) =
+                self.read_composite_srgb_rgb16_with_staging(&staging, padded_bpr)?;
+            let op = choose_ora_composite_op(&backdrop, &target);
+            let clipped = ora.add_filter_layer_png(&src, w, h, &backdrop, &target, op)?;
             report.clipped_pixels += clipped;
             report.layer_count += 1;
             entries.push(OraLayerEntry {
@@ -482,6 +930,10 @@ impl WatercolorEngine {
             });
             if visible {
                 backdrop = target;
+                dirty_from_prev_hidden.clear();
+            } else {
+                dirty_from_prev_hidden.clear();
+                dirty_from_prev_hidden.extend_from_slice(&layer_non_empty_tiles[i]);
             }
         }
 

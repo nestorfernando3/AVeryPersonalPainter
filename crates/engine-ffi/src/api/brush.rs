@@ -262,23 +262,14 @@ pub unsafe extern "C" fn engine_render_brush_preview_rgba8(
             );
             return false;
         }
-        match eng.inner.render_brush_preview_rgba8(parsed_tool, w, h) {
-            Ok(bytes) if bytes.len() == expected => {
-                // SAFETY: `out_buf` is non-null, `u8` has alignment 1, and caller guarantees
-                // `buf_len >= expected` writable bytes.
-                let dst = unsafe { slice::from_raw_parts_mut(out_buf, expected) };
-                dst.copy_from_slice(&bytes);
-                true
-            }
-            Ok(bytes) => {
-                let msg = format!(
-                    "engine_render_brush_preview_rgba8: unexpected byte length {} (expected {expected})",
-                    bytes.len()
-                );
-                log::warn!("{msg}");
-                set_last_error(AvppStatus::GpuError, msg);
-                false
-            }
+        // SAFETY: `out_buf` is non-null, `u8` has alignment 1, and caller guarantees
+        // `buf_len >= expected` writable bytes.
+        let dst = unsafe { slice::from_raw_parts_mut(out_buf, expected) };
+        match eng
+            .inner
+            .render_brush_preview_rgba8_into(parsed_tool, w, h, dst)
+        {
+            Ok(()) => true,
             Err(err) => {
                 record_engine_error("engine_render_brush_preview_rgba8", &eng.inner, &err, false);
                 false

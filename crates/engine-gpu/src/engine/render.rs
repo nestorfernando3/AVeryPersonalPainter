@@ -15,7 +15,8 @@ use engine_stroke::{
 };
 use glam::Vec2;
 
-use crate::engine::{recipe_preview_cache_key, BrushPreviewScratch};
+use crate::compositor::MAX_LEVEL_BAKE_SLOTS;
+use crate::engine::{recipe_preview_cache_key, BrushPreviewScratch, OffscreenRgba8Scratch};
 use crate::gpu_context::read_buffer_blocking;
 use crate::{DisplayColorSpace, EngineError, RenderMode, WatercolorEngine};
 
@@ -105,21 +106,31 @@ impl WatercolorEngine {
     }
 
     pub(crate) fn rebuild_level_caches(&mut self) {
-        let active_idx = self.layers.active_index();
-        let below_indices: Vec<usize> = (0..active_idx)
-            .filter(|&i| self.layers[i].visible && self.layers[i].opacity > 0.001)
-            .collect();
-        let above_indices: Vec<usize> = ((active_idx + 1)..self.layers.len())
-            .filter(|&i| self.layers[i].visible && self.layers[i].opacity > 0.001)
-            .collect();
+        self.rebuild_single_level_cache(true);
+        self.rebuild_single_level_cache(false);
+    }
 
-        self.bake_sparse_level_stack(true, &below_indices);
-        self.bake_sparse_level_stack(false, &above_indices);
+    /// Selectively rebuild ONLY `below_cache` (`is_below = true`) OR `above_cache` (`is_below = false`).
+    /// Editing an inactive layer's visibility, opacity, or blend mode only calls this for the
+    /// affected side, avoiding rebuilding the untouched half of the layer stack.
+    pub(crate) fn rebuild_single_level_cache(&mut self, is_below: bool) {
+        let active_idx = self.layers.active_index();
+        let indices: Vec<usize> = if is_below {
+            (0..active_idx)
+                .filter(|&i| self.layers[i].visible && self.layers[i].opacity > 0.001)
+                .collect()
+        } else {
+            ((active_idx + 1)..self.layers.len())
+                .filter(|&i| self.layers[i].visible && self.layers[i].opacity > 0.001)
+                .collect()
+        };
+        self.bake_sparse_level_stack(is_below, &indices);
     }
 
     /// Stream-bake visible layers in `layer_indices` into sparse `below_cache` (`is_below=true`)
-    /// or `above_cache` (`is_below=false`). Paginated inactive layers are hydrated one at a time
-    /// and immediately dropped again after their GPU bake pass is submitted, preventing VRAM spikes!
+    /// or `above_cache` (`is_below=false`). Consecutive resident layers are coalesced into a
+    /// SINGLE `CommandEncoder` + `queue.submit()` via dynamic uniform offsets, while paginated
+    /// inactive layers are hydrated one at a time and dropped immediately after submission.
     fn bake_sparse_level_stack(&mut self, is_below: bool, layer_indices: &[usize]) {
         let mut union_tiles = Vec::new();
         for &idx in layer_indices {
@@ -136,58 +147,101 @@ impl WatercolorEngine {
             layer_indices.len(),
         );
         if let Some(ref sess) = session {
+            let mut batch_enc: Option<wgpu::CommandEncoder> = None;
+            let mut uniform_slot = 0usize;
             for (pass_idx, &layer_idx) in layer_indices.iter().enumerate() {
                 let opacity = self.layers[layer_idx].opacity;
                 let blend_mode = self.layers[layer_idx].blend_mode;
                 let was_paged_out = self.layers[layer_idx].is_paged_out();
-                let mut restore_err: Option<String> = None;
                 if was_paged_out {
-                    let layer = &mut self.layers[layer_idx];
-                    if let Some(archive) = layer.paged_out.as_ref() {
-                        let work: Vec<((u32, TileChannelKind), &[u8])> = archive
-                            .tiles_lz4
-                            .iter()
-                            .map(|(k, v)| (*k, v.as_slice()))
-                            .collect();
-                        // Temporarily restore tiles onto GPU while keeping `paged_out` intact.
-                        if let Err(err) = layer.medium.tile_pool_mut().restore_layer_tile_lz4(
-                            &self.gpu.device,
-                            &self.gpu.queue,
-                            &work,
-                        ) {
-                            restore_err = Some(format!(
-                                "failed to hydrate paged layer {} ('{}') for {} cache: {err}",
-                                layer.id,
-                                layer.name,
-                                if is_below { "below" } else { "above" }
-                            ));
+                    // Flush any accumulated resident batch before transiently hydrating a paged layer
+                    // so transient GPU pools are never held simultaneously across layers.
+                    if let Some(enc) = batch_enc.take() {
+                        self.gpu.queue.submit(Some(enc.finish()));
+                        uniform_slot = 0;
+                    }
+                    let mut restore_err: Option<String> = None;
+                    {
+                        let layer = &mut self.layers[layer_idx];
+                        if let Some(archive) = layer.paged_out.as_ref() {
+                            let work: Vec<((u32, TileChannelKind), &[u8])> = archive
+                                .tiles_lz4
+                                .iter()
+                                .map(|(k, v)| (*k, v.as_slice()))
+                                .collect();
+                            // Temporarily restore tiles onto GPU while keeping `paged_out` intact.
+                            if let Err(err) = layer.medium.tile_pool_mut().restore_layer_tile_lz4(
+                                &self.gpu.device,
+                                &self.gpu.queue,
+                                &work,
+                            ) {
+                                restore_err = Some(format!(
+                                    "failed to hydrate paged layer {} ('{}') for {} cache: {err}",
+                                    layer.id,
+                                    layer.name,
+                                    if is_below { "below" } else { "above" }
+                                ));
+                            }
                         }
                     }
-                }
-                if let Some(err) = restore_err {
-                    self.record_gpu_error(err);
-                }
-                self.compositor.bake_layer_into_session(
-                    &self.gpu.device,
-                    &self.gpu.queue,
-                    sess,
-                    pass_idx,
-                    self.layers[layer_idx].medium.as_module(),
-                    opacity,
-                    blend_mode,
-                );
-                if was_paged_out {
+                    if let Some(err) = restore_err {
+                        self.record_gpu_error(err);
+                    }
+                    self.compositor.bake_layer_into_session(
+                        &self.gpu.device,
+                        &self.gpu.queue,
+                        sess,
+                        pass_idx,
+                        self.layers[layer_idx].medium.as_module(),
+                        opacity,
+                        blend_mode,
+                    );
                     // Release transient GPU pools immediately; Metal retains submitted command buffers.
                     self.layers[layer_idx]
                         .medium
                         .clear_all(&self.gpu.device, &self.gpu.queue);
+                } else {
+                    if uniform_slot >= MAX_LEVEL_BAKE_SLOTS {
+                        if let Some(enc) = batch_enc.take() {
+                            self.gpu.queue.submit(Some(enc.finish()));
+                        }
+                        uniform_slot = 0;
+                    }
+                    let enc = batch_enc.get_or_insert_with(|| {
+                        self.gpu
+                            .device
+                            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                                label: Some("bake_level_cache_batched"),
+                            })
+                    });
+                    self.compositor.encode_bake_layer_into_session(
+                        &self.gpu.device,
+                        &self.gpu.queue,
+                        enc,
+                        sess,
+                        pass_idx,
+                        uniform_slot,
+                        self.layers[layer_idx].medium.as_module(),
+                        opacity,
+                        blend_mode,
+                    );
+                    uniform_slot += 1;
                 }
+            }
+            if let Some(enc) = batch_enc.take() {
+                self.gpu.queue.submit(Some(enc.finish()));
             }
         }
         self.compositor.finish_level_cache_bake(is_below, session);
     }
 
     pub(crate) fn composite_active_dirty_internal(&mut self, force_mipmaps: bool) {
+        let has_dirty = self.active_layer().medium.tile_pool().has_dirty_tiles();
+        let eff_scale = self.current_effective_scale();
+        let wants_mips = (force_mipmaps || eff_scale < 0.88) && (has_dirty || self.compositor.is_mipmaps_dirty());
+        if !has_dirty && !wants_mips {
+            return;
+        }
         let active_id = self.active_layer().id;
         let active_opacity = if self.active_layer().visible {
             self.active_layer().opacity
@@ -196,32 +250,53 @@ impl WatercolorEngine {
         };
         let active_blend = self.active_layer().blend_mode;
         let render_mode = self.render_mode;
-        let eff_scale = self.current_effective_scale();
         let mut enc = self
             .gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("composite_active_dirty_now"),
             });
-        self.compositor.composite_dirty(
-            &self.gpu.device,
-            &self.gpu.queue,
-            &mut enc,
-            self.layers.active_mut().medium.as_module_mut(),
-            active_id,
-            active_opacity,
-            active_blend,
-            render_mode,
-        );
-        if force_mipmaps || eff_scale < 0.88 {
+        let dirty_dispatched = if has_dirty {
+            self.compositor.composite_dirty(
+                &self.gpu.device,
+                &self.gpu.queue,
+                &mut enc,
+                self.layers.active_mut().medium.as_module_mut(),
+                active_id,
+                active_opacity,
+                active_blend,
+                render_mode,
+            )
+        } else {
+            0
+        };
+        let mip_updated = if force_mipmaps || eff_scale < 0.88 {
             self.compositor
-                .ensure_mipmaps_fresh(&self.gpu.queue, &mut enc);
+                .ensure_mipmaps_fresh(&self.gpu.queue, &mut enc)
+        } else {
+            false
+        };
+        if dirty_dispatched > 0 || mip_updated {
+            self.gpu.queue.submit(Some(enc.finish()));
+            self.surface_dirty = true;
         }
-        self.gpu.queue.submit(Some(enc.finish()));
     }
 
     pub(crate) fn composite_active_dirty_now(&mut self) {
         self.composite_active_dirty_internal(false);
+    }
+
+    /// Composite ONLY the specified tile indices on the active layer (used when an inactive layer's
+    /// visibility/opacity/blend changes so untouched blank tiles are skipped completely!).
+    pub(crate) fn mark_active_tiles_dirty_and_recomposite(&mut self, tiles: &[u32]) {
+        if tiles.is_empty() {
+            return;
+        }
+        let pool = self.active_layer_mut().medium.tile_pool_mut();
+        for &ti in tiles {
+            pool.mark_tile_dirty(ti);
+        }
+        self.composite_active_dirty_now();
     }
 
     pub(crate) fn rebuild_caches_and_recomposite(&mut self) {
@@ -264,12 +339,7 @@ impl WatercolorEngine {
         let sim_hz = self.target_sim_hz();
         let step_dt = 1.0 / sim_hz;
 
-        let mut encoder = self
-            .gpu
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("watercolor_frame_encoder"),
-            });
+        let mut encoder: Option<wgpu::CommandEncoder> = None;
 
         let pending_touched = if !self.pending_dabs.is_empty() {
             Some(
@@ -285,11 +355,20 @@ impl WatercolorEngine {
         // frame's CommandEncoder BEFORE mutating GPU pools (ZERO mid-stroke `device.poll` stalls!).
         if let Some(dry_media_only) = self.stroke_undo.active_footprint_only() {
             if let Some(ref touched) = pending_touched {
-                if dry_media_only {
-                    self.encode_before_tiles_for_active_stroke(&mut encoder, touched);
-                } else {
-                    let halo = self.expand_tiles_with_halo(touched);
-                    self.encode_before_tiles_for_active_stroke(&mut encoder, &halo);
+                if !touched.is_empty() {
+                    let enc = encoder.get_or_insert_with(|| {
+                        self.gpu
+                            .device
+                            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                                label: Some("watercolor_frame_encoder"),
+                            })
+                    });
+                    if dry_media_only {
+                        self.encode_before_tiles_for_active_stroke(enc, touched);
+                    } else {
+                        let halo = self.expand_tiles_with_halo(touched);
+                        self.encode_before_tiles_for_active_stroke(enc, &halo);
+                    }
                 }
             }
             if !dry_media_only {
@@ -314,10 +393,14 @@ impl WatercolorEngine {
                         Vec::new()
                     };
                     if !active_to_capture.is_empty() {
-                        self.encode_before_tiles_for_active_stroke(
-                            &mut encoder,
-                            &active_to_capture,
-                        );
+                        let enc = encoder.get_or_insert_with(|| {
+                            self.gpu
+                                .device
+                                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                                    label: Some("watercolor_frame_encoder"),
+                                })
+                        });
+                        self.encode_before_tiles_for_active_stroke(enc, &active_to_capture);
                     }
                 }
             }
@@ -330,10 +413,17 @@ impl WatercolorEngine {
                 self.mark_wet_pigment_tiles_on_active(touched);
             }
             let dabs = core::mem::take(&mut self.pending_dabs);
+            let enc = encoder.get_or_insert_with(|| {
+                self.gpu
+                    .device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("watercolor_frame_encoder"),
+                    })
+            });
             self.layers.active_mut().medium.apply_dabs(
                 &self.gpu.device,
                 &self.gpu.queue,
-                &mut encoder,
+                enc,
                 &dabs,
             );
         }
@@ -346,10 +436,17 @@ impl WatercolorEngine {
             self.sim_accumulator = plan.accumulator;
             if plan.steps > 0 {
                 let prev_active_mask = self.snapshot_active_mask_for_pigment_flow();
+                let enc = encoder.get_or_insert_with(|| {
+                    self.gpu
+                        .device
+                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("watercolor_frame_encoder"),
+                        })
+                });
                 self.layers.active_mut().medium.step_simulation_batch(
                     &self.gpu.device,
                     &self.gpu.queue,
-                    &mut encoder,
+                    enc,
                     plan.steps,
                     plan.physical_dt,
                 );
@@ -363,10 +460,11 @@ impl WatercolorEngine {
         }
 
         let readback_slot = if stepped {
+            let enc = encoder.as_mut().expect("encoder initialized when stepped");
             self.layers
                 .active_mut()
                 .medium
-                .encode_stats_readback_if_due(&mut encoder, false)
+                .encode_stats_readback_if_due(enc, false)
         } else {
             None
         };
@@ -384,116 +482,161 @@ impl WatercolorEngine {
         let profiling_active = self.gpu.profiling_enabled();
         let mut ts_mask = 0u8;
 
-        let comp_ts = self.gpu.timestamp_query_ref(0, 1);
-        let dirty_dispatched = self.compositor.composite_dirty_with_timestamps(
-            &self.gpu.device,
-            &self.gpu.queue,
-            &mut encoder,
-            self.layers.active_mut().medium.as_module_mut(),
-            active_id,
-            active_opacity,
-            active_blend,
-            self.render_mode,
-            comp_ts,
-        );
-        if profiling_active && dirty_dispatched > 0 {
-            ts_mask |= 1;
-        }
+        let dirty_dispatched = if self.active_layer().medium.tile_pool().has_dirty_tiles() {
+            let enc = encoder.get_or_insert_with(|| {
+                self.gpu
+                    .device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("watercolor_frame_encoder"),
+                    })
+            });
+            let comp_ts = self.gpu.timestamp_query_ref(0, 1);
+            let n = self.compositor.composite_dirty_with_timestamps(
+                &self.gpu.device,
+                &self.gpu.queue,
+                enc,
+                self.layers.active_mut().medium.as_module_mut(),
+                active_id,
+                active_opacity,
+                active_blend,
+                self.render_mode,
+                comp_ts,
+            );
+            if profiling_active && n > 0 {
+                ts_mask |= 1;
+            }
+            n
+        } else {
+            0
+        };
 
         // Lazy mipmap pyramid update: ONLY regenerate when viewport actually minifies (`eff_scale < 0.88`),
         // avoiding wasted full-4K mip dispatches while painting zoomed-in at 120 Hz!
-        if eff_scale < 0.88 {
+        let mut mip_updated = false;
+        if eff_scale < 0.88 && self.compositor.is_mipmaps_dirty() {
+            let enc = encoder.get_or_insert_with(|| {
+                self.gpu
+                    .device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("watercolor_frame_encoder"),
+                    })
+            });
             let mip_ts = self.gpu.timestamp_query_ref(2, 3);
-            if self.compositor.ensure_mipmaps_fresh_with_timestamps(
+            mip_updated = self.compositor.ensure_mipmaps_fresh_with_timestamps(
                 &self.gpu.queue,
-                &mut encoder,
+                enc,
                 mip_ts,
-            ) && profiling_active
-            {
+            );
+            if mip_updated && profiling_active {
                 ts_mask |= 2;
             }
         }
 
-        // 5. Present O(1) viewport quad if attached to a live `CAMetalLayer` surface.
+        if dirty_dispatched > 0 || mip_updated {
+            self.surface_dirty = true;
+        }
+
+        // 5. Present O(1) viewport quad ONLY when `surface_dirty` or swapchain needs reconfigure!
+        //    When idle (dry canvas, no camera/theme/mode changes, no dirty tiles), this skips
+        //    CommandEncoder creation, CAMetalLayer drawable acquisition, full-screen quad shading,
+        //    and queue.submit() completely (0 GPU work at idle 120 Hz CVDisplayLink!).
         let mut acquired_frame: Option<wgpu::SurfaceTexture> = None;
         let vp_ts_enabled = profiling_active;
         let (cw, ch) = self.layers.active().medium.tile_pool().canvas_dims();
         if let Some(ctx) = self.gpu.surface_ctx.as_mut() {
-            if ctx.needs_reconfigure {
-                ctx.surface.configure(&self.gpu.device, &ctx.config);
-                ctx.needs_reconfigure = false;
-            }
-            match ctx.surface.get_current_texture() {
-                wgpu::CurrentSurfaceTexture::Success(tex) => {
-                    acquired_frame = Some(tex);
-                }
-                wgpu::CurrentSurfaceTexture::Suboptimal(tex) => {
-                    ctx.needs_reconfigure = true;
-                    acquired_frame = Some(tex);
-                }
-                wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+            if self.surface_dirty || ctx.needs_reconfigure {
+                if ctx.needs_reconfigure {
                     ctx.surface.configure(&self.gpu.device, &ctx.config);
                     ctx.needs_reconfigure = false;
                 }
-                wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {}
-                wgpu::CurrentSurfaceTexture::Validation => {
-                    log::warn!("wgpu surface validation warning during get_current_texture");
+                match ctx.surface.get_current_texture() {
+                    wgpu::CurrentSurfaceTexture::Success(tex) => {
+                        acquired_frame = Some(tex);
+                        self.surface_dirty = false;
+                    }
+                    wgpu::CurrentSurfaceTexture::Suboptimal(tex) => {
+                        ctx.needs_reconfigure = true;
+                        acquired_frame = Some(tex);
+                        self.surface_dirty = true;
+                    }
+                    wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                        ctx.surface.configure(&self.gpu.device, &ctx.config);
+                        ctx.needs_reconfigure = false;
+                        self.surface_dirty = true;
+                    }
+                    wgpu::CurrentSurfaceTexture::Timeout
+                    | wgpu::CurrentSurfaceTexture::Occluded => {
+                        self.surface_dirty = true;
+                    }
+                    wgpu::CurrentSurfaceTexture::Validation => {
+                        log::warn!("wgpu surface validation warning during get_current_texture");
+                        self.surface_dirty = true;
+                    }
+                }
+
+                if let Some(frame) = acquired_frame.as_ref() {
+                    let enc = encoder.get_or_insert_with(|| {
+                        self.gpu
+                            .device
+                            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                                label: Some("watercolor_frame_encoder"),
+                            })
+                    });
+                    let view = frame
+                        .texture
+                        .create_view(&wgpu::TextureViewDescriptor::default());
+                    let is_premultiplied =
+                        ctx.config.alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied;
+                    let vp_ts = if vp_ts_enabled {
+                        self.gpu
+                            .profiler
+                            .as_ref()
+                            .map(|p| (&p.query_set, 4u32, 5u32))
+                    } else {
+                        None
+                    };
+                    self.viewport_renderer.render_to_view_configured(
+                        &self.gpu.queue,
+                        enc,
+                        &view,
+                        ctx.config.width,
+                        ctx.config.height,
+                        cw,
+                        ch,
+                        self.viewport,
+                        self.config.scale_factor,
+                        self.studio_theme,
+                        false,
+                        false,
+                        ctx.surface_supports_transparent_desk,
+                        is_premultiplied,
+                        self.display_color_space,
+                        true,
+                        // Live studio view: show the masking-fluid film (ADR-0009).
+                        true,
+                        vp_ts,
+                    );
+                    if vp_ts_enabled {
+                        ts_mask |= 4;
+                    }
                 }
             }
+        } else {
+            self.surface_dirty = false;
+        }
 
-            if let Some(frame) = acquired_frame.as_ref() {
-                let view = frame
-                    .texture
-                    .create_view(&wgpu::TextureViewDescriptor::default());
-                let is_premultiplied =
-                    ctx.config.alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied;
-                let vp_ts = if vp_ts_enabled {
-                    self.gpu
-                        .profiler
-                        .as_ref()
-                        .map(|p| (&p.query_set, 4u32, 5u32))
-                } else {
-                    None
-                };
-                self.viewport_renderer.render_to_view_configured(
-                    &self.gpu.queue,
-                    &mut encoder,
-                    &view,
-                    ctx.config.width,
-                    ctx.config.height,
-                    cw,
-                    ch,
-                    self.viewport,
-                    self.config.scale_factor,
-                    self.studio_theme,
-                    false,
-                    false,
-                    ctx.surface_supports_transparent_desk,
-                    is_premultiplied,
-                    self.display_color_space,
-                    true,
-                    // Live studio view: show the masking-fluid film (ADR-0009).
-                    true,
-                    vp_ts,
-                );
-                if vp_ts_enabled {
-                    ts_mask |= 4;
-                }
+        if let Some(mut enc) = encoder {
+            let ts_slot = self.gpu.encode_timestamp_resolve(&mut enc, ts_mask);
+            self.gpu.queue.submit(Some(enc.finish()));
+            if let Some(slot_idx) = readback_slot {
+                self.layers.active_mut().medium.arm_stats_readback(slot_idx);
             }
-        }
-
-        let ts_slot = self.gpu.encode_timestamp_resolve(&mut encoder, ts_mask);
-
-        self.gpu.queue.submit(Some(encoder.finish()));
-
-        if let Some(slot_idx) = readback_slot {
-            self.layers.active_mut().medium.arm_stats_readback(slot_idx);
-        }
-        if let Some(slot_idx) = ts_slot {
-            self.gpu.arm_timestamp_slot(slot_idx);
-        }
-        if let Some(frame) = acquired_frame {
-            self.gpu.queue.present(frame);
+            if let Some(slot_idx) = ts_slot {
+                self.gpu.arm_timestamp_slot(slot_idx);
+            }
+            if let Some(frame) = acquired_frame {
+                self.gpu.queue.present(frame);
+            }
         }
 
         let elapsed_ms = frame_start.elapsed().as_secs_f32() * 1000.0;
@@ -585,6 +728,23 @@ impl WatercolorEngine {
         self.render_offscreen_rgba8_with_space(out_width, out_height, true, DisplayColorSpace::Srgb)
     }
 
+    /// Render the canvas directly into a caller-owned reusable RGBA8 sRGB buffer (used by
+    /// time-lapse export to avoid allocating a fresh RGBA8 `Vec<u8>` on every frame).
+    pub(crate) fn render_to_rgba8_srgb_into(
+        &mut self,
+        out_width: u32,
+        out_height: u32,
+        out: &mut Vec<u8>,
+    ) -> Result<(), EngineError> {
+        self.render_offscreen_rgba8_with_space_into(
+            out_width,
+            out_height,
+            true,
+            DisplayColorSpace::Srgb,
+            out,
+        )
+    }
+
     /// Render the full studio viewport (desk surround, safe-inset framing, scale-invariant shadows,
     /// and trilinear mipmapped cotton sheet) offscreen into Display P3 RGBA8 bytes.
     pub fn render_viewport_rgba8_display_p3(
@@ -622,6 +782,25 @@ impl WatercolorEngine {
         direct_canvas_mode: bool,
         color_space: DisplayColorSpace,
     ) -> Result<Vec<u8>, EngineError> {
+        let mut out = Vec::new();
+        self.render_offscreen_rgba8_with_space_into(
+            out_width,
+            out_height,
+            direct_canvas_mode,
+            color_space,
+            &mut out,
+        )?;
+        Ok(out)
+    }
+
+    fn render_offscreen_rgba8_with_space_into(
+        &mut self,
+        out_width: u32,
+        out_height: u32,
+        direct_canvas_mode: bool,
+        color_space: DisplayColorSpace,
+        out: &mut Vec<u8>,
+    ) -> Result<(), EngineError> {
         let w = out_width.max(1);
         let h = out_height.max(1);
 
@@ -654,28 +833,57 @@ impl WatercolorEngine {
         self.compositor
             .ensure_mipmaps_fresh(&self.gpu.queue, &mut encoder);
 
-        let target_tex = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("offscreen_export_rgba8_srgb"),
-            size: wgpu::Extent3d {
+        let unpadded_bpr = w * 4;
+        let needs_alloc = self
+            .offscreen_rgba8_scratch
+            .as_ref()
+            .is_none_or(|s| s.width != w || s.height != h);
+        if needs_alloc {
+            let target_tex = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("offscreen_export_rgba8_srgb"),
+                size: wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            });
+            let target_view = target_tex.create_view(&wgpu::TextureViewDescriptor::default());
+            let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+            let padded_bpr = unpadded_bpr.div_ceil(align) * align;
+            let buf_size = (padded_bpr as u64) * (h as u64);
+            let staging = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("offscreen_export_readback"),
+                size: buf_size,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            self.offscreen_rgba8_scratch = Some(OffscreenRgba8Scratch {
                 width: w,
                 height: h,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8UnormSrgb,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        });
-        let target_view = target_tex.create_view(&wgpu::TextureViewDescriptor::default());
+                padded_bpr,
+                target_tex,
+                target_view,
+                staging,
+            });
+        }
+        let scratch = self
+            .offscreen_rgba8_scratch
+            .as_ref()
+            .expect("offscreen_rgba8_scratch initialized above");
+        let padded_bpr = scratch.padded_bpr;
 
         let (cw, ch) = self.active_layer().medium.tile_pool().canvas_dims();
         self.viewport_renderer.render_to_view_configured(
             &self.gpu.queue,
             &mut encoder,
-            &target_view,
+            &scratch.target_view,
             w,
             h,
             cw,
@@ -694,27 +902,15 @@ impl WatercolorEngine {
             None,
         );
 
-        let unpadded_bpr = w * 4;
-        let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-        let padded_bpr = unpadded_bpr.div_ceil(align) * align;
-        let buf_size = (padded_bpr as u64) * (h as u64);
-
-        let staging = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("offscreen_export_readback"),
-            size: buf_size,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
-                texture: &target_tex,
+                texture: &scratch.target_tex,
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
             wgpu::TexelCopyBufferInfo {
-                buffer: &staging,
+                buffer: &scratch.staging,
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(padded_bpr),
@@ -730,16 +926,24 @@ impl WatercolorEngine {
 
         self.gpu.queue.submit(Some(encoder.finish()));
 
-        let res = read_buffer_blocking(&self.gpu.device, &staging, "offscreen_rgba8", |mapped| {
-            let mut out = vec![0u8; (w as usize) * (h as usize) * 4];
-            for row in 0..h as usize {
-                let src_start = row * padded_bpr as usize;
-                let dst_start = row * unpadded_bpr as usize;
-                out[dst_start..dst_start + unpadded_bpr as usize]
-                    .copy_from_slice(&mapped[src_start..src_start + unpadded_bpr as usize]);
-            }
-            Ok(out)
-        });
+        let expected_len = (w as usize) * (h as usize) * 4;
+        if out.len() != expected_len {
+            out.resize(expected_len, 0);
+        }
+        let res = read_buffer_blocking(
+            &self.gpu.device,
+            &scratch.staging,
+            "offscreen_rgba8",
+            |mapped| {
+                for row in 0..h as usize {
+                    let src_start = row * padded_bpr as usize;
+                    let dst_start = row * unpadded_bpr as usize;
+                    out[dst_start..dst_start + unpadded_bpr as usize]
+                        .copy_from_slice(&mapped[src_start..src_start + unpadded_bpr as usize]);
+                }
+                Ok(())
+            },
+        );
         if let Err(ref err) = res {
             self.record_gpu_error(err.to_string());
         }
@@ -754,6 +958,22 @@ impl WatercolorEngine {
         width: u32,
         height: u32,
     ) -> Result<Vec<u8>, EngineError> {
+        let out_w = width.clamp(64, 512);
+        let out_h = height.clamp(24, 256);
+        let mut rgba = vec![0u8; (out_w as usize) * (out_h as usize) * 4];
+        self.render_brush_preview_rgba8_into(tool, width, height, &mut rgba)?;
+        Ok(rgba)
+    }
+
+    /// Render a real-media GPU stroke preview strip directly into `dst` (eliminating extra
+    /// intermediate `Vec<u8>` copies across FFI).
+    pub fn render_brush_preview_rgba8_into(
+        &self,
+        tool: ToolKind,
+        width: u32,
+        height: u32,
+        dst: &mut [u8],
+    ) -> Result<(), EngineError> {
         let out_w = width.clamp(64, 512);
         let out_h = height.clamp(24, 256);
 
@@ -1378,7 +1598,7 @@ impl WatercolorEngine {
             medium,
         });
         self.compositor
-            .finish_standalone_preview_rgba8(&self.gpu.device, out_w, out_h)
+            .finish_standalone_preview_rgba8_into(&self.gpu.device, out_w, out_h, dst)
     }
 
     pub fn telemetry(&self) -> EngineTelemetry {

@@ -1,5 +1,7 @@
 //! Static pigment catalog metadata, physical canvas sampling, and HUD telemetry FFI entry points.
 
+use std::sync::OnceLock;
+
 use engine_core::{linear_p3_encode_transfer, PigmentCatalog};
 
 use crate::convert::{default_dry_telemetry, sanitize_f32, write_utf8_fixed};
@@ -17,7 +19,8 @@ pub extern "C" fn engine_get_pigment_meta(index: u32) -> AvppPigmentMetaC {
         "engine_get_pigment_meta",
         AvppPigmentMetaC::default(),
         || {
-            let catalog = PigmentCatalog::v1_full();
+            static PIGMENT_CATALOG: OnceLock<PigmentCatalog> = OnceLock::new();
+            let catalog = PIGMENT_CATALOG.get_or_init(PigmentCatalog::v1_full);
             let all = catalog.all_pigments();
             let Some(profile) = all.get(index as usize) else {
                 set_last_error(
