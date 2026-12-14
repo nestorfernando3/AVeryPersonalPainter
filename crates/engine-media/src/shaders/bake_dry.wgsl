@@ -101,21 +101,24 @@ fn take_wet_bank(bank: u32, slot: u32, lx: u32, ly: u32) -> vec4<f32> {
         return vec4<f32>(0.0);
     }
     let idx = full_tile_u32_idx(slot, lx, ly);
-    var v = vec4<f32>(0.0);
+    var words = vec2<u32>(0u, 0u);
     if (bank == 0u) {
-        v = max(unpack_rgba16f(vec2<u32>(wet_conc0[idx], wet_conc0[idx + 1u])), vec4<f32>(0.0));
-        wet_conc0[idx] = 0u; wet_conc0[idx + 1u] = 0u;
+        words = vec2<u32>(wet_conc0[idx], wet_conc0[idx + 1u]);
+        if ((words.x | words.y) != 0u) { wet_conc0[idx] = 0u; wet_conc0[idx + 1u] = 0u; }
     } else if (bank == 1u) {
-        v = max(unpack_rgba16f(vec2<u32>(wet_conc1[idx], wet_conc1[idx + 1u])), vec4<f32>(0.0));
-        wet_conc1[idx] = 0u; wet_conc1[idx + 1u] = 0u;
+        words = vec2<u32>(wet_conc1[idx], wet_conc1[idx + 1u]);
+        if ((words.x | words.y) != 0u) { wet_conc1[idx] = 0u; wet_conc1[idx + 1u] = 0u; }
     } else if (bank == 2u) {
-        v = max(unpack_rgba16f(vec2<u32>(wet_conc2[idx], wet_conc2[idx + 1u])), vec4<f32>(0.0));
-        wet_conc2[idx] = 0u; wet_conc2[idx + 1u] = 0u;
+        words = vec2<u32>(wet_conc2[idx], wet_conc2[idx + 1u]);
+        if ((words.x | words.y) != 0u) { wet_conc2[idx] = 0u; wet_conc2[idx + 1u] = 0u; }
     } else {
-        v = max(unpack_rgba16f(vec2<u32>(wet_conc3[idx], wet_conc3[idx + 1u])), vec4<f32>(0.0));
-        wet_conc3[idx] = 0u; wet_conc3[idx + 1u] = 0u;
+        words = vec2<u32>(wet_conc3[idx], wet_conc3[idx + 1u]);
+        if ((words.x | words.y) != 0u) { wet_conc3[idx] = 0u; wet_conc3[idx + 1u] = 0u; }
     }
-    return v;
+    if ((words.x | words.y) == 0u) {
+        return vec4<f32>(0.0);
+    }
+    return max(unpack_rgba16f(words), vec4<f32>(0.0));
 }
 
 fn read_settled_bank(bank: u32, slot: u32, lx: u32, ly: u32) -> vec4<f32> {
@@ -123,10 +126,15 @@ fn read_settled_bank(bank: u32, slot: u32, lx: u32, ly: u32) -> vec4<f32> {
         return vec4<f32>(0.0);
     }
     let idx = full_tile_u32_idx(slot, lx, ly);
-    if (bank == 0u) { return max(unpack_rgba16f(vec2<u32>(settled_conc0[idx], settled_conc0[idx + 1u])), vec4<f32>(0.0)); }
-    if (bank == 1u) { return max(unpack_rgba16f(vec2<u32>(settled_conc1[idx], settled_conc1[idx + 1u])), vec4<f32>(0.0)); }
-    if (bank == 2u) { return max(unpack_rgba16f(vec2<u32>(settled_conc2[idx], settled_conc2[idx + 1u])), vec4<f32>(0.0)); }
-    return max(unpack_rgba16f(vec2<u32>(settled_conc3[idx], settled_conc3[idx + 1u])), vec4<f32>(0.0));
+    var words = vec2<u32>(0u, 0u);
+    if (bank == 0u) { words = vec2<u32>(settled_conc0[idx], settled_conc0[idx + 1u]); }
+    else if (bank == 1u) { words = vec2<u32>(settled_conc1[idx], settled_conc1[idx + 1u]); }
+    else if (bank == 2u) { words = vec2<u32>(settled_conc2[idx], settled_conc2[idx + 1u]); }
+    else { words = vec2<u32>(settled_conc3[idx], settled_conc3[idx + 1u]); }
+    if ((words.x | words.y) == 0u) {
+        return vec4<f32>(0.0);
+    }
+    return max(unpack_rgba16f(words), vec4<f32>(0.0));
 }
 
 fn write_settled_bank(bank: u32, slot: u32, lx: u32, ly: u32, v: vec4<f32>) {
@@ -208,6 +216,9 @@ fn bake_dry_tiles(
     if (valid) {
         let lx = gid.x;
         let ly = gid.y;
+        let has_mask = (sim.drying_mode & SIM_FLAG_HAS_MASK) != 0u;
+        let consolidate_all = (sim.drying_mode & DRYING_MODE_MASK) == DRYING_CONSOLIDATE_ALL;
+        let needs_init = (entry.flags & TILE_FLAG_DRY_RT_NEEDS_INIT) != 0u;
 
         // Zero true-f32 fluid water slab for the retiring/baked tile so no stale water survives.
         if (entry.fluid_full_slot != UNALLOCATED_SLOT) {
@@ -217,18 +228,6 @@ fn bake_dry_tiles(
         let slab_idx = (entry.dry_rt_slot >> 24u) & 0xFFu;
         let local_slot = entry.dry_rt_slot & 0x00FFFFFFu;
         let dry_base = dry_rt_u32_idx(local_slot, lx, ly);
-
-        var dry_bottom = identity_spectral_pair();
-        if ((entry.flags & TILE_FLAG_DRY_RT_NEEDS_INIT) == 0u) {
-            dry_bottom = read_dry_rt_pair(slab_idx, dry_base);
-        }
-
-        // Detect whether this pixel already carries a previously-baked fixed glaze in `dry_RT`.
-        let min_t_lo = min(min(dry_bottom.t_lo.x, dry_bottom.t_lo.y), min(dry_bottom.t_lo.z, dry_bottom.t_lo.w));
-        let min_t_hi = min(min(dry_bottom.t_hi.x, dry_bottom.t_hi.y), min(dry_bottom.t_hi.z, dry_bottom.t_hi.w));
-        let prior_baked = smoothstep(0.015, 0.08, 1.0 - min(min_t_lo, min_t_hi));
-
-        let consolidate_all = sim.drying_mode == DRYING_CONSOLIDATE_ALL;
 
         // Separate freshly-arriving suspended pigment (`w0..3`) from previously-settled (`s0..3`).
         let w0 = take_wet_bank(0u, entry.wet_conc_slots.x, lx, ly);
@@ -241,75 +240,90 @@ fn bake_dry_tiles(
         let s2 = read_settled_bank(2u, entry.settled_slots.z, lx, ly);
         let s3 = read_settled_bank(3u, entry.settled_slots.w, lx, ly);
 
-        let st0 = bank_stain_vec(0u);
-        let st1 = bank_stain_vec(1u);
-        let st2 = bank_stain_vec(2u);
-        let st3 = bank_stain_vec(3u);
+        let has_any_pigment = any((w0 + w1 + w2 + w3 + s0 + s1 + s2 + s3) > vec4<f32>(0.0));
+        if (!has_any_pigment) {
+            // Blank pixel: initialize fresh DryRt slots to identity directly; leave existing DryRt untouched!
+            if (needs_init) {
+                write_dry_rt_pair(slab_idx, dry_base, identity_spectral_pair());
+            }
+        } else {
+            var dry_bottom = identity_spectral_pair();
+            var prior_baked = 0.0;
+            if (!needs_init) {
+                dry_bottom = read_dry_rt_pair(slab_idx, dry_base);
+                let min_t_lo = min(min(dry_bottom.t_lo.x, dry_bottom.t_lo.y), min(dry_bottom.t_lo.z, dry_bottom.t_lo.w));
+                let min_t_hi = min(min(dry_bottom.t_hi.x, dry_bottom.t_hi.y), min(dry_bottom.t_hi.z, dry_bottom.t_hi.w));
+                prior_baked = smoothstep(0.015, 0.08, 1.0 - min(min_t_lo, min_t_hi));
+            }
 
-        var sealed = false;
-        if (entry.mask_slot != UNALLOCATED_SLOT) {
-            let mw = mask_buf[mask_tile_word_idx(entry.mask_slot, lx, ly)];
-            sealed = unpack_mask_byte(mw, lx) >= MASK_SEAL_THRESHOLD;
-        }
-        // Under normal drying (`!consolidate_all`), latex-sealed pixels never re-enter a
-        // wet/dry cycle (ADR-0009): keep `fix = 0` so `dry_RT` stays bit-exact and any wet
-        // pigment already present before masking transfers to `settled_conc` without loss.
-        // Under full consolidation (`DRYING_CONSOLIDATE_ALL`), 100% of `w + s` must fold
-        // into `dry_RT` before the caller clears `settled_slots`.
-        let skip_bake = sealed && !consolidate_all;
+            let st0 = bank_stain_vec(0u);
+            let st1 = bank_stain_vec(1u);
+            let st2 = bank_stain_vec(2u);
+            let st3 = bank_stain_vec(3u);
 
-        var fix0 = vec4<f32>(0.0);
-        var fix1 = vec4<f32>(0.0);
-        var fix2 = vec4<f32>(0.0);
-        var fix3 = vec4<f32>(0.0);
-        if (!skip_bake) {
-            fix0 = w0 * bank_new_fixed_frac(st0, consolidate_all) + s0 * bank_settled_fixed_frac(st0, prior_baked, consolidate_all);
-            fix1 = w1 * bank_new_fixed_frac(st1, consolidate_all) + s1 * bank_settled_fixed_frac(st1, prior_baked, consolidate_all);
-            fix2 = w2 * bank_new_fixed_frac(st2, consolidate_all) + s2 * bank_settled_fixed_frac(st2, prior_baked, consolidate_all);
-            fix3 = w3 * bank_new_fixed_frac(st3, consolidate_all) + s3 * bank_settled_fixed_frac(st3, prior_baked, consolidate_all);
-        }
+            var sealed = false;
+            if (has_mask && entry.mask_slot != UNALLOCATED_SLOT) {
+                let mw = mask_buf[mask_tile_word_idx(entry.mask_slot, lx, ly)];
+                sealed = unpack_mask_byte(mw, lx) >= MASK_SEAL_THRESHOLD;
+            }
+            // Under normal drying (`!consolidate_all`), latex-sealed pixels never re-enter a
+            // wet/dry cycle (ADR-0009): keep `fix = 0` so `dry_RT` stays bit-exact and any wet
+            // pigment already present before masking transfers to `settled_conc` without loss.
+            // Under full consolidation (`DRYING_CONSOLIDATE_ALL`), 100% of `w + s` must fold
+            // into `dry_RT` before the caller clears `settled_slots`.
+            let skip_bake = sealed && !consolidate_all;
 
-        // Leave sealed pixels bit-exact whenever nothing is being consolidated into `dry_RT`;
-        // still initialize freshly-allocated dry slots to clean paper (identity pair).
-        let has_fix = any((fix0 + fix1 + fix2 + fix3) > vec4<f32>(0.0));
-        if (!sealed || has_fix) {
-            let fixed_layer = km_layer_from_conc16(fix0, fix1, fix2, fix3, pigments);
-            let dry_composed = kubelka_compose_8(dry_bottom, fixed_layer);
-            write_dry_rt_pair(slab_idx, dry_base, dry_composed);
-        } else if ((entry.flags & TILE_FLAG_DRY_RT_NEEDS_INIT) != 0u) {
-            // Fresh dry slot: initialize the sealed pixel to clean paper (identity pair).
-            write_dry_rt_pair(slab_idx, dry_base, dry_bottom);
-        }
+            var fix0 = vec4<f32>(0.0);
+            var fix1 = vec4<f32>(0.0);
+            var fix2 = vec4<f32>(0.0);
+            var fix3 = vec4<f32>(0.0);
+            if (!skip_bake) {
+                fix0 = w0 * bank_new_fixed_frac(st0, consolidate_all) + s0 * bank_settled_fixed_frac(st0, prior_baked, consolidate_all);
+                fix1 = w1 * bank_new_fixed_frac(st1, consolidate_all) + s1 * bank_settled_fixed_frac(st1, prior_baked, consolidate_all);
+                fix2 = w2 * bank_new_fixed_frac(st2, consolidate_all) + s2 * bank_settled_fixed_frac(st2, prior_baked, consolidate_all);
+                fix3 = w3 * bank_new_fixed_frac(st3, consolidate_all) + s3 * bank_settled_fixed_frac(st3, prior_baked, consolidate_all);
+            }
 
-        var rem0 = max((w0 + s0) - fix0, vec4<f32>(0.0));
-        var rem1 = max((w1 + s1) - fix1, vec4<f32>(0.0));
-        var rem2 = max((w2 + s2) - fix2, vec4<f32>(0.0));
-        var rem3 = max((w3 + s3) - fix3, vec4<f32>(0.0));
-        rem0 = select(rem0, vec4<f32>(0.0), rem0 < vec4<f32>(1e-4));
-        rem1 = select(rem1, vec4<f32>(0.0), rem1 < vec4<f32>(1e-4));
-        rem2 = select(rem2, vec4<f32>(0.0), rem2 < vec4<f32>(1e-4));
-        rem3 = select(rem3, vec4<f32>(0.0), rem3 < vec4<f32>(1e-4));
+            // Skip redundant KM evaluation & 32-byte DryRt write whenever `fix == 0` on existing tiles!
+            let has_fix = any((fix0 + fix1 + fix2 + fix3) > vec4<f32>(0.0));
+            if (has_fix) {
+                let fixed_layer = km_layer_from_conc16(fix0, fix1, fix2, fix3, pigments);
+                let dry_composed = kubelka_compose_8(dry_bottom, fixed_layer);
+                write_dry_rt_pair(slab_idx, dry_base, dry_composed);
+            } else if (needs_init) {
+                write_dry_rt_pair(slab_idx, dry_base, dry_bottom);
+            }
 
-        write_settled_bank(0u, entry.settled_slots.x, lx, ly, rem0);
-        write_settled_bank(1u, entry.settled_slots.y, lx, ly, rem1);
-        write_settled_bank(2u, entry.settled_slots.z, lx, ly, rem2);
-        write_settled_bank(3u, entry.settled_slots.w, lx, ly, rem3);
+            var rem0 = max((w0 + s0) - fix0, vec4<f32>(0.0));
+            var rem1 = max((w1 + s1) - fix1, vec4<f32>(0.0));
+            var rem2 = max((w2 + s2) - fix2, vec4<f32>(0.0));
+            var rem3 = max((w3 + s3) - fix3, vec4<f32>(0.0));
+            rem0 = select(rem0, vec4<f32>(0.0), rem0 < vec4<f32>(1e-4));
+            rem1 = select(rem1, vec4<f32>(0.0), rem1 < vec4<f32>(1e-4));
+            rem2 = select(rem2, vec4<f32>(0.0), rem2 < vec4<f32>(1e-4));
+            rem3 = select(rem3, vec4<f32>(0.0), rem3 < vec4<f32>(1e-4));
 
-        var local_nonempty = 0u;
-        if (entry.settled_slots.x != UNALLOCATED_SLOT && (rem0.x + rem0.y + rem0.z + rem0.w > 0.0)) {
-            local_nonempty |= 1u << 0u;
-        }
-        if (entry.settled_slots.y != UNALLOCATED_SLOT && (rem1.x + rem1.y + rem1.z + rem1.w > 0.0)) {
-            local_nonempty |= 1u << 1u;
-        }
-        if (entry.settled_slots.z != UNALLOCATED_SLOT && (rem2.x + rem2.y + rem2.z + rem2.w > 0.0)) {
-            local_nonempty |= 1u << 2u;
-        }
-        if (entry.settled_slots.w != UNALLOCATED_SLOT && (rem3.x + rem3.y + rem3.z + rem3.w > 0.0)) {
-            local_nonempty |= 1u << 3u;
-        }
-        if (local_nonempty != 0u) {
-            atomicOr(&wg_settled_nonempty, local_nonempty);
+            if (any(rem0 != s0)) { write_settled_bank(0u, entry.settled_slots.x, lx, ly, rem0); }
+            if (any(rem1 != s1)) { write_settled_bank(1u, entry.settled_slots.y, lx, ly, rem1); }
+            if (any(rem2 != s2)) { write_settled_bank(2u, entry.settled_slots.z, lx, ly, rem2); }
+            if (any(rem3 != s3)) { write_settled_bank(3u, entry.settled_slots.w, lx, ly, rem3); }
+
+            var local_nonempty = 0u;
+            if (entry.settled_slots.x != UNALLOCATED_SLOT && (rem0.x + rem0.y + rem0.z + rem0.w > 0.0)) {
+                local_nonempty |= 1u << 0u;
+            }
+            if (entry.settled_slots.y != UNALLOCATED_SLOT && (rem1.x + rem1.y + rem1.z + rem1.w > 0.0)) {
+                local_nonempty |= 1u << 1u;
+            }
+            if (entry.settled_slots.z != UNALLOCATED_SLOT && (rem2.x + rem2.y + rem2.z + rem2.w > 0.0)) {
+                local_nonempty |= 1u << 2u;
+            }
+            if (entry.settled_slots.w != UNALLOCATED_SLOT && (rem3.x + rem3.y + rem3.z + rem3.w > 0.0)) {
+                local_nonempty |= 1u << 3u;
+            }
+            if (local_nonempty != 0u) {
+                atomicOr(&wg_settled_nonempty, local_nonempty);
+            }
         }
         if (tid == 0u) {
             var checked = 0u;

@@ -41,15 +41,14 @@ struct GraphiteDabUniform {
 @group(0) @binding(2) var<uniform> dab_u: GraphiteDabUniform;
 
 @group(0) @binding(3) var<storage, read> tile_table: array<TileEntry>;
-@group(0) @binding(4) var<storage, read> dab_tiles: array<u32>;
-@group(0) @binding(5) var<storage, read_write> graphite: array<u32>;
+@group(0) @binding(4) var<storage, read_write> graphite: array<u32>;
 
-@group(0) @binding(6) var paper_height_tex: texture_2d<f32>;
-@group(0) @binding(7) var paper_aux_tex: texture_2d<f32>;
-@group(0) @binding(8) var paper_sampler: sampler;
-@group(0) @binding(9) var paper_macro_tex: texture_2d<f32>;
+@group(0) @binding(5) var paper_height_tex: texture_2d<f32>;
+@group(0) @binding(6) var paper_aux_tex: texture_2d<f32>;
+@group(0) @binding(7) var paper_sampler: sampler;
+@group(0) @binding(8) var paper_macro_tex: texture_2d<f32>;
 // Masking-fluid reserve (`R8x4` packed, ADR-0009), written only by `apply_mask_dab`.
-@group(0) @binding(10) var<storage, read_write> mask_buf: array<u32>;
+@group(0) @binding(9) var<storage, read_write> mask_buf: array<u32>;
 
 @compute @workgroup_size(8, 8, 1)
 fn apply_graphite_dab(@builtin(global_invocation_id) gid: vec3<u32>) {

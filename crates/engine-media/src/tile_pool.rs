@@ -3,13 +3,136 @@
 //! (16 active pigments), sparse insoluble graphite `RG16F`, and batched GPU<->CPU
 //! tile staging for CoW LZ4 Undo/Redo and `.avpp` persistence (ADR-0004/0005/0006).
 
-use std::collections::HashSet;
-
 use bytemuck::{Pod, Zeroable};
 use engine_core::{HALF_TILE_SIZE, MAX_PIGMENT_SLOTS, MAX_SLOT_BANKS, TILE_SIZE};
 use half::f16;
 
 use crate::{tile_grid_dims, TileChannelFamily, TileCoord};
+
+/// Compact inline bitset for sparse tile indices (`0..4096`, 512 bytes, zero heap allocation).
+/// Iterating set bits yields tile indices in strictly ascending order with no sorting required.
+#[derive(Clone, Debug)]
+pub(crate) struct TileBitset {
+    words: [u64; 64],
+    count: u32,
+}
+
+impl Default for TileBitset {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TileBitset {
+    #[inline]
+    pub const fn new() -> Self {
+        Self {
+            words: [0u64; 64],
+            count: 0,
+        }
+    }
+
+    #[inline]
+    pub fn clear(&mut self) {
+        if self.count != 0 {
+            self.words = [0u64; 64];
+            self.count = 0;
+        }
+    }
+
+    #[inline]
+    pub const fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    #[inline]
+    pub const fn len(&self) -> usize {
+        self.count as usize
+    }
+
+    #[inline]
+    pub fn contains(&self, idx: u32) -> bool {
+        let w = (idx as usize) >> 6;
+        if w >= self.words.len() {
+            return false;
+        }
+        ((self.words[w] >> (idx & 63)) & 1) != 0
+    }
+
+    #[inline]
+    pub fn insert(&mut self, idx: u32) -> bool {
+        let w = (idx as usize) >> 6;
+        if w >= self.words.len() {
+            return false;
+        }
+        let bit = 1u64 << (idx & 63);
+        let prev = self.words[w];
+        if (prev & bit) != 0 {
+            return false;
+        }
+        self.words[w] = prev | bit;
+        self.count += 1;
+        true
+    }
+
+    #[inline]
+    pub fn remove(&mut self, idx: u32) -> bool {
+        let w = (idx as usize) >> 6;
+        if w >= self.words.len() {
+            return false;
+        }
+        let bit = 1u64 << (idx & 63);
+        let prev = self.words[w];
+        if (prev & bit) == 0 {
+            return false;
+        }
+        self.words[w] = prev & !bit;
+        self.count -= 1;
+        true
+    }
+
+    #[inline]
+    pub fn fill_range(&mut self, total: u32) {
+        let clamped = total.min((self.words.len() * 64) as u32);
+        let full_words = (clamped as usize) >> 6;
+        let rem_bits = clamped & 63;
+        for w in &mut self.words[..full_words] {
+            *w = u64::MAX;
+        }
+        if rem_bits != 0 {
+            self.words[full_words] = (1u64 << rem_bits) - 1;
+            for w in &mut self.words[full_words + 1..] {
+                *w = 0;
+            }
+        } else {
+            for w in &mut self.words[full_words..] {
+                *w = 0;
+            }
+        }
+        self.count = clamped;
+    }
+
+    #[inline]
+    pub fn drain_each<F: FnMut(u32)>(&mut self, mut f: F) {
+        if self.count == 0 {
+            return;
+        }
+        for (w_idx, slot) in self.words.iter_mut().enumerate() {
+            let mut word = *slot;
+            if word == 0 {
+                continue;
+            }
+            *slot = 0;
+            let base = (w_idx as u32) << 6;
+            while word != 0 {
+                let tz = word.trailing_zeros();
+                f(base + tz);
+                word &= word - 1;
+            }
+        }
+        self.count = 0;
+    }
+}
 
 /// Sentinel value indicating an unallocated tile channel slot.
 pub const UNALLOCATED_SLOT: u32 = 0xFFFF_FFFF;
@@ -477,6 +600,10 @@ impl SingleSlabPool {
         self.capacity as u64 * self.tile_bytes
     }
 
+    pub fn capacity(&self) -> u32 {
+        self.capacity
+    }
+
     pub fn live_tiles(&self) -> u32 {
         self.next_fresh.saturating_sub(self.free_list.len() as u32)
     }
@@ -695,6 +822,10 @@ impl PingPongSlabPool {
         2 * self.capacity as u64 * self.tile_bytes
     }
 
+    pub fn capacity(&self) -> u32 {
+        self.capacity
+    }
+
     pub fn live_tiles(&self) -> u32 {
         self.next_fresh.saturating_sub(self.free_list.len() as u32)
     }
@@ -703,21 +834,31 @@ impl PingPongSlabPool {
 /// Multi-slab storage pool for 128 KiB `DryRt` tiles (up to 4 slabs × 128 MiB = 4096 tiles in 4K).
 pub struct DryRtMultiSlabPool {
     slabs: [Option<SingleSlabPool>; MAX_DRY_RT_SLABS],
-    dummy_buffers: [wgpu::Buffer; MAX_DRY_RT_SLABS],
+    /// Single 64-byte dummy buffer shared across all unallocated `DryRt` slab bindings
+    /// (every compute pass binds all 4 `DryRt` slabs with identical access mode).
+    dummy_buffer: wgpu::Buffer,
+    max_total_tiles: u32,
 }
 
 impl DryRtMultiSlabPool {
     pub fn new(device: &wgpu::Device) -> Self {
-        let dummy_buffers = [
-            create_dummy_storage_buffer(device, "dry_rt_dummy_0"),
-            create_dummy_storage_buffer(device, "dry_rt_dummy_1"),
-            create_dummy_storage_buffer(device, "dry_rt_dummy_2"),
-            create_dummy_storage_buffer(device, "dry_rt_dummy_3"),
-        ];
+        Self::new_with_max_tiles(device, MAX_DRY_RT_CAPACITY_TILES)
+    }
+
+    pub fn new_with_max_tiles(device: &wgpu::Device, max_total_tiles: u32) -> Self {
         Self {
             slabs: [None, None, None, None],
-            dummy_buffers,
+            dummy_buffer: create_dummy_storage_buffer(device, "dry_rt_dummy"),
+            max_total_tiles: max_total_tiles.clamp(1, MAX_DRY_RT_CAPACITY_TILES),
         }
+    }
+
+    #[inline]
+    fn slab_max_tiles(&self, slab_idx: usize) -> u32 {
+        let prior = (slab_idx as u32).saturating_mul(MAX_TILES_PER_DRY_SLAB);
+        self.max_total_tiles
+            .saturating_sub(prior)
+            .min(MAX_TILES_PER_DRY_SLAB)
     }
 
     /// Lazily allocate a `DryRt` tile slot across slabs `0..4` without zero-clearing.
@@ -734,27 +875,29 @@ impl DryRtMultiSlabPool {
             "dry_rt_slab_3",
         ];
 
-        for (slab_idx, slot_opt) in self.slabs.iter_mut().enumerate() {
-            if let Some(pool) = slot_opt.as_mut() {
+        for slab_idx in 0..MAX_DRY_RT_SLABS {
+            let slab_max = self.slab_max_tiles(slab_idx);
+            if let Some(pool) = self.slabs[slab_idx].as_mut() {
                 if !pool.free_list.is_empty() || pool.next_fresh < pool.max_tiles {
                     let (local, realloc) = pool.allocate_uninitialized(device, encoder);
                     return Ok((encode_slab_slot(slab_idx as u32, local), realloc));
                 }
-            } else {
+            } else if slab_max > 0 {
                 let mut pool = SingleSlabPool::new(
                     device,
                     LABELS[slab_idx],
                     DRY_RT_TILE_BYTES,
-                    16,
-                    MAX_TILES_PER_DRY_SLAB,
+                    16u32.min(slab_max),
+                    slab_max,
                 );
                 let (local, _) = pool.allocate_uninitialized(device, encoder);
-                *slot_opt = Some(pool);
+                self.slabs[slab_idx] = Some(pool);
                 return Ok((encode_slab_slot(slab_idx as u32, local), true));
             }
         }
         Err(format!(
-            "DryRtMultiSlabPool exhausted all {MAX_DRY_RT_SLABS} slabs (capacity {MAX_DRY_RT_CAPACITY_TILES} tiles)"
+            "DryRtMultiSlabPool exhausted all {MAX_DRY_RT_SLABS} slabs (capacity {} tiles)",
+            self.max_total_tiles
         ))
     }
 
@@ -771,11 +914,15 @@ impl DryRtMultiSlabPool {
             "dry_rt_slab_3",
         ];
         let mut realloc = false;
-        for (slab_idx, slot_opt) in self.slabs.iter_mut().enumerate() {
+        for slab_idx in 0..MAX_DRY_RT_SLABS {
             if additional == 0 {
                 break;
             }
-            if let Some(pool) = slot_opt.as_mut() {
+            let slab_max = self.slab_max_tiles(slab_idx);
+            if slab_max == 0 {
+                break;
+            }
+            if let Some(pool) = self.slabs[slab_idx].as_mut() {
                 let can_hold =
                     pool.free_list.len() as u32 + pool.max_tiles.saturating_sub(pool.next_fresh);
                 let take = additional.min(can_hold);
@@ -784,24 +931,32 @@ impl DryRtMultiSlabPool {
                     additional -= take;
                 }
             } else {
-                let take = additional.min(MAX_TILES_PER_DRY_SLAB);
-                let cap = take
-                    .max(16)
-                    .next_power_of_two()
-                    .min(MAX_TILES_PER_DRY_SLAB)
-                    .max(take);
-                *slot_opt = Some(SingleSlabPool::new(
+                let take = additional.min(slab_max);
+                let cap = take.max(16).next_power_of_two().min(slab_max).max(take);
+                self.slabs[slab_idx] = Some(SingleSlabPool::new(
                     device,
                     LABELS[slab_idx],
                     DRY_RT_TILE_BYTES,
                     cap,
-                    MAX_TILES_PER_DRY_SLAB,
+                    slab_max,
                 ));
                 realloc = true;
                 additional -= take;
             }
         }
         realloc
+    }
+
+    /// Drop any completely empty `DryRt` slab (`live_tiles() == 0`) to reclaim up to 128 MiB/slab.
+    pub fn compact_empty_slabs(&mut self) -> bool {
+        let mut dropped = false;
+        for slot_opt in &mut self.slabs {
+            if slot_opt.as_ref().is_some_and(|p| p.live_tiles() == 0) {
+                *slot_opt = None;
+                dropped = true;
+            }
+        }
+        dropped
     }
 
     pub fn clear_preserving_capacity(&mut self, encoder: &mut wgpu::CommandEncoder) {
@@ -874,7 +1029,7 @@ impl DryRtMultiSlabPool {
             .get(slab_idx)
             .and_then(|s| s.as_ref())
             .map(|p| p.buffer())
-            .unwrap_or(&self.dummy_buffers[slab_idx.min(MAX_DRY_RT_SLABS - 1)])
+            .unwrap_or(&self.dummy_buffer)
     }
 
     pub fn allocated_bytes(&self) -> u64 {
@@ -914,7 +1069,8 @@ pub struct SparseTileManager {
     grid_w: u32,
     grid_h: u32,
     entries: Vec<GpuTileEntry>,
-    tile_table_dirty: bool,
+    /// Inclusive `[min_idx, max_idx]` range of modified `tile_table` entries awaiting upload.
+    tile_table_dirty_range: Option<(usize, usize)>,
     tile_table_buffer: wgpu::Buffer,
 
     pub fluid_half: Option<PingPongSlabPool>,
@@ -929,22 +1085,21 @@ pub struct SparseTileManager {
     /// Sparse masking-fluid reserve pool (`R8` packed, 4 KiB/tile, ADR-0009).
     pub mask: Option<SingleSlabPool>,
 
-    // Distinct 64-byte dummy buffers guarantee zero wgpu storage-binding aliasing.
-    dummy_fluid_half: [wgpu::Buffer; 2],
-    dummy_fluid_full: [wgpu::Buffer; 2],
-    dummy_fluid_water_f32: [wgpu::Buffer; 2],
-    dummy_wet_a: [wgpu::Buffer; MAX_SLOT_BANKS],
-    dummy_wet_b: [wgpu::Buffer; MAX_SLOT_BANKS],
-    dummy_settled: [wgpu::Buffer; MAX_SLOT_BANKS],
+    // Minimal aliasing-free 64-byte dummy buffers (4 here + 1 in `dry_rt` = 5/layer vs 24):
+    // - `dummy_read`: ping-pong read side (`fluid_half/full/water_f32_read`, `wet_conc_read[0..4]`)
+    // - `dummy_write`: ping-pong write side + `settled[0..4]` (never conflicting RO/RW with `dummy_read`)
+    // - `dummy_graphite`, `dummy_mask`: distinct from each other and `dry_rt` for `graphite_dab`/`merge_layers`
+    dummy_read: wgpu::Buffer,
+    dummy_write: wgpu::Buffer,
     dummy_graphite: wgpu::Buffer,
     dummy_mask: wgpu::Buffer,
 
     active_tiles: Vec<u32>,
-    active_set: HashSet<u32>,
+    active_set: TileBitset,
     active_tiles_buffer: wgpu::Buffer,
     active_tiles_dirty: bool,
 
-    dirty_tiles: HashSet<u32>,
+    dirty_tiles: TileBitset,
     dirty_tiles_scratch: Vec<u32>,
     dirty_tiles_buffer: wgpu::Buffer,
 
@@ -979,45 +1134,15 @@ impl SparseTileManager {
             mapped_at_creation: false,
         });
 
-        let dry_rt = DryRtMultiSlabPool::new(device);
+        let dry_rt = DryRtMultiSlabPool::new_with_max_tiles(device, total as u32);
 
-        let dummy_fluid_half = [
-            create_dummy_storage_buffer(device, "dummy_fluid_half_a"),
-            create_dummy_storage_buffer(device, "dummy_fluid_half_b"),
-        ];
-        let dummy_fluid_full = [
-            create_dummy_storage_buffer(device, "dummy_fluid_full_a"),
-            create_dummy_storage_buffer(device, "dummy_fluid_full_b"),
-        ];
-        let dummy_fluid_water_f32 = [
-            create_dummy_storage_buffer(device, "dummy_fluid_water_f32_a"),
-            create_dummy_storage_buffer(device, "dummy_fluid_water_f32_b"),
-        ];
-        let dummy_wet_a = [
-            create_dummy_storage_buffer(device, "dummy_wet_0a"),
-            create_dummy_storage_buffer(device, "dummy_wet_1a"),
-            create_dummy_storage_buffer(device, "dummy_wet_2a"),
-            create_dummy_storage_buffer(device, "dummy_wet_3a"),
-        ];
-        let dummy_wet_b = [
-            create_dummy_storage_buffer(device, "dummy_wet_0b"),
-            create_dummy_storage_buffer(device, "dummy_wet_1b"),
-            create_dummy_storage_buffer(device, "dummy_wet_2b"),
-            create_dummy_storage_buffer(device, "dummy_wet_3b"),
-        ];
-        let dummy_settled = [
-            create_dummy_storage_buffer(device, "dummy_settled_0"),
-            create_dummy_storage_buffer(device, "dummy_settled_1"),
-            create_dummy_storage_buffer(device, "dummy_settled_2"),
-            create_dummy_storage_buffer(device, "dummy_settled_3"),
-        ];
+        let dummy_read = create_dummy_storage_buffer(device, "dummy_pool_read");
+        let dummy_write = create_dummy_storage_buffer(device, "dummy_pool_write");
         let dummy_graphite = create_dummy_storage_buffer(device, "dummy_graphite");
         let dummy_mask = create_dummy_storage_buffer(device, "dummy_mask");
 
-        let mut dirty_tiles = HashSet::with_capacity(total);
-        for idx in 0..total as u32 {
-            dirty_tiles.insert(idx);
-        }
+        let mut dirty_tiles = TileBitset::new();
+        dirty_tiles.fill_range(total as u32);
 
         Self {
             canvas_width,
@@ -1025,7 +1150,7 @@ impl SparseTileManager {
             grid_w,
             grid_h,
             entries,
-            tile_table_dirty: true,
+            tile_table_dirty_range: if total > 0 { Some((0, total - 1)) } else { None },
             tile_table_buffer,
             fluid_half: None,
             fluid_full: None,
@@ -1035,16 +1160,12 @@ impl SparseTileManager {
             dry_rt,
             graphite: None,
             mask: None,
-            dummy_fluid_half,
-            dummy_fluid_full,
-            dummy_fluid_water_f32,
-            dummy_wet_a,
-            dummy_wet_b,
-            dummy_settled,
+            dummy_read,
+            dummy_write,
             dummy_graphite,
             dummy_mask,
             active_tiles: Vec::new(),
-            active_set: HashSet::new(),
+            active_set: TileBitset::new(),
             active_tiles_buffer,
             active_tiles_dirty: true,
             dirty_tiles,
@@ -1052,6 +1173,74 @@ impl SparseTileManager {
             dirty_tiles_buffer,
             pool_generation: 1,
         }
+    }
+
+    #[inline]
+    fn cap_8k(&self) -> u32 {
+        self.total_tiles().min(MAX_TILES_PER_8K_SLAB).max(1)
+    }
+
+    #[inline]
+    fn cap_16k(&self) -> u32 {
+        self.total_tiles().min(MAX_TILES_PER_16K_SLAB).max(1)
+    }
+
+    #[inline]
+    fn cap_32k(&self) -> u32 {
+        self.total_tiles().min(MAX_TILES_PER_32K_SLAB).max(1)
+    }
+
+    #[inline]
+    fn cap_mask(&self) -> u32 {
+        self.total_tiles().min(MAX_TILES_PER_MASK_SLAB).max(1)
+    }
+
+    #[inline]
+    fn mark_tile_table_entry_dirty(&mut self, idx: usize) {
+        self.tile_table_dirty_range = match self.tile_table_dirty_range {
+            Some((lo, hi)) => Some((lo.min(idx), hi.max(idx))),
+            None => Some((idx, idx)),
+        };
+    }
+
+    #[inline]
+    fn mark_tile_table_all_dirty(&mut self) {
+        if !self.entries.is_empty() {
+            self.tile_table_dirty_range = Some((0, self.entries.len() - 1));
+        }
+    }
+
+    #[inline]
+    pub fn is_active_tile(&self, tile_idx: u32) -> bool {
+        self.active_set.contains(tile_idx)
+    }
+
+    #[inline]
+    pub fn tile_wet_banks_mask(&self, tile_idx: u32) -> u8 {
+        let Some(e) = self.entries.get(tile_idx as usize) else {
+            return 0;
+        };
+        let mut mask = 0u8;
+        for (b, &slot) in e.wet_conc_slots.iter().enumerate() {
+            if slot != UNALLOCATED_SLOT {
+                mask |= 1u8 << b;
+            }
+        }
+        mask
+    }
+
+    #[inline]
+    pub fn tile_settled_banks_mask(&self, tile_idx: u32) -> u8 {
+        let Some(e) = self.entries.get(tile_idx as usize) else {
+            return 0;
+        };
+        let mut mask = 0u8;
+        for (b, &slot) in e.settled_slots.iter().enumerate() {
+            if slot != UNALLOCATED_SLOT {
+                mask |= 1u8 << b;
+            }
+        }
+        mask
     }
 
     pub fn canvas_dims(&self) -> (u32, u32) {
@@ -1124,14 +1313,14 @@ impl SparseTileManager {
         self.fluid_half
             .as_ref()
             .map(PingPongSlabPool::read_buffer)
-            .unwrap_or(&self.dummy_fluid_half[0])
+            .unwrap_or(&self.dummy_read)
     }
 
     pub fn fluid_half_write_buffer(&self) -> &wgpu::Buffer {
         self.fluid_half
             .as_ref()
             .map(PingPongSlabPool::write_buffer)
-            .unwrap_or(&self.dummy_fluid_half[1])
+            .unwrap_or(&self.dummy_write)
     }
 
     pub fn fluid_half_read_idx(&self) -> usize {
@@ -1150,14 +1339,14 @@ impl SparseTileManager {
         self.fluid_full
             .as_ref()
             .map(PingPongSlabPool::read_buffer)
-            .unwrap_or(&self.dummy_fluid_full[0])
+            .unwrap_or(&self.dummy_read)
     }
 
     pub fn fluid_full_write_buffer(&self) -> &wgpu::Buffer {
         self.fluid_full
             .as_ref()
             .map(PingPongSlabPool::write_buffer)
-            .unwrap_or(&self.dummy_fluid_full[1])
+            .unwrap_or(&self.dummy_write)
     }
 
     pub fn fluid_full_read_idx(&self) -> usize {
@@ -1170,14 +1359,14 @@ impl SparseTileManager {
         self.fluid_water_f32
             .as_ref()
             .map(PingPongSlabPool::read_buffer)
-            .unwrap_or(&self.dummy_fluid_water_f32[0])
+            .unwrap_or(&self.dummy_read)
     }
 
     pub fn fluid_water_f32_write_buffer(&self) -> &wgpu::Buffer {
         self.fluid_water_f32
             .as_ref()
             .map(PingPongSlabPool::write_buffer)
-            .unwrap_or(&self.dummy_fluid_water_f32[1])
+            .unwrap_or(&self.dummy_write)
     }
 
     pub fn fluid_water_f32_read_idx(&self) -> usize {
@@ -1200,7 +1389,7 @@ impl SparseTileManager {
         self.wet_conc_banks[b]
             .as_ref()
             .map(PingPongSlabPool::read_buffer)
-            .unwrap_or(&self.dummy_wet_a[b])
+            .unwrap_or(&self.dummy_read)
     }
 
     pub fn wet_conc_write_buffer(&self, bank: usize) -> &wgpu::Buffer {
@@ -1208,7 +1397,7 @@ impl SparseTileManager {
         self.wet_conc_banks[b]
             .as_ref()
             .map(PingPongSlabPool::write_buffer)
-            .unwrap_or(&self.dummy_wet_b[b])
+            .unwrap_or(&self.dummy_write)
     }
 
     pub fn wet_conc_read_idx(&self, bank: usize) -> usize {
@@ -1229,7 +1418,7 @@ impl SparseTileManager {
         self.settled_conc_banks[b]
             .as_ref()
             .map(SingleSlabPool::buffer)
-            .unwrap_or(&self.dummy_settled[b])
+            .unwrap_or(&self.dummy_write)
     }
 
     pub fn graphite_buffer(&self) -> &wgpu::Buffer {
@@ -1284,6 +1473,112 @@ impl SparseTileManager {
             || self.active_settled_banks_mask() != 0
     }
 
+    /// Pre-reserve additional capacity for a channel family in ONE allocation (avoids
+    /// repeated geometric doublings and 2x VRAM spikes inside a single `CommandEncoder`).
+    pub fn reserve_channel_family(
+        &mut self,
+        family: TileChannelFamily,
+        additional: u32,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+    ) {
+        if additional == 0 {
+            return;
+        }
+        let mut counts = ChannelRestoreCounts::default();
+        match family {
+            TileChannelFamily::FluidHalf => counts.fluid_half = additional,
+            TileChannelFamily::FluidFull => counts.fluid_full = additional,
+            TileChannelFamily::WetConcBank(b) if (b as usize) < MAX_SLOT_BANKS => {
+                counts.wet[b as usize] = additional;
+            }
+            TileChannelFamily::SettledConcBank(b) if (b as usize) < MAX_SLOT_BANKS => {
+                counts.settled[b as usize] = additional;
+            }
+            TileChannelFamily::DryRt => counts.dry_rt = additional,
+            TileChannelFamily::Graphite => counts.graphite = additional,
+            TileChannelFamily::Mask => counts.mask = additional,
+            _ => return,
+        }
+        self.pre_reserve_channels_for_restore(&counts, device, encoder);
+    }
+
+    /// Pre-reserve exact missing fluid and pigment-bank slots for a batch of tiles in one pass.
+    pub fn reserve_wet_tiles_with_banks(
+        &mut self,
+        tiles: &[u32],
+        bank_mask: u8,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+    ) {
+        if tiles.is_empty() {
+            return;
+        }
+        let mut counts = ChannelRestoreCounts::default();
+        let mut seen = TileBitset::new();
+        for &tile_idx in tiles {
+            let Some(e) = self.entries.get(tile_idx as usize) else {
+                continue;
+            };
+            if !seen.insert(tile_idx) {
+                continue;
+            }
+            if e.fluid_half_slot == UNALLOCATED_SLOT {
+                counts.fluid_half += 1;
+            }
+            if e.fluid_full_slot == UNALLOCATED_SLOT {
+                counts.fluid_full += 1;
+            }
+            let mut eff_mask = bank_mask;
+            for (b, &slot) in e.settled_slots.iter().enumerate() {
+                if slot != UNALLOCATED_SLOT {
+                    eff_mask |= 1u8 << b;
+                }
+            }
+            for b in 0..MAX_SLOT_BANKS {
+                if (eff_mask & (1u8 << b)) != 0 {
+                    if e.wet_conc_slots[b] == UNALLOCATED_SLOT {
+                        counts.wet[b] += 1;
+                    }
+                    if e.settled_slots[b] == UNALLOCATED_SLOT {
+                        counts.settled[b] += 1;
+                    }
+                }
+            }
+        }
+        self.pre_reserve_channels_for_restore(&counts, device, encoder);
+    }
+
+    /// Allocate a `DryRt` slot WITHOUT zero-clearing when the caller immediately overwrites
+    /// all 4096 pixels via `bake_dry_tiles` (which honors `TILE_FLAG_DRY_RT_NEEDS_INIT`).
+    pub fn ensure_dry_rt_uninitialized(
+        &mut self,
+        tile_idx: u32,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+    ) {
+        let Some(e) = self.entries.get(tile_idx as usize) else {
+            return;
+        };
+        if e.dry_rt_slot != UNALLOCATED_SLOT {
+            return;
+        }
+        match self.dry_rt.allocate_uninitialized(device, encoder) {
+            Ok((handle, r)) => {
+                let entry = &mut self.entries[tile_idx as usize];
+                entry.dry_rt_slot = handle;
+                entry.flags |= TILE_FLAG_DRY_RT_NEEDS_INIT | TILE_FLAG_HAS_DRY_PAINT;
+                self.mark_tile_table_entry_dirty(tile_idx as usize);
+                if r {
+                    self.pool_generation = self.pool_generation.wrapping_add(1);
+                }
+            }
+            Err(err) => {
+                log::error!("failed to allocate DryRt tile {tile_idx}: {err}");
+            }
+        }
+    }
+
     /// Ensure a specific independent channel family is allocated for `tile_idx`.
     pub fn ensure_channel_family(
         &mut self,
@@ -1295,10 +1590,16 @@ impl SparseTileManager {
         if (tile_idx as usize) >= self.entries.len() {
             return;
         }
+        let ti = tile_idx as usize;
+        let cap_8k = self.cap_8k();
+        let cap_16k = self.cap_16k();
+        let cap_32k = self.cap_32k();
+        let cap_mask = self.cap_mask();
         let mut realloc = false;
+        let mut entry_dirty = false;
         match family {
             TileChannelFamily::FluidHalf => {
-                if self.entries[tile_idx as usize].fluid_half_slot == UNALLOCATED_SLOT {
+                if self.entries[ti].fluid_half_slot == UNALLOCATED_SLOT {
                     if self.fluid_half.is_none() {
                         self.fluid_half = Some(PingPongSlabPool::new(
                             device,
@@ -1306,18 +1607,18 @@ impl SparseTileManager {
                             "fluid_half_b",
                             FLUID_HALF_TILE_BYTES,
                             32,
-                            MAX_TILES_PER_8K_SLAB,
+                            cap_8k,
                         ));
                         realloc = true;
                     }
                     let (slot, r) = self.fluid_half.as_mut().unwrap().allocate(device, encoder);
-                    self.entries[tile_idx as usize].fluid_half_slot = slot;
+                    self.entries[ti].fluid_half_slot = slot;
                     realloc |= r;
-                    self.tile_table_dirty = true;
+                    entry_dirty = true;
                 }
             }
             TileChannelFamily::FluidFull => {
-                if self.entries[tile_idx as usize].fluid_full_slot == UNALLOCATED_SLOT {
+                if self.entries[ti].fluid_full_slot == UNALLOCATED_SLOT {
                     if self.fluid_full.is_none() || self.fluid_water_f32.is_none() {
                         realloc = true;
                     }
@@ -1328,7 +1629,7 @@ impl SparseTileManager {
                             "fluid_full_b",
                             FLUID_FULL_TILE_BYTES,
                             32,
-                            MAX_TILES_PER_32K_SLAB,
+                            cap_32k,
                         )
                     });
                     let f32_pool = self.fluid_water_f32.get_or_insert_with(|| {
@@ -1338,7 +1639,7 @@ impl SparseTileManager {
                             "fluid_water_f32_b",
                             FLUID_WATER_F32_TILE_BYTES,
                             32,
-                            MAX_TILES_PER_32K_SLAB,
+                            cap_32k,
                         )
                     });
                     let (slot, r) = ff_pool.allocate(device, encoder);
@@ -1347,9 +1648,9 @@ impl SparseTileManager {
                         slot, slot_f32,
                         "fluid_water_f32 slot must remain lockstep with fluid_full_slot"
                     );
-                    self.entries[tile_idx as usize].fluid_full_slot = slot;
+                    self.entries[ti].fluid_full_slot = slot;
                     realloc |= r | r_f32;
-                    self.tile_table_dirty = true;
+                    entry_dirty = true;
                 }
             }
             TileChannelFamily::WetConcBank(bank) if (bank as usize) < MAX_SLOT_BANKS => {
@@ -1366,7 +1667,7 @@ impl SparseTileManager {
                     "wet_conc_bank3_b",
                 ];
                 let b = bank as usize;
-                if self.entries[tile_idx as usize].wet_conc_slots[b] == UNALLOCATED_SLOT {
+                if self.entries[ti].wet_conc_slots[b] == UNALLOCATED_SLOT {
                     if self.wet_conc_banks[b].is_none() {
                         self.wet_conc_banks[b] = Some(PingPongSlabPool::new(
                             device,
@@ -1374,7 +1675,7 @@ impl SparseTileManager {
                             LABELS_B[b],
                             CONC_BANK_TILE_BYTES,
                             32,
-                            MAX_TILES_PER_32K_SLAB,
+                            cap_32k,
                         ));
                         realloc = true;
                     }
@@ -1382,9 +1683,9 @@ impl SparseTileManager {
                         .as_mut()
                         .unwrap()
                         .allocate(device, encoder);
-                    self.entries[tile_idx as usize].wet_conc_slots[b] = slot;
+                    self.entries[ti].wet_conc_slots[b] = slot;
                     realloc |= r;
-                    self.tile_table_dirty = true;
+                    entry_dirty = true;
                 }
             }
             TileChannelFamily::SettledConcBank(bank) if (bank as usize) < MAX_SLOT_BANKS => {
@@ -1395,14 +1696,14 @@ impl SparseTileManager {
                     "settled_conc_bank3",
                 ];
                 let b = bank as usize;
-                if self.entries[tile_idx as usize].settled_slots[b] == UNALLOCATED_SLOT {
+                if self.entries[ti].settled_slots[b] == UNALLOCATED_SLOT {
                     if self.settled_conc_banks[b].is_none() {
                         self.settled_conc_banks[b] = Some(SingleSlabPool::new(
                             device,
                             LABELS[b],
                             CONC_BANK_TILE_BYTES,
                             32,
-                            MAX_TILES_PER_32K_SLAB,
+                            cap_32k,
                         ));
                         realloc = true;
                     }
@@ -1410,20 +1711,20 @@ impl SparseTileManager {
                         .as_mut()
                         .unwrap()
                         .allocate(device, encoder);
-                    self.entries[tile_idx as usize].settled_slots[b] = slot;
+                    self.entries[ti].settled_slots[b] = slot;
                     realloc |= r;
-                    self.tile_table_dirty = true;
+                    entry_dirty = true;
                 }
             }
             TileChannelFamily::DryRt => {
-                if self.entries[tile_idx as usize].dry_rt_slot == UNALLOCATED_SLOT {
+                if self.entries[ti].dry_rt_slot == UNALLOCATED_SLOT {
                     match self.dry_rt.allocate(device, encoder) {
                         Ok((handle, r)) => {
-                            let entry = &mut self.entries[tile_idx as usize];
+                            let entry = &mut self.entries[ti];
                             entry.dry_rt_slot = handle;
                             entry.flags |= TILE_FLAG_DRY_RT_NEEDS_INIT | TILE_FLAG_HAS_DRY_PAINT;
                             realloc |= r;
-                            self.tile_table_dirty = true;
+                            entry_dirty = true;
                         }
                         Err(err) => {
                             log::error!("failed to allocate DryRt tile {tile_idx}: {err}");
@@ -1432,7 +1733,7 @@ impl SparseTileManager {
                 }
             }
             TileChannelFamily::Graphite
-                if self.entries[tile_idx as usize].graphite_slot == UNALLOCATED_SLOT =>
+                if self.entries[ti].graphite_slot == UNALLOCATED_SLOT =>
             {
                 if self.graphite.is_none() {
                     self.graphite = Some(SingleSlabPool::new(
@@ -1440,19 +1741,19 @@ impl SparseTileManager {
                         "graphite_rg16f",
                         GRAPHITE_TILE_BYTES,
                         32,
-                        MAX_TILES_PER_16K_SLAB,
+                        cap_16k,
                     ));
                     realloc = true;
                 }
                 let (slot, r) = self.graphite.as_mut().unwrap().allocate(device, encoder);
-                let entry = &mut self.entries[tile_idx as usize];
+                let entry = &mut self.entries[ti];
                 entry.graphite_slot = slot;
                 entry.flags |= TILE_FLAG_HAS_GRAPHITE | TILE_FLAG_DIRTY_COMPOSITE;
                 realloc |= r;
-                self.tile_table_dirty = true;
+                entry_dirty = true;
             }
             TileChannelFamily::Mask
-                if self.entries[tile_idx as usize].mask_slot == UNALLOCATED_SLOT =>
+                if self.entries[ti].mask_slot == UNALLOCATED_SLOT =>
             {
                 if self.mask.is_none() {
                     self.mask = Some(SingleSlabPool::new(
@@ -1460,18 +1761,21 @@ impl SparseTileManager {
                         "masking_fluid_r8",
                         MASK_TILE_BYTES,
                         32,
-                        MAX_TILES_PER_MASK_SLAB,
+                        cap_mask,
                     ));
                     realloc = true;
                 }
                 let (slot, r) = self.mask.as_mut().unwrap().allocate(device, encoder);
-                let entry = &mut self.entries[tile_idx as usize];
+                let entry = &mut self.entries[ti];
                 entry.mask_slot = slot;
                 entry.flags |= TILE_FLAG_HAS_MASK | TILE_FLAG_DIRTY_COMPOSITE;
                 realloc |= r;
-                self.tile_table_dirty = true;
+                entry_dirty = true;
             }
             _ => {}
+        }
+        if entry_dirty {
+            self.mark_tile_table_entry_dirty(ti);
         }
         if realloc {
             self.pool_generation = self.pool_generation.wrapping_add(1);
@@ -1479,7 +1783,10 @@ impl SparseTileManager {
     }
 
     /// Ensure a tile has wet fluid channels + every pigment bank in `bank_mask` (plus any bank
-    /// already present in `settled_slots` on this tile so rewetting & lifting always work!).
+    /// already present in `settled_slots` on this tile so rewetting & lifting always work).
+    /// When `bank_mask == 0` and the tile holds no settled pigment (clean water / pre-wet sheet),
+    /// allocates ONLY fluid channels (`FluidHalf` + `FluidFull` + `FluidWaterF32`), keeping
+    /// pigment bank slabs lazily unallocated until pigment actually arrives.
     pub fn ensure_wet_tile_with_banks(
         &mut self,
         tile_idx: u32,
@@ -1499,10 +1806,6 @@ impl SparseTileManager {
             if slot != UNALLOCATED_SLOT {
                 eff_mask |= 1u8 << b;
             }
-        }
-        // Always ensure at least bank 0 if no bank is specified (e.g., clean pre-wet sheet).
-        if eff_mask == 0 {
-            eff_mask = 1;
         }
 
         for b in 0..MAX_SLOT_BANKS {
@@ -1525,7 +1828,7 @@ impl SparseTileManager {
         let entry = &mut self.entries[tile_idx as usize];
         if (entry.flags & TILE_FLAG_ACTIVE_WET) == 0 {
             entry.flags |= TILE_FLAG_ACTIVE_WET | TILE_FLAG_DIRTY_COMPOSITE;
-            self.tile_table_dirty = true;
+            self.mark_tile_table_entry_dirty(tile_idx as usize);
         }
         if self.active_set.insert(tile_idx) {
             self.active_tiles.push(tile_idx);
@@ -1542,7 +1845,7 @@ impl SparseTileManager {
         encoder: &mut wgpu::CommandEncoder,
     ) {
         let mask = self.active_wet_banks_mask() | self.active_settled_banks_mask();
-        self.ensure_wet_tile_with_banks(tile_idx, mask.max(1), device, encoder);
+        self.ensure_wet_tile_with_banks(tile_idx, mask, device, encoder);
     }
 
     /// Lazily allocate ONLY the sparse `64x64` `RG16F` graphite channel (16 KiB/tile) on `tile_idx`.
@@ -1591,7 +1894,7 @@ impl SparseTileManager {
             if let Some(e) = self.entries.get_mut(idx as usize) {
                 if (e.flags & TILE_FLAG_DRY_RT_NEEDS_INIT) != 0 {
                     e.flags &= !TILE_FLAG_DRY_RT_NEEDS_INIT;
-                    self.tile_table_dirty = true;
+                    self.mark_tile_table_entry_dirty(idx as usize);
                 }
             }
         }
@@ -1628,9 +1931,9 @@ impl SparseTileManager {
         }
         entry.flags &= !TILE_FLAG_ACTIVE_WET;
         entry.flags |= TILE_FLAG_DIRTY_COMPOSITE;
-        self.tile_table_dirty = true;
+        self.mark_tile_table_entry_dirty(tile_idx as usize);
 
-        if self.active_set.remove(&tile_idx) {
+        if self.active_set.remove(tile_idx) {
             if let Some(pos) = self.active_tiles.iter().position(|&v| v == tile_idx) {
                 self.active_tiles.swap_remove(pos);
             }
@@ -1643,6 +1946,7 @@ impl SparseTileManager {
     /// into `dry_RT` during `merge_layer_down`).
     pub fn clear_settled_slots(&mut self, tile_indices: &[u32]) {
         for &tile_idx in tile_indices {
+            let mut changed = false;
             if let Some(entry) = self.entries.get_mut(tile_idx as usize) {
                 for b in 0..MAX_SLOT_BANKS {
                     if entry.settled_slots[b] != UNALLOCATED_SLOT {
@@ -1650,10 +1954,13 @@ impl SparseTileManager {
                             pool.free(entry.settled_slots[b]);
                         }
                         entry.settled_slots[b] = UNALLOCATED_SLOT;
-                        self.tile_table_dirty = true;
+                        changed = true;
                     }
                 }
                 self.dirty_tiles.insert(tile_idx);
+            }
+            if changed {
+                self.mark_tile_table_entry_dirty(tile_idx as usize);
             }
         }
     }
@@ -1673,10 +1980,12 @@ impl SparseTileManager {
                     pool.free(entry.settled_slots[b]);
                 }
                 entry.settled_slots[b] = UNALLOCATED_SLOT;
-                self.tile_table_dirty = true;
                 self.dirty_tiles.insert(tile_idx);
                 released += 1;
             }
+        }
+        if released > 0 {
+            self.mark_tile_table_entry_dirty(tile_idx as usize);
         }
         released
     }
@@ -1699,43 +2008,296 @@ impl SparseTileManager {
 
     /// Compact/drop completely empty transient wet fluid/wet-conc slab pools to reclaim VRAM (ADR-0003).
     pub fn compact_empty_wet_pools(&mut self) {
-        if !self.active_tiles.is_empty() {
-            return;
-        }
         let mut dropped = false;
-        if self
-            .fluid_half
-            .as_ref()
-            .is_some_and(|p| p.live_tiles() == 0)
-        {
-            self.fluid_half = None;
-            dropped = true;
-        }
-        if self
-            .fluid_full
-            .as_ref()
-            .is_some_and(|p| p.live_tiles() == 0)
-        {
-            self.fluid_full = None;
-            dropped = true;
-        }
-        if self
-            .fluid_water_f32
-            .as_ref()
-            .is_some_and(|p| p.live_tiles() == 0)
-        {
-            self.fluid_water_f32 = None;
-            dropped = true;
-        }
+        // Drop any individual wet pigment bank pool whose live count reached 0, even while
+        // other tiles remain wet (e.g. a secondary pigment dried while another wash is active).
         for bank in &mut self.wet_conc_banks {
             if bank.as_ref().is_some_and(|p| p.live_tiles() == 0) {
                 *bank = None;
                 dropped = true;
             }
         }
+        if self.active_tiles.is_empty() {
+            if self
+                .fluid_half
+                .as_ref()
+                .is_some_and(|p| p.live_tiles() == 0)
+            {
+                self.fluid_half = None;
+                dropped = true;
+            }
+            if self
+                .fluid_full
+                .as_ref()
+                .is_some_and(|p| p.live_tiles() == 0)
+            {
+                self.fluid_full = None;
+                dropped = true;
+            }
+            if self
+                .fluid_water_f32
+                .as_ref()
+                .is_some_and(|p| p.live_tiles() == 0)
+            {
+                self.fluid_water_f32 = None;
+                dropped = true;
+            }
+        }
         if dropped {
             self.pool_generation = self.pool_generation.wrapping_add(1);
         }
+    }
+
+    /// Drop EVERY completely empty pool/slab across wet, settled, `DryRt`, `graphite`, and `mask`
+    /// (`live_tiles() == 0`) to reclaim idle VRAM after undo, lift, erase, or clear.
+    pub fn compact_empty_pools(&mut self) -> bool {
+        let prev_gen = self.pool_generation;
+        self.compact_empty_wet_pools();
+        let mut dropped = self.pool_generation != prev_gen;
+        dropped |= self.compact_empty_settled_pools();
+        let mut extra = self.dry_rt.compact_empty_slabs();
+        if self.graphite.as_ref().is_some_and(|p| p.live_tiles() == 0) {
+            self.graphite = None;
+            extra = true;
+        }
+        if self.mask.as_ref().is_some_and(|p| p.live_tiles() == 0) {
+            self.mask = None;
+            extra = true;
+        }
+        if extra {
+            self.pool_generation = self.pool_generation.wrapping_add(1);
+            dropped = true;
+        }
+        dropped
+    }
+
+    /// Cheap check whether any active wet slab pool qualifies for hysteretic shrinking
+    /// (`capacity >= 512 && live > 0 && live * 4 <= capacity`), avoiding unused `CommandEncoder`s.
+    pub fn needs_wet_pool_shrink(&self) -> bool {
+        let qualifies = |live: u32, cap: u32, max_tiles: u32| -> bool {
+            if cap < 512 || live == 0 || live.saturating_mul(4) > cap {
+                return false;
+            }
+            live.saturating_mul(2)
+                .max(256)
+                .next_power_of_two()
+                .min(max_tiles)
+                < cap
+        };
+        if let Some(p) = self.fluid_half.as_ref() {
+            if qualifies(p.live_tiles(), p.capacity, p.max_tiles) {
+                return true;
+            }
+        }
+        if let Some(p) = self.fluid_full.as_ref() {
+            if qualifies(p.live_tiles(), p.capacity, p.max_tiles) {
+                return true;
+            }
+        }
+        for p in self.wet_conc_banks.iter().flatten() {
+            if qualifies(p.live_tiles(), p.capacity, p.max_tiles) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Hysteretic wet-slab shrink: when a large wet wash (e.g. 4K full-wet = 4096 tiles) dries
+    /// down below 25% of slab capacity (`capacity >= 512 && live * 4 <= capacity`), compact live
+    /// slots into a smaller buffer (`>= 2x live` headroom, floor 256 tiles) so active painting
+    /// never thrashes while reclaiming hundreds of MiB of VRAM during gradual drying.
+    pub fn maybe_shrink_wet_pools(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> bool {
+        const MIN_SHRINK_CAP: u32 = 256;
+        const TRIGGER_CAP: u32 = 512;
+        let mut shrunk = false;
+
+        let target_cap_for = |live: u32, cap: u32, max_tiles: u32| -> Option<u32> {
+            if cap < TRIGGER_CAP || live == 0 || live.saturating_mul(4) > cap {
+                return None;
+            }
+            let target = live
+                .saturating_mul(2)
+                .max(MIN_SHRINK_CAP)
+                .next_power_of_two()
+                .min(max_tiles);
+            (target < cap).then_some(target)
+        };
+
+        // 1. `fluid_half`
+        if let Some(pool) = self.fluid_half.as_mut() {
+            let live = pool.live_tiles();
+            if let Some(new_cap) = target_cap_for(live, pool.capacity, pool.max_tiles) {
+                let size = new_cap as u64 * pool.tile_bytes;
+                let new_a = SingleSlabPool::create_buffer(device, pool.label_a, size);
+                let new_b = SingleSlabPool::create_buffer(device, pool.label_b, size);
+                let mut next_slot = 0u32;
+                let mut dirty_lo = usize::MAX;
+                let mut dirty_hi = 0usize;
+                for (ti, e) in self.entries.iter_mut().enumerate() {
+                    if e.fluid_half_slot != UNALLOCATED_SLOT {
+                        let old_off = e.fluid_half_slot as u64 * pool.tile_bytes;
+                        let new_off = next_slot as u64 * pool.tile_bytes;
+                        encoder.copy_buffer_to_buffer(
+                            pool.read_buffer(),
+                            old_off,
+                            &new_a,
+                            new_off,
+                            pool.tile_bytes,
+                        );
+                        encoder.copy_buffer_to_buffer(
+                            pool.write_buffer(),
+                            old_off,
+                            &new_b,
+                            new_off,
+                            pool.tile_bytes,
+                        );
+                        e.fluid_half_slot = next_slot;
+                        dirty_lo = dirty_lo.min(ti);
+                        dirty_hi = dirty_hi.max(ti);
+                        next_slot += 1;
+                    }
+                }
+                pool.buffers = [new_a, new_b];
+                pool.read_idx = 0;
+                pool.capacity = new_cap;
+                pool.next_fresh = next_slot;
+                pool.free_list.clear();
+                if dirty_lo <= dirty_hi {
+                    self.mark_tile_table_entry_dirty(dirty_lo);
+                    self.mark_tile_table_entry_dirty(dirty_hi);
+                }
+                shrunk = true;
+            }
+        }
+
+        // 2. Lockstep `fluid_full` + `fluid_water_f32` (MUST remap identically on `fluid_full_slot`)
+        if let (Some(ff), Some(fw)) = (self.fluid_full.as_mut(), self.fluid_water_f32.as_mut()) {
+            let live = ff.live_tiles();
+            if let Some(new_cap) = target_cap_for(live, ff.capacity, ff.max_tiles) {
+                let ff_size = new_cap as u64 * ff.tile_bytes;
+                let fw_size = new_cap as u64 * fw.tile_bytes;
+                let new_ff_a = SingleSlabPool::create_buffer(device, ff.label_a, ff_size);
+                let new_ff_b = SingleSlabPool::create_buffer(device, ff.label_b, ff_size);
+                let new_fw_a = SingleSlabPool::create_buffer(device, fw.label_a, fw_size);
+                let new_fw_b = SingleSlabPool::create_buffer(device, fw.label_b, fw_size);
+                let mut next_slot = 0u32;
+                let mut dirty_lo = usize::MAX;
+                let mut dirty_hi = 0usize;
+                for (ti, e) in self.entries.iter_mut().enumerate() {
+                    if e.fluid_full_slot != UNALLOCATED_SLOT {
+                        let old_ff = e.fluid_full_slot as u64 * ff.tile_bytes;
+                        let new_ff = next_slot as u64 * ff.tile_bytes;
+                        encoder.copy_buffer_to_buffer(
+                            ff.read_buffer(),
+                            old_ff,
+                            &new_ff_a,
+                            new_ff,
+                            ff.tile_bytes,
+                        );
+                        encoder.copy_buffer_to_buffer(
+                            ff.write_buffer(),
+                            old_ff,
+                            &new_ff_b,
+                            new_ff,
+                            ff.tile_bytes,
+                        );
+                        let old_fw = e.fluid_full_slot as u64 * fw.tile_bytes;
+                        let new_fw = next_slot as u64 * fw.tile_bytes;
+                        encoder.copy_buffer_to_buffer(
+                            fw.read_buffer(),
+                            old_fw,
+                            &new_fw_a,
+                            new_fw,
+                            fw.tile_bytes,
+                        );
+                        encoder.copy_buffer_to_buffer(
+                            fw.write_buffer(),
+                            old_fw,
+                            &new_fw_b,
+                            new_fw,
+                            fw.tile_bytes,
+                        );
+                        e.fluid_full_slot = next_slot;
+                        dirty_lo = dirty_lo.min(ti);
+                        dirty_hi = dirty_hi.max(ti);
+                        next_slot += 1;
+                    }
+                }
+                ff.buffers = [new_ff_a, new_ff_b];
+                ff.read_idx = 0;
+                ff.capacity = new_cap;
+                ff.next_fresh = next_slot;
+                ff.free_list.clear();
+                fw.buffers = [new_fw_a, new_fw_b];
+                fw.read_idx = 0;
+                fw.capacity = new_cap;
+                fw.next_fresh = next_slot;
+                fw.free_list.clear();
+                if dirty_lo <= dirty_hi {
+                    self.mark_tile_table_entry_dirty(dirty_lo);
+                    self.mark_tile_table_entry_dirty(dirty_hi);
+                }
+                shrunk = true;
+            }
+        }
+
+        // 3. Each `wet_conc_banks[b]`
+        for b in 0..MAX_SLOT_BANKS {
+            if let Some(pool) = self.wet_conc_banks[b].as_mut() {
+                let live = pool.live_tiles();
+                if let Some(new_cap) = target_cap_for(live, pool.capacity, pool.max_tiles) {
+                    let size = new_cap as u64 * pool.tile_bytes;
+                    let new_a = SingleSlabPool::create_buffer(device, pool.label_a, size);
+                    let new_b = SingleSlabPool::create_buffer(device, pool.label_b, size);
+                    let mut next_slot = 0u32;
+                    let mut dirty_lo = usize::MAX;
+                    let mut dirty_hi = 0usize;
+                    for (ti, e) in self.entries.iter_mut().enumerate() {
+                        if e.wet_conc_slots[b] != UNALLOCATED_SLOT {
+                            let old_off = e.wet_conc_slots[b] as u64 * pool.tile_bytes;
+                            let new_off = next_slot as u64 * pool.tile_bytes;
+                            encoder.copy_buffer_to_buffer(
+                                pool.read_buffer(),
+                                old_off,
+                                &new_a,
+                                new_off,
+                                pool.tile_bytes,
+                            );
+                            encoder.copy_buffer_to_buffer(
+                                pool.write_buffer(),
+                                old_off,
+                                &new_b,
+                                new_off,
+                                pool.tile_bytes,
+                            );
+                            e.wet_conc_slots[b] = next_slot;
+                            dirty_lo = dirty_lo.min(ti);
+                            dirty_hi = dirty_hi.max(ti);
+                            next_slot += 1;
+                        }
+                    }
+                    pool.buffers = [new_a, new_b];
+                    pool.read_idx = 0;
+                    pool.capacity = new_cap;
+                    pool.next_fresh = next_slot;
+                    pool.free_list.clear();
+                    if dirty_lo <= dirty_hi {
+                        self.mark_tile_table_entry_dirty(dirty_lo);
+                        self.mark_tile_table_entry_dirty(dirty_hi);
+                    }
+                    shrunk = true;
+                }
+            }
+        }
+
+        if shrunk {
+            self.pool_generation = self.pool_generation.wrapping_add(1);
+        }
+        shrunk
     }
 
     pub fn mark_tile_dirty(&mut self, tile_idx: u32) {
@@ -1751,25 +2313,25 @@ impl SparseTileManager {
     }
 
     pub fn mark_all_tiles_dirty(&mut self) {
-        let total = self.entries.len() as u32;
-        for idx in 0..total {
-            self.dirty_tiles.insert(idx);
-        }
+        self.dirty_tiles.fill_range(self.entries.len() as u32);
     }
 
     pub fn has_dirty_tiles(&self) -> bool {
         !self.dirty_tiles.is_empty()
     }
 
-    /// Upload pending `tile_table` and `active_tiles` mutations to GPU buffers.
+    /// Upload pending `tile_table` dirty range and `active_tiles` mutations to GPU buffers.
     pub fn sync_gpu_metadata(&mut self, queue: &wgpu::Queue) {
-        if self.tile_table_dirty {
-            queue.write_buffer(
-                &self.tile_table_buffer,
-                0,
-                bytemuck::cast_slice(&self.entries),
-            );
-            self.tile_table_dirty = false;
+        if let Some((lo, hi)) = self.tile_table_dirty_range.take() {
+            let clamped_hi = hi.min(self.entries.len().saturating_sub(1));
+            if lo <= clamped_hi {
+                let byte_off = (lo * std::mem::size_of::<GpuTileEntry>()) as u64;
+                queue.write_buffer(
+                    &self.tile_table_buffer,
+                    byte_off,
+                    bytemuck::cast_slice(&self.entries[lo..=clamped_hi]),
+                );
+            }
         }
         if self.active_tiles_dirty {
             if !self.active_tiles.is_empty() {
@@ -1800,7 +2362,10 @@ impl SparseTileManager {
         let mut min_ty = u32::MAX;
         let mut max_tx = 0u32;
         let mut max_ty = 0u32;
-        for ti in self.dirty_tiles.drain() {
+        // `TileBitset::drain_each` visits set bits in strictly ascending tile index order,
+        // eliminating HashSet probing and `sort_unstable()`.
+        let scratch = &mut self.dirty_tiles_scratch;
+        self.dirty_tiles.drain_each(|ti| {
             let tx = ti % gw;
             let ty = ti / gw;
             if tx < min_tx {
@@ -1815,9 +2380,8 @@ impl SparseTileManager {
             if ty > max_ty {
                 max_ty = ty;
             }
-            self.dirty_tiles_scratch.push(ti);
-        }
-        self.dirty_tiles_scratch.sort_unstable();
+            scratch.push(ti);
+        });
         queue.write_buffer(
             &self.dirty_tiles_buffer,
             0,
@@ -2171,6 +2735,10 @@ impl SparseTileManager {
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
     ) {
+        let cap_8k = self.cap_8k();
+        let cap_16k = self.cap_16k();
+        let cap_32k = self.cap_32k();
+        let cap_mask = self.cap_mask();
         let mut realloc = false;
         if counts.fluid_half > 0 {
             if let Some(pool) = self.fluid_half.as_mut() {
@@ -2180,15 +2748,15 @@ impl SparseTileManager {
                     .fluid_half
                     .max(32)
                     .next_power_of_two()
-                    .min(MAX_TILES_PER_8K_SLAB)
-                    .max(counts.fluid_half.min(MAX_TILES_PER_8K_SLAB));
+                    .min(cap_8k)
+                    .max(counts.fluid_half.min(cap_8k));
                 self.fluid_half = Some(PingPongSlabPool::new(
                     device,
                     "fluid_half_a",
                     "fluid_half_b",
                     FLUID_HALF_TILE_BYTES,
                     cap,
-                    MAX_TILES_PER_8K_SLAB,
+                    cap_8k,
                 ));
                 realloc = true;
             }
@@ -2201,15 +2769,15 @@ impl SparseTileManager {
                     .fluid_full
                     .max(32)
                     .next_power_of_two()
-                    .min(MAX_TILES_PER_32K_SLAB)
-                    .max(counts.fluid_full.min(MAX_TILES_PER_32K_SLAB));
+                    .min(cap_32k)
+                    .max(counts.fluid_full.min(cap_32k));
                 self.fluid_full = Some(PingPongSlabPool::new(
                     device,
                     "fluid_full_a",
                     "fluid_full_b",
                     FLUID_FULL_TILE_BYTES,
                     cap,
-                    MAX_TILES_PER_32K_SLAB,
+                    cap_32k,
                 ));
                 realloc = true;
             }
@@ -2220,15 +2788,15 @@ impl SparseTileManager {
                     .fluid_full
                     .max(32)
                     .next_power_of_two()
-                    .min(MAX_TILES_PER_32K_SLAB)
-                    .max(counts.fluid_full.min(MAX_TILES_PER_32K_SLAB));
+                    .min(cap_32k)
+                    .max(counts.fluid_full.min(cap_32k));
                 self.fluid_water_f32 = Some(PingPongSlabPool::new(
                     device,
                     "fluid_water_f32_a",
                     "fluid_water_f32_b",
                     FLUID_WATER_F32_TILE_BYTES,
                     cap,
-                    MAX_TILES_PER_32K_SLAB,
+                    cap_32k,
                 ));
                 realloc = true;
             }
@@ -2259,15 +2827,15 @@ impl SparseTileManager {
                     let cap = counts.wet[b]
                         .max(32)
                         .next_power_of_two()
-                        .min(MAX_TILES_PER_32K_SLAB)
-                        .max(counts.wet[b].min(MAX_TILES_PER_32K_SLAB));
+                        .min(cap_32k)
+                        .max(counts.wet[b].min(cap_32k));
                     self.wet_conc_banks[b] = Some(PingPongSlabPool::new(
                         device,
                         WET_LABELS_A[b],
                         WET_LABELS_B[b],
                         CONC_BANK_TILE_BYTES,
                         cap,
-                        MAX_TILES_PER_32K_SLAB,
+                        cap_32k,
                     ));
                     realloc = true;
                 }
@@ -2279,14 +2847,14 @@ impl SparseTileManager {
                     let cap = counts.settled[b]
                         .max(32)
                         .next_power_of_two()
-                        .min(MAX_TILES_PER_32K_SLAB)
-                        .max(counts.settled[b].min(MAX_TILES_PER_32K_SLAB));
+                        .min(cap_32k)
+                        .max(counts.settled[b].min(cap_32k));
                     self.settled_conc_banks[b] = Some(SingleSlabPool::new(
                         device,
                         SETTLED_LABELS[b],
                         CONC_BANK_TILE_BYTES,
                         cap,
-                        MAX_TILES_PER_32K_SLAB,
+                        cap_32k,
                     ));
                     realloc = true;
                 }
@@ -2305,14 +2873,14 @@ impl SparseTileManager {
                     .graphite
                     .max(32)
                     .next_power_of_two()
-                    .min(MAX_TILES_PER_16K_SLAB)
-                    .max(counts.graphite.min(MAX_TILES_PER_16K_SLAB));
+                    .min(cap_16k)
+                    .max(counts.graphite.min(cap_16k));
                 self.graphite = Some(SingleSlabPool::new(
                     device,
                     "graphite_rg16f",
                     GRAPHITE_TILE_BYTES,
                     cap,
-                    MAX_TILES_PER_16K_SLAB,
+                    cap_16k,
                 ));
                 realloc = true;
             }
@@ -2325,14 +2893,14 @@ impl SparseTileManager {
                     .mask
                     .max(32)
                     .next_power_of_two()
-                    .min(MAX_TILES_PER_MASK_SLAB)
-                    .max(counts.mask.min(MAX_TILES_PER_MASK_SLAB));
+                    .min(cap_mask)
+                    .max(counts.mask.min(cap_mask));
                 self.mask = Some(SingleSlabPool::new(
                     device,
                     "masking_fluid_r8",
                     MASK_TILE_BYTES,
                     cap,
-                    MAX_TILES_PER_MASK_SLAB,
+                    cap_mask,
                 ));
                 realloc = true;
             }
@@ -2355,10 +2923,16 @@ impl SparseTileManager {
                 self.entries.len()
             ));
         }
+        let ti = tile_idx as usize;
+        let cap_8k = self.cap_8k();
+        let cap_16k = self.cap_16k();
+        let cap_32k = self.cap_32k();
+        let cap_mask = self.cap_mask();
         let mut realloc = false;
+        let mut entry_dirty = false;
         match ch {
             TileChannelKind::FluidHalf => {
-                if self.entries[tile_idx as usize].fluid_half_slot == UNALLOCATED_SLOT {
+                if self.entries[ti].fluid_half_slot == UNALLOCATED_SLOT {
                     if self.fluid_half.is_none() {
                         self.fluid_half = Some(PingPongSlabPool::new(
                             device,
@@ -2366,7 +2940,7 @@ impl SparseTileManager {
                             "fluid_half_b",
                             FLUID_HALF_TILE_BYTES,
                             32,
-                            MAX_TILES_PER_8K_SLAB,
+                            cap_8k,
                         ));
                         realloc = true;
                     }
@@ -2375,13 +2949,13 @@ impl SparseTileManager {
                         .as_mut()
                         .unwrap()
                         .allocate_uninitialized(device, encoder);
-                    self.entries[tile_idx as usize].fluid_half_slot = slot;
+                    self.entries[ti].fluid_half_slot = slot;
                     realloc |= r;
-                    self.tile_table_dirty = true;
+                    entry_dirty = true;
                 }
             }
             TileChannelKind::FluidFull => {
-                if self.entries[tile_idx as usize].fluid_full_slot == UNALLOCATED_SLOT {
+                if self.entries[ti].fluid_full_slot == UNALLOCATED_SLOT {
                     if self.fluid_full.is_none() || self.fluid_water_f32.is_none() {
                         realloc = true;
                     }
@@ -2392,7 +2966,7 @@ impl SparseTileManager {
                             "fluid_full_b",
                             FLUID_FULL_TILE_BYTES,
                             32,
-                            MAX_TILES_PER_32K_SLAB,
+                            cap_32k,
                         )
                     });
                     let f32_pool = self.fluid_water_f32.get_or_insert_with(|| {
@@ -2402,7 +2976,7 @@ impl SparseTileManager {
                             "fluid_water_f32_b",
                             FLUID_WATER_F32_TILE_BYTES,
                             32,
-                            MAX_TILES_PER_32K_SLAB,
+                            cap_32k,
                         )
                     });
                     let (slot, r) = ff_pool.allocate_uninitialized(device, encoder);
@@ -2411,9 +2985,9 @@ impl SparseTileManager {
                         slot, slot_f32,
                         "fluid_water_f32 restore slot must remain lockstep with fluid_full_slot"
                     );
-                    self.entries[tile_idx as usize].fluid_full_slot = slot;
+                    self.entries[ti].fluid_full_slot = slot;
                     realloc |= r | r_f32;
-                    self.tile_table_dirty = true;
+                    entry_dirty = true;
                 }
             }
             TileChannelKind::WetBank(bank) if (bank as usize) < MAX_SLOT_BANKS => {
@@ -2430,7 +3004,7 @@ impl SparseTileManager {
                     "wet_conc_bank3_b",
                 ];
                 let b = bank as usize;
-                if self.entries[tile_idx as usize].wet_conc_slots[b] == UNALLOCATED_SLOT {
+                if self.entries[ti].wet_conc_slots[b] == UNALLOCATED_SLOT {
                     if self.wet_conc_banks[b].is_none() {
                         self.wet_conc_banks[b] = Some(PingPongSlabPool::new(
                             device,
@@ -2438,7 +3012,7 @@ impl SparseTileManager {
                             LABELS_B[b],
                             CONC_BANK_TILE_BYTES,
                             32,
-                            MAX_TILES_PER_32K_SLAB,
+                            cap_32k,
                         ));
                         realloc = true;
                     }
@@ -2446,9 +3020,9 @@ impl SparseTileManager {
                         .as_mut()
                         .unwrap()
                         .allocate_uninitialized(device, encoder);
-                    self.entries[tile_idx as usize].wet_conc_slots[b] = slot;
+                    self.entries[ti].wet_conc_slots[b] = slot;
                     realloc |= r;
-                    self.tile_table_dirty = true;
+                    entry_dirty = true;
                 }
             }
             TileChannelKind::SettledBank(bank) if (bank as usize) < MAX_SLOT_BANKS => {
@@ -2459,14 +3033,14 @@ impl SparseTileManager {
                     "settled_conc_bank3",
                 ];
                 let b = bank as usize;
-                if self.entries[tile_idx as usize].settled_slots[b] == UNALLOCATED_SLOT {
+                if self.entries[ti].settled_slots[b] == UNALLOCATED_SLOT {
                     if self.settled_conc_banks[b].is_none() {
                         self.settled_conc_banks[b] = Some(SingleSlabPool::new(
                             device,
                             LABELS[b],
                             CONC_BANK_TILE_BYTES,
                             32,
-                            MAX_TILES_PER_32K_SLAB,
+                            cap_32k,
                         ));
                         realloc = true;
                     }
@@ -2474,23 +3048,23 @@ impl SparseTileManager {
                         .as_mut()
                         .unwrap()
                         .allocate_uninitialized(device, encoder);
-                    self.entries[tile_idx as usize].settled_slots[b] = slot;
+                    self.entries[ti].settled_slots[b] = slot;
                     realloc |= r;
-                    self.tile_table_dirty = true;
+                    entry_dirty = true;
                 }
             }
             TileChannelKind::DryRt => {
-                if self.entries[tile_idx as usize].dry_rt_slot == UNALLOCATED_SLOT {
+                if self.entries[ti].dry_rt_slot == UNALLOCATED_SLOT {
                     let (handle, r) = self.dry_rt.allocate_uninitialized(device, encoder)?;
-                    let entry = &mut self.entries[tile_idx as usize];
+                    let entry = &mut self.entries[ti];
                     entry.dry_rt_slot = handle;
                     entry.flags |= TILE_FLAG_DRY_RT_NEEDS_INIT | TILE_FLAG_HAS_DRY_PAINT;
                     realloc |= r;
-                    self.tile_table_dirty = true;
+                    entry_dirty = true;
                 }
             }
             TileChannelKind::Graphite
-                if self.entries[tile_idx as usize].graphite_slot == UNALLOCATED_SLOT =>
+                if self.entries[ti].graphite_slot == UNALLOCATED_SLOT =>
             {
                 if self.graphite.is_none() {
                     self.graphite = Some(SingleSlabPool::new(
@@ -2498,7 +3072,7 @@ impl SparseTileManager {
                         "graphite_rg16f",
                         GRAPHITE_TILE_BYTES,
                         32,
-                        MAX_TILES_PER_16K_SLAB,
+                        cap_16k,
                     ));
                     realloc = true;
                 }
@@ -2507,14 +3081,14 @@ impl SparseTileManager {
                     .as_mut()
                     .unwrap()
                     .allocate_uninitialized(device, encoder);
-                let entry = &mut self.entries[tile_idx as usize];
+                let entry = &mut self.entries[ti];
                 entry.graphite_slot = slot;
                 entry.flags |= TILE_FLAG_HAS_GRAPHITE | TILE_FLAG_DIRTY_COMPOSITE;
                 realloc |= r;
-                self.tile_table_dirty = true;
+                entry_dirty = true;
             }
             TileChannelKind::Mask
-                if self.entries[tile_idx as usize].mask_slot == UNALLOCATED_SLOT =>
+                if self.entries[ti].mask_slot == UNALLOCATED_SLOT =>
             {
                 if self.mask.is_none() {
                     self.mask = Some(SingleSlabPool::new(
@@ -2522,7 +3096,7 @@ impl SparseTileManager {
                         "masking_fluid_r8",
                         MASK_TILE_BYTES,
                         32,
-                        MAX_TILES_PER_MASK_SLAB,
+                        cap_mask,
                     ));
                     realloc = true;
                 }
@@ -2531,13 +3105,16 @@ impl SparseTileManager {
                     .as_mut()
                     .unwrap()
                     .allocate_uninitialized(device, encoder);
-                let entry = &mut self.entries[tile_idx as usize];
+                let entry = &mut self.entries[ti];
                 entry.mask_slot = slot;
                 entry.flags |= TILE_FLAG_HAS_MASK | TILE_FLAG_DIRTY_COMPOSITE;
                 realloc |= r;
-                self.tile_table_dirty = true;
+                entry_dirty = true;
             }
             _ => {}
+        }
+        if entry_dirty {
+            self.mark_tile_table_entry_dirty(ti);
         }
         if realloc {
             self.pool_generation = self.pool_generation.wrapping_add(1);
@@ -2554,7 +3131,9 @@ impl SparseTileManager {
         ch: TileChannelKind,
     ) {
         let len = ch.raw_byte_len() as u64;
-        let e = &mut self.entries[tile_idx as usize];
+        let ti = tile_idx as usize;
+        let mut entry_dirty = false;
+        let e = &mut self.entries[ti];
         match ch {
             TileChannelKind::DryRt => {
                 if e.dry_rt_slot != UNALLOCATED_SLOT {
@@ -2569,7 +3148,7 @@ impl SparseTileManager {
                         );
                         e.flags &= !TILE_FLAG_DRY_RT_NEEDS_INIT;
                         e.flags |= TILE_FLAG_HAS_DRY_PAINT;
-                        self.tile_table_dirty = true;
+                        entry_dirty = true;
                     }
                 }
             }
@@ -2598,7 +3177,7 @@ impl SparseTileManager {
                             len,
                         );
                         e.flags |= TILE_FLAG_HAS_GRAPHITE;
-                        self.tile_table_dirty = true;
+                        entry_dirty = true;
                     }
                 }
             }
@@ -2613,7 +3192,7 @@ impl SparseTileManager {
                             len,
                         );
                         e.flags |= TILE_FLAG_HAS_MASK;
-                        self.tile_table_dirty = true;
+                        entry_dirty = true;
                     }
                 }
             }
@@ -2700,13 +3279,17 @@ impl SparseTileManager {
                 }
             }
         }
+        if entry_dirty {
+            self.mark_tile_table_entry_dirty(ti);
+        }
     }
 
     fn reconcile_restored_tiles(&mut self, queue: &wgpu::Queue, mut touched_tiles: Vec<u32>) {
         touched_tiles.sort_unstable();
         touched_tiles.dedup();
         for tile_idx in touched_tiles {
-            let e = &mut self.entries[tile_idx as usize];
+            let ti = tile_idx as usize;
+            let e = &mut self.entries[ti];
             let has_wet = e.fluid_full_slot != UNALLOCATED_SLOT
                 || e.fluid_half_slot != UNALLOCATED_SLOT
                 || e.wet_conc_slots.iter().any(|&s| s != UNALLOCATED_SLOT);
@@ -2719,14 +3302,14 @@ impl SparseTileManager {
             } else {
                 e.flags &= !TILE_FLAG_ACTIVE_WET;
                 e.flags |= TILE_FLAG_DIRTY_COMPOSITE;
-                if self.active_set.remove(&tile_idx) {
+                if self.active_set.remove(tile_idx) {
                     if let Some(pos) = self.active_tiles.iter().position(|&v| v == tile_idx) {
                         self.active_tiles.swap_remove(pos);
                     }
                     self.active_tiles_dirty = true;
                 }
             }
-            self.tile_table_dirty = true;
+            self.mark_tile_table_entry_dirty(ti);
             self.dirty_tiles.insert(tile_idx);
         }
 
@@ -2772,6 +3355,7 @@ impl SparseTileManager {
         self.pre_reserve_channels_for_restore(&counts, device, &mut encoder);
 
         let mut touched_tiles: Vec<u32> = Vec::with_capacity(tiles.len());
+        let mut any_freed = false;
         for &((tile_idx, ch), payload_opt) in tiles {
             if (tile_idx as usize) >= self.entries.len() {
                 continue;
@@ -2791,6 +3375,7 @@ impl SparseTileManager {
                 Some(_) => {}
                 None => {
                     self.free_single_channel(tile_idx, ch);
+                    any_freed = true;
                 }
             }
         }
@@ -2828,6 +3413,9 @@ impl SparseTileManager {
 
         queue.submit(Some(encoder.finish()));
         self.reconcile_restored_tiles(queue, touched_tiles);
+        if any_freed {
+            self.compact_empty_pools();
+        }
     }
 
     fn is_channel_allocated(&self, tile_idx: u32, ch: TileChannelKind) -> bool {
@@ -3044,16 +3632,18 @@ impl SparseTileManager {
     }
 
     fn free_single_channel(&mut self, tile_idx: u32, ch: TileChannelKind) {
-        let Some(e) = self.entries.get_mut(tile_idx as usize) else {
+        let ti = tile_idx as usize;
+        let Some(e) = self.entries.get_mut(ti) else {
             return;
         };
+        let mut changed = false;
         match ch {
             TileChannelKind::DryRt => {
                 if e.dry_rt_slot != UNALLOCATED_SLOT {
                     self.dry_rt.free(e.dry_rt_slot);
                     e.dry_rt_slot = UNALLOCATED_SLOT;
                     e.flags &= !(TILE_FLAG_HAS_DRY_PAINT | TILE_FLAG_DRY_RT_NEEDS_INIT);
-                    self.tile_table_dirty = true;
+                    changed = true;
                 }
             }
             TileChannelKind::SettledBank(b) => {
@@ -3063,7 +3653,7 @@ impl SparseTileManager {
                         pool.free(e.settled_slots[bi]);
                     }
                     e.settled_slots[bi] = UNALLOCATED_SLOT;
-                    self.tile_table_dirty = true;
+                    changed = true;
                 }
             }
             TileChannelKind::Graphite => {
@@ -3073,7 +3663,7 @@ impl SparseTileManager {
                     }
                     e.graphite_slot = UNALLOCATED_SLOT;
                     e.flags &= !TILE_FLAG_HAS_GRAPHITE;
-                    self.tile_table_dirty = true;
+                    changed = true;
                 }
             }
             TileChannelKind::Mask => {
@@ -3083,7 +3673,7 @@ impl SparseTileManager {
                     }
                     e.mask_slot = UNALLOCATED_SLOT;
                     e.flags &= !TILE_FLAG_HAS_MASK;
-                    self.tile_table_dirty = true;
+                    changed = true;
                 }
             }
             TileChannelKind::FluidHalf => {
@@ -3092,7 +3682,7 @@ impl SparseTileManager {
                         pool.free(e.fluid_half_slot);
                     }
                     e.fluid_half_slot = UNALLOCATED_SLOT;
-                    self.tile_table_dirty = true;
+                    changed = true;
                 }
             }
             TileChannelKind::FluidFull => {
@@ -3104,7 +3694,7 @@ impl SparseTileManager {
                         pool.free(e.fluid_full_slot);
                     }
                     e.fluid_full_slot = UNALLOCATED_SLOT;
-                    self.tile_table_dirty = true;
+                    changed = true;
                 }
             }
             TileChannelKind::WetBank(b) => {
@@ -3114,9 +3704,12 @@ impl SparseTileManager {
                         pool.free(e.wet_conc_slots[bi]);
                     }
                     e.wet_conc_slots[bi] = UNALLOCATED_SLOT;
-                    self.tile_table_dirty = true;
+                    changed = true;
                 }
             }
+        }
+        if changed {
+            self.mark_tile_table_entry_dirty(ti);
         }
     }
 
@@ -3139,6 +3732,8 @@ impl SparseTileManager {
     }
 
     /// Pure GPU-to-GPU sparse clone of all allocated tiles from `self` into `dst` (for `duplicate_layer`).
+    /// Pre-reserves exact destination slab capacities and allocates slots uninitialized (zero
+    /// redundant `clear_buffer`s or intermediate geometric doublings before `copy_slot_to`).
     pub fn clone_gpu_tiles_into(
         &self,
         device: &wgpu::Device,
@@ -3147,41 +3742,111 @@ impl SparseTileManager {
         dst: &mut SparseTileManager,
     ) {
         dst.clear_all(device, queue);
+
+        let mut counts = ChannelRestoreCounts::default();
+        for src_e in &self.entries {
+            if src_e.dry_rt_slot != UNALLOCATED_SLOT
+                && (src_e.flags & TILE_FLAG_DRY_RT_NEEDS_INIT) == 0
+            {
+                counts.dry_rt += 1;
+            }
+            if src_e.graphite_slot != UNALLOCATED_SLOT {
+                counts.graphite += 1;
+            }
+            if src_e.mask_slot != UNALLOCATED_SLOT {
+                counts.mask += 1;
+            }
+            if src_e.fluid_half_slot != UNALLOCATED_SLOT {
+                counts.fluid_half += 1;
+            }
+            if src_e.fluid_full_slot != UNALLOCATED_SLOT {
+                counts.fluid_full += 1;
+            }
+            for b in 0..MAX_SLOT_BANKS {
+                if src_e.wet_conc_slots[b] != UNALLOCATED_SLOT {
+                    counts.wet[b] += 1;
+                }
+                if src_e.settled_slots[b] != UNALLOCATED_SLOT {
+                    counts.settled[b] += 1;
+                }
+            }
+        }
+        dst.pre_reserve_channels_for_restore(&counts, device, encoder);
+
         for (idx, src_e) in self.entries.iter().enumerate() {
             let ti = idx as u32;
             if src_e.dry_rt_slot != UNALLOCATED_SLOT
                 && (src_e.flags & TILE_FLAG_DRY_RT_NEEDS_INIT) == 0
+                && dst
+                    .ensure_channel_uninitialized_for_restore(
+                        ti,
+                        TileChannelKind::DryRt,
+                        device,
+                        encoder,
+                    )
+                    .is_ok()
             {
-                dst.ensure_channel_family(ti, TileChannelFamily::DryRt, device, encoder);
                 let dst_handle = dst.entries[idx].dry_rt_slot;
                 self.dry_rt
                     .copy_handle_to(encoder, src_e.dry_rt_slot, &dst.dry_rt, dst_handle);
                 dst.entries[idx].flags &= !TILE_FLAG_DRY_RT_NEEDS_INIT;
                 dst.entries[idx].flags |= TILE_FLAG_HAS_DRY_PAINT;
             }
-            if src_e.graphite_slot != UNALLOCATED_SLOT {
-                dst.ensure_channel_family(ti, TileChannelFamily::Graphite, device, encoder);
+            if src_e.graphite_slot != UNALLOCATED_SLOT
+                && dst
+                    .ensure_channel_uninitialized_for_restore(
+                        ti,
+                        TileChannelKind::Graphite,
+                        device,
+                        encoder,
+                    )
+                    .is_ok()
+            {
                 let dst_slot = dst.entries[idx].graphite_slot;
                 if let (Some(sp), Some(dp)) = (self.graphite.as_ref(), dst.graphite.as_ref()) {
                     sp.copy_slot_to(encoder, src_e.graphite_slot, dp, dst_slot);
                 }
             }
-            if src_e.mask_slot != UNALLOCATED_SLOT {
-                dst.ensure_channel_family(ti, TileChannelFamily::Mask, device, encoder);
+            if src_e.mask_slot != UNALLOCATED_SLOT
+                && dst
+                    .ensure_channel_uninitialized_for_restore(
+                        ti,
+                        TileChannelKind::Mask,
+                        device,
+                        encoder,
+                    )
+                    .is_ok()
+            {
                 let dst_slot = dst.entries[idx].mask_slot;
                 if let (Some(sp), Some(dp)) = (self.mask.as_ref(), dst.mask.as_ref()) {
                     sp.copy_slot_to(encoder, src_e.mask_slot, dp, dst_slot);
                 }
             }
-            if src_e.fluid_half_slot != UNALLOCATED_SLOT {
-                dst.ensure_channel_family(ti, TileChannelFamily::FluidHalf, device, encoder);
+            if src_e.fluid_half_slot != UNALLOCATED_SLOT
+                && dst
+                    .ensure_channel_uninitialized_for_restore(
+                        ti,
+                        TileChannelKind::FluidHalf,
+                        device,
+                        encoder,
+                    )
+                    .is_ok()
+            {
                 let dst_slot = dst.entries[idx].fluid_half_slot;
                 if let (Some(sp), Some(dp)) = (self.fluid_half.as_ref(), dst.fluid_half.as_ref()) {
                     sp.copy_slot_to(encoder, src_e.fluid_half_slot, dp, dst_slot);
                 }
             }
-            if src_e.fluid_full_slot != UNALLOCATED_SLOT {
-                dst.ensure_channel_family(ti, TileChannelFamily::FluidFull, device, encoder);
+            if src_e.fluid_full_slot != UNALLOCATED_SLOT
+                && dst
+                    .ensure_channel_uninitialized_for_restore(
+                        ti,
+                        TileChannelKind::FluidFull,
+                        device,
+                        encoder,
+                    )
+                    .is_ok()
+            {
                 let dst_slot = dst.entries[idx].fluid_full_slot;
                 if let (Some(sp), Some(dp)) = (self.fluid_full.as_ref(), dst.fluid_full.as_ref()) {
                     sp.copy_slot_to(encoder, src_e.fluid_full_slot, dp, dst_slot);
@@ -3193,13 +3858,16 @@ impl SparseTileManager {
                 }
             }
             for b in 0..MAX_SLOT_BANKS {
-                if src_e.wet_conc_slots[b] != UNALLOCATED_SLOT {
-                    dst.ensure_channel_family(
-                        ti,
-                        TileChannelFamily::WetConcBank(b as u8),
-                        device,
-                        encoder,
-                    );
+                if src_e.wet_conc_slots[b] != UNALLOCATED_SLOT
+                    && dst
+                        .ensure_channel_uninitialized_for_restore(
+                            ti,
+                            TileChannelKind::WetBank(b as u8),
+                            device,
+                            encoder,
+                        )
+                        .is_ok()
+                {
                     let dst_slot = dst.entries[idx].wet_conc_slots[b];
                     if let (Some(sp), Some(dp)) = (
                         self.wet_conc_banks[b].as_ref(),
@@ -3208,13 +3876,16 @@ impl SparseTileManager {
                         sp.copy_slot_to(encoder, src_e.wet_conc_slots[b], dp, dst_slot);
                     }
                 }
-                if src_e.settled_slots[b] != UNALLOCATED_SLOT {
-                    dst.ensure_channel_family(
-                        ti,
-                        TileChannelFamily::SettledConcBank(b as u8),
-                        device,
-                        encoder,
-                    );
+                if src_e.settled_slots[b] != UNALLOCATED_SLOT
+                    && dst
+                        .ensure_channel_uninitialized_for_restore(
+                            ti,
+                            TileChannelKind::SettledBank(b as u8),
+                            device,
+                            encoder,
+                        )
+                        .is_ok()
+                {
                     let dst_slot = dst.entries[idx].settled_slots[b];
                     if let (Some(sp), Some(dp)) = (
                         self.settled_conc_banks[b].as_ref(),
@@ -3231,7 +3902,7 @@ impl SparseTileManager {
                 }
             }
         }
-        dst.tile_table_dirty = true;
+        dst.mark_tile_table_all_dirty();
         dst.active_tiles_dirty = true;
         dst.mark_all_tiles_dirty();
         dst.sync_gpu_metadata(queue);
@@ -3456,7 +4127,7 @@ impl SparseTileManager {
         }
         self.active_tiles.clear();
         self.active_set.clear();
-        self.tile_table_dirty = true;
+        self.mark_tile_table_all_dirty();
         self.active_tiles_dirty = true;
         self.mark_all_tiles_dirty();
         self.sync_gpu_metadata(queue);
@@ -3500,7 +4171,7 @@ impl SparseTileManager {
         }
         self.active_tiles.clear();
         self.active_set.clear();
-        self.tile_table_dirty = true;
+        self.mark_tile_table_all_dirty();
         self.active_tiles_dirty = true;
         self.mark_all_tiles_dirty();
         self.sync_gpu_metadata(queue);
@@ -3956,5 +4627,103 @@ mod tests {
             mgr.stats().vram_bytes,
             vram_before
         );
+    }
+
+    #[test]
+    fn sparse_tile_manager_caps_non_pot_slabs_compacts_and_shrinks_hysteretically() {
+        let (device, queue) = create_headless_device();
+
+        // 1. Non-PoT canvas (192x192 => 3x3 = 9 tiles): slab capacity must cap at total_tiles (9).
+        let mut small = SparseTileManager::new(&device, 192, 192);
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("test_non_pot_cap"),
+        });
+        let small_tiles: Vec<u32> = (0..9).collect();
+        small.reserve_wet_tiles_with_banks(&small_tiles, 0b0001, &device, &mut enc);
+        for &ti in &small_tiles {
+            small.ensure_wet_tile_with_banks(ti, 0b0001, &device, &mut enc);
+        }
+        queue.submit(Some(enc.finish()));
+        let small_vram = small.stats().vram_bytes;
+        // 9 tiles * (8 KiB half + 32 KiB full + 32 KiB f32 + 32 KiB wet0) * 2 + 9 * 32 KiB settled0 ≈ 2.2 MiB,
+        // strictly below what an uncapped 16-tile slab would reserve (~3.9 MiB).
+        assert!(
+            small_vram < 3 * 1024 * 1024,
+            "9-tile canvas must cap slabs at total_tiles=9 (got {small_vram} bytes)"
+        );
+
+        // 2. Hysteretic wet-slab shrink on a 2048x2048 canvas (1024 tiles):
+        // Allocate 320 tiles (cap=512), retire 310 -> 10 live (< 512/4 = 128), shrink must reclaim VRAM
+        // while preserving exact f32 water on surviving tile #5!
+        let mut mgr = SparseTileManager::new(&device, 2048, 2048);
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("test_hysteretic_grow"),
+        });
+        let grow_tiles: Vec<u32> = (0..320).collect();
+        mgr.reserve_wet_tiles_with_banks(&grow_tiles, 0b0001, &device, &mut enc);
+        for &ti in &grow_tiles {
+            mgr.ensure_wet_tile_with_banks(ti, 0b0001, &device, &mut enc);
+        }
+        queue.submit(Some(enc.finish()));
+        mgr.sync_gpu_metadata(&queue);
+
+        let exact_free = 1.625_123_f32;
+        let exact_cap = 0.275_456_f32;
+        let mut px = vec![[0.0f32; 4]; 4096];
+        px[3 * 64 + 4] = [exact_free, exact_cap, 0.9, 0.2];
+        mgr.write_fluid_tile_f32(&queue, 5, &px);
+
+        let vram_peak = mgr.stats().vram_bytes;
+        assert!(!mgr.needs_wet_pool_shrink());
+
+        for ti in 10..320u32 {
+            mgr.retire_wet_tile(ti);
+        }
+        assert!(mgr.needs_wet_pool_shrink());
+
+        let mut shrink_enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("test_hysteretic_shrink"),
+        });
+        assert!(mgr.maybe_shrink_wet_pools(&device, &mut shrink_enc));
+        queue.submit(Some(shrink_enc.finish()));
+        mgr.sync_gpu_metadata(&queue);
+
+        let vram_after_shrink = mgr.stats().vram_bytes;
+        // Wet slabs halve from cap=512 to MIN_SHRINK_CAP=256 (~52 MiB reclaimed), while settled_conc stays live.
+        assert!(
+            vram_peak.saturating_sub(vram_after_shrink) >= 50 * 1024 * 1024,
+            "hysteretic shrink must reclaim >= 50 MiB of wet slab VRAM ({vram_after_shrink} vs peak {vram_peak})"
+        );
+        assert!(!mgr.needs_wet_pool_shrink());
+
+        let surviving = mgr.read_pixel_physical(&device, &queue, 5 * 64 + 4, 3);
+        assert!((surviving.free_water - exact_free).abs() < 1e-5);
+        assert!((surviving.cap_water - exact_cap).abs() < 1e-5);
+
+        // 3. Empty DryRt, graphite, and mask pools drop cleanly via compact_empty_pools.
+        let mut aux_enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("test_compact_aux"),
+        });
+        mgr.ensure_dry_rt_uninitialized(0, &device, &mut aux_enc);
+        mgr.ensure_graphite_tile(0, &device, &mut aux_enc);
+        mgr.ensure_mask_tile(0, &device, &mut aux_enc);
+        queue.submit(Some(aux_enc.finish()));
+        let vram_with_aux = mgr.stats().vram_bytes;
+        mgr.restore_tiles_bytes(
+            &device,
+            &queue,
+            &[
+                ((0, TileChannelKind::DryRt), None),
+                ((0, TileChannelKind::Graphite), None),
+                ((0, TileChannelKind::Mask), None),
+            ],
+        );
+        assert!(
+            mgr.stats().vram_bytes < vram_with_aux,
+            "restoring DryRt/Graphite/Mask to None must compact empty pools ({} < {})",
+            mgr.stats().vram_bytes,
+            vram_with_aux
+        );
+        assert!(!mgr.has_any_mask());
     }
 }

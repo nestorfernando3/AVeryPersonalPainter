@@ -1,19 +1,26 @@
 //! Embedded Display P3 and sRGB ICC v2.4.0 profile builders for PNG/JPEG export, `.avpp`
 //! previews and OpenRaster layers (pure Rust, Apache-2.0, zero external assets required).
 
+use std::sync::OnceLock;
+
 /// Construct a standards-compliant ICC v2.4.0 Display P3 RGB color profile
 /// (D65 media white point, Bradford D65→D50 chromatic adaptation matrix `chad`,
 /// D50-adapted Display P3 primaries summing bit-exactly to ICC D50 PCS illuminant,
 /// and shared 1024-entry 16-bit sRGB transfer curve `curv` tags).
 pub fn display_p3_icc_profile() -> Vec<u8> {
-    // Bradford-adapted Display P3 primaries (SMPTE EG 432-1: R=(0.680,0.320), G=(0.265,0.690),
-    // B=(0.150,0.060), D65=(0.3127,0.3290) -> ICC D50) summing bit-exactly to D50_FIXED.
-    build_matrix_trc_profile(
-        "Display P3",
-        (33759, 15807, -69),
-        (19135, 45367, 2745),
-        (10296, 4362, 51385),
-    )
+    static CACHE: OnceLock<Vec<u8>> = OnceLock::new();
+    CACHE
+        .get_or_init(|| {
+            // Bradford-adapted Display P3 primaries (SMPTE EG 432-1: R=(0.680,0.320), G=(0.265,0.690),
+            // B=(0.150,0.060), D65=(0.3127,0.3290) -> ICC D50) summing bit-exactly to D50_FIXED.
+            build_matrix_trc_profile(
+                "Display P3",
+                (33759, 15807, -69),
+                (19135, 45367, 2745),
+                (10296, 4362, 51385),
+            )
+        })
+        .clone()
 }
 
 /// Construct an ICC v2.4.0 sRGB (IEC 61966-2.1) profile with the same structure as
@@ -23,12 +30,17 @@ pub fn display_p3_icc_profile() -> Vec<u8> {
 /// Used instead of the PNG `sRGB` chunk on 16-bit OpenRaster layers: some readers (Krita 5)
 /// block on a 16-bit PNG carrying an `sRGB` chunk and treat an untagged one as linear light.
 pub fn srgb_icc_profile() -> Vec<u8> {
-    build_matrix_trc_profile(
-        "sRGB IEC61966-2.1",
-        (28576, 14581, 912),
-        (25239, 46983, 6361),
-        (9375, 3972, 46788),
-    )
+    static CACHE: OnceLock<Vec<u8>> = OnceLock::new();
+    CACHE
+        .get_or_init(|| {
+            build_matrix_trc_profile(
+                "sRGB IEC61966-2.1",
+                (28576, 14581, 912),
+                (25239, 46983, 6361),
+                (9375, 3972, 46788),
+            )
+        })
+        .clone()
 }
 
 /// Matrix/TRC RGB display profile with D65 media white, Bradford `chad`, the given D50-adapted

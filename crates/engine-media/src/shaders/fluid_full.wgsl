@@ -32,20 +32,37 @@ var<workgroup> sh_c2: array<f32, 100>;
 var<workgroup> sh_vel: array<vec2<f32>, 36>;
 var<workgroup> sh_seal: array<u32, 100>;
 
-// True iff full-res pixel `(px, py)` is sealed by dried masking fluid (outside canvas = open).
-fn full_px_sealed(px: i32, py: i32) -> bool {
+// Fast local-tile-first check whether full-res pixel `(px, py)` is sealed by dried masking fluid.
+fn full_px_sealed_fast(
+    px: i32,
+    py: i32,
+    tile_px0: i32,
+    tile_py0: i32,
+    local_mask_slot: u32,
+) -> bool {
     if (px < 0 || py < 0 || px >= i32(sim.canvas_w) || py >= i32(sim.canvas_h)) {
         return false;
     }
-    let tx = u32(px) / TILE_SIZE;
-    let ty = u32(py) / TILE_SIZE;
-    let slot = tile_table[ty * sim.grid_w + tx].mask_slot;
+    let lx = px - tile_px0;
+    let ly = py - tile_py0;
+    var slot = UNALLOCATED_SLOT;
+    var ux = 0u;
+    var uy = 0u;
+    if (lx >= 0 && lx < i32(TILE_SIZE) && ly >= 0 && ly < i32(TILE_SIZE)) {
+        slot = local_mask_slot;
+        ux = u32(lx);
+        uy = u32(ly);
+    } else {
+        let tx = u32(px) / TILE_SIZE;
+        let ty = u32(py) / TILE_SIZE;
+        slot = tile_table[ty * sim.grid_w + tx].mask_slot;
+        ux = u32(px) % TILE_SIZE;
+        uy = u32(py) % TILE_SIZE;
+    }
     if (slot == UNALLOCATED_SLOT) {
         return false;
     }
-    let lx = u32(px) % TILE_SIZE;
-    let ly = u32(py) % TILE_SIZE;
-    return unpack_mask_byte(mask_buf[mask_tile_word_idx(slot, lx, ly)], lx) >= MASK_SEAL_THRESHOLD;
+    return unpack_mask_byte(mask_buf[mask_tile_word_idx(slot, ux, uy)], ux) >= MASK_SEAL_THRESHOLD;
 }
 
 // Read full-precision `(free_w, cap_w)` from `fluid_water_f32_src` + `(wet_m, evap_e)` from `fluid_full_src`.
@@ -297,19 +314,25 @@ fn fluid_full_step(
     }
     workgroupBarrier();
 
+    let has_mask = (sim.drying_mode & SIM_FLAG_HAS_MASK) != 0u;
+    let drying_mode = sim.drying_mode & DRYING_MODE_MASK;
+
     let tid = lid.y * 8u + lid.x;
     var valid_tile = false;
     var tile_idx = 0u;
     var full_slot = UNALLOCATED_SLOT;
     var half_slot = UNALLOCATED_SLOT;
+    var local_mask_slot = UNALLOCATED_SLOT;
     var tx = 0u;
     var ty = 0u;
     if (gid.z < sim.active_count) {
         tile_idx = active_tiles[gid.z];
-        full_slot = tile_table[tile_idx].fluid_full_slot;
-        half_slot = tile_table[tile_idx].fluid_half_slot;
+        let entry = tile_table[tile_idx];
+        full_slot = entry.fluid_full_slot;
+        half_slot = entry.fluid_half_slot;
         if (full_slot != UNALLOCATED_SLOT) {
             valid_tile = true;
+            local_mask_slot = entry.mask_slot;
             tx = tile_idx % sim.grid_w;
             ty = tile_idx / sim.grid_w;
         }
@@ -327,9 +350,13 @@ fn fluid_full_step(
         for (var idx = tid; idx < 100u; idx += 64u) {
             let sx = idx % 10u;
             let sy = idx / 10u;
-            let cell = read_full_cell_f32_fast(base_px + i32(sx), base_py + i32(sy), tile_px0, tile_py0, full_slot);
+            let gx = base_px + i32(sx);
+            let gy = base_py + i32(sy);
+            let cell = read_full_cell_f32_fast(gx, gy, tile_px0, tile_py0, full_slot);
             sh_ff[idx] = cell;
-            sh_seal[idx] = select(0u, 1u, full_px_sealed(base_px + i32(sx), base_py + i32(sy)));
+            if (has_mask) {
+                sh_seal[idx] = select(0u, 1u, full_px_sealed_fast(gx, gy, tile_px0, tile_py0, local_mask_slot));
+            }
             if (cell.x > 0.0 || cell.y > 0.0 || cell.z > 0.0) {
                 atomicStore(&wg_any_wet, 1u);
             }
@@ -351,12 +378,11 @@ fn fluid_full_step(
     var paper_abs = 0.5;
     var paper_c2 = 0.0;
     if (valid_tile && any_wet) {
-        // Center thread computes baked paper support + nematic fiber anisotropy `c2` and publishes to shared memory.
-        let paper = sample_paper_support_baked(pxf, support_u, paper_height_tex, paper_aux_tex, paper_macro_tex, paper_sampler);
+        // Single `paper_macro_tex` fetch returns `(height, absorbency, micro_rough, c2)`!
+        let paper = sample_paper_support_aniso_baked(pxf, support_u, paper_height_tex, paper_aux_tex, paper_macro_tex, paper_sampler);
         paper_h = paper.x;
         paper_abs = paper.y;
-        let inv_px_per_mm = 1.0 / max(support_u.phys_params.x, 0.5);
-        paper_c2 = sample_paper_macro_aniso(pxf * inv_px_per_mm, paper_macro_tex, paper_sampler).z;
+        paper_c2 = paper.w;
         sh_h[s_idx] = paper_h;
         sh_c2[s_idx] = paper_c2;
 
@@ -424,11 +450,17 @@ fn fluid_full_step(
             // Masking-fluid walls (ADR-0009): a face is sealed when either side is under dried latex.
             // They only gate fluxes; evaporation still sees the sealed neighbor as dry air, so washes
             // keep their characteristic hard, darkened edge against the reserve.
-            let sealed_c = sh_seal[s_idx] != 0u;
-            let flow_wall_r = wall_r || sealed_c || sh_seal[s_idx + 1u] != 0u;
-            let flow_wall_l = wall_l || sealed_c || sh_seal[s_idx - 1u] != 0u;
-            let flow_wall_d = wall_d || sealed_c || sh_seal[s_idx + 10u] != 0u;
-            let flow_wall_u = wall_u || sealed_c || sh_seal[s_idx - 10u] != 0u;
+            var flow_wall_r = wall_r;
+            var flow_wall_l = wall_l;
+            var flow_wall_d = wall_d;
+            var flow_wall_u = wall_u;
+            if (has_mask) {
+                let sealed_c = sh_seal[s_idx] != 0u;
+                flow_wall_r = wall_r || sealed_c || sh_seal[s_idx + 1u] != 0u;
+                flow_wall_l = wall_l || sealed_c || sh_seal[s_idx - 1u] != 0u;
+                flow_wall_d = wall_d || sealed_c || sh_seal[s_idx + 10u] != 0u;
+                flow_wall_u = wall_u || sealed_c || sh_seal[s_idx - 10u] != 0u;
+            }
 
             let out_r = px + 1 >= i32(sim.canvas_w);
             let out_l = px - 1 < 0;
@@ -531,9 +563,9 @@ fn fluid_full_step(
             // Agile continuous evaporation in true f32 precision (~14–22 s for a medium wash at 60 Hz,
             // paused in Paused mode, ~18x accelerated physical burst in InstantBurst mode).
             var evap_scale = sim.drying_rate;
-            if (sim.drying_mode == DRYING_PAUSED) {
+            if (drying_mode == DRYING_PAUSED) {
                 evap_scale = 0.0;
-            } else if (sim.drying_mode == DRYING_INSTANT_BURST) {
+            } else if (drying_mode == DRYING_INSTANT_BURST) {
                 evap_scale = sim.drying_rate * 18.0;
             }
 
@@ -550,7 +582,7 @@ fn fluid_full_step(
 
             // Clean dry cutoff so tiles retire cleanly to zero active overhead (skipped while paused so
             // low capillary tails conserve mass cleanly!).
-            if (sim.drying_mode != DRYING_PAUSED && free_w < 0.002 && cap_w < 0.002) {
+            if (drying_mode != DRYING_PAUSED && free_w < 0.002 && cap_w < 0.002) {
                 free_w = 0.0;
                 cap_w = 0.0;
                 wet_m = 0.0;

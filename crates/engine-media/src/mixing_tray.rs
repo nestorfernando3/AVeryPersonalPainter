@@ -5,6 +5,8 @@
 //! zero-lag single-submit GPU execution, bidirectional recipe pickup, Display P3 RGBA8
 //! porcelain rendering, and LZ4 snapshot/restore (native `672x672` + legacy `512x512` upsampling).
 
+use std::cell::Cell;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
@@ -13,7 +15,7 @@ use engine_core::{
 };
 
 use crate::tile_pool::{pack_f16x2, unpack_f16x2};
-use crate::watercolor::COMMON_WGSL;
+use crate::watercolor::{COMMON_WGSL, PIGMENT_TABLE_GEN};
 
 const MIXING_TRAY_WGSL: &str = include_str!("shaders/mixing_tray.wgsl");
 
@@ -178,9 +180,14 @@ struct TrayStrokeUniformGpu {
     p3_g_hi: [f32; 4],
     p3_b_lo: [f32; 4],
     p3_b_hi: [f32; 4],
+
+    /// Inclusive pixel bounding box `[min_x, min_y, max_x, max_y]` for dirty-region dispatch.
+    bbox: [u32; 4],
 }
 
-const _: () = assert!(core::mem::size_of::<TrayStrokeUniformGpu>() == 208);
+const _: () = assert!(core::mem::size_of::<TrayStrokeUniformGpu>() == 224);
+
+const FULL_TRAY_BBOX: [u32; 4] = [0, 0, MIXING_TRAY_SIZE - 1, MIXING_TRAY_SIZE - 1];
 
 /// Live `672x672` (`MIXING_TRAY_SIZE`) non-absorbent GPU sculpted porcelain mixing table.
 pub struct CeramicMixingTray {
@@ -190,7 +197,9 @@ pub struct CeramicMixingTray {
     read_idx: usize,
     rgba8_buffer: wgpu::Buffer,
     _porcelain_static_buffer: wgpu::Buffer,
-    porcelain_baked: std::cell::Cell<bool>,
+    porcelain_baked: Cell<bool>,
+    dirty_render_bbox: Cell<Option<[u32; 4]>>,
+    last_pigment_gen: Cell<u64>,
     sample_staging: wgpu::Buffer,
     rgba8_staging: wgpu::Buffer,
     bind_groups: [wgpu::BindGroup; 2],
@@ -199,6 +208,7 @@ pub struct CeramicMixingTray {
     precompute_pipeline: wgpu::ComputePipeline,
     stroke_pipeline: wgpu::ComputePipeline,
     relax_pipeline: wgpu::ComputePipeline,
+    sync_bbox_pipeline: wgpu::ComputePipeline,
     render_pipeline: wgpu::ComputePipeline,
     p3_matrix: [[f32; 8]; 3],
 }
@@ -395,6 +405,15 @@ impl CeramicMixingTray {
             cache: None,
         });
 
+        let sync_bbox_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("tray_sync_bbox"),
+            layout: Some(&pl),
+            module: &module,
+            entry_point: Some("tray_sync_bbox"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            cache: None,
+        });
+
         let render_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("tray_render_rgba8"),
             layout: Some(&pl),
@@ -465,7 +484,9 @@ impl CeramicMixingTray {
             read_idx: 0,
             rgba8_buffer,
             _porcelain_static_buffer: porcelain_static_buffer,
-            porcelain_baked: std::cell::Cell::new(false),
+            porcelain_baked: Cell::new(false),
+            dirty_render_bbox: Cell::new(Some(FULL_TRAY_BBOX)),
+            last_pigment_gen: Cell::new(PIGMENT_TABLE_GEN.load(Ordering::Relaxed)),
             sample_staging,
             rgba8_staging,
             bind_groups,
@@ -474,9 +495,31 @@ impl CeramicMixingTray {
             precompute_pipeline,
             stroke_pipeline,
             relax_pipeline,
+            sync_bbox_pipeline,
             render_pipeline,
             p3_matrix: spectral_to_linear_p3_matrix(),
         }
+    }
+
+    fn mark_render_bbox_dirty(&self, bbox: [u32; 4]) {
+        let max_px = MIXING_TRAY_SIZE - 1;
+        // Expand by 3 px to cover the 3-px liquid meniscus normal stencil in `tray_render_rgba8`.
+        let exp = [
+            bbox[0].saturating_sub(3),
+            bbox[1].saturating_sub(3),
+            (bbox[2] + 3).min(max_px),
+            (bbox[3] + 3).min(max_px),
+        ];
+        let next = match self.dirty_render_bbox.get() {
+            Some(cur) => [
+                cur[0].min(exp[0]),
+                cur[1].min(exp[1]),
+                cur[2].max(exp[2]),
+                cur[3].max(exp[3]),
+            ],
+            None => exp,
+        };
+        self.dirty_render_bbox.set(Some(next));
     }
 
     fn ensure_porcelain_baked(&self, enc: &mut wgpu::CommandEncoder) {
@@ -508,6 +551,7 @@ impl CeramicMixingTray {
         pressure: f32,
         mode: MixingTrayToolMode,
         recipe: &PigmentRecipe,
+        bbox: [u32; 4],
     ) -> TrayStrokeUniformGpu {
         let mut slots = [0.0f32; MAX_PIGMENT_SLOTS];
         let sum: f32 = recipe
@@ -542,6 +586,7 @@ impl CeramicMixingTray {
             p3_g_hi: [m[1][4], m[1][5], m[1][6], m[1][7]],
             p3_b_lo: [m[2][0], m[2][1], m[2][2], m[2][3]],
             p3_b_hi: [m[2][4], m[2][5], m[2][6], m[2][7]],
+            bbox,
         }
     }
 
@@ -832,44 +877,59 @@ impl CeramicMixingTray {
 
         // Exact 1:1 radius shared between the macOS hover cursor ring and the WGSL mixing kernel.
         let radius = Self::brush_radius_normalized(press, mode) * (MIXING_TRAY_SIZE as f32);
-        let u = self.build_uniform([cx, cy], [px, py], radius, press, mode, active_recipe);
+        // Tight dirty stroke bounding box covering stroke reach (or 2x relax reach + 1px halo).
+        let reach = if mode == MixingTrayToolMode::CleanWipe {
+            radius.max(8.0) * 1.35 + 3.0
+        } else {
+            radius.max(10.0) * 2.10 + 4.0
+        };
+        let bbox = [
+            (cx.min(px) - reach).floor().max(0.0) as u32,
+            (cy.min(py) - reach).floor().max(0.0) as u32,
+            (cx.max(px) + reach).ceil().clamp(0.0, max_c) as u32,
+            (cy.max(py) + reach).ceil().clamp(0.0, max_c) as u32,
+        ];
+        let wg_x = (bbox[2] - bbox[0] + 1).div_ceil(8);
+        let wg_y = (bbox[3] - bbox[1] + 1).div_ceil(8);
+
+        let u = self.build_uniform([cx, cy], [px, py], radius, press, mode, active_recipe, bbox);
         queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&u));
 
-        // Combine tray_stroke_pass + optional 2x tray_relax_pass + optional 5-pixel sample copy
-        // into ONE single CommandEncoder and ONE queue.submit!
+        // Combine tray_stroke_pass + optional 2x tray_relax_pass + dirty-bbox sync into ONE
+        // single ComputePass (and ONE queue.submit), keeping both ping-pong buffers 100% synced
+        // everywhere at `read_idx == 0` while dispatching ONLY the ~7% dirty stroke bbox!
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("mixing_tray_stroke_and_relax"),
         });
         self.ensure_porcelain_baked(&mut enc);
 
-        // Pass 1: stroke / water drop / sponge wipe
         {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("tray_stroke_pass"),
+                label: Some("tray_stroke_relax_sync_pass"),
                 timestamp_writes: None,
             });
+            // Pass 1: stroke / water drop / sponge wipe (buf[0] -> buf[1] across bbox).
             pass.set_pipeline(&self.stroke_pipeline);
-            pass.set_bind_group(0, &self.bind_groups[self.read_idx], &[]);
-            pass.dispatch_workgroups(MIXING_TRAY_SIZE / 8, MIXING_TRAY_SIZE / 8, 1);
-        }
-        self.read_idx = 1 - self.read_idx;
+            pass.set_bind_group(0, &self.bind_groups[0], &[]);
+            pass.dispatch_workgroups(wg_x, wg_y, 1);
 
-        // Passes 2 & 3: wet-only surface-tension leveling strictly within wells.
-        // SKIP completely for CleanWipe so damp sponge edges stay silky clean with zero jagged artifacts!
-        if mode != MixingTrayToolMode::CleanWipe {
-            for _ in 0..2 {
-                {
-                    let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                        label: Some("tray_relax_pass"),
-                        timestamp_writes: None,
-                    });
-                    pass.set_pipeline(&self.relax_pipeline);
-                    pass.set_bind_group(0, &self.bind_groups[self.read_idx], &[]);
-                    pass.dispatch_workgroups(MIXING_TRAY_SIZE / 8, MIXING_TRAY_SIZE / 8, 1);
-                }
-                self.read_idx = 1 - self.read_idx;
+            // Passes 2 & 3: wet-only surface-tension leveling strictly within wells (skipped for CleanWipe).
+            if mode != MixingTrayToolMode::CleanWipe {
+                pass.set_pipeline(&self.relax_pipeline);
+                pass.set_bind_group(0, &self.bind_groups[1], &[]);
+                pass.dispatch_workgroups(wg_x, wg_y, 1);
+
+                pass.set_bind_group(0, &self.bind_groups[0], &[]);
+                pass.dispatch_workgroups(wg_x, wg_y, 1);
             }
+
+            // Pass 4: sync updated bbox from buf[1] -> buf[0] so both buffers remain identical everywhere.
+            pass.set_pipeline(&self.sync_bbox_pipeline);
+            pass.set_bind_group(0, &self.bind_groups[1], &[]);
+            pass.dispatch_workgroups(wg_x, wg_y, 1);
         }
+        self.read_idx = 0;
+        self.mark_render_bbox_dirty(bbox);
 
         if mode == MixingTrayToolMode::MixBrush {
             self.encode_sample_taps(&mut enc, lx, ly);
@@ -924,6 +984,8 @@ impl CeramicMixingTray {
         enc.clear_buffer(&self.tray_buffers[0], 0, None);
         enc.clear_buffer(&self.tray_buffers[1], 0, None);
         queue.submit(Some(enc.finish()));
+        self.read_idx = 0;
+        self.dirty_render_bbox.set(Some(FULL_TRAY_BBOX));
     }
 
     /// Render the `672x672` (`MIXING_TRAY_SIZE`) sculpted porcelain mixing table directly into
@@ -933,28 +995,60 @@ impl CeramicMixingTray {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
     ) -> Result<Vec<u8>, String> {
-        let u = self.build_uniform(
-            [0.0, 0.0],
-            [0.0, 0.0],
-            16.0,
-            0.5,
-            MixingTrayToolMode::SampleOnly,
-            &PigmentRecipe::default(),
-        );
-        queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&u));
+        let mut out = Vec::with_capacity(TRAY_RGBA8_BYTES as usize);
+        self.render_rgba8_into(device, queue, &mut out)?;
+        Ok(out)
+    }
+
+    /// Render the `672x672` sculpted porcelain mixing table into a caller-reusable `Vec<u8>`,
+    /// avoiding repeated 1.8 MiB heap allocations while incrementally re-shading only the dirty bbox.
+    pub fn render_rgba8_into(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        out: &mut Vec<u8>,
+    ) -> Result<(), String> {
+        let cur_pigment_gen = PIGMENT_TABLE_GEN.load(Ordering::Relaxed);
+        if cur_pigment_gen != self.last_pigment_gen.get() {
+            self.last_pigment_gen.set(cur_pigment_gen);
+            self.dirty_render_bbox.set(Some(FULL_TRAY_BBOX));
+        }
+
+        let render_bbox = self.dirty_render_bbox.get();
+        let need_bake = !self.porcelain_baked.get();
 
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("mixing_tray_render_rgba8"),
         });
-        self.ensure_porcelain_baked(&mut enc);
-        {
-            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("tray_render_rgba8"),
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(&self.render_pipeline);
-            pass.set_bind_group(0, &self.bind_groups[self.read_idx], &[]);
-            pass.dispatch_workgroups(MIXING_TRAY_SIZE / 8, MIXING_TRAY_SIZE / 8, 1);
+
+        if need_bake || render_bbox.is_some() {
+            let bbox = if need_bake {
+                FULL_TRAY_BBOX
+            } else {
+                render_bbox.unwrap_or(FULL_TRAY_BBOX)
+            };
+            let u = self.build_uniform(
+                [0.0, 0.0],
+                [0.0, 0.0],
+                16.0,
+                0.5,
+                MixingTrayToolMode::SampleOnly,
+                &PigmentRecipe::default(),
+                bbox,
+            );
+            queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&u));
+            self.ensure_porcelain_baked(&mut enc);
+            let wg_x = (bbox[2] - bbox[0] + 1).div_ceil(8);
+            let wg_y = (bbox[3] - bbox[1] + 1).div_ceil(8);
+            {
+                let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("tray_render_rgba8"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(&self.render_pipeline);
+                pass.set_bind_group(0, &self.bind_groups[self.read_idx], &[]);
+                pass.dispatch_workgroups(wg_x, wg_y, 1);
+            }
         }
         enc.copy_buffer_to_buffer(
             &self.rgba8_buffer,
@@ -964,6 +1058,7 @@ impl CeramicMixingTray {
             TRAY_RGBA8_BYTES,
         );
         queue.submit(Some(enc.finish()));
+        self.dirty_render_bbox.set(None);
 
         let (tx, rx) = std::sync::mpsc::channel();
         self.rgba8_staging
@@ -985,10 +1080,11 @@ impl CeramicMixingTray {
             .slice(..)
             .get_mapped_range()
             .map_err(|e| format!("mixing tray get_mapped_range failed: {e}"))?;
-        let out = mapped.to_vec();
+        out.clear();
+        out.extend_from_slice(&mapped);
         drop(mapped);
         self.rgba8_staging.unmap();
-        Ok(out)
+        Ok(())
     }
 
     /// Capture the full `672x672` (`MIXING_TRAY_SIZE`) 16-slot ceramic tray GPU state as
@@ -1085,6 +1181,8 @@ impl CeramicMixingTray {
         }
         queue.write_buffer(&self.tray_buffers[0], 0, raw);
         queue.write_buffer(&self.tray_buffers[1], 0, raw);
+        self.read_idx = 0;
+        self.dirty_render_bbox.set(Some(FULL_TRAY_BBOX));
         Ok(())
     }
 

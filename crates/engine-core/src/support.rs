@@ -4,6 +4,7 @@
 //! ready to swap in scanned `CC0-1.0` paper maps without changing engine code.
 
 use core::f32::consts::{PI, SQRT_2, TAU};
+use std::sync::{Barrier, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -472,7 +473,9 @@ impl ProceduralColdPressSupport {
         let felt_fine = PeriodicWorleyGrid::new(p_felt_fine, &mut rng);
 
         // Layer 3: Scatter isotropic toroidally-wrapped interlaced cotton cellulose fibers.
-        let fiber_field = generate_periodic_cotton_fibers(
+        // The saturating tanh normalization is folded into the main parallel synthesis pass below
+        // to eliminate an extra 4 MiB memory pass and thread-spawn wave.
+        let mut fiber_field = generate_periodic_cotton_fibers_raw(
             w,
             h,
             profile.fiber_density_div,
@@ -484,6 +487,8 @@ impl ProceduralColdPressSupport {
 
         let mut raw_height = vec![0.0f32; len];
         let mut micro_field = vec![0.0f32; len];
+        let mut height_r16 = vec![0u16; len];
+        let mut aux_rg8 = vec![[0u8; 2]; len];
         let inv_w = 1.0 / w as f32;
         let inv_h = 1.0 / h as f32;
         let wu = w as usize;
@@ -498,72 +503,215 @@ impl ProceduralColdPressSupport {
             1
         };
 
-        let (min_raw, max_raw) = if threads <= 1 {
-            let mut min_r = f32::INFINITY;
-            let mut max_r = f32::NEG_INFINITY;
+        let height_range = profile.height_hi - profile.height_lo;
+        let contrast_denom = if profile.height_contrast_k > 0.0 {
+            (0.5 * profile.height_contrast_k).tanh()
+        } else {
+            1.0
+        };
+        let inv_contrast_denom = 1.0 / contrast_denom;
+
+        let base_abs = descriptor.absorbency.clamp(0.15, 0.90);
+        let sizing_mod = 1.0 - 0.25 * descriptor.sizing.clamp(0.0, 1.0);
+        let slope_scale = (w as f32 / 1024.0).max(0.25);
+        let slope_mult = profile.slope_gain / slope_scale;
+        let valley_mult = profile.abs_valley_gain * sizing_mod;
+
+        #[allow(clippy::too_many_arguments)]
+        let compute_aux_row = |dst_row: &mut [[u8; 2]],
+                               cur_h: &[f32],
+                               prev_h: &[f32],
+                               next_h: &[f32],
+                               cur_fiber: &[f32],
+                               cur_micro: &[f32]| {
+            for x in 0..wu {
+                let xm = if x == 0 { wu - 1 } else { x - 1 };
+                let xp = if x + 1 == wu { 0 } else { x + 1 };
+
+                let h_c = cur_h[x];
+                let dh_dx = (cur_h[xp] - cur_h[xm]) * 0.5;
+                let dh_dy = (next_h[x] - prev_h[x]) * 0.5;
+                let slope = (dh_dx * dh_dx + dh_dy * dh_dy).sqrt() * slope_mult;
+
+                let fiber = cur_fiber[x];
+                let micro = cur_micro[x];
+
+                let abs_val = (base_abs
+                    + (0.5 - h_c) * valley_mult
+                    + (fiber - 0.5) * profile.abs_fiber_gain
+                    + (micro - 0.5) * profile.abs_micro_gain)
+                    .clamp(0.12, 0.98);
+
+                let fiber_edge = ((fiber - 0.5).abs() * 2.0).clamp(0.0, 1.0);
+                let rough_val = (profile.rough_base
+                    + profile.rough_slope * slope.clamp(0.0, 1.0)
+                    + profile.rough_micro * micro
+                    + profile.rough_fiber * fiber_edge)
+                    .clamp(profile.rough_min, profile.rough_max);
+
+                dst_row[x] = [
+                    (abs_val * 255.0 + 0.5) as u8,
+                    (rough_val * 255.0 + 0.5) as u8,
+                ];
+            }
+        };
+
+        if threads <= 1 {
+            let mut min_raw = f32::INFINITY;
+            let mut max_raw = f32::NEG_INFINITY;
+            let mut c_warp_u = GradCellCache::new();
+            let mut c_warp_v = GradCellCache::new();
+            let mut c_macro = GradCellCache::new();
+            let mut c_tooth = GradCellCache::new();
+            let mut c_med = GradCellCache::new();
+            let mut c_fine = GradCellCache::new();
+            let mut c_micro = GradCellCache::new();
+            let mut c_felt_c = WorleyCellCache::new();
+            let mut c_felt_f = WorleyCellCache::new();
+
             for y in 0..h {
                 let v = y as f32 * inv_h;
                 let row_off = (y * w) as usize;
                 for x in 0..w {
                     let u = x as f32 * inv_w;
                     let idx = row_off + x as usize;
-                    let wu_s = warp_u_grid.sample_signed(u, v);
-                    let wv_s = warp_v_grid.sample_signed(u, v);
+                    let wu_s = warp_u_grid.sample_signed_cached(u, v, &mut c_warp_u);
+                    let wv_s = warp_v_grid.sample_signed_cached(u, v, &mut c_warp_v);
                     let u_hills = u + profile.warp_hills * wu_s;
                     let v_hills = v + profile.warp_hills * wv_s;
                     let u_felt = u + profile.warp_felt * wu_s;
                     let v_felt = v + profile.warp_felt * wv_s;
 
-                    let hills = 0.44 * macro_grid.sample_unit(u_hills, v_hills)
-                        + 0.36 * tooth_grid.sample_unit(u_hills, v_hills)
-                        + 0.20 * med_grid.sample_unit(u_hills, v_hills);
-                    let felt = 0.65 * felt_coarse.sample_dimple(u_felt, v_felt)
-                        + 0.35 * felt_fine.sample_dimple(u_felt, v_felt);
-                    let micro =
-                        0.58 * fine_grid.sample_unit(u, v) + 0.42 * micro_grid.sample_unit(u, v);
+                    let hills = 0.44 * macro_grid.sample_unit_cached(u_hills, v_hills, &mut c_macro)
+                        + 0.36 * tooth_grid.sample_unit_cached(u_hills, v_hills, &mut c_tooth)
+                        + 0.20 * med_grid.sample_unit_cached(u_hills, v_hills, &mut c_med);
+                    let felt = 0.65 * felt_coarse.sample_dimple_cached(u_felt, v_felt, &mut c_felt_c)
+                        + 0.35 * felt_fine.sample_dimple_cached(u_felt, v_felt, &mut c_felt_f);
+                    let micro = 0.58 * fine_grid.sample_unit_cached(u, v, &mut c_fine)
+                        + 0.42 * micro_grid.sample_unit_cached(u, v, &mut c_micro);
                     micro_field[idx] = micro;
+
+                    let fiber = 0.5 + 0.5 * (fiber_field[idx] * 0.42).tanh();
+                    fiber_field[idx] = fiber;
 
                     let h_val = profile.w_hills * hills
                         + profile.w_felt * felt
-                        + profile.w_fiber * fiber_field[idx]
+                        + profile.w_fiber * fiber
                         + profile.w_micro * micro;
                     raw_height[idx] = h_val;
-                    if h_val < min_r {
-                        min_r = h_val;
+                    if h_val < min_raw {
+                        min_raw = h_val;
                     }
-                    if h_val > max_r {
-                        max_r = h_val;
+                    if h_val > max_raw {
+                        max_raw = h_val;
                     }
                 }
             }
-            (min_r, max_r)
+
+            let (low_ref, high_ref) =
+                robust_percentiles_serial(&raw_height, min_raw, max_raw, 0.003, 0.997);
+            let span = (high_ref - low_ref).max(1e-5);
+            let inv_span = 1.0 / span;
+
+            // Normalize raw_height in-place (avoids a 4 MiB temporary height_norm allocation).
+            if profile.height_contrast_k > 0.0 {
+                for i in 0..len {
+                    let t_lin = (raw_height[i] - low_ref) * inv_span;
+                    let t = 0.5
+                        + 0.5
+                            * (((t_lin - 0.5) * profile.height_contrast_k).tanh()
+                                * inv_contrast_denom);
+                    let h_mapped = (profile.height_lo + height_range * t)
+                        .clamp(profile.height_clamp_lo, profile.height_clamp_hi);
+                    raw_height[i] = h_mapped;
+                    height_r16[i] = (h_mapped * 65535.0 + 0.5) as u16;
+                }
+            } else {
+                for i in 0..len {
+                    let t_lin = (raw_height[i] - low_ref) * inv_span;
+                    let h_mapped = (profile.height_lo + height_range * t_lin)
+                        .clamp(profile.height_clamp_lo, profile.height_clamp_hi);
+                    raw_height[i] = h_mapped;
+                    height_r16[i] = (h_mapped * 65535.0 + 0.5) as u16;
+                }
+            }
+
+            for y in 0..hu {
+                let ym = if y == 0 { hu - 1 } else { y - 1 };
+                let yp = if y + 1 == hu { 0 } else { y + 1 };
+                let row = y * wu;
+                let row_m = ym * wu;
+                let row_p = yp * wu;
+                compute_aux_row(
+                    &mut aux_rg8[row..row + wu],
+                    &raw_height[row..row + wu],
+                    &raw_height[row_m..row_m + wu],
+                    &raw_height[row_p..row_p + wu],
+                    &fiber_field[row..row + wu],
+                    &micro_field[row..row + wu],
+                );
+            }
         } else {
+            // Single persistent scoped thread wave for all 4 parallel stages (noise+fiber tanh,
+            // histogram percentiles, in-place height normalization, and finite-difference aux).
+            const HIST_BINS: usize = 4096;
             let chunk_rows = hu.div_ceil(threads);
             let chunk_elems = chunk_rows * wu;
-            let mut min_r = f32::INFINITY;
-            let mut max_r = f32::NEG_INFINITY;
+            let actual_threads = raw_height.chunks(chunk_elems).len();
+
+            let barrier = Barrier::new(actual_threads);
+            let minmax_slots: Vec<OnceLock<(f32, f32)>> =
+                (0..actual_threads).map(|_| OnceLock::new()).collect();
+            let hist_slots: Vec<OnceLock<Box<[u32; HIST_BINS]>>> =
+                (0..actual_threads).map(|_| OnceLock::new()).collect();
+            let percentiles_slot: OnceLock<(f32, f32)> = OnceLock::new();
+            let border_slots: Vec<OnceLock<(Vec<f32>, Vec<f32>)>> =
+                (0..actual_threads).map(|_| OnceLock::new()).collect();
+
+            let warp_u_ref = &warp_u_grid;
+            let warp_v_ref = &warp_v_grid;
+            let macro_ref = &macro_grid;
+            let tooth_ref = &tooth_grid;
+            let med_ref = &med_grid;
+            let fine_ref = &fine_grid;
+            let micro_ref = &micro_grid;
+            let felt_c_ref = &felt_coarse;
+            let felt_f_ref = &felt_fine;
+            let barrier_ref = &barrier;
+            let minmax_ref = &minmax_slots;
+            let hist_ref = &hist_slots;
+            let percentiles_ref = &percentiles_slot;
+            let border_ref = &border_slots;
+            let compute_aux_row_ref = &compute_aux_row;
+
             std::thread::scope(|scope| {
-                let mut handles = Vec::with_capacity(threads);
-                for (chunk_idx, ((raw_chunk, micro_chunk), fiber_chunk)) in raw_height
+                for (
+                    chunk_idx,
+                    ((((raw_chunk, micro_chunk), fiber_chunk), r16_chunk), aux_chunk),
+                ) in raw_height
                     .chunks_mut(chunk_elems)
                     .zip(micro_field.chunks_mut(chunk_elems))
-                    .zip(fiber_field.chunks(chunk_elems))
+                    .zip(fiber_field.chunks_mut(chunk_elems))
+                    .zip(height_r16.chunks_mut(chunk_elems))
+                    .zip(aux_rg8.chunks_mut(chunk_elems))
                     .enumerate()
                 {
                     let y_start = chunk_idx * chunk_rows;
                     let rows_here = raw_chunk.len() / wu;
-                    let warp_u_ref = &warp_u_grid;
-                    let warp_v_ref = &warp_v_grid;
-                    let macro_ref = &macro_grid;
-                    let tooth_ref = &tooth_grid;
-                    let med_ref = &med_grid;
-                    let fine_ref = &fine_grid;
-                    let micro_ref = &micro_grid;
-                    let felt_c_ref = &felt_coarse;
-                    let felt_f_ref = &felt_fine;
-                    handles.push(scope.spawn(move || {
+                    scope.spawn(move || {
+                        // Stage 1: Domain-warped Perlin + Worley dimples + folded fiber tanh.
                         let mut l_min = f32::INFINITY;
                         let mut l_max = f32::NEG_INFINITY;
+                        let mut c_warp_u = GradCellCache::new();
+                        let mut c_warp_v = GradCellCache::new();
+                        let mut c_macro = GradCellCache::new();
+                        let mut c_tooth = GradCellCache::new();
+                        let mut c_med = GradCellCache::new();
+                        let mut c_fine = GradCellCache::new();
+                        let mut c_micro = GradCellCache::new();
+                        let mut c_felt_c = WorleyCellCache::new();
+                        let mut c_felt_f = WorleyCellCache::new();
+
                         for ly in 0..rows_here {
                             let y = (y_start + ly) as u32;
                             let v = y as f32 * inv_h;
@@ -571,25 +719,35 @@ impl ProceduralColdPressSupport {
                             for x in 0..w {
                                 let u = x as f32 * inv_w;
                                 let idx = row_off + x as usize;
-                                let wu_s = warp_u_ref.sample_signed(u, v);
-                                let wv_s = warp_v_ref.sample_signed(u, v);
+                                let wu_s = warp_u_ref.sample_signed_cached(u, v, &mut c_warp_u);
+                                let wv_s = warp_v_ref.sample_signed_cached(u, v, &mut c_warp_v);
                                 let u_hills = u + profile.warp_hills * wu_s;
                                 let v_hills = v + profile.warp_hills * wv_s;
                                 let u_felt = u + profile.warp_felt * wu_s;
                                 let v_felt = v + profile.warp_felt * wv_s;
 
-                                let hills = 0.44 * macro_ref.sample_unit(u_hills, v_hills)
-                                    + 0.36 * tooth_ref.sample_unit(u_hills, v_hills)
-                                    + 0.20 * med_ref.sample_unit(u_hills, v_hills);
-                                let felt = 0.65 * felt_c_ref.sample_dimple(u_felt, v_felt)
-                                    + 0.35 * felt_f_ref.sample_dimple(u_felt, v_felt);
-                                let micro = 0.58 * fine_ref.sample_unit(u, v)
-                                    + 0.42 * micro_ref.sample_unit(u, v);
+                                let hills = 0.44
+                                    * macro_ref.sample_unit_cached(u_hills, v_hills, &mut c_macro)
+                                    + 0.36
+                                        * tooth_ref
+                                            .sample_unit_cached(u_hills, v_hills, &mut c_tooth)
+                                    + 0.20
+                                        * med_ref.sample_unit_cached(u_hills, v_hills, &mut c_med);
+                                let felt = 0.65
+                                    * felt_c_ref.sample_dimple_cached(u_felt, v_felt, &mut c_felt_c)
+                                    + 0.35
+                                        * felt_f_ref
+                                            .sample_dimple_cached(u_felt, v_felt, &mut c_felt_f);
+                                let micro = 0.58 * fine_ref.sample_unit_cached(u, v, &mut c_fine)
+                                    + 0.42 * micro_ref.sample_unit_cached(u, v, &mut c_micro);
                                 micro_chunk[idx] = micro;
+
+                                let fiber = 0.5 + 0.5 * (fiber_chunk[idx] * 0.42).tanh();
+                                fiber_chunk[idx] = fiber;
 
                                 let h_val = profile.w_hills * hills
                                     + profile.w_felt * felt
-                                    + profile.w_fiber * fiber_chunk[idx]
+                                    + profile.w_fiber * fiber
                                     + profile.w_micro * micro;
                                 raw_chunk[idx] = h_val;
                                 if h_val < l_min {
@@ -600,154 +758,117 @@ impl ProceduralColdPressSupport {
                                 }
                             }
                         }
-                        (l_min, l_max)
-                    }));
-                }
-                for hdl in handles {
-                    if let Ok((lo, hi)) = hdl.join() {
-                        min_r = min_r.min(lo);
-                        max_r = max_r.max(hi);
-                    }
-                }
-            });
-            (min_r, max_r)
-        };
+                        let _ = minmax_ref[chunk_idx].set((l_min, l_max));
+                        barrier_ref.wait();
 
-        // Histogram-based robust percentile normalization tailored to each paper's relief range.
-        let (low_ref, high_ref) = robust_percentiles(&raw_height, min_raw, max_raw, 0.003, 0.997);
-        let span = (high_ref - low_ref).max(1e-5);
-        let inv_span = 1.0 / span;
-        let mut height_norm = vec![0.0f32; len];
-        let mut height_r16 = vec![0u16; len];
-        let height_range = profile.height_hi - profile.height_lo;
-        let contrast_denom = if profile.height_contrast_k > 0.0 {
-            (0.5 * profile.height_contrast_k).tanh()
-        } else {
-            1.0
-        };
-        let inv_contrast_denom = 1.0 / contrast_denom;
+                        // Stage 2a: Local 4096-bin histogram on our hot raw_chunk.
+                        let mut min_raw = f32::INFINITY;
+                        let mut max_raw = f32::NEG_INFINITY;
+                        for slot in minmax_ref {
+                            if let Some(&(lo, hi)) = slot.get() {
+                                min_raw = min_raw.min(lo);
+                                max_raw = max_raw.max(hi);
+                            }
+                        }
+                        let degenerate = (max_raw - min_raw).abs() < 1e-7;
+                        if !degenerate {
+                            let inv_hspan = (HIST_BINS - 1) as f32 / (max_raw - min_raw);
+                            let mut local_hist = Box::new([0u32; HIST_BINS]);
+                            for &v in raw_chunk.iter() {
+                                let bin = ((v - min_raw) * inv_hspan)
+                                    .clamp(0.0, (HIST_BINS - 1) as f32)
+                                    as usize;
+                                local_hist[bin] += 1;
+                            }
+                            let _ = hist_ref[chunk_idx].set(local_hist);
+                        }
+                        barrier_ref.wait();
 
-        if threads <= 1 {
-            for i in 0..len {
-                let t_lin = (raw_height[i] - low_ref) * inv_span;
-                let t = if profile.height_contrast_k > 0.0 {
-                    0.5 + 0.5
-                        * (((t_lin - 0.5) * profile.height_contrast_k).tanh() * inv_contrast_denom)
-                } else {
-                    t_lin
-                };
-                let h_mapped = (profile.height_lo + height_range * t)
-                    .clamp(profile.height_clamp_lo, profile.height_clamp_hi);
-                height_norm[i] = h_mapped;
-                height_r16[i] = (h_mapped * 65535.0 + 0.5) as u16;
-            }
-        } else {
-            let chunk_elems = len.div_ceil(threads);
-            std::thread::scope(|scope| {
-                for ((raw_c, norm_c), r16_c) in raw_height
-                    .chunks(chunk_elems)
-                    .zip(height_norm.chunks_mut(chunk_elems))
-                    .zip(height_r16.chunks_mut(chunk_elems))
-                {
-                    scope.spawn(move || {
+                        // Stage 2b: Worker 0 reduces histograms to robust (0.3%, 99.7%) percentiles.
+                        if chunk_idx == 0 {
+                            let (low_ref, high_ref) = if degenerate {
+                                (min_raw, max_raw)
+                            } else {
+                                let mut hist = [0u32; HIST_BINS];
+                                for slot in hist_ref {
+                                    if let Some(local) = slot.get() {
+                                        for b in 0..HIST_BINS {
+                                            hist[b] += local[b];
+                                        }
+                                    }
+                                }
+                                percentiles_from_hist(&hist, len, min_raw, max_raw, 0.003, 0.997)
+                            };
+                            let _ = percentiles_ref.set((low_ref, high_ref));
+                        }
+                        barrier_ref.wait();
+
+                        // Stage 2c: In-place height normalization + R16Unorm quantization.
+                        let &(low_ref, high_ref) = percentiles_ref.get().unwrap();
+                        let inv_span = 1.0 / (high_ref - low_ref).max(1e-5);
                         if profile.height_contrast_k > 0.0 {
-                            for i in 0..raw_c.len() {
-                                let t_lin = (raw_c[i] - low_ref) * inv_span;
+                            for i in 0..raw_chunk.len() {
+                                let t_lin = (raw_chunk[i] - low_ref) * inv_span;
                                 let t = 0.5
                                     + 0.5
                                         * (((t_lin - 0.5) * profile.height_contrast_k).tanh()
                                             * inv_contrast_denom);
                                 let h_mapped = (profile.height_lo + height_range * t)
                                     .clamp(profile.height_clamp_lo, profile.height_clamp_hi);
-                                norm_c[i] = h_mapped;
-                                r16_c[i] = (h_mapped * 65535.0 + 0.5) as u16;
+                                raw_chunk[i] = h_mapped;
+                                r16_chunk[i] = (h_mapped * 65535.0 + 0.5) as u16;
                             }
                         } else {
-                            for i in 0..raw_c.len() {
-                                let t_lin = (raw_c[i] - low_ref) * inv_span;
+                            for i in 0..raw_chunk.len() {
+                                let t_lin = (raw_chunk[i] - low_ref) * inv_span;
                                 let h_mapped = (profile.height_lo + height_range * t_lin)
                                     .clamp(profile.height_clamp_lo, profile.height_clamp_hi);
-                                norm_c[i] = h_mapped;
-                                r16_c[i] = (h_mapped * 65535.0 + 0.5) as u16;
+                                raw_chunk[i] = h_mapped;
+                                r16_chunk[i] = (h_mapped * 65535.0 + 0.5) as u16;
                             }
                         }
-                    });
-                }
-            });
-        }
 
-        // Compute periodic finite-difference slope for micro-roughness and valley-correlated absorbency.
-        let mut aux_rg8 = vec![[0u8; 2]; len];
-        let base_abs = descriptor.absorbency.clamp(0.15, 0.90);
-        let sizing_mod = 1.0 - 0.25 * descriptor.sizing.clamp(0.0, 1.0);
-        let slope_scale = (w as f32 / 1024.0).max(0.25);
-        let slope_mult = profile.slope_gain / slope_scale;
-        let valley_mult = profile.abs_valley_gain * sizing_mod;
+                        // Publish top and bottom border rows for seamless vertical finite differences.
+                        let first_row = raw_chunk[..wu].to_vec();
+                        let last_row = raw_chunk[(rows_here - 1) * wu..rows_here * wu].to_vec();
+                        let _ = border_ref[chunk_idx].set((first_row, last_row));
+                        barrier_ref.wait();
 
-        let compute_aux_rows = |aux_chunk: &mut [[u8; 2]],
-                                y_start: usize,
-                                height_ref: &[f32],
-                                fiber_ref: &[f32],
-                                micro_ref: &[f32]| {
-            let rows_here = aux_chunk.len() / wu;
-            for ly in 0..rows_here {
-                let y = (y_start + ly) as u32;
-                let ym = if y == 0 { h - 1 } else { y - 1 };
-                let yp = if y + 1 == h { 0 } else { y + 1 };
-                let row = (y * w) as usize;
-                let row_m = (ym * w) as usize;
-                let row_p = (yp * w) as usize;
-                let dst_row = ly * wu;
+                        // Stage 3: Periodic finite-difference slope -> aux_rg8.
+                        let prev_chunk = if chunk_idx == 0 {
+                            actual_threads - 1
+                        } else {
+                            chunk_idx - 1
+                        };
+                        let next_chunk = if chunk_idx + 1 == actual_threads {
+                            0
+                        } else {
+                            chunk_idx + 1
+                        };
+                        let prev_border = border_ref[prev_chunk].get().unwrap().1.as_slice();
+                        let next_border = border_ref[next_chunk].get().unwrap().0.as_slice();
 
-                for x in 0..w {
-                    let xm = if x == 0 { w - 1 } else { x - 1 };
-                    let xp = if x + 1 == w { 0 } else { x + 1 };
-                    let idx = row + x as usize;
-
-                    let h_c = height_ref[idx];
-                    let dh_dx =
-                        (height_ref[row + xp as usize] - height_ref[row + xm as usize]) * 0.5;
-                    let dh_dy =
-                        (height_ref[row_p + x as usize] - height_ref[row_m + x as usize]) * 0.5;
-                    let slope = (dh_dx * dh_dx + dh_dy * dh_dy).sqrt() * slope_mult;
-
-                    let fiber = fiber_ref[idx];
-                    let micro = micro_ref[idx];
-
-                    let abs_val = (base_abs
-                        + (0.5 - h_c) * valley_mult
-                        + (fiber - 0.5) * profile.abs_fiber_gain
-                        + (micro - 0.5) * profile.abs_micro_gain)
-                        .clamp(0.12, 0.98);
-
-                    let fiber_edge = ((fiber - 0.5).abs() * 2.0).clamp(0.0, 1.0);
-                    let rough_val = (profile.rough_base
-                        + profile.rough_slope * slope.clamp(0.0, 1.0)
-                        + profile.rough_micro * micro
-                        + profile.rough_fiber * fiber_edge)
-                        .clamp(profile.rough_min, profile.rough_max);
-
-                    aux_chunk[dst_row + x as usize] = [
-                        (abs_val * 255.0 + 0.5) as u8,
-                        (rough_val * 255.0 + 0.5) as u8,
-                    ];
-                }
-            }
-        };
-
-        if threads <= 1 {
-            compute_aux_rows(&mut aux_rg8, 0, &height_norm, &fiber_field, &micro_field);
-        } else {
-            let chunk_rows = hu.div_ceil(threads);
-            let chunk_elems = chunk_rows * wu;
-            let height_ref = &height_norm;
-            let fiber_ref = &fiber_field;
-            let micro_ref = &micro_field;
-            std::thread::scope(|scope| {
-                for (chunk_idx, aux_chunk) in aux_rg8.chunks_mut(chunk_elems).enumerate() {
-                    let y_start = chunk_idx * chunk_rows;
-                    scope.spawn(move || {
-                        compute_aux_rows(aux_chunk, y_start, height_ref, fiber_ref, micro_ref);
+                        for ly in 0..rows_here {
+                            let row = ly * wu;
+                            let prev_h = if ly == 0 {
+                                prev_border
+                            } else {
+                                &raw_chunk[(ly - 1) * wu..row]
+                            };
+                            let next_h = if ly + 1 == rows_here {
+                                next_border
+                            } else {
+                                &raw_chunk[(ly + 1) * wu..(ly + 2) * wu]
+                            };
+                            compute_aux_row_ref(
+                                &mut aux_chunk[row..row + wu],
+                                &raw_chunk[row..row + wu],
+                                prev_h,
+                                next_h,
+                                &fiber_chunk[row..row + wu],
+                                &micro_chunk[row..row + wu],
+                            );
+                        }
                     });
                 }
             });
@@ -831,6 +952,30 @@ fn wrap_unit(x: f32) -> f32 {
     }
 }
 
+/// Scanline cell cache avoiding repeated 4-corner gradient lookups across adjacent pixels.
+struct GradCellCache {
+    x0: u32,
+    y0: u32,
+    g00: [f32; 2],
+    g10: [f32; 2],
+    g01: [f32; 2],
+    g11: [f32; 2],
+}
+
+impl GradCellCache {
+    #[inline]
+    fn new() -> Self {
+        Self {
+            x0: u32::MAX,
+            y0: u32::MAX,
+            g00: [0.0; 2],
+            g10: [0.0; 2],
+            g01: [0.0; 2],
+            g11: [0.0; 2],
+        }
+    }
+}
+
 /// Precomputed toroidal 2D Perlin gradient grid with `C^2` quintic Hermite interpolation.
 struct PeriodicGradientGrid {
     period: u32,
@@ -849,9 +994,10 @@ impl PeriodicGradientGrid {
         Self { period: p, grads }
     }
 
-    /// Sample signed periodic Perlin gradient noise in approximately `[-1.0, 1.0]`.
+    /// Sample signed periodic Perlin gradient noise in approximately `[-1.0, 1.0]`,
+    /// caching the 4 cell corner gradients along scanlines (bit-identical to uncached lookup).
     #[inline(always)]
-    fn sample_signed(&self, u: f32, v: f32) -> f32 {
+    fn sample_signed_cached(&self, u: f32, v: f32, cache: &mut GradCellCache) -> f32 {
         let p = self.period;
         let pf = p as f32;
         let fx = wrap_unit(u) * pf;
@@ -863,8 +1009,19 @@ impl PeriodicGradientGrid {
         let y0_raw = fl_y as u32;
         let x0 = if x0_raw >= p { 0 } else { x0_raw };
         let y0 = if y0_raw >= p { 0 } else { y0_raw };
-        let x1 = if x0 + 1 == p { 0 } else { x0 + 1 };
-        let y1 = if y0 + 1 == p { 0 } else { y0 + 1 };
+
+        if x0 != cache.x0 || y0 != cache.y0 {
+            let x1 = if x0 + 1 == p { 0 } else { x0 + 1 };
+            let y1 = if y0 + 1 == p { 0 } else { y0 + 1 };
+            let r0 = (y0 * p) as usize;
+            let r1 = (y1 * p) as usize;
+            cache.g00 = self.grads[r0 + x0 as usize];
+            cache.g10 = self.grads[r0 + x1 as usize];
+            cache.g01 = self.grads[r1 + x0 as usize];
+            cache.g11 = self.grads[r1 + x1 as usize];
+            cache.x0 = x0;
+            cache.y0 = y0;
+        }
 
         let tx = fx - fl_x;
         let ty = fy - fl_y;
@@ -872,17 +1029,10 @@ impl PeriodicGradientGrid {
         let sx = tx * tx * tx * (tx * (tx * 6.0 - 15.0) + 10.0);
         let sy = ty * ty * ty * (ty * (ty * 6.0 - 15.0) + 10.0);
 
-        let r0 = (y0 * p) as usize;
-        let r1 = (y1 * p) as usize;
-        let g00 = self.grads[r0 + x0 as usize];
-        let g10 = self.grads[r0 + x1 as usize];
-        let g01 = self.grads[r1 + x0 as usize];
-        let g11 = self.grads[r1 + x1 as usize];
-
-        let d00 = g00[0] * tx + g00[1] * ty;
-        let d10 = g10[0] * (tx - 1.0) + g10[1] * ty;
-        let d01 = g01[0] * tx + g01[1] * (ty - 1.0);
-        let d11 = g11[0] * (tx - 1.0) + g11[1] * (ty - 1.0);
+        let d00 = cache.g00[0] * tx + cache.g00[1] * ty;
+        let d10 = cache.g10[0] * (tx - 1.0) + cache.g10[1] * ty;
+        let d01 = cache.g01[0] * tx + cache.g01[1] * (ty - 1.0);
+        let d11 = cache.g11[0] * (tx - 1.0) + cache.g11[1] * (ty - 1.0);
 
         let a = d00 + (d10 - d00) * sx;
         let b = d01 + (d11 - d01) * sx;
@@ -890,8 +1040,26 @@ impl PeriodicGradientGrid {
     }
 
     #[inline(always)]
-    fn sample_unit(&self, u: f32, v: f32) -> f32 {
-        0.5 + 0.5 * self.sample_signed(u, v)
+    fn sample_unit_cached(&self, u: f32, v: f32, cache: &mut GradCellCache) -> f32 {
+        0.5 + 0.5 * self.sample_signed_cached(u, v, cache)
+    }
+}
+
+/// Scanline 3x3 Worley neighborhood cache storing pre-offset `(ox + pt.x, oy + pt.y)` points.
+struct WorleyCellCache {
+    cx: i32,
+    cy: i32,
+    pts: [[f32; 2]; 9],
+}
+
+impl WorleyCellCache {
+    #[inline]
+    fn new() -> Self {
+        Self {
+            cx: i32::MIN,
+            cy: i32::MIN,
+            pts: [[0.0; 2]; 9],
+        }
     }
 }
 
@@ -916,9 +1084,10 @@ impl PeriodicWorleyGrid {
     }
 
     /// Evaluate smooth felt-blanket relief combining rounded pillow crests (`F1`)
-    /// and soft interconnected valley channels (`F2 - F1`) in `[0.0, 1.0]`.
+    /// and soft interconnected valley channels (`F2 - F1`) in `[0.0, 1.0]`,
+    /// reusing the 3x3 neighborhood points while `(cx, cy)` stays unchanged along scanlines.
     #[inline(always)]
-    fn sample_dimple(&self, u: f32, v: f32) -> f32 {
+    fn sample_dimple_cached(&self, u: f32, v: f32, cache: &mut WorleyCellCache) -> f32 {
         let p = self.period as i32;
         let pu = self.period as usize;
         let pf = self.period as f32;
@@ -932,35 +1101,44 @@ impl PeriodicWorleyGrid {
         let tx = fx - fl_x;
         let ty = fy - fl_y;
 
-        let xs = [
-            (if cx == 0 { p - 1 } else { cx - 1 }) as usize,
-            cx as usize,
-            (if cx + 1 >= p { 0 } else { cx + 1 }) as usize,
-        ];
-        let ys = [
-            (if cy == 0 { p - 1 } else { cy - 1 }) as usize,
-            cy as usize,
-            (if cy + 1 >= p { 0 } else { cy + 1 }) as usize,
-        ];
+        if cx != cache.cx || cy != cache.cy {
+            let xs = [
+                (if cx == 0 { p - 1 } else { cx - 1 }) as usize,
+                cx as usize,
+                (if cx + 1 >= p { 0 } else { cx + 1 }) as usize,
+            ];
+            let ys = [
+                (if cy == 0 { p - 1 } else { cy - 1 }) as usize,
+                cy as usize,
+                (if cy + 1 >= p { 0 } else { cy + 1 }) as usize,
+            ];
+            let mut k = 0usize;
+            for (iy, &ny) in ys.iter().enumerate() {
+                let oy = iy as f32 - 1.0;
+                let row = ny * pu;
+                for (ix, &nx) in xs.iter().enumerate() {
+                    let ox = ix as f32 - 1.0;
+                    let pt = self.points[row + nx];
+                    cache.pts[k] = [ox + pt[0], oy + pt[1]];
+                    k += 1;
+                }
+            }
+            cache.cx = cx;
+            cache.cy = cy;
+        }
 
         let mut d1_sq = f32::INFINITY;
         let mut d2_sq = f32::INFINITY;
 
-        for (iy, &ny) in ys.iter().enumerate() {
-            let oy = iy as f32 - 1.0;
-            let row = ny * pu;
-            for (ix, &nx) in xs.iter().enumerate() {
-                let ox = ix as f32 - 1.0;
-                let pt = self.points[row + nx];
-                let dx = (ox + pt[0]) - tx;
-                let dy = (oy + pt[1]) - ty;
-                let dist_sq = dx * dx + dy * dy;
-                if dist_sq < d1_sq {
-                    d2_sq = d1_sq;
-                    d1_sq = dist_sq;
-                } else if dist_sq < d2_sq {
-                    d2_sq = dist_sq;
-                }
+        for pt in cache.pts {
+            let dx = pt[0] - tx;
+            let dy = pt[1] - ty;
+            let dist_sq = dx * dx + dy * dy;
+            if dist_sq < d1_sq {
+                d2_sq = d1_sq;
+                d1_sq = dist_sq;
+            } else if dist_sq < d2_sq {
+                d2_sq = dist_sq;
             }
         }
 
@@ -973,8 +1151,9 @@ impl PeriodicWorleyGrid {
     }
 }
 
-/// Generate a seamlessly wrapped field of interlaced curved cotton cellulose micro-fibers.
-fn generate_periodic_cotton_fibers(
+/// Generate a seamlessly wrapped raw accumulation field of interlaced curved cotton cellulose
+/// micro-fibers. Callers apply `0.5 + 0.5 * (v * 0.42).tanh()` inline during the synthesis pass.
+fn generate_periodic_cotton_fibers_raw(
     w: u32,
     h: u32,
     density_div: f32,
@@ -1059,75 +1238,39 @@ fn generate_periodic_cotton_fibers(
         }
     }
 
-    // Smooth saturating normalization into [0, 1] centered around 0.5 (parallel for large maps).
-    if len >= 65_536 {
-        let threads = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(4)
-            .min(10);
-        let chunk_elems = len.div_ceil(threads);
-        std::thread::scope(|scope| {
-            for chunk in accum.chunks_mut(chunk_elems) {
-                scope.spawn(move || {
-                    for v in chunk {
-                        *v = 0.5 + 0.5 * (*v * 0.42).tanh();
-                    }
-                });
-            }
-        });
-    } else {
-        for v in &mut accum {
-            *v = 0.5 + 0.5 * (*v * 0.42).tanh();
-        }
-    }
     accum
 }
 
-/// Linear-time 4096-bin histogram percentile estimator.
-fn robust_percentiles(values: &[f32], min_v: f32, max_v: f32, p_lo: f32, p_hi: f32) -> (f32, f32) {
+/// Linear-time 4096-bin histogram percentile estimator (serial path for small maps).
+fn robust_percentiles_serial(
+    values: &[f32],
+    min_v: f32,
+    max_v: f32,
+    p_lo: f32,
+    p_hi: f32,
+) -> (f32, f32) {
     const BINS: usize = 4096;
     if values.is_empty() || (max_v - min_v).abs() < 1e-7 {
         return (min_v, max_v);
     }
     let inv_span = (BINS - 1) as f32 / (max_v - min_v);
     let mut hist = [0u32; BINS];
-    if values.len() >= 131_072 {
-        let threads = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(4)
-            .min(8);
-        let chunk_elems = values.len().div_ceil(threads);
-        std::thread::scope(|scope| {
-            let handles: Vec<_> = values
-                .chunks(chunk_elems)
-                .map(|chunk| {
-                    scope.spawn(move || {
-                        let mut local = [0u32; BINS];
-                        for &v in chunk {
-                            let bin =
-                                ((v - min_v) * inv_span).clamp(0.0, (BINS - 1) as f32) as usize;
-                            local[bin] += 1;
-                        }
-                        local
-                    })
-                })
-                .collect();
-            for hdl in handles {
-                if let Ok(local) = hdl.join() {
-                    for b in 0..BINS {
-                        hist[b] += local[b];
-                    }
-                }
-            }
-        });
-    } else {
-        for &v in values {
-            let bin = ((v - min_v) * inv_span).clamp(0.0, (BINS - 1) as f32) as usize;
-            hist[bin] += 1;
-        }
+    for &v in values {
+        let bin = ((v - min_v) * inv_span).clamp(0.0, (BINS - 1) as f32) as usize;
+        hist[bin] += 1;
     }
+    percentiles_from_hist(&hist, values.len(), min_v, max_v, p_lo, p_hi)
+}
 
-    let n = values.len() as f32;
+fn percentiles_from_hist<const BINS: usize>(
+    hist: &[u32; BINS],
+    total_len: usize,
+    min_v: f32,
+    max_v: f32,
+    p_lo: f32,
+    p_hi: f32,
+) -> (f32, f32) {
+    let n = total_len as f32;
     let target_lo = (p_lo.clamp(0.0, 1.0) * n).ceil() as u32;
     let target_hi = (p_hi.clamp(0.0, 1.0) * n).ceil() as u32;
 

@@ -2,6 +2,13 @@
 // pressure projection with true physical velocity (px/s), rate-independent dt advection,
 // baked macro-noise + cotton fiber anisotropy tensor, zero-flux walls on unallocated tile
 // boundaries, and open outer canvas boundary (zero wall bounce!).
+//
+// Pass 1 (`fluid_half_advect_force`) encodes dry (`z = -1024.0`) vs sealed (`z = -2048.0`) cell
+// states into `.z` (exact f16 sentinels well outside clamped pressure `[-240, 240]`). Passes 2-5
+// (`divergence`, 2x `rbgs_3x`, `project`) decode walls/dry state directly from `fluid_half_src`
+// (eliminating all `mask_buf` reads in Passes 2-5 and all `fluid_full` / `fluid_water_f32` reads
+// in both `rbgs_3x` passes, `project`, and dry `divergence` workgroups), and `project` clears all
+// non-wet cells back to `0u, 0u` at the end of Pass A.
 
 @group(0) @binding(0) var<uniform> sim: SimUniforms;
 @group(0) @binding(1) var<uniform> support_u: SupportUniform;
@@ -13,28 +20,65 @@
 @group(0) @binding(6) var<storage, read_write> fluid_half_dst: array<u32>;
 
 @group(0) @binding(7) var paper_height_tex: texture_2d<f32>;
-@group(0) @binding(8) var paper_aux_tex: texture_2d<f32>;
-@group(0) @binding(9) var paper_sampler: sampler;
-@group(0) @binding(10) var<storage, read> fluid_water_f32_src: array<vec2<f32>>;
-@group(0) @binding(11) var paper_macro_tex: texture_2d<f32>;
+@group(0) @binding(8) var paper_sampler: sampler;
+@group(0) @binding(9) var<storage, read> fluid_water_f32_src: array<vec2<f32>>;
+@group(0) @binding(10) var paper_macro_tex: texture_2d<f32>;
 // Masking-fluid reserve (`R8x4` packed, ADR-0009): sealed half-cells are zero-flux walls.
-@group(0) @binding(12) var<storage, read> mask_buf: array<u32>;
+@group(0) @binding(11) var<storage, read> mask_buf: array<u32>;
 
-// True iff the 2x2 full-res block under half-cell `(gx, gy)` is (on average) sealed by masking fluid.
-fn half_cell_sealed(gx: i32, gy: i32) -> bool {
+// Exact IEEE-754 binary16 sentinels written into `.z` between Pass 1 and Pass 5.
+// Active wet cell pressure is strictly clamped to `[-240.0, 240.0]`.
+const HALF_P_DRY_SENTINEL: f32 = -1024.0;
+const HALF_P_SEALED_SENTINEL: f32 = -2048.0;
+
+// Decode cell state from Pass 1-4 `fluid_half_src` `.z` sentinel:
+//   0 = dry / outside canvas (Dirichlet p = 0)
+//   1 = active wet
+//   2 = sealed by masking fluid or unallocated neighbor tile (Neumann zero-flux wall)
+fn decode_half_cell_state(z: f32) -> u32 {
+    if (z <= -1536.0) {
+        return 2u;
+    }
+    if (z <= -512.0) {
+        return 0u;
+    }
+    return 1u;
+}
+
+// Fast local-tile-first check whether the 2x2 full-res block under half-cell `(gx, gy)` is sealed.
+fn half_cell_sealed_fast(
+    gx: i32,
+    gy: i32,
+    tile_hx0: i32,
+    tile_hy0: i32,
+    local_mask_slot: u32,
+) -> bool {
     let half_w = i32(sim.grid_w * HALF_TILE_SIZE);
     let half_h = i32(sim.grid_h * HALF_TILE_SIZE);
     if (gx < 0 || gy < 0 || gx >= half_w || gy >= half_h) {
         return false;
     }
-    let tx = u32(gx) / HALF_TILE_SIZE;
-    let ty = u32(gy) / HALF_TILE_SIZE;
-    let slot = tile_table[ty * sim.grid_w + tx].mask_slot;
+    let lhx = gx - tile_hx0;
+    let lhy = gy - tile_hy0;
+    var slot = UNALLOCATED_SLOT;
+    var hx = 0u;
+    var hy = 0u;
+    if (lhx >= 0 && lhx < i32(HALF_TILE_SIZE) && lhy >= 0 && lhy < i32(HALF_TILE_SIZE)) {
+        slot = local_mask_slot;
+        hx = u32(lhx);
+        hy = u32(lhy);
+    } else {
+        let tx = u32(gx) / HALF_TILE_SIZE;
+        let ty = u32(gy) / HALF_TILE_SIZE;
+        slot = tile_table[ty * sim.grid_w + tx].mask_slot;
+        hx = u32(gx) % HALF_TILE_SIZE;
+        hy = u32(gy) % HALF_TILE_SIZE;
+    }
     if (slot == UNALLOCATED_SLOT) {
         return false;
     }
-    let lx = (u32(gx) % HALF_TILE_SIZE) * 2u;
-    let ly = (u32(gy) % HALF_TILE_SIZE) * 2u;
+    let lx = hx * 2u;
+    let ly = hy * 2u;
     // `lx` is even, so both columns of a row share one packed word.
     let w0 = mask_buf[mask_tile_word_idx(slot, lx, ly)];
     let w1 = mask_buf[mask_tile_word_idx(slot, lx, ly + 1u)];
@@ -45,23 +89,16 @@ fn half_cell_sealed(gx: i32, gy: i32) -> bool {
 
 var<workgroup> sh_ff: array<vec4<f32>, 100>;
 var<workgroup> sh_h: array<f32, 100>;
+var<workgroup> sh_seal: array<u32, 100>;
 var<workgroup> wg_any_wet: atomic<u32>;
 var<workgroup> sh_vel: array<vec2<f32>, 100>;
 var<workgroup> sh_p: array<f32, 100>;
+var<workgroup> sh_state: array<u32, 100>;
 
-// True iff global half-cell `(gx, gy)` lies inside the canvas grid in an UNALLOCATED tile.
-// Outside-canvas cells return `false` so outer sheet edges stay open (zero bounce).
-fn is_half_cell_unallocated_wall(gx: i32, gy: i32) -> bool {
-    let half_w = i32(sim.grid_w * HALF_TILE_SIZE);
-    let half_h = i32(sim.grid_h * HALF_TILE_SIZE);
-    if (gx < 0 || gy < 0 || gx >= half_w || gy >= half_h) {
-        return false;
-    }
-    let tx = u32(gx) / HALF_TILE_SIZE;
-    let ty = u32(gy) / HALF_TILE_SIZE;
-    let entry = tile_table[ty * sim.grid_w + tx];
-    return entry.fluid_half_slot == UNALLOCATED_SLOT || entry.fluid_full_slot == UNALLOCATED_SLOT;
-}
+struct HalfCellWithState {
+    cell: vec4<f32>,
+    state: u32,
+};
 
 // Read half-res cell at global half-grid coordinates `(gx, gy)` with open outer boundary (`0`).
 fn read_half_cell(gx: i32, gy: i32) -> vec4<f32> {
@@ -97,6 +134,54 @@ fn read_half_cell_fast(
         return unpack_rgba16f(vec2<u32>(fluid_half_src[idx], fluid_half_src[idx + 1u]));
     }
     return read_half_cell(gx, gy);
+}
+
+// Fast local-tile-first half-res cell + decoded state read used by Passes 2-5 (`div`, `rbgs_3x`,
+// `project`). Reads ONLY `fluid_half_src` (zero `fluid_full`, `fluid_water_f32`, or `mask_buf`!).
+fn read_half_cell_and_state_fast(
+    gx: i32,
+    gy: i32,
+    tile_hx0: i32,
+    tile_hy0: i32,
+    local_half_slot: u32,
+) -> HalfCellWithState {
+    let half_w = i32(sim.grid_w * HALF_TILE_SIZE);
+    let half_h = i32(sim.grid_h * HALF_TILE_SIZE);
+    if (gx < 0 || gy < 0 || gx >= half_w || gy >= half_h) {
+        return HalfCellWithState(vec4<f32>(0.0), 0u);
+    }
+    let lhx = gx - tile_hx0;
+    let lhy = gy - tile_hy0;
+    var slot = UNALLOCATED_SLOT;
+    var hx = 0u;
+    var hy = 0u;
+    if (lhx >= 0 && lhx < i32(HALF_TILE_SIZE) && lhy >= 0 && lhy < i32(HALF_TILE_SIZE)) {
+        slot = local_half_slot;
+        hx = u32(lhx);
+        hy = u32(lhy);
+    } else {
+        let tx = u32(gx) / HALF_TILE_SIZE;
+        let ty = u32(gy) / HALF_TILE_SIZE;
+        let e = tile_table[ty * sim.grid_w + tx];
+        if (e.fluid_half_slot == UNALLOCATED_SLOT || e.fluid_full_slot == UNALLOCATED_SLOT) {
+            return HalfCellWithState(vec4<f32>(0.0), 2u);
+        }
+        if ((e.flags & TILE_FLAG_ACTIVE_WET) == 0u) {
+            // Allocated neighbor tile was not dispatched in Pass 1: treat as dry (or sealed if masked).
+            if ((sim.drying_mode & SIM_FLAG_HAS_MASK) != 0u && e.mask_slot != UNALLOCATED_SLOT
+                && half_cell_sealed_fast(gx, gy, tile_hx0, tile_hy0, UNALLOCATED_SLOT))
+            {
+                return HalfCellWithState(vec4<f32>(0.0), 2u);
+            }
+            return HalfCellWithState(vec4<f32>(0.0), 0u);
+        }
+        slot = e.fluid_half_slot;
+        hx = u32(gx) % HALF_TILE_SIZE;
+        hy = u32(gy) % HALF_TILE_SIZE;
+    }
+    let idx = half_tile_u32_idx(slot, hx, hy);
+    let cell = unpack_rgba16f(vec2<u32>(fluid_half_src[idx], fluid_half_src[idx + 1u]));
+    return HalfCellWithState(cell, decode_half_cell_state(cell.z));
 }
 
 // Average the 2x2 full-res block inside a known allocated `full_slot` using true f32 water!
@@ -190,6 +275,8 @@ fn fluid_half_advect_force(
     }
     workgroupBarrier();
 
+    let has_mask = (sim.drying_mode & SIM_FLAG_HAS_MASK) != 0u;
+    let drying_mode = sim.drying_mode & DRYING_MODE_MASK;
     let tid = lid.y * 8u + lid.x;
     var is_active = false;
     var tx = 0u;
@@ -197,12 +284,15 @@ fn fluid_half_advect_force(
     var tile_idx = 0u;
     var half_slot = UNALLOCATED_SLOT;
     var full_slot = UNALLOCATED_SLOT;
+    var local_mask_slot = UNALLOCATED_SLOT;
     if (gid.z < sim.active_count) {
         tile_idx = active_tiles[gid.z];
-        half_slot = tile_table[tile_idx].fluid_half_slot;
-        full_slot = tile_table[tile_idx].fluid_full_slot;
+        let entry = tile_table[tile_idx];
+        half_slot = entry.fluid_half_slot;
+        full_slot = entry.fluid_full_slot;
         if (half_slot != UNALLOCATED_SLOT && full_slot != UNALLOCATED_SLOT) {
             is_active = true;
+            local_mask_slot = entry.mask_slot;
             tx = tile_idx % sim.grid_w;
             ty = tile_idx / sim.grid_w;
         }
@@ -231,7 +321,8 @@ fn fluid_half_advect_force(
 
     let any_wet = atomicLoad(&wg_any_wet) != 0u;
     if (is_active && any_wet) {
-        // Cooperatively populate 10x10 baked height-only `sh_h` (skipping unused 4 corners & aux_tex!).
+        // Cooperatively populate 10x10 baked height-only `sh_h` (skipping unused 4 corners & aux_tex!),
+        // plus 10x10 `sh_seal` ONLY when the layer has a mask!
         for (var idx = tid; idx < 100u; idx += 64u) {
             let sx = idx % 10u;
             let sy = idx / 10u;
@@ -241,6 +332,9 @@ fn fluid_half_advect_force(
                 let cy = base_gy + i32(sy);
                 let pxc = vec2<f32>(f32(cx) * 2.0 + 1.0, f32(cy) * 2.0 + 1.0);
                 sh_h[idx] = sample_paper_height_baked(pxc, support_u, paper_height_tex, paper_macro_tex, paper_sampler);
+                if (has_mask) {
+                    sh_seal[idx] = select(0u, 1u, half_cell_sealed_fast(cx, cy, tile_hx0, tile_hy0, local_mask_slot));
+                }
             }
         }
     }
@@ -252,28 +346,44 @@ fn fluid_half_advect_force(
 
     let hx = gid.x;
     let hy = gid.y;
+    let gx = tile_hx0 + i32(hx);
+    let gy = tile_hy0 + i32(hy);
     let dst_idx = half_tile_u32_idx(half_slot, hx, hy);
 
     if (!any_wet) {
-        fluid_half_dst[dst_idx] = 0u;
-        fluid_half_dst[dst_idx + 1u] = 0u;
+        var sentinel_z = HALF_P_DRY_SENTINEL;
+        if (has_mask && local_mask_slot != UNALLOCATED_SLOT
+            && half_cell_sealed_fast(gx, gy, tile_hx0, tile_hy0, local_mask_slot))
+        {
+            sentinel_z = HALF_P_SEALED_SENTINEL;
+        }
+        let packed_idle = pack_rgba16f(vec4<f32>(0.0, 0.0, sentinel_z, 0.0));
+        fluid_half_dst[dst_idx] = packed_idle.x;
+        fluid_half_dst[dst_idx + 1u] = packed_idle.y;
         return;
     }
 
     let s_idx = (lid.y + 1u) * 10u + (lid.x + 1u);
+    let sealed_c = has_mask && (sh_seal[s_idx] != 0u);
+    if (sealed_c) {
+        let packed_sealed = pack_rgba16f(vec4<f32>(0.0, 0.0, HALF_P_SEALED_SENTINEL, 0.0));
+        fluid_half_dst[dst_idx] = packed_sealed.x;
+        fluid_half_dst[dst_idx + 1u] = packed_sealed.y;
+        return;
+    }
+
     let ff_c = sh_ff[s_idx];
     let free_w = ff_c.x;
     let wet_m = ff_c.z;
     let evap_e = ff_c.w;
 
     if (wet_m < 0.01 && free_w < 0.004) {
-        fluid_half_dst[dst_idx] = 0u;
-        fluid_half_dst[dst_idx + 1u] = 0u;
+        let packed_dry = pack_rgba16f(vec4<f32>(0.0, 0.0, HALF_P_DRY_SENTINEL, 0.0));
+        fluid_half_dst[dst_idx] = packed_dry.x;
+        fluid_half_dst[dst_idx + 1u] = packed_dry.y;
         return;
     }
 
-    let gx = tile_hx0 + i32(hx);
-    let gy = tile_hy0 + i32(hy);
     let cur = unpack_rgba16f(vec2<u32>(fluid_half_src[dst_idx], fluid_half_src[dst_idx + 1u]));
     let dt = clamp(sim.dt_sec, 0.0005, 0.05);
 
@@ -296,11 +406,10 @@ fn fluid_half_advect_force(
         && (tile_table[tile_idx - sim.grid_w].fluid_half_slot == UNALLOCATED_SLOT
             || tile_table[tile_idx - sim.grid_w].fluid_full_slot == UNALLOCATED_SLOT);
     // Masking fluid seals half-cells exactly like unallocated tiles (ADR-0009).
-    let sealed_c = half_cell_sealed(gx, gy);
-    let wall_r = tile_wall_r || sealed_c || half_cell_sealed(gx + 1, gy);
-    let wall_l = tile_wall_l || sealed_c || half_cell_sealed(gx - 1, gy);
-    let wall_d = tile_wall_d || sealed_c || half_cell_sealed(gx, gy + 1);
-    let wall_u = tile_wall_u || sealed_c || half_cell_sealed(gx, gy - 1);
+    let wall_r = tile_wall_r || (has_mask && sh_seal[s_idx + 1u] != 0u);
+    let wall_l = tile_wall_l || (has_mask && sh_seal[s_idx - 1u] != 0u);
+    let wall_d = tile_wall_d || (has_mask && sh_seal[s_idx + 10u] != 0u);
+    let wall_u = tile_wall_u || (has_mask && sh_seal[s_idx - 10u] != 0u);
 
     // Neighbor water heights & wet masks from workgroup cache.
     let ff_l = sh_ff[s_idx - 1u];
@@ -358,7 +467,7 @@ fn fluid_half_advect_force(
 
     // Viscous drag: stronger in thin films and during instant-dry burst so drying settles gracefully.
     var drag = mix(6.8, 1.8, smoothstep(0.04, 0.45, free_w));
-    if (sim.drying_mode == DRYING_INSTANT_BURST) {
+    if (drying_mode == DRYING_INSTANT_BURST) {
         drag *= 2.5;
     }
     vel *= exp(-drag * dt);
@@ -377,7 +486,7 @@ fn fluid_half_advect_force(
     }
 
     // Rate-independent pressure warm-start decay (exp(-9.75 / 60) ≈ 0.85).
-    let p_warm = cur.z * exp(-9.75 * dt);
+    let p_warm = clamp(cur.z * exp(-9.75 * dt), -240.0, 240.0);
     let packed = pack_rgba16f(vec4<f32>(vel.x, vel.y, p_warm, 0.0));
     fluid_half_dst[dst_idx] = packed.x;
     fluid_half_dst[dst_idx + 1u] = packed.y;
@@ -388,16 +497,21 @@ fn fluid_half_divergence(
     @builtin(global_invocation_id) gid: vec3<u32>,
     @builtin(local_invocation_id) lid: vec3<u32>,
 ) {
+    if (lid.x == 0u && lid.y == 0u) {
+        atomicStore(&wg_any_wet, 0u);
+    }
+    workgroupBarrier();
+
     var is_active = false;
     var tx = 0u;
     var ty = 0u;
-    var tile_idx = 0u;
     var half_slot = UNALLOCATED_SLOT;
     var full_slot = UNALLOCATED_SLOT;
     if (gid.z < sim.active_count) {
-        tile_idx = active_tiles[gid.z];
-        half_slot = tile_table[tile_idx].fluid_half_slot;
-        full_slot = tile_table[tile_idx].fluid_full_slot;
+        let tile_idx = active_tiles[gid.z];
+        let entry = tile_table[tile_idx];
+        half_slot = entry.fluid_half_slot;
+        full_slot = entry.fluid_full_slot;
         if (half_slot != UNALLOCATED_SLOT && full_slot != UNALLOCATED_SLOT) {
             is_active = true;
             tx = tile_idx % sim.grid_w;
@@ -412,24 +526,40 @@ fn fluid_half_divergence(
     let gx = tile_hx0 + i32(hx);
     let gy = tile_hy0 + i32(hy);
     var cur = vec4<f32>(0.0);
+    var cur_words = vec2<u32>(0u, 0u);
+    var cur_state = 0u;
     var dst_idx = 0u;
     let s_idx = (lid.y + 1u) * 10u + (lid.x + 1u);
 
     if (is_active) {
         dst_idx = half_tile_u32_idx(half_slot, hx, hy);
-        cur = unpack_rgba16f(vec2<u32>(fluid_half_src[dst_idx], fluid_half_src[dst_idx + 1u]));
+        cur_words = vec2<u32>(fluid_half_src[dst_idx], fluid_half_src[dst_idx + 1u]);
+        cur = unpack_rgba16f(cur_words);
+        cur_state = decode_half_cell_state(cur.z);
         sh_vel[s_idx] = cur.xy;
+        sh_state[s_idx] = cur_state;
+        if (cur_state == 1u) {
+            atomicStore(&wg_any_wet, 1u);
+        }
         if (lid.x == 0u) {
-            sh_vel[s_idx - 1u] = read_half_cell_fast(gx - 1, gy, tile_hx0, tile_hy0, half_slot).xy;
+            let nb = read_half_cell_and_state_fast(gx - 1, gy, tile_hx0, tile_hy0, half_slot);
+            sh_vel[s_idx - 1u] = nb.cell.xy;
+            sh_state[s_idx - 1u] = nb.state;
         }
         if (lid.x == 7u) {
-            sh_vel[s_idx + 1u] = read_half_cell_fast(gx + 1, gy, tile_hx0, tile_hy0, half_slot).xy;
+            let nb = read_half_cell_and_state_fast(gx + 1, gy, tile_hx0, tile_hy0, half_slot);
+            sh_vel[s_idx + 1u] = nb.cell.xy;
+            sh_state[s_idx + 1u] = nb.state;
         }
         if (lid.y == 0u) {
-            sh_vel[s_idx - 10u] = read_half_cell_fast(gx, gy - 1, tile_hx0, tile_hy0, half_slot).xy;
+            let nb = read_half_cell_and_state_fast(gx, gy - 1, tile_hx0, tile_hy0, half_slot);
+            sh_vel[s_idx - 10u] = nb.cell.xy;
+            sh_state[s_idx - 10u] = nb.state;
         }
         if (lid.y == 7u) {
-            sh_vel[s_idx + 10u] = read_half_cell_fast(gx, gy + 1, tile_hx0, tile_hy0, half_slot).xy;
+            let nb = read_half_cell_and_state_fast(gx, gy + 1, tile_hx0, tile_hy0, half_slot);
+            sh_vel[s_idx + 10u] = nb.cell.xy;
+            sh_state[s_idx + 10u] = nb.state;
         }
     }
     workgroupBarrier();
@@ -438,39 +568,35 @@ fn fluid_half_divergence(
         return;
     }
 
-    let ff_c = read_full_block_avg_slot(full_slot, hx, hy);
-    if (ff_c.z < 0.01 && ff_c.x < 0.004) {
-        fluid_half_dst[dst_idx] = 0u;
-        fluid_half_dst[dst_idx + 1u] = 0u;
+    let any_wet = atomicLoad(&wg_any_wet) != 0u;
+    if (!any_wet) {
+        // Entire 8x8 workgroup is dry/sealed: preserve exact sentinel words without touching `fluid_full`!
+        fluid_half_dst[dst_idx] = cur_words.x;
+        fluid_half_dst[dst_idx + 1u] = cur_words.y;
         return;
     }
 
-    let tile_wall_r = (hx == HALF_TILE_SIZE - 1u) && (tx + 1u < sim.grid_w)
-        && (tile_table[tile_idx + 1u].fluid_half_slot == UNALLOCATED_SLOT
-            || tile_table[tile_idx + 1u].fluid_full_slot == UNALLOCATED_SLOT);
-    let tile_wall_l = (hx == 0u) && (tx > 0u)
-        && (tile_table[tile_idx - 1u].fluid_half_slot == UNALLOCATED_SLOT
-            || tile_table[tile_idx - 1u].fluid_full_slot == UNALLOCATED_SLOT);
-    let tile_wall_d = (hy == HALF_TILE_SIZE - 1u) && (ty + 1u < sim.grid_h)
-        && (tile_table[tile_idx + sim.grid_w].fluid_half_slot == UNALLOCATED_SLOT
-            || tile_table[tile_idx + sim.grid_w].fluid_full_slot == UNALLOCATED_SLOT);
-    let tile_wall_u = (hy == 0u) && (ty > 0u)
-        && (tile_table[tile_idx - sim.grid_w].fluid_half_slot == UNALLOCATED_SLOT
-            || tile_table[tile_idx - sim.grid_w].fluid_full_slot == UNALLOCATED_SLOT);
-    // Masking fluid seals half-cells exactly like unallocated tiles (ADR-0009).
-    let sealed_c = half_cell_sealed(gx, gy);
-    let wall_r = tile_wall_r || sealed_c || half_cell_sealed(gx + 1, gy);
-    let wall_l = tile_wall_l || sealed_c || half_cell_sealed(gx - 1, gy);
-    let wall_d = tile_wall_d || sealed_c || half_cell_sealed(gx, gy + 1);
-    let wall_u = tile_wall_u || sealed_c || half_cell_sealed(gx, gy - 1);
+    let ff_c = read_full_block_avg_slot(full_slot, hx, hy);
+    if (cur_state != 1u || (ff_c.z < 0.01 && ff_c.x < 0.004)) {
+        // Preserve exact dry/sealed sentinel words for subsequent RB-SOR & project passes.
+        fluid_half_dst[dst_idx] = cur_words.x;
+        fluid_half_dst[dst_idx + 1u] = cur_words.y;
+        return;
+    }
 
-    // Reflective zero-flux normal velocity across unallocated neighbor walls (`u_face = 0`).
+    // Both unallocated neighbor tiles and masking-fluid walls carry `state == 2u`.
+    let wall_r = sh_state[s_idx + 1u] == 2u;
+    let wall_l = sh_state[s_idx - 1u] == 2u;
+    let wall_d = sh_state[s_idx + 10u] == 2u;
+    let wall_u = sh_state[s_idx - 10u] == 2u;
+
+    // Reflective zero-flux normal velocity across unallocated/sealed walls (`u_face = 0`).
     let c_l_x = select(sh_vel[s_idx - 1u].x, -cur.x, wall_l);
     let c_r_x = select(sh_vel[s_idx + 1u].x, -cur.x, wall_r);
     let c_u_y = select(sh_vel[s_idx - 10u].y, -cur.y, wall_u);
     let c_d_y = select(sh_vel[s_idx + 10u].y, -cur.y, wall_d);
 
-    // Standard velocity divergence + physical evaporative perimeter sink (Deegan coffee-ring flow, px/s).
+    // Standard velocity divergence + exact f32 evaporative perimeter sink (Deegan coffee-ring flow, px/s).
     let div_u = 0.5 * ((c_r_x - c_l_x) + (c_d_y - c_u_y));
     let evap_sink = ff_c.w * (0.32 * REF_SIM_HZ) * sim.edge_darkening_strength * smoothstep(0.02, 0.22, ff_c.x);
     let rhs = div_u + evap_sink;
@@ -485,16 +611,21 @@ fn fluid_half_project(
     @builtin(global_invocation_id) gid: vec3<u32>,
     @builtin(local_invocation_id) lid: vec3<u32>,
 ) {
+    if (lid.x == 0u && lid.y == 0u) {
+        atomicStore(&wg_any_wet, 0u);
+    }
+    workgroupBarrier();
+
     var is_active = false;
     var tx = 0u;
     var ty = 0u;
-    var tile_idx = 0u;
     var half_slot = UNALLOCATED_SLOT;
     var full_slot = UNALLOCATED_SLOT;
     if (gid.z < sim.active_count) {
-        tile_idx = active_tiles[gid.z];
-        half_slot = tile_table[tile_idx].fluid_half_slot;
-        full_slot = tile_table[tile_idx].fluid_full_slot;
+        let tile_idx = active_tiles[gid.z];
+        let entry = tile_table[tile_idx];
+        half_slot = entry.fluid_half_slot;
+        full_slot = entry.fluid_full_slot;
         if (half_slot != UNALLOCATED_SLOT && full_slot != UNALLOCATED_SLOT) {
             is_active = true;
             tx = tile_idx % sim.grid_w;
@@ -509,24 +640,38 @@ fn fluid_half_project(
     let gx = tile_hx0 + i32(hx);
     let gy = tile_hy0 + i32(hy);
     var cur = vec4<f32>(0.0);
+    var cur_state = 0u;
     var dst_idx = 0u;
     let s_idx = (lid.y + 1u) * 10u + (lid.x + 1u);
 
     if (is_active) {
         dst_idx = half_tile_u32_idx(half_slot, hx, hy);
         cur = unpack_rgba16f(vec2<u32>(fluid_half_src[dst_idx], fluid_half_src[dst_idx + 1u]));
-        sh_p[s_idx] = cur.z;
+        cur_state = decode_half_cell_state(cur.z);
+        sh_p[s_idx] = select(0.0, cur.z, cur_state == 1u);
+        sh_state[s_idx] = cur_state;
+        if (cur_state == 1u) {
+            atomicStore(&wg_any_wet, 1u);
+        }
         if (lid.x == 0u) {
-            sh_p[s_idx - 1u] = read_half_cell_fast(gx - 1, gy, tile_hx0, tile_hy0, half_slot).z;
+            let nb = read_half_cell_and_state_fast(gx - 1, gy, tile_hx0, tile_hy0, half_slot);
+            sh_p[s_idx - 1u] = select(0.0, nb.cell.z, nb.state == 1u);
+            sh_state[s_idx - 1u] = nb.state;
         }
         if (lid.x == 7u) {
-            sh_p[s_idx + 1u] = read_half_cell_fast(gx + 1, gy, tile_hx0, tile_hy0, half_slot).z;
+            let nb = read_half_cell_and_state_fast(gx + 1, gy, tile_hx0, tile_hy0, half_slot);
+            sh_p[s_idx + 1u] = select(0.0, nb.cell.z, nb.state == 1u);
+            sh_state[s_idx + 1u] = nb.state;
         }
         if (lid.y == 0u) {
-            sh_p[s_idx - 10u] = read_half_cell_fast(gx, gy - 1, tile_hx0, tile_hy0, half_slot).z;
+            let nb = read_half_cell_and_state_fast(gx, gy - 1, tile_hx0, tile_hy0, half_slot);
+            sh_p[s_idx - 10u] = select(0.0, nb.cell.z, nb.state == 1u);
+            sh_state[s_idx - 10u] = nb.state;
         }
         if (lid.y == 7u) {
-            sh_p[s_idx + 10u] = read_half_cell_fast(gx, gy + 1, tile_hx0, tile_hy0, half_slot).z;
+            let nb = read_half_cell_and_state_fast(gx, gy + 1, tile_hx0, tile_hy0, half_slot);
+            sh_p[s_idx + 10u] = select(0.0, nb.cell.z, nb.state == 1u);
+            sh_state[s_idx + 10u] = nb.state;
         }
     }
     workgroupBarrier();
@@ -535,33 +680,20 @@ fn fluid_half_project(
         return;
     }
 
-    let ff_c = read_full_block_avg_slot(full_slot, hx, hy);
-    if (ff_c.z < 0.01 && ff_c.x < 0.004) {
+    let any_wet = atomicLoad(&wg_any_wet) != 0u;
+    if (!any_wet || cur_state != 1u) {
+        // Clear all dry/sealed sentinels back to clean `0u, 0u` at the end of Pass A.
         fluid_half_dst[dst_idx] = 0u;
         fluid_half_dst[dst_idx + 1u] = 0u;
         return;
     }
 
-    let tile_wall_r = (hx == HALF_TILE_SIZE - 1u) && (tx + 1u < sim.grid_w)
-        && (tile_table[tile_idx + 1u].fluid_half_slot == UNALLOCATED_SLOT
-            || tile_table[tile_idx + 1u].fluid_full_slot == UNALLOCATED_SLOT);
-    let tile_wall_l = (hx == 0u) && (tx > 0u)
-        && (tile_table[tile_idx - 1u].fluid_half_slot == UNALLOCATED_SLOT
-            || tile_table[tile_idx - 1u].fluid_full_slot == UNALLOCATED_SLOT);
-    let tile_wall_d = (hy == HALF_TILE_SIZE - 1u) && (ty + 1u < sim.grid_h)
-        && (tile_table[tile_idx + sim.grid_w].fluid_half_slot == UNALLOCATED_SLOT
-            || tile_table[tile_idx + sim.grid_w].fluid_full_slot == UNALLOCATED_SLOT);
-    let tile_wall_u = (hy == 0u) && (ty > 0u)
-        && (tile_table[tile_idx - sim.grid_w].fluid_half_slot == UNALLOCATED_SLOT
-            || tile_table[tile_idx - sim.grid_w].fluid_full_slot == UNALLOCATED_SLOT);
-    // Masking fluid seals half-cells exactly like unallocated tiles (ADR-0009).
-    let sealed_c = half_cell_sealed(gx, gy);
-    let wall_r = tile_wall_r || sealed_c || half_cell_sealed(gx + 1, gy);
-    let wall_l = tile_wall_l || sealed_c || half_cell_sealed(gx - 1, gy);
-    let wall_d = tile_wall_d || sealed_c || half_cell_sealed(gx, gy + 1);
-    let wall_u = tile_wall_u || sealed_c || half_cell_sealed(gx, gy - 1);
+    let wall_r = sh_state[s_idx + 1u] == 2u;
+    let wall_l = sh_state[s_idx - 1u] == 2u;
+    let wall_d = sh_state[s_idx + 10u] == 2u;
+    let wall_u = sh_state[s_idx - 10u] == 2u;
 
-    // Neumann zero-gradient pressure across unallocated walls (`p_nb = cur.z`).
+    // Neumann zero-gradient pressure across unallocated/sealed walls (`p_nb = cur.z`).
     let p_l = select(sh_p[s_idx - 1u], cur.z, wall_l);
     let p_r = select(sh_p[s_idx + 1u], cur.z, wall_r);
     let p_u = select(sh_p[s_idx - 10u], cur.z, wall_u);
@@ -587,55 +719,13 @@ fn fluid_half_project(
 
 // 3-sweep fused shared-memory Red-Black Gauss-Seidel SOR (`omega = 1.35`) pressure solver
 // (`@workgroup_size(16, 16, 1)` = 2x2 workgroups/tile).
-// Uses `22x22` workgroup memory (5.8 KB) with in-place red/black checkerboard updates and exact
-// Neumann walls (`state == 2`) on unallocated neighbor tiles + Dirichlet (`p = 0`) on dry/canvas edges.
-// Two dispatches deliver 6 full RB-SOR sweeps (3x-6x lower residual divergence than 6 Jacobi iterations!).
+// Uses `22x22` workgroup memory (5.8 KB) with direct half-index red/black updates (~100% SIMD
+// occupancy, single iteration per color) and exact Neumann walls (`state == 2`) + Dirichlet
+// (`p = 0`) decoded directly from `fluid_half_src` (zero `fluid_full` / `mask_buf` reads!).
 var<workgroup> sh_jp: array<f32, 484>;
 var<workgroup> sh_jrhs: array<f32, 484>;
-// 0 = dry/outside canvas (Dirichlet p=0), 1 = active wet, 2 = unallocated neighbor tile (Neumann wall).
+// 0 = dry/outside canvas (Dirichlet p=0), 1 = active wet, 2 = unallocated/sealed wall (Neumann).
 var<workgroup> sh_jstate: array<u32, 484>;
-
-fn classify_half_cell_fast(
-    gx: i32,
-    gy: i32,
-    tile_hx0: i32,
-    tile_hy0: i32,
-    local_full_slot: u32,
-) -> u32 {
-    let half_w = i32(sim.grid_w * HALF_TILE_SIZE);
-    let half_h = i32(sim.grid_h * HALF_TILE_SIZE);
-    if (gx < 0 || gy < 0 || gx >= half_w || gy >= half_h) {
-        return 0u;
-    }
-    let lhx = gx - tile_hx0;
-    let lhy = gy - tile_hy0;
-    var slot = UNALLOCATED_SLOT;
-    var hx = 0u;
-    var hy = 0u;
-    if (lhx >= 0 && lhx < i32(HALF_TILE_SIZE) && lhy >= 0 && lhy < i32(HALF_TILE_SIZE)) {
-        slot = local_full_slot;
-        hx = u32(lhx);
-        hy = u32(lhy);
-    } else {
-        let tx = u32(gx) / HALF_TILE_SIZE;
-        let ty = u32(gy) / HALF_TILE_SIZE;
-        let e = tile_table[ty * sim.grid_w + tx];
-        if (e.fluid_half_slot == UNALLOCATED_SLOT || e.fluid_full_slot == UNALLOCATED_SLOT) {
-            return 2u;
-        }
-        slot = e.fluid_full_slot;
-        hx = u32(gx) % HALF_TILE_SIZE;
-        hy = u32(gy) % HALF_TILE_SIZE;
-    }
-    if (slot == UNALLOCATED_SLOT) {
-        return 2u;
-    }
-    if (half_cell_sealed(gx, gy)) {
-        return 2u;
-    }
-    let ff = read_full_block_avg_slot(slot, hx, hy);
-    return select(0u, 1u, ff.z >= 0.01 || ff.x >= 0.004);
-}
 
 fn rbgs_update_cell(s: u32) {
     if (sh_jstate[s] != 1u) {
@@ -685,8 +775,9 @@ fn fluid_half_rbgs_3x(
     var full_slot = UNALLOCATED_SLOT;
     if (gid.z < sim.active_count) {
         let tile_idx = active_tiles[gid.z];
-        half_slot = tile_table[tile_idx].fluid_half_slot;
-        full_slot = tile_table[tile_idx].fluid_full_slot;
+        let entry = tile_table[tile_idx];
+        half_slot = entry.fluid_half_slot;
+        full_slot = entry.fluid_full_slot;
         if (half_slot != UNALLOCATED_SLOT && full_slot != UNALLOCATED_SLOT) {
             is_active = true;
             tx = tile_idx % sim.grid_w;
@@ -702,23 +793,24 @@ fn fluid_half_rbgs_3x(
     let base_gy = tile_hy0 + i32(wid.y * 16u) - 3;
 
     var cur = vec4<f32>(0.0);
+    var cur_words = vec2<u32>(0u, 0u);
     var dst_idx = 0u;
 
     if (is_active) {
         dst_idx = half_tile_u32_idx(half_slot, hx, hy);
-        cur = unpack_rgba16f(vec2<u32>(fluid_half_src[dst_idx], fluid_half_src[dst_idx + 1u]));
+        cur_words = vec2<u32>(fluid_half_src[dst_idx], fluid_half_src[dst_idx + 1u]);
+        cur = unpack_rgba16f(cur_words);
 
         for (var idx = tid; idx < 484u; idx += 256u) {
             let sx = idx % 22u;
             let sy = idx / 22u;
             let gx = base_gx + i32(sx);
             let gy = base_gy + i32(sy);
-            let cell = read_half_cell_fast(gx, gy, tile_hx0, tile_hy0, half_slot);
-            let state = classify_half_cell_fast(gx, gy, tile_hx0, tile_hy0, full_slot);
-            sh_jstate[idx] = state;
-            sh_jp[idx] = select(0.0, cell.z, state == 1u);
-            sh_jrhs[idx] = cell.w;
-            if (state == 1u && sx >= 1u && sx <= 20u && sy >= 1u && sy <= 20u) {
+            let sample = read_half_cell_and_state_fast(gx, gy, tile_hx0, tile_hy0, half_slot);
+            sh_jstate[idx] = sample.state;
+            sh_jp[idx] = select(0.0, sample.cell.z, sample.state == 1u);
+            sh_jrhs[idx] = sample.cell.w;
+            if (sample.state == 1u && sx >= 1u && sx <= 20u && sy >= 1u && sy <= 20u) {
                 atomicStore(&wg_any_wet, 1u);
             }
         }
@@ -728,68 +820,62 @@ fn fluid_half_rbgs_3x(
     let any_wet = atomicLoad(&wg_any_wet) != 0u;
     let parity_base = u32((base_gx + base_gy) & 1);
 
-    // Sweep 1: 20x20 interior (1..=20) Red then Black.
-    if (is_active && any_wet) {
-        for (var k = tid; k < 400u; k += 256u) {
-            let sx = (k % 20u) + 1u;
-            let sy = (k / 20u) + 1u;
-            if (((sx + sy + parity_base) & 1u) == 0u) {
-                rbgs_update_cell(sy * 22u + sx);
-            }
-        }
+    // Sweep 1: 20x20 interior (1..=20) — 200 red then 200 black via direct half-index mapping.
+    if (is_active && any_wet && tid < 200u) {
+        let sy = (tid / 10u) + 1u;
+        let rx_half = tid % 10u;
+        let sx = 1u + rx_half * 2u + ((1u + sy + parity_base) & 1u);
+        rbgs_update_cell(sy * 22u + sx);
     }
     workgroupBarrier();
-    if (is_active && any_wet) {
-        for (var k = tid; k < 400u; k += 256u) {
-            let sx = (k % 20u) + 1u;
-            let sy = (k / 20u) + 1u;
-            if (((sx + sy + parity_base) & 1u) == 1u) {
-                rbgs_update_cell(sy * 22u + sx);
-            }
-        }
+    if (is_active && any_wet && tid < 200u) {
+        let sy = (tid / 10u) + 1u;
+        let rx_half = tid % 10u;
+        let sx = 1u + rx_half * 2u + ((sy + parity_base) & 1u);
+        rbgs_update_cell(sy * 22u + sx);
     }
     workgroupBarrier();
 
-    // Sweep 2: 18x18 interior (2..=19) Red then Black.
-    if (is_active && any_wet) {
-        for (var k = tid; k < 324u; k += 256u) {
-            let sx = (k % 18u) + 2u;
-            let sy = (k / 18u) + 2u;
-            if (((sx + sy + parity_base) & 1u) == 0u) {
-                rbgs_update_cell(sy * 22u + sx);
-            }
-        }
+    // Sweep 2: 18x18 interior (2..=19) — 162 red then 162 black via direct half-index mapping.
+    if (is_active && any_wet && tid < 162u) {
+        let sy = (tid / 9u) + 2u;
+        let rx_half = tid % 9u;
+        let sx = 2u + rx_half * 2u + ((sy + parity_base) & 1u);
+        rbgs_update_cell(sy * 22u + sx);
     }
     workgroupBarrier();
-    if (is_active && any_wet) {
-        for (var k = tid; k < 324u; k += 256u) {
-            let sx = (k % 18u) + 2u;
-            let sy = (k / 18u) + 2u;
-            if (((sx + sy + parity_base) & 1u) == 1u) {
-                rbgs_update_cell(sy * 22u + sx);
-            }
-        }
+    if (is_active && any_wet && tid < 162u) {
+        let sy = (tid / 9u) + 2u;
+        let rx_half = tid % 9u;
+        let sx = 2u + rx_half * 2u + ((1u + sy + parity_base) & 1u);
+        rbgs_update_cell(sy * 22u + sx);
     }
     workgroupBarrier();
 
-    // Sweep 3: 16x16 output interior (3..=18) Red then Black.
-    let s_out = (lid.y + 3u) * 22u + (lid.x + 3u);
-    let out_color = ((lid.x + lid.y + parity_base) & 1u);
-    if (is_active && any_wet && out_color == 0u) {
-        rbgs_update_cell(s_out);
+    // Sweep 3: 16x16 output interior (3..=18) — 128 red then 128 black (100% SIMD active!).
+    if (is_active && any_wet && tid < 128u) {
+        let sy = (tid / 8u) + 3u;
+        let rx_half = tid % 8u;
+        let sx = 3u + rx_half * 2u + ((1u + sy + parity_base) & 1u);
+        rbgs_update_cell(sy * 22u + sx);
     }
     workgroupBarrier();
-    if (is_active && any_wet && out_color == 1u) {
-        rbgs_update_cell(s_out);
+    if (is_active && any_wet && tid < 128u) {
+        let sy = (tid / 8u) + 3u;
+        let rx_half = tid % 8u;
+        let sx = 3u + rx_half * 2u + ((sy + parity_base) & 1u);
+        rbgs_update_cell(sy * 22u + sx);
     }
     workgroupBarrier();
 
     if (!is_active) {
         return;
     }
+    let s_out = (lid.y + 3u) * 22u + (lid.x + 3u);
     if (!any_wet || sh_jstate[s_out] != 1u) {
-        fluid_half_dst[dst_idx] = 0u;
-        fluid_half_dst[dst_idx + 1u] = 0u;
+        // Preserve exact dry/sealed sentinel words for rbgs #2 & project.
+        fluid_half_dst[dst_idx] = cur_words.x;
+        fluid_half_dst[dst_idx + 1u] = cur_words.y;
         return;
     }
 

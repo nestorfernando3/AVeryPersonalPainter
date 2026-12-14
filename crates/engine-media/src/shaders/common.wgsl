@@ -60,6 +60,11 @@ const DRYING_NORMAL: u32 = 0u;
 const DRYING_PAUSED: u32 = 1u;
 const DRYING_INSTANT_BURST: u32 = 2u;
 const DRYING_CONSOLIDATE_ALL: u32 = 3u;
+const DRYING_MODE_MASK: u32 = 0xFFFFu;
+// Set in the upper bits of `SimUniforms.drying_mode` iff at least one tile on the active layer
+// currently holds a masking-fluid reserve (`SparseTileManager::has_any_mask()`). Allows simulation
+// kernels to uniformly short-circuit all mask lookups when no masking fluid exists on the layer.
+const SIM_FLAG_HAS_MASK: u32 = 1u << 16u;
 
 const LAYER_BLEND_NORMAL: u32 = 0u;
 const LAYER_BLEND_MULTIPLY_GLAZE: u32 = 1u;
@@ -371,6 +376,43 @@ fn sample_paper_support_baked(
     let absorbency = clamp(aux_main.r + (0.5 - height) * 0.14 + (macro_var - 0.5) * 0.08, 0.10, 0.98);
     let micro_rough = clamp(aux_main.g * 0.85 + 0.15 * (1.0 - abs(height - 0.5) * 2.0), 0.0, 1.0);
     return vec3<f32>(height, absorbency, micro_rough);
+}
+
+// Physical cotton support + nematic fiber anisotropy `c2` using a SINGLE baked `macro_tex` fetch.
+// Returns `vec4(height, absorbency, micro_roughness, c2)`.
+fn sample_paper_support_aniso_baked(
+    px: vec2<f32>,
+    support_u: SupportUniform,
+    height_tex: texture_2d<f32>,
+    aux_tex: texture_2d<f32>,
+    macro_tex: texture_2d<f32>,
+    samp: sampler,
+) -> vec4<f32> {
+    let inv_px_per_mm = 1.0 / max(support_u.phys_params.x, 0.5);
+    let inv_tile_mm = 1.0 / max(support_u.phys_params.y, 4.0);
+    let mm = px * inv_px_per_mm;
+
+    let uv_main = mm * inv_tile_mm;
+    let rot_mm = vec2<f32>(0.7986355 * mm.x - 0.6018150 * mm.y, 0.6018150 * mm.x + 0.7986355 * mm.y);
+    let seed_off = vec2<f32>(support_u.grain_params.w * 0.37, support_u.grain_params.w * 0.71);
+    let uv_break = rot_mm * (inv_tile_mm * 0.6993007) + seed_off;
+
+    let raw_h_main = textureSampleLevel(height_tex, samp, uv_main, 0.0).r;
+    let raw_h_break = textureSampleLevel(height_tex, samp, uv_break, 0.0).r;
+    let aux_main = textureSampleLevel(aux_tex, samp, uv_main, 0.0).rg;
+    let raw_macro = textureSampleLevel(macro_tex, samp, mm * INV_MACRO_NOISE_MM, 0.0);
+    let macro_var = raw_macro.r;
+    let c2 = raw_macro.z * 2.0 - 1.0;
+
+    let h_center = support_u.grain_params.x;
+    let h_gain = support_u.grain_params.y;
+    let cal_main = clamp(0.5 + (raw_h_main - h_center) * h_gain, 0.02, 0.98);
+    let cal_break = clamp(0.5 + (raw_h_break - h_center) * h_gain, 0.02, 0.98);
+
+    let height = clamp(cal_main * 0.80 + cal_break * 0.20 + (macro_var - 0.5) * 0.18, 0.02, 0.98);
+    let absorbency = clamp(aux_main.r + (0.5 - height) * 0.14 + (macro_var - 0.5) * 0.08, 0.10, 0.98);
+    let micro_rough = clamp(aux_main.g * 0.85 + 0.15 * (1.0 - abs(height - 0.5) * 2.0), 0.0, 1.0);
+    return vec4<f32>(height, absorbency, micro_rough, c2);
 }
 
 // Height-only cotton support sample using the baked 256x256 macro-noise texture (zero hash21!).

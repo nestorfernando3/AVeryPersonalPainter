@@ -43,10 +43,27 @@ fn splitmix_unit_f32(mut x: u64) -> f32 {
     ((x & 0x00FF_FFFF) as f32) / 16_777_215.0
 }
 
+const PRESSURE_LUT_STEPS: usize = 256;
+
+fn build_pressure_lut(curve: &PressureCurve) -> [f32; PRESSURE_LUT_STEPS + 1] {
+    let mut lut = [0.0f32; PRESSURE_LUT_STEPS + 1];
+    let inv = 1.0 / (PRESSURE_LUT_STEPS as f32);
+    for (i, slot) in lut.iter_mut().enumerate() {
+        *slot = curve.eval_normalized(i as f32 * inv);
+    }
+    lut[0] = 0.0;
+    lut[PRESSURE_LUT_STEPS] = 1.0;
+    lut
+}
+
 /// Stateful emitter producing deformable GPU [`FootprintDab`]s from resampled spline points.
 #[derive(Clone, Debug)]
 pub struct BrushTipEmitter {
     pressure_curve: PressureCurve,
+    pressure_lut: [f32; PRESSURE_LUT_STEPS + 1],
+    pressure_deadzone: f32,
+    pressure_denom: f32,
+    pressure_is_linear: bool,
     dab_index: u64,
     fan_smoothed_angle: Option<f32>,
 }
@@ -59,10 +76,31 @@ impl Default for BrushTipEmitter {
 
 impl BrushTipEmitter {
     pub fn new(pressure_curve: PressureCurve) -> Self {
-        Self {
+        let mut emitter = Self {
             pressure_curve,
+            pressure_lut: [0.0; PRESSURE_LUT_STEPS + 1],
+            pressure_deadzone: 0.02,
+            pressure_denom: 0.98,
+            pressure_is_linear: true,
             dab_index: 0,
             fan_smoothed_angle: None,
+        };
+        emitter.rebuild_pressure_cache();
+        emitter
+    }
+
+    fn rebuild_pressure_cache(&mut self) {
+        let dz = if self.pressure_curve.deadzone.is_finite() {
+            self.pressure_curve.deadzone.clamp(0.0, 0.20)
+        } else {
+            0.02
+        };
+        self.pressure_deadzone = dz;
+        self.pressure_denom = (1.0 - dz).max(1e-5);
+        self.pressure_is_linear = self.pressure_curve.custom_spline.is_none()
+            && self.pressure_curve.preset == PressureCurvePreset::Balanced;
+        if !self.pressure_is_linear {
+            self.pressure_lut = build_pressure_lut(&self.pressure_curve);
         }
     }
 
@@ -72,10 +110,12 @@ impl BrushTipEmitter {
 
     pub fn set_pressure_preset(&mut self, preset: PressureCurvePreset) {
         self.pressure_curve = PressureCurve::new(preset);
+        self.rebuild_pressure_cache();
     }
 
     pub fn set_pressure_spline(&mut self, spline: PressureSpline) {
         self.pressure_curve = PressureCurve::from_spline(spline);
+        self.rebuild_pressure_cache();
     }
 
     /// Reset per-stroke orientation inertia without resetting `dab_index` bristle progression.
@@ -92,10 +132,25 @@ impl BrushTipEmitter {
     #[inline]
     pub fn effective_pressure(&self, raw_pressure: f32, pointer_kind: PointerKind) -> f32 {
         if matches!(pointer_kind, PointerKind::Mouse | PointerKind::Trackpad) {
-            0.75
-        } else {
-            self.pressure_curve.eval(raw_pressure)
+            return 0.75;
         }
+        if !raw_pressure.is_finite() {
+            return 0.0;
+        }
+        let p = raw_pressure.clamp(0.0, 1.0);
+        if p <= self.pressure_deadzone {
+            return 0.0;
+        }
+        let norm = ((p - self.pressure_deadzone) / self.pressure_denom).clamp(0.0, 1.0);
+        if self.pressure_is_linear || norm <= 0.0 || norm >= 1.0 {
+            return norm;
+        }
+        let scaled = norm * (PRESSURE_LUT_STEPS as f32);
+        let idx = (scaled as usize).min(PRESSURE_LUT_STEPS - 1);
+        let frac = scaled - (idx as f32);
+        let a = self.pressure_lut[idx];
+        let b = self.pressure_lut[idx + 1];
+        (a + (b - a) * frac).clamp(0.0, 1.0)
     }
 
     /// Compute nominal base radius (before tilt elongation) in canvas pixels.

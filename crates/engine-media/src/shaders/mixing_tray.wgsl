@@ -56,6 +56,9 @@ struct TrayStrokeUniform {
     p3_g_hi: vec4<f32>,
     p3_b_lo: vec4<f32>,
     p3_b_hi: vec4<f32>,
+
+    // Inclusive pixel bounding box `[min_x, min_y, max_x, max_y]` for dirty-region dispatch.
+    bbox: vec4<u32>,
 };
 
 @group(0) @binding(0) var<uniform> tray_u: TrayStrokeUniform;
@@ -325,9 +328,9 @@ fn dist_to_segment(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
 
 @compute @workgroup_size(8, 8, 1)
 fn tray_stroke_pass(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let x = gid.x;
-    let y = gid.y;
-    if (x >= TRAY_SIZE || y >= TRAY_SIZE) {
+    let x = tray_u.bbox.x + gid.x;
+    let y = tray_u.bbox.y + gid.y;
+    if (x > tray_u.bbox.z || y > tray_u.bbox.w || x >= TRAY_SIZE || y >= TRAY_SIZE) {
         return;
     }
 
@@ -577,24 +580,88 @@ fn tray_stroke_pass(@builtin(global_invocation_id) gid: vec3<u32>) {
     write_tray_px(x, y, cur);
 }
 
-// Wet-only water-weighted surface-tension leveling kernel:
+// Shared-memory 10x10 halo tile for `tray_relax_pass` (eliminates 8x redundant neighbor fetches!).
+var<workgroup> sh_relax_well: array<u32, 100>;
+var<workgroup> sh_relax_w: array<f32, 100>;
+var<workgroup> sh_relax_c0: array<vec4<f32>, 100>;
+var<workgroup> sh_relax_c1: array<vec4<f32>, 100>;
+var<workgroup> sh_relax_c2: array<vec4<f32>, 100>;
+var<workgroup> sh_relax_c3: array<vec4<f32>, 100>;
+var<workgroup> wg_relax_any_wet: atomic<u32>;
+
+// Wet-only water-weighted surface-tension leveling kernel with shared-memory halo + dirty bbox:
 // - Strictly blocked across porcelain dividers (`well_nb != well_here => weight = 0`)
 // - Strictly NEVER diffuses onto dry bare porcelain (`cur.w.x <= 0.025 => untouched!`)
 // - Drains any trace pigment on `well_id == 255u` divider crests cleanly back to zero.
 @compute @workgroup_size(8, 8, 1)
-fn tray_relax_pass(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let x = gid.x;
-    let y = gid.y;
-    if (x >= TRAY_SIZE || y >= TRAY_SIZE) {
+fn tray_relax_pass(
+    @builtin(global_invocation_id) gid: vec3<u32>,
+    @builtin(local_invocation_id) lid: vec3<u32>,
+    @builtin(workgroup_id) wid: vec3<u32>,
+) {
+    let tid = lid.y * 8u + lid.x;
+    if (tid == 0u) {
+        atomicStore(&wg_relax_any_wet, 0u);
+    }
+    workgroupBarrier();
+
+    let base_x = i32(tray_u.bbox.x + wid.x * 8u) - 1;
+    let base_y = i32(tray_u.bbox.y + wid.y * 8u) - 1;
+
+    // Phase 1: Cooperatively load 10x10 well ids + water depths (100 loads vs 576!).
+    for (var idx = tid; idx < 100u; idx += 64u) {
+        let sx = idx % 10u;
+        let sy = idx / 10u;
+        let gx = u32(clamp(base_x + i32(sx), 0, i32(TRAY_SIZE) - 1));
+        let gy = u32(clamp(base_y + i32(sy), 0, i32(TRAY_SIZE) - 1));
+        let pix_i = gy * TRAY_SIZE + gx;
+        let well = decode_well_nibble((porcelain_static[pix_i].x >> 24u) & 0xFu);
+        sh_relax_well[idx] = well;
+        let w_raw = tray_src[pix_i * TRAY_STRIDE_U32 + 8u];
+        let w_val = select(max(unpack2x16float(w_raw).x, 0.0), 0.0, w_raw == 0u);
+        sh_relax_w[idx] = w_val;
+        if (sx >= 1u && sx <= 8u && sy >= 1u && sy <= 8u && well != WELL_NONE && w_val > 0.025) {
+            let ox = tray_u.bbox.x + wid.x * 8u + (sx - 1u);
+            let oy = tray_u.bbox.y + wid.y * 8u + (sy - 1u);
+            if (ox <= tray_u.bbox.z && oy <= tray_u.bbox.w && ox < TRAY_SIZE && oy < TRAY_SIZE) {
+                atomicStore(&wg_relax_any_wet, 1u);
+            }
+        }
+    }
+    workgroupBarrier();
+
+    let any_wet = atomicLoad(&wg_relax_any_wet) != 0u;
+    let do_relax = tray_u.mode != TRAY_MODE_SAMPLE_ONLY && tray_u.mode != TRAY_MODE_CLEAN_WIPE;
+
+    // Phase 2: Cooperatively unpack 16-slot pigment concentrations ONLY for wet basin cells!
+    if (do_relax && any_wet) {
+        for (var idx = tid; idx < 100u; idx += 64u) {
+            if (sh_relax_well[idx] != WELL_NONE && sh_relax_w[idx] > 0.025) {
+                let sx = idx % 10u;
+                let sy = idx / 10u;
+                let gx = u32(clamp(base_x + i32(sx), 0, i32(TRAY_SIZE) - 1));
+                let gy = u32(clamp(base_y + i32(sy), 0, i32(TRAY_SIZE) - 1));
+                let b = tray_idx(gx, gy);
+                sh_relax_c0[idx] = max(unpack_rgba16f(vec2<u32>(tray_src[b + 0u], tray_src[b + 1u])), vec4<f32>(0.0));
+                sh_relax_c1[idx] = max(unpack_rgba16f(vec2<u32>(tray_src[b + 2u], tray_src[b + 3u])), vec4<f32>(0.0));
+                sh_relax_c2[idx] = max(unpack_rgba16f(vec2<u32>(tray_src[b + 4u], tray_src[b + 5u])), vec4<f32>(0.0));
+                sh_relax_c3[idx] = max(unpack_rgba16f(vec2<u32>(tray_src[b + 6u], tray_src[b + 7u])), vec4<f32>(0.0));
+            }
+        }
+    }
+    workgroupBarrier();
+
+    let x = tray_u.bbox.x + gid.x;
+    let y = tray_u.bbox.y + gid.y;
+    if (x > tray_u.bbox.z || y > tray_u.bbox.w || x >= TRAY_SIZE || y >= TRAY_SIZE) {
         return;
     }
 
-    if (tray_u.mode == TRAY_MODE_SAMPLE_ONLY || tray_u.mode == TRAY_MODE_CLEAN_WIPE) {
+    if (!do_relax) {
         copy_tray_px_raw(x, y);
         return;
     }
 
-    // Fast ALU-only bounding reject before reading porcelain_static or tray water!
     let px = vec2<f32>(f32(x) + 0.5, f32(y) + 0.5);
     let r = max(tray_u.radius, 10.0);
     let d_seg = dist_to_segment(px, tray_u.prev_pos, tray_u.pos);
@@ -604,37 +671,29 @@ fn tray_relax_pass(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
 
-    // Fast raw water check before unpacking all 10 u32s.
-    let base = tray_idx(x, y);
-    let w0_raw = tray_src[base + 8u];
-    let w_here = select(max(unpack2x16float(w0_raw).x, 0.0), 0.0, w0_raw == 0u);
+    let s_idx = (lid.y + 1u) * 10u + (lid.x + 1u);
+    let w_here = sh_relax_w[s_idx];
     if (w_here <= 0.025) {
         copy_tray_px_raw(x, y);
         return;
     }
 
-    let ps = porcelain_static[y * TRAY_SIZE + x];
-    let well_here = decode_well_nibble((ps.x >> 24u) & 0xFu);
-
+    let well_here = sh_relax_well[s_idx];
     // Any trace pigment on porcelain divider crests or outer rim drains cleanly off to zero!
     if (well_here == WELL_NONE) {
         clear_tray_px_raw(x, y);
         return;
     }
 
-    let ix = i32(x);
-    let iy = i32(y);
-    var cur = read_tray_px(ix, iy);
-
-    let offsets = array<vec2<i32>, 8>(
-        vec2<i32>(-1, 0),
-        vec2<i32>(1, 0),
-        vec2<i32>(0, -1),
-        vec2<i32>(0, 1),
-        vec2<i32>(-1, -1),
-        vec2<i32>(1, -1),
-        vec2<i32>(-1, 1),
-        vec2<i32>(1, 1),
+    let nb_slots = array<u32, 8>(
+        s_idx - 1u,
+        s_idx + 1u,
+        s_idx - 10u,
+        s_idx + 10u,
+        s_idx - 11u,
+        s_idx - 9u,
+        s_idx + 9u,
+        s_idx + 11u,
     );
     let base_w = array<f32, 8>(1.0, 1.0, 1.0, 1.0, 0.707, 0.707, 0.707, 0.707);
 
@@ -647,19 +706,16 @@ fn tray_relax_pass(@builtin(global_invocation_id) gid: vec3<u32>) {
     var dry_neighbors = 0.0;
 
     for (var i = 0u; i < 8u; i = i + 1u) {
-        let nx = ix + offsets[i].x;
-        let ny = iy + offsets[i].y;
-        let well_nb = well_id_at_px_cached(nx, ny);
-        if (well_nb == well_here) {
-            let nb_w = read_tray_water_only(nx, ny);
+        let nb_i = nb_slots[i];
+        if (sh_relax_well[nb_i] == well_here) {
+            let nb_w = sh_relax_w[nb_i];
             if (nb_w > 0.025) {
-                let nb = read_tray_px(nx, ny);
-                let k = base_w[i] * nb.w.x;
-                acc_c0 += nb.c0 * k;
-                acc_c1 += nb.c1 * k;
-                acc_c2 += nb.c2 * k;
-                acc_c3 += nb.c3 * k;
-                acc_w += nb.w.x * k;
+                let k = base_w[i] * nb_w;
+                acc_c0 += sh_relax_c0[nb_i] * k;
+                acc_c1 += sh_relax_c1[nb_i] * k;
+                acc_c2 += sh_relax_c2[nb_i] * k;
+                acc_c3 += sh_relax_c3[nb_i] * k;
+                acc_w += nb_w * k;
                 w_total += k;
             } else {
                 dry_neighbors += 1.0;
@@ -682,19 +738,22 @@ fn tray_relax_pass(@builtin(global_invocation_id) gid: vec3<u32>) {
     let avg_w = acc_w * inv_w;
 
     let zone_fade = smoothstep(relax_r, r * 0.45, d_seg);
-    let wet_mobility = smoothstep(0.025, 0.28, cur.w.x);
-    var strength = (0.34 + 0.20 * smoothstep(0.18, 0.85, cur.w.x)) * zone_fade * wet_mobility;
+    let wet_mobility = smoothstep(0.025, 0.28, w_here);
+    var strength = (0.34 + 0.20 * smoothstep(0.18, 0.85, w_here)) * zone_fade * wet_mobility;
     if (tray_u.mode == TRAY_MODE_WATER_DROPPER) {
         strength = clamp(strength * 1.18, 0.0, 0.56);
     } else {
         strength = clamp(strength, 0.0, 0.50);
     }
 
-    cur.c0 = max(mix(cur.c0, avg_c0, strength), vec4<f32>(0.0));
-    cur.c1 = max(mix(cur.c1, avg_c1, strength), vec4<f32>(0.0));
-    cur.c2 = max(mix(cur.c2, avg_c2, strength), vec4<f32>(0.0));
-    cur.c3 = max(mix(cur.c3, avg_c3, strength), vec4<f32>(0.0));
-    cur.w.x = max(mix(cur.w.x, avg_w, clamp(strength * 1.15, 0.0, 0.78)), 0.026);
+    let cur_rim = max(unpack2x16float(tray_src[tray_idx(x, y) + 8u]).y, 0.0);
+    var cur = TrayPixel(
+        max(mix(sh_relax_c0[s_idx], avg_c0, strength), vec4<f32>(0.0)),
+        max(mix(sh_relax_c1[s_idx], avg_c1, strength), vec4<f32>(0.0)),
+        max(mix(sh_relax_c2[s_idx], avg_c2, strength), vec4<f32>(0.0)),
+        max(mix(sh_relax_c3[s_idx], avg_c3, strength), vec4<f32>(0.0)),
+        vec4<f32>(max(mix(w_here, avg_w, clamp(strength * 1.15, 0.0, 0.78)), 0.026), cur_rim, 0.0, 0.0),
+    );
 
     let edge_cue = clamp(dry_neighbors * 0.38, 0.0, 1.0);
     let shallow_band = smoothstep(0.03, 0.14, cur.w.x) * smoothstep(0.28, 0.14, cur.w.x);
@@ -713,11 +772,23 @@ fn tray_relax_pass(@builtin(global_invocation_id) gid: vec3<u32>) {
     write_tray_px(x, y, cur);
 }
 
+// Synchronize only the dirty bbox from `tray_src` back to `tray_dst` so both ping-pong buffers
+// stay 100% identical outside the active stroke region without copying the 18 MiB tray!
+@compute @workgroup_size(8, 8, 1)
+fn tray_sync_bbox(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let x = tray_u.bbox.x + gid.x;
+    let y = tray_u.bbox.y + gid.y;
+    if (x > tray_u.bbox.z || y > tray_u.bbox.w || x >= TRAY_SIZE || y >= TRAY_SIZE) {
+        return;
+    }
+    copy_tray_px_raw(x, y);
+}
+
 @compute @workgroup_size(8, 8, 1)
 fn tray_render_rgba8(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let x = gid.x;
-    let y = gid.y;
-    if (x >= TRAY_SIZE || y >= TRAY_SIZE) {
+    let x = tray_u.bbox.x + gid.x;
+    let y = tray_u.bbox.y + gid.y;
+    if (x > tray_u.bbox.z || y > tray_u.bbox.w || x >= TRAY_SIZE || y >= TRAY_SIZE) {
         return;
     }
 
@@ -725,12 +796,18 @@ fn tray_render_rgba8(@builtin(global_invocation_id) gid: vec3<u32>) {
     let ps = porcelain_static[pix_idx];
     let well_here = decode_well_nibble((ps.x >> 24u) & 0xFu);
 
-    // Fast path for divider crests / outer rim OR completely empty dry porcelain pixels!
+    // Check divider crests / outer rim BEFORE reading 40 bytes from `tray_src`!
+    if (well_here == WELL_NONE) {
+        out_rgba8[pix_idx] = (ps.x & 0x00FFFFFFu) | 0xFF000000u;
+        return;
+    }
+
+    // Fast path for completely empty dry porcelain pixels inside wells!
     let base = pix_idx * TRAY_STRIDE_U32;
     let any_raw = tray_src[base + 0u] | tray_src[base + 1u] | tray_src[base + 2u] | tray_src[base + 3u]
                 | tray_src[base + 4u] | tray_src[base + 5u] | tray_src[base + 6u] | tray_src[base + 7u]
                 | tray_src[base + 8u] | tray_src[base + 9u];
-    if (well_here == WELL_NONE || any_raw == 0u) {
+    if (any_raw == 0u) {
         out_rgba8[pix_idx] = (ps.x & 0x00FFFFFFu) | 0xFF000000u;
         return;
     }
