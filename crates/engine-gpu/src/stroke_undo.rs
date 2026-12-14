@@ -13,6 +13,11 @@ use crate::snapshot::{CompressedTilePayload, SnapshotChannel, TileChannelKey, Un
 
 const MAX_STAGING_RING_BUFFERS: usize = 8;
 const MAX_STAGING_RING_BYTES: u64 = 64 * 1024 * 1024;
+/// Maximum warm idle staging VRAM retained after all strokes settle (reclaims up to 60 MiB idle!).
+const IDLE_STAGING_KEEP_BYTES: u64 = 4 * 1024 * 1024;
+/// Minimum chunk size for sub-allocated before-tile staging buffers (turns 100-360 tiny per-frame
+/// Metal buffers per long 120 Hz stroke into 1-4 chunked buffers!).
+const BEFORE_STAGING_CHUNK_MIN_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_INFLIGHT_ASYNC_UNDO: usize = 4;
 
 pub(crate) const ALL_TILE_CHANNELS: [TileChannelKind; 13] = [
@@ -31,14 +36,47 @@ pub(crate) const ALL_TILE_CHANNELS: [TileChannelKind; 13] = [
     TileChannelKind::Mask,
 ];
 
+/// Channels that wet watercolor/gouache/ink/water/sponge strokes can modify (excludes immutable
+/// `Graphite` & `Mask`, saving GPU copy bandwidth and undo staging VRAM on wet strokes).
+pub(crate) const WET_MEDIA_CHANNELS: [TileChannelKind; 11] = [
+    TileChannelKind::DryRt,
+    TileChannelKind::SettledBank(0),
+    TileChannelKind::SettledBank(1),
+    TileChannelKind::SettledBank(2),
+    TileChannelKind::SettledBank(3),
+    TileChannelKind::FluidHalf,
+    TileChannelKind::FluidFull,
+    TileChannelKind::WetBank(0),
+    TileChannelKind::WetBank(1),
+    TileChannelKind::WetBank(2),
+    TileChannelKind::WetBank(3),
+];
+
+/// Channels mutated by `wet_entire_support` (skips immutable `DryRt`, `Graphite`, and `Mask`!).
+pub(crate) const WET_ONLY_CHANNELS: [TileChannelKind; 10] = [
+    TileChannelKind::SettledBank(0),
+    TileChannelKind::SettledBank(1),
+    TileChannelKind::SettledBank(2),
+    TileChannelKind::SettledBank(3),
+    TileChannelKind::FluidHalf,
+    TileChannelKind::FluidFull,
+    TileChannelKind::WetBank(0),
+    TileChannelKind::WetBank(1),
+    TileChannelKind::WetBank(2),
+    TileChannelKind::WetBank(3),
+];
+
 const GRAPHITE_ONLY_CHANNELS: [TileChannelKind; 1] = [TileChannelKind::Graphite];
 const MASK_ONLY_CHANNELS: [TileChannelKind; 1] = [TileChannelKind::Mask];
 
 /// Which tile channels a stroke's CoW undo capture must snapshot.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum StrokeCaptureScope {
-    /// Wet media (or any stroke while the layer is still wet): every channel + 1-tile halo.
+    /// Dry-media or masking tool while the layer is still wet: every channel + 1-tile halo.
     AllChannels,
+    /// Wet media (watercolor/gouache/ink/water/sponge): 11 fluid/pigment/dry channels + 1-tile halo
+    /// (skips immutable `Graphite` & `Mask`).
+    WetMedia,
     /// Dry graphite/charcoal on a dry layer: only the touched graphite tiles.
     GraphiteOnly,
     /// Masking fluid apply/remove on a dry layer: only the touched mask tiles (ADR-0009).
@@ -48,7 +86,7 @@ pub(crate) enum StrokeCaptureScope {
 impl StrokeCaptureScope {
     /// `true` when the stroke only touches its own footprint (no wet halo, no live simulation).
     pub(crate) fn is_footprint_only(self) -> bool {
-        !matches!(self, Self::AllChannels)
+        matches!(self, Self::GraphiteOnly | Self::MaskOnly)
     }
 }
 
@@ -127,9 +165,48 @@ impl StagingBufferRing {
         }
     }
 
+    /// Release excess idle staging buffers once no stroke or async readback is in flight,
+    /// keeping at most one small warm buffer (`<= IDLE_STAGING_KEEP_BYTES`) to avoid reclaiming
+    /// up to 64 MiB of idle VRAM only on process exit.
+    pub(crate) fn trim_idle(&mut self) {
+        if self.pooled_bytes <= IDLE_STAGING_KEEP_BYTES && self.free.len() <= 1 {
+            return;
+        }
+        let best_small = self
+            .free
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.size() <= IDLE_STAGING_KEEP_BYTES)
+            .max_by_key(|(_, b)| b.size())
+            .map(|(i, _)| i);
+        let kept = best_small.map(|idx| self.free.swap_remove(idx));
+        self.free.clear();
+        self.pooled_bytes = 0;
+        if let Some(buf) = kept {
+            self.pooled_bytes = buf.size();
+            self.free.push(buf);
+        }
+    }
+
     pub(crate) fn vram_bytes(&self) -> u64 {
         self.pooled_bytes
     }
+}
+
+pub(crate) struct ActiveStagingChunk {
+    pub(crate) staging: wgpu::Buffer,
+    pub(crate) cursor: u64,
+    pub(crate) entries: Vec<(TileChannelKey, u64, u64)>,
+}
+
+/// Prepared stroke-end undo capture encoded into a caller's `CommandEncoder`; call
+/// [`StrokeUndoRecorder::arm_and_enqueue_prepared`] immediately after `queue.submit()`.
+pub(crate) struct PreparedStrokeEnqueue {
+    label: String,
+    before_empty_keys: Vec<TileChannelKey>,
+    before_captures: Vec<PendingTileCapture>,
+    after_capture: Option<PendingTileCapture>,
+    raw_payload_bytes: u64,
 }
 
 pub(crate) struct PendingTileCapture {
@@ -211,7 +288,8 @@ pub(crate) struct ActiveStrokeUndo {
     pub(crate) label: String,
     pub(crate) scope: StrokeCaptureScope,
     pub(crate) captured_tiles: HashSet<u32>,
-    pub(crate) before_tiles: BTreeMap<TileChannelKey, CompressedTilePayload>,
+    pub(crate) before_empty_keys: Vec<TileChannelKey>,
+    pub(crate) current_before_chunk: Option<ActiveStagingChunk>,
     pub(crate) pending_before_captures: Vec<PendingTileCapture>,
 }
 
@@ -219,8 +297,18 @@ impl ActiveStrokeUndo {
     fn channels(&self) -> &'static [TileChannelKind] {
         match self.scope {
             StrokeCaptureScope::AllChannels => &ALL_TILE_CHANNELS,
+            StrokeCaptureScope::WetMedia => &WET_MEDIA_CHANNELS,
             StrokeCaptureScope::GraphiteOnly => &GRAPHITE_ONLY_CHANNELS,
             StrokeCaptureScope::MaskOnly => &MASK_ONLY_CHANNELS,
+        }
+    }
+
+    fn flush_current_chunk(&mut self) {
+        if let Some(chunk) = self.current_before_chunk.take() {
+            self.pending_before_captures.push(PendingTileCapture {
+                staging: chunk.staging,
+                entries: chunk.entries,
+            });
         }
     }
 }
@@ -266,16 +354,21 @@ impl StrokeUndoRecorder {
             label,
             scope,
             captured_tiles: HashSet::new(),
-            before_tiles: BTreeMap::new(),
+            before_empty_keys: Vec::new(),
+            current_before_chunk: None,
             pending_before_captures: Vec::new(),
         });
     }
 
     pub(crate) fn clear_active_stroke(&mut self) {
-        if let Some(active) = self.active_stroke.take() {
+        if let Some(mut active) = self.active_stroke.take() {
+            active.flush_current_chunk();
             for cap in active.pending_before_captures {
                 self.staging_ring.release(cap.staging);
             }
+        }
+        if self.pending_async.is_empty() {
+            self.staging_ring.trim_idle();
         }
     }
 
@@ -293,12 +386,21 @@ impl StrokeUndoRecorder {
 
     pub(crate) fn vram_bytes(&self) -> u64 {
         let pending_staging: u64 = self.pending_async.iter().map(|p| p.staging_bytes).sum();
-        self.staging_ring.vram_bytes() + pending_staging
+        let active_staging: u64 = self.active_stroke.as_ref().map_or(0, |a| {
+            a.current_before_chunk
+                .as_ref()
+                .map_or(0, |c| c.staging.size())
+                + a.pending_before_captures
+                    .iter()
+                    .map(|c| c.staging.size())
+                    .sum::<u64>()
+        });
+        self.staging_ring.vram_bytes() + pending_staging + active_staging
     }
 
     /// Zero-stall async CoW before-tile capture: encodes GPU->staging copies directly into the
-    /// active frame's `CommandEncoder` BEFORE `apply_dabs` / `step_simulation`, with ZERO
-    /// `device.poll` stalls during painting! Unallocated channels are recorded as empty immediately.
+    /// active frame's `CommandEncoder` BEFORE `apply_dabs` / `step_simulation`, sub-allocating
+    /// into chunked `>= 2 MiB` staging blocks (1-4 Metal buffers per stroke instead of 100-360!).
     pub(crate) fn encode_before_tiles(
         &mut self,
         device: &wgpu::Device,
@@ -344,63 +446,75 @@ impl StrokeUndoRecorder {
             }
         }
 
-        let pending_capture = if total_bytes > 0 {
-            let staging = self
-                .staging_ring
-                .acquire(device, total_bytes, "cow_before_tile_staging");
-            let mut entries = Vec::with_capacity(copy_plan.len());
-            for (key, ti, ch, dst_off, len) in copy_plan {
+        let Some(active_undo) = self.active_stroke.as_mut() else {
+            return;
+        };
+        for ti in new_tiles {
+            active_undo.captured_tiles.insert(ti);
+        }
+        active_undo.before_empty_keys.extend(empty_keys);
+
+        if total_bytes > 0 {
+            let fits_current = active_undo
+                .current_before_chunk
+                .as_ref()
+                .is_some_and(|c| c.cursor.saturating_add(total_bytes) <= c.staging.size());
+            if !fits_current {
+                active_undo.flush_current_chunk();
+                let alloc_size = total_bytes.max(BEFORE_STAGING_CHUNK_MIN_BYTES);
+                let staging =
+                    self.staging_ring
+                        .acquire(device, alloc_size, "cow_before_tile_chunk");
+                active_undo.current_before_chunk = Some(ActiveStagingChunk {
+                    staging,
+                    cursor: 0,
+                    entries: Vec::with_capacity(copy_plan.len().max(16)),
+                });
+            }
+            let chunk = active_undo
+                .current_before_chunk
+                .as_mut()
+                .expect("current_before_chunk initialized above");
+            let base_off = chunk.cursor;
+            for (key, ti, ch, rel_off, len) in copy_plan {
                 if let Some((src_buf, src_off, _)) = tiles.locate_channel_buffer(ti, ch) {
-                    encoder.copy_buffer_to_buffer(src_buf, src_off, &staging, dst_off, len);
-                    entries.push((key, dst_off, len));
+                    let dst_off = base_off + rel_off;
+                    encoder.copy_buffer_to_buffer(src_buf, src_off, &chunk.staging, dst_off, len);
+                    chunk.entries.push((key, dst_off, len));
                 }
             }
-            Some(PendingTileCapture { staging, entries })
-        } else {
-            None
-        };
-
-        if let Some(active_undo) = self.active_stroke.as_mut() {
-            for ti in new_tiles {
-                active_undo.captured_tiles.insert(ti);
-            }
-            for key in empty_keys {
-                active_undo
-                    .before_tiles
-                    .entry(key)
-                    .or_insert_with(CompressedTilePayload::empty);
-            }
-            if let Some(cap) = pending_capture {
-                active_undo.pending_before_captures.push(cap);
-            }
+            chunk.cursor = base_off + total_bytes;
         }
     }
 
-    /// Non-blocking stroke-end CoW undo capture: encodes the after-state GPU tile copies into a
-    /// reusable staging-ring buffer, submits, arms `map_async`, and enqueues into
-    /// `pending_async` WITHOUT calling blocking `device.poll(wait_indefinitely)` on pen-up!
-    pub(crate) fn enqueue_active_stroke_async(
+    /// Encode stroke-end after-tile GPU copies into a caller-owned `CommandEncoder` so `StrokePhase::Up`
+    /// can coalesce `apply_dabs` + `cow_after_tile_capture` + `composite_dirty` into ONE single
+    /// `queue.submit()`. Call [`Self::arm_and_enqueue_prepared`] right after submitting `encoder`.
+    pub(crate) fn encode_after_tiles_for_submit(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
         layer_tiles: Option<&SparseTileManager>,
-        undo_history: &mut UndoHistory,
-        record_error: &mut dyn FnMut(String),
-    ) {
-        let Some(active_undo) = self.active_stroke.take() else {
-            return;
-        };
+    ) -> Option<PreparedStrokeEnqueue> {
+        let mut active_undo = self.active_stroke.take()?;
+        active_undo.flush_current_chunk();
         if active_undo.captured_tiles.is_empty() {
             for cap in active_undo.pending_before_captures {
                 self.staging_ring.release(cap.staging);
             }
-            return;
+            if self.pending_async.is_empty() {
+                self.staging_ring.trim_idle();
+            }
+            return None;
         }
         let Some(layer_tiles) = layer_tiles else {
             for cap in active_undo.pending_before_captures {
                 self.staging_ring.release(cap.staging);
             }
-            return;
+            if self.pending_async.is_empty() {
+                self.staging_ring.trim_idle();
+            }
+            return None;
         };
         let tracked_channels = active_undo.channels();
         let mut tiles_list: Vec<u32> = active_undo.captured_tiles.into_iter().collect();
@@ -426,55 +540,72 @@ impl StrokeUndoRecorder {
             let staging =
                 self.staging_ring
                     .acquire(device, after_total_bytes, "cow_after_tile_staging");
-            let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("cow_after_tile_capture"),
-            });
             let mut entries = Vec::with_capacity(after_plan.len());
             for (key, ti, ch, dst_off, len) in after_plan {
                 if let Some((src_buf, src_off, _)) = layer_tiles.locate_channel_buffer(ti, ch) {
-                    enc.copy_buffer_to_buffer(src_buf, src_off, &staging, dst_off, len);
+                    encoder.copy_buffer_to_buffer(src_buf, src_off, &staging, dst_off, len);
                     entries.push((key, dst_off, len));
                 }
             }
-            queue.submit(Some(enc.finish()));
             Some(PendingTileCapture { staging, entries })
         } else {
             None
         };
 
         if active_undo.pending_before_captures.is_empty() && after_capture.is_none() {
-            return;
+            if self.pending_async.is_empty() {
+                self.staging_ring.trim_idle();
+            }
+            return None;
         }
 
-        let before_staging_bytes: u64 = active_undo
-            .pending_before_captures
-            .iter()
-            .map(|c| c.staging.size())
-            .sum();
-        let after_staging_bytes = after_capture.as_ref().map_or(0, |c| c.staging.size());
-        let staging_bytes = before_staging_bytes.saturating_add(after_staging_bytes);
         let raw_payload_bytes: u64 = active_undo
             .pending_before_captures
             .iter()
             .flat_map(|c| c.entries.iter().map(|e| e.2))
             .sum::<u64>()
             .saturating_add(after_total_bytes);
-        // Realistic compressed estimate while in-flight (LZ4 typically achieves ~3-6x on sparse tiles).
-        let estimated_bytes = (raw_payload_bytes / 4).max(64);
 
-        let armed_before: Vec<ArmedStagingCapture> = active_undo
-            .pending_before_captures
+        Some(PreparedStrokeEnqueue {
+            label: active_undo.label,
+            before_empty_keys: active_undo.before_empty_keys,
+            before_captures: active_undo.pending_before_captures,
+            after_capture,
+            raw_payload_bytes,
+        })
+    }
+
+    /// Arm `map_async` and enqueue a prepared stroke capture into the non-blocking FIFO ring
+    /// IMMEDIATELY after the command encoder containing its copies has been submitted!
+    pub(crate) fn arm_and_enqueue_prepared(
+        &mut self,
+        device: &wgpu::Device,
+        prepared: PreparedStrokeEnqueue,
+        undo_history: &mut UndoHistory,
+        record_error: &mut dyn FnMut(String),
+    ) {
+        let before_staging_bytes: u64 = prepared
+            .before_captures
+            .iter()
+            .map(|c| c.staging.size())
+            .sum();
+        let after_staging_bytes = prepared.after_capture.as_ref().map_or(0, |c| c.staging.size());
+        let staging_bytes = before_staging_bytes.saturating_add(after_staging_bytes);
+        // Realistic compressed estimate while in-flight (LZ4 typically achieves ~3-6x on sparse tiles).
+        let estimated_bytes = (prepared.raw_payload_bytes / 4).max(64);
+
+        let armed_before: Vec<ArmedStagingCapture> = prepared
+            .before_captures
             .into_iter()
             .map(ArmedStagingCapture::arm)
             .collect();
-        let armed_after = after_capture.map(ArmedStagingCapture::arm);
-        let before_empty_keys: Vec<TileChannelKey> = active_undo.before_tiles.into_keys().collect();
+        let armed_after = prepared.after_capture.map(ArmedStagingCapture::arm);
 
         // A newly completed stroke immediately supersedes any redo future.
         undo_history.clear_redo();
         self.pending_async.push_back(PendingAsyncUndoCapture {
-            label: active_undo.label,
-            before_empty_keys,
+            label: prepared.label,
+            before_empty_keys: prepared.before_empty_keys,
             before_captures: armed_before,
             after_capture: armed_after,
             estimated_bytes,
@@ -487,6 +618,30 @@ impl StrokeUndoRecorder {
         }
     }
 
+    /// Non-blocking stroke-end CoW undo capture standalone convenience wrapper.
+    pub(crate) fn enqueue_active_stroke_async(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        layer_tiles: Option<&SparseTileManager>,
+        undo_history: &mut UndoHistory,
+        record_error: &mut dyn FnMut(String),
+    ) {
+        if self.active_stroke.is_none() {
+            return;
+        }
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("cow_after_tile_capture"),
+        });
+        let prepared = self.encode_after_tiles_for_submit(device, &mut enc, layer_tiles);
+        if let Some(prep) = prepared {
+            if prep.after_capture.is_some() {
+                queue.submit(Some(enc.finish()));
+            }
+            self.arm_and_enqueue_prepared(device, prep, undo_history, record_error);
+        }
+    }
+
     /// Non-blocking poll invoked each `tick_and_render`: finalizes any completed stroke-end CoW
     /// staging captures from the front of the FIFO ring into `undo_history`.
     pub(crate) fn poll_nonblocking(
@@ -495,6 +650,9 @@ impl StrokeUndoRecorder {
         undo_history: &mut UndoHistory,
     ) {
         if self.pending_async.is_empty() {
+            if self.active_stroke.is_none() {
+                self.staging_ring.trim_idle();
+            }
             return;
         }
         let _ = device.poll(wgpu::PollType::Poll);
@@ -506,6 +664,9 @@ impl StrokeUndoRecorder {
             if let Some(pending) = self.pending_async.pop_front() {
                 self.finalize_mapped_capture(pending, undo_history);
             }
+        }
+        if self.active_stroke.is_none() && self.pending_async.is_empty() {
+            self.staging_ring.trim_idle();
         }
     }
 
@@ -554,6 +715,9 @@ impl StrokeUndoRecorder {
         }
         while let Some(pending) = self.pending_async.pop_front() {
             self.finalize_mapped_capture(pending, undo_history);
+        }
+        if self.active_stroke.is_none() {
+            self.staging_ring.trim_idle();
         }
     }
 
@@ -645,11 +809,11 @@ impl StrokeUndoRecorder {
             if changed.len() < 8 {
                 for (key, b_opt, a_opt) in changed {
                     let b_val = b_opt
-                        .map(CompressedTilePayload::from_raw)
-                        .unwrap_or_else(CompressedTilePayload::empty);
+                        .map(|raw| Arc::new(CompressedTilePayload::from_raw(raw)))
+                        .unwrap_or_else(CompressedTilePayload::empty_arc);
                     let a_val = a_opt
-                        .map(CompressedTilePayload::from_raw)
-                        .unwrap_or_else(CompressedTilePayload::empty);
+                        .map(|raw| Arc::new(CompressedTilePayload::from_raw(raw)))
+                        .unwrap_or_else(CompressedTilePayload::empty_arc);
                     trimmed_before.insert(key, b_val);
                     trimmed_after.insert(key, a_val);
                 }
@@ -669,11 +833,11 @@ impl StrokeUndoRecorder {
                                     .iter()
                                     .map(|&(key, b_opt, a_opt)| {
                                         let b_val = b_opt
-                                            .map(CompressedTilePayload::from_raw)
-                                            .unwrap_or_else(CompressedTilePayload::empty);
+                                            .map(|raw| Arc::new(CompressedTilePayload::from_raw(raw)))
+                                            .unwrap_or_else(CompressedTilePayload::empty_arc);
                                         let a_val = a_opt
-                                            .map(CompressedTilePayload::from_raw)
-                                            .unwrap_or_else(CompressedTilePayload::empty);
+                                            .map(|raw| Arc::new(CompressedTilePayload::from_raw(raw)))
+                                            .unwrap_or_else(CompressedTilePayload::empty_arc);
                                         (key, b_val, a_val)
                                     })
                                     .collect::<Vec<_>>()

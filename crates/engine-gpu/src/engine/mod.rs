@@ -129,6 +129,17 @@ pub(crate) struct BrushPreviewScratch {
     pub(crate) medium: WatercolorMedium,
 }
 
+/// Reusable offscreen RGBA8 render target + staging readback buffer (eliminates multi-GB
+/// texture/buffer churn across timelapse replay frames and repeated thumbnail renders).
+pub(crate) struct OffscreenRgba8Scratch {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) padded_bpr: u32,
+    pub(crate) target_tex: wgpu::Texture,
+    pub(crate) target_view: wgpu::TextureView,
+    pub(crate) staging: wgpu::Buffer,
+}
+
 pub(crate) type RecipePreviewCacheKey = ([u32; MAX_PIGMENT_SLOTS], u32, u32, u32, u32, u64);
 
 pub(crate) fn recipe_preview_cache_key(

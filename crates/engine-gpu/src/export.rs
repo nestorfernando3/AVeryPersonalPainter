@@ -461,6 +461,41 @@ pub fn encode_png_rgba16_display_p3(
     Ok(out)
 }
 
+/// Stream-encode an sRGB RGBA8 buffer directly into `writer` (used by time-lapse export to avoid
+/// allocating an intermediate full-frame PNG `Vec<u8>`).
+pub(crate) fn encode_png_rgba8_srgb_to_writer<W: Write>(
+    writer: &mut W,
+    width: u32,
+    height: u32,
+    rgba8_srgb: &[u8],
+) -> Result<(), EngineError> {
+    let expected = checked_rgba_len(width, height, 4)?;
+    if rgba8_srgb.len() != expected {
+        return Err(EngineError::Io(format!(
+            "sRGB RGBA8 buffer size mismatch: expected {expected} bytes for {width}x{height}, got {}",
+            rgba8_srgb.len()
+        )));
+    }
+    if height >= 256 {
+        let row_bytes = (width as usize) * 4;
+        let strips = encode_png_parallel_strips(width, height, 8, |y, dst| {
+            dst.copy_from_slice(&rgba8_srgb[y * row_bytes..(y + 1) * row_bytes]);
+        })?;
+        return write_png_from_strips(
+            writer,
+            width,
+            height,
+            8,
+            PngColorProfile::SrgbPerceptual,
+            &strips,
+        );
+    }
+    let bytes = encode_png_rgba8_srgb(width, height, rgba8_srgb)?;
+    writer
+        .write_all(&bytes)
+        .map_err(|e| EngineError::Io(format!("PNG8 sRGB write failed: {e}")))
+}
+
 fn encode_png_rgba8_srgb(
     width: u32,
     height: u32,
@@ -736,6 +771,40 @@ fn linear_to_oetf_u8_fast(v: f32, lut: &[u8; 65536]) -> u8 {
     lut[(v * 65535.0 + 0.5) as usize]
 }
 
+/// 16,385-entry L1D-cache-resident (`64 KiB`) linear-interpolated sRGB/Display-P3 16-bit OETF
+/// table (`< 0.08` u16 LSB max error vs `f64::powf(1/2.4)` across `[0, 1]`).
+fn oetf_u16_f32_lut() -> &'static [f32; 16385] {
+    static LUT: OnceLock<Box<[f32; 16385]>> = OnceLock::new();
+    LUT.get_or_init(|| {
+        let mut table = Box::new([0.0f32; 16385]);
+        for (i, slot) in table.iter_mut().enumerate() {
+            let x = (i as f64) / 16384.0;
+            *slot = (srgb_oetf_f64(x) * 65535.0) as f32;
+        }
+        table
+    })
+}
+
+#[inline(always)]
+fn linear_to_oetf_u16_fast(v: f32, lut: &[f32; 16385]) -> u16 {
+    if !v.is_finite() || v <= 0.0 {
+        return 0;
+    }
+    if v >= 1.0 {
+        return 65535;
+    }
+    if v <= 0.003_130_8 {
+        return (v * (12.92 * 65535.0) + 0.5) as u16;
+    }
+    let pos = v * 16384.0;
+    let idx = (pos as usize).min(16383);
+    let frac = pos - (idx as f32);
+    let y0 = lut[idx];
+    let y1 = lut[idx + 1];
+    (y0 + (y1 - y0) * frac + 0.5).clamp(0.0, 65535.0) as u16
+}
+
+#[cfg(test)]
 #[inline]
 fn linear_to_oetf_u16(v: f32) -> u16 {
     (srgb_oetf_f64(v as f64) * 65535.0)
@@ -819,6 +888,7 @@ pub fn export_linear_p3_image(
             encode_png_rgba8_display_p3(width, height, &rgba8)?
         }
         ExportFormat::Png16DisplayP3 => {
+            let lut = oetf_u16_f32_lut();
             let mut rgba16_be = vec![0u8; pixel_count * 8];
             parallel_convert_pixels(pixels, &mut rgba16_be, 8, |px_c, out_c| {
                 let (dst_px, _) = out_c.as_chunks_mut::<8>();
@@ -828,9 +898,9 @@ pub fn export_linear_p3_image(
                         g: px[1],
                         b: px[2],
                     });
-                    dst[0..2].copy_from_slice(&linear_to_oetf_u16(p3.r).to_be_bytes());
-                    dst[2..4].copy_from_slice(&linear_to_oetf_u16(p3.g).to_be_bytes());
-                    dst[4..6].copy_from_slice(&linear_to_oetf_u16(p3.b).to_be_bytes());
+                    dst[0..2].copy_from_slice(&linear_to_oetf_u16_fast(p3.r, lut).to_be_bytes());
+                    dst[2..4].copy_from_slice(&linear_to_oetf_u16_fast(p3.g, lut).to_be_bytes());
+                    dst[4..6].copy_from_slice(&linear_to_oetf_u16_fast(p3.b, lut).to_be_bytes());
                     dst[6..8].copy_from_slice(&unit_f32_to_u16(px[3]).to_be_bytes());
                 }
             });
@@ -913,16 +983,36 @@ pub fn export_linear_p3_image(
     write_bytes_atomic(path, &encoded)
 }
 
-/// Stream-export mapped GPU `Rgba16Float` Linear Display P3 rows directly to PNG or JPEG without
-/// allocating a 256 MB `Vec<f32>` intermediate or a full-frame uncompressed PNG pixel buffer.
-pub fn export_rgba16f_p3_image(
-    path: &Path,
+/// CPU-side payload prepared from a mapped GPU `Rgba16Float` staging buffer so the caller can
+/// immediately unmap & free the 128 MiB GPU staging buffer BEFORE JPEG compression and disk `fsync`.
+pub(crate) struct PreparedExportPayload(PreparedExportKind);
+
+enum PreparedExportKind {
+    PngStrips {
+        width: u32,
+        height: u32,
+        bit_depth: u8,
+        profile: PngColorProfile,
+        strips: Vec<ParallelIdatStrip>,
+    },
+    Rgb8ForJpeg {
+        width: u32,
+        height: u32,
+        is_p3: bool,
+        rgb8: Vec<u8>,
+    },
+}
+
+/// Phase 1 of mapped GPU `Rgba16Float` export: read and convert/compress while the staging buffer
+/// is mapped, returning a self-contained CPU payload so the GPU staging buffer can be unmapped and
+/// dropped immediately before JPEG compression or atomic disk write + `fsync`.
+pub(crate) fn prepare_rgba16f_p3_export(
     width: u32,
     height: u32,
     mapped_f16_bytes: &[u8],
     padded_bytes_per_row: u32,
     format: ExportFormat,
-) -> Result<(), EngineError> {
+) -> Result<PreparedExportPayload, EngineError> {
     let wu = width as usize;
     let hu = height as usize;
     let unpadded_bpr = checked_rgba_len(width, 1, 8)?;
@@ -981,24 +1071,18 @@ pub fn export_rgba16f_p3_image(
                     };
                 }
             })?;
-            write_atomic_with(path, |file| {
-                let mut writer = BufWriter::with_capacity(256 * 1024, file);
-                write_png_from_strips(
-                    &mut writer,
-                    width,
-                    height,
-                    8,
-                    PngColorProfile::DisplayP3Icc,
-                    &strips,
-                )?;
-                writer
-                    .into_inner()
-                    .map_err(|e| EngineError::Io(format!("PNG8 flush failed: {e}")))
-            })
+            Ok(PreparedExportPayload(PreparedExportKind::PngStrips {
+                width,
+                height,
+                bit_depth: 8,
+                profile: PngColorProfile::DisplayP3Icc,
+                strips,
+            }))
         }
         ExportFormat::Png16DisplayP3 => {
             let oetf_f16 = f16_oetf_u16_be_lut();
             let unit_f16 = f16_unit_u16_be_lut();
+            let oetf_u16 = oetf_u16_f32_lut();
             let f16_f32 = f16_to_f32_lut();
             let strips = encode_png_parallel_strips(width, height, 16, |y, dst_row| {
                 let row_bytes = &mapped_f16_bytes[y * padded_bpr..y * padded_bpr + unpadded_bpr];
@@ -1026,9 +1110,15 @@ pub fn export_rgba16f_p3_image(
                             g: f16_f32[gb as usize],
                             b: f16_f32[bb as usize],
                         });
-                        dst[0..2].copy_from_slice(&linear_to_oetf_u16(p3.r).to_be_bytes());
-                        dst[2..4].copy_from_slice(&linear_to_oetf_u16(p3.g).to_be_bytes());
-                        dst[4..6].copy_from_slice(&linear_to_oetf_u16(p3.b).to_be_bytes());
+                        dst[0..2].copy_from_slice(
+                            &linear_to_oetf_u16_fast(p3.r, oetf_u16).to_be_bytes(),
+                        );
+                        dst[2..4].copy_from_slice(
+                            &linear_to_oetf_u16_fast(p3.g, oetf_u16).to_be_bytes(),
+                        );
+                        dst[4..6].copy_from_slice(
+                            &linear_to_oetf_u16_fast(p3.b, oetf_u16).to_be_bytes(),
+                        );
                     }
                     let a16 = if ab == 0x3C00 {
                         [0xFF, 0xFF]
@@ -1039,20 +1129,13 @@ pub fn export_rgba16f_p3_image(
                     dst[7] = a16[1];
                 }
             })?;
-            write_atomic_with(path, |file| {
-                let mut writer = BufWriter::with_capacity(256 * 1024, file);
-                write_png_from_strips(
-                    &mut writer,
-                    width,
-                    height,
-                    16,
-                    PngColorProfile::DisplayP3Icc,
-                    &strips,
-                )?;
-                writer
-                    .into_inner()
-                    .map_err(|e| EngineError::Io(format!("PNG16 flush failed: {e}")))
-            })
+            Ok(PreparedExportPayload(PreparedExportKind::PngStrips {
+                width,
+                height,
+                bit_depth: 16,
+                profile: PngColorProfile::DisplayP3Icc,
+                strips,
+            }))
         }
         ExportFormat::Png8Srgb => {
             let oetf_f32 = oetf_u8_lut();
@@ -1080,20 +1163,13 @@ pub fn export_rgba16f_p3_image(
                     };
                 }
             })?;
-            write_atomic_with(path, |file| {
-                let mut writer = BufWriter::with_capacity(256 * 1024, file);
-                write_png_from_strips(
-                    &mut writer,
-                    width,
-                    height,
-                    8,
-                    PngColorProfile::SrgbPerceptual,
-                    &strips,
-                )?;
-                writer
-                    .into_inner()
-                    .map_err(|e| EngineError::Io(format!("PNG8 sRGB flush failed: {e}")))
-            })
+            Ok(PreparedExportPayload(PreparedExportKind::PngStrips {
+                width,
+                height,
+                bit_depth: 8,
+                profile: PngColorProfile::SrgbPerceptual,
+                strips,
+            }))
         }
         ExportFormat::OpenRasterLayers => Err(EngineError::Io(
             "OpenRaster is a layered export: use WatercolorEngine::export_openraster".to_string(),
@@ -1171,6 +1247,43 @@ pub fn export_rgba16f_p3_image(
                 convert_rows(0, &mut rgb8);
             }
 
+            Ok(PreparedExportPayload(PreparedExportKind::Rgb8ForJpeg {
+                width,
+                height,
+                is_p3,
+                rgb8,
+            }))
+        }
+    }
+}
+
+/// Phase 2 of mapped GPU `Rgba16Float` export (runs AFTER the 128 MiB GPU staging buffer is
+/// unmapped & released): runs JPEG compression and atomic disk write + `fsync`.
+pub(crate) fn finish_rgba16f_p3_export(
+    path: &Path,
+    payload: PreparedExportPayload,
+) -> Result<(), EngineError> {
+    match payload.0 {
+        PreparedExportKind::PngStrips {
+            width,
+            height,
+            bit_depth,
+            profile,
+            strips,
+        } => write_atomic_with(path, |file| {
+            let mut writer = BufWriter::with_capacity(256 * 1024, file);
+            write_png_from_strips(&mut writer, width, height, bit_depth, profile, &strips)?;
+            writer
+                .into_inner()
+                .map_err(|e| EngineError::Io(format!("PNG flush failed: {e}")))
+        }),
+        PreparedExportKind::Rgb8ForJpeg {
+            width,
+            height,
+            is_p3,
+            rgb8,
+        } => {
+            let pixel_count = (width as usize) * (height as usize);
             let mut jpeg_bytes = Vec::with_capacity(pixel_count / 2);
             let mut enc = JpegEncoder::new_with_quality(&mut jpeg_bytes, JPEG_EXPORT_QUALITY);
             enc.set_subsampling(ChromaSubsampling::Yuv444);
@@ -1179,9 +1292,25 @@ pub fn export_rgba16f_p3_image(
             }
             enc.encode_rgb(&rgb8, width, height)
                 .map_err(|e| EngineError::Io(format!("JPEG encode failed: {e}")))?;
+            drop(rgb8);
             write_bytes_atomic(path, &jpeg_bytes)
         }
     }
+}
+
+/// Stream-export mapped GPU `Rgba16Float` Linear Display P3 rows directly to PNG or JPEG without
+/// allocating a 256 MB `Vec<f32>` intermediate or a full-frame uncompressed PNG pixel buffer.
+pub fn export_rgba16f_p3_image(
+    path: &Path,
+    width: u32,
+    height: u32,
+    mapped_f16_bytes: &[u8],
+    padded_bytes_per_row: u32,
+    format: ExportFormat,
+) -> Result<(), EngineError> {
+    let prepared =
+        prepare_rgba16f_p3_export(width, height, mapped_f16_bytes, padded_bytes_per_row, format)?;
+    finish_rgba16f_p3_export(path, prepared)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1276,6 +1405,7 @@ pub(crate) fn mapped_f16_p3_to_srgb_rgb16(
         )));
     }
     let f16_f32 = f16_to_f32_lut();
+    let oetf_u16 = oetf_u16_f32_lut();
     let mut out = vec![0u16; wu * hu * 3];
     parallel_row_chunks(&mut out, wu * 3, hu, |y0, chunk| {
         for (row_off, dst_row) in chunk.chunks_mut(wu * 3).enumerate() {
@@ -1290,9 +1420,9 @@ pub(crate) fn mapped_f16_p3_to_srgb_rgb16(
                     g: f16_f32[px[1] as usize],
                     b: f16_f32[px[2] as usize],
                 });
-                dst[0] = linear_to_oetf_u16(srgb[0]);
-                dst[1] = linear_to_oetf_u16(srgb[1]);
-                dst[2] = linear_to_oetf_u16(srgb[2]);
+                dst[0] = linear_to_oetf_u16_fast(srgb[0], oetf_u16);
+                dst[1] = linear_to_oetf_u16_fast(srgb[1], oetf_u16);
+                dst[2] = linear_to_oetf_u16_fast(srgb[2], oetf_u16);
             }
         }
     });
@@ -1390,11 +1520,6 @@ pub fn derive_ora_filter_pixel(
     }
 }
 
-#[inline]
-fn rgb16_unit_at(buf: &[u16], p: usize) -> [f32; 3] {
-    [u16_unit(buf[p]), u16_unit(buf[p + 1]), u16_unit(buf[p + 2])]
-}
-
 /// Pick the operator that reproduces a layer's measured effect: `Multiply` when it only darkens
 /// (transparent watercolour), `Screen` when it only lightens, `SrcOver` when it does both
 /// (e.g. an opaque light pigment over a dark wash). A small fraction of clamped pixels
@@ -1403,16 +1528,54 @@ pub(crate) fn choose_ora_composite_op(
     backdrop_rgb16: &[u16],
     target_rgb16: &[u16],
 ) -> OraCompositeOp {
-    let (mut changed, mut lightens, mut darkens) = (0u64, 0u64, 0u64);
-    for p in (0..backdrop_rgb16.len().min(target_rgb16.len())).step_by(3) {
-        let b = rgb16_unit_at(backdrop_rgb16, p);
-        let t = rgb16_unit_at(target_rgb16, p);
-        let up = (0..3).any(|c| t[c] > b[c] + ORA_CLIP_TOLERANCE);
-        let down = (0..3).any(|c| t[c] + ORA_CLIP_TOLERANCE < b[c]);
-        changed += u64::from(up || down);
-        lightens += u64::from(up);
-        darkens += u64::from(down);
-    }
+    // Exact integer equivalent of `ORA_CLIP_TOLERANCE = 1.0 / 255.0` in `[0..=65535]` since `65535 == 255 * 257`.
+    const TOL_U16: i32 = 257;
+    let len = backdrop_rgb16.len().min(target_rgb16.len());
+    let (b_px, _) = backdrop_rgb16[..len].as_chunks::<3>();
+    let (t_px, _) = target_rgb16[..len].as_chunks::<3>();
+    let n = b_px.len();
+
+    let scan_slice = |bs: &[[u16; 3]], ts: &[[u16; 3]]| -> (u64, u64, u64) {
+        let (mut changed, mut lightens, mut darkens) = (0u64, 0u64, 0u64);
+        for (b, t) in bs.iter().zip(ts.iter()) {
+            let d0 = t[0] as i32 - b[0] as i32;
+            let d1 = t[1] as i32 - b[1] as i32;
+            let d2 = t[2] as i32 - b[2] as i32;
+            let up = d0 > TOL_U16 || d1 > TOL_U16 || d2 > TOL_U16;
+            let down = d0 < -TOL_U16 || d1 < -TOL_U16 || d2 < -TOL_U16;
+            changed += u64::from(up || down);
+            lightens += u64::from(up);
+            darkens += u64::from(down);
+        }
+        (changed, lightens, darkens)
+    };
+
+    let (changed, lightens, darkens) = if n >= 65_536 {
+        let threads = std::thread::available_parallelism()
+            .map(|t| t.get())
+            .unwrap_or(4)
+            .clamp(1, 10)
+            .min(n);
+        let chunk = n.div_ceil(threads);
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = b_px
+                .chunks(chunk)
+                .zip(t_px.chunks(chunk))
+                .map(|(bc, tc)| scope.spawn(move || scan_slice(bc, tc)))
+                .collect();
+            let (mut c, mut l, mut d) = (0u64, 0u64, 0u64);
+            for h in handles {
+                let (hc, hl, hd) = h.join().unwrap_or((0, 0, 0));
+                c += hc;
+                l += hl;
+                d += hd;
+            }
+            (c, l, d)
+        })
+    } else {
+        scan_slice(b_px, t_px)
+    };
+
     let allowed = changed / 500;
     if lightens <= allowed {
         OraCompositeOp::Multiply
@@ -1421,56 +1584,6 @@ pub(crate) fn choose_ora_composite_op(
     } else {
         OraCompositeOp::SrcOver
     }
-}
-
-/// Derive a full OpenRaster layer (big-endian RGBA16) from encoded sRGB backdrop and target renders.
-pub(crate) fn derive_ora_filter_layer_rgba16be(
-    width: u32,
-    height: u32,
-    backdrop_rgb16: &[u16],
-    target_rgb16: &[u16],
-    op: OraCompositeOp,
-) -> Result<(Vec<u8>, u64), EngineError> {
-    let wu = width as usize;
-    let hu = height as usize;
-    let n = wu * hu;
-    if backdrop_rgb16.len() != n * 3 || target_rgb16.len() != n * 3 {
-        return Err(EngineError::Io(format!(
-            "OpenRaster layer derivation buffer mismatch for {width}x{height}"
-        )));
-    }
-    let mut out = vec![0u8; n * 8];
-    let clipped = std::sync::atomic::AtomicU64::new(0);
-    parallel_row_chunks(&mut out, wu * 8, hu, |y0, chunk| {
-        let mut local_clipped = 0u64;
-        let (dst_px, _) = chunk.as_chunks_mut::<8>();
-        for (i, dst) in dst_px.iter_mut().enumerate() {
-            let p = (y0 * wu + i) * 3;
-            let (px, was_clipped) = derive_ora_filter_pixel(
-                rgb16_unit_at(backdrop_rgb16, p),
-                rgb16_unit_at(target_rgb16, p),
-                op,
-            );
-            local_clipped += u64::from(was_clipped);
-            for c in 0..4 {
-                dst[c * 2..c * 2 + 2].copy_from_slice(&unit_u16(px[c]).to_be_bytes());
-            }
-        }
-        clipped.fetch_add(local_clipped, std::sync::atomic::Ordering::Relaxed);
-    });
-    Ok((out, clipped.into_inner()))
-}
-
-/// Expand encoded RGB16 triplets into an opaque big-endian RGBA16 buffer.
-pub(crate) fn opaque_rgb16_to_rgba16be(rgb16: &[u16]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(rgb16.len() / 3 * 8);
-    for px in rgb16.as_chunks::<3>().0 {
-        out.extend_from_slice(&px[0].to_be_bytes());
-        out.extend_from_slice(&px[1].to_be_bytes());
-        out.extend_from_slice(&px[2].to_be_bytes());
-        out.extend_from_slice(&u16::MAX.to_be_bytes());
-    }
-    out
 }
 
 /// Box-filter encoded RGB16 down to an opaque RGBA8 thumbnail whose longest side is `max_side`.
@@ -1515,25 +1628,6 @@ pub(crate) fn thumbnail_rgba8_from_rgb16(
         }
     }
     (tw, th, out)
-}
-
-/// Encode big-endian sRGB RGBA16 into a 16-bit PNG carrying an embedded sRGB ICC profile.
-pub(crate) fn encode_png_rgba16_srgb(
-    width: u32,
-    height: u32,
-    rgba16_be: &[u8],
-) -> Result<Vec<u8>, EngineError> {
-    let expected = checked_rgba_len(width, height, 8)?;
-    if rgba16_be.len() != expected {
-        return Err(EngineError::Io(format!(
-            "sRGB RGBA16 buffer size mismatch: expected {expected} bytes for {width}x{height}, got {}",
-            rgba16_be.len()
-        )));
-    }
-    let row_bytes = (width as usize) * 8;
-    encode_png_parallel_vec(width, height, 16, PngColorProfile::SrgbIcc, |y, dst| {
-        dst.copy_from_slice(&rgba16_be[y * row_bytes..(y + 1) * row_bytes]);
-    })
 }
 
 /// Encode an sRGB RGBA8 buffer (used for the OpenRaster thumbnail).
@@ -1606,6 +1700,127 @@ impl<W: Write + std::io::Seek> OraZipWriter<W> {
         self.zip
             .write_all(bytes)
             .map_err(|e| EngineError::Io(format!("ORA zip write '{name}' failed: {e}")))
+    }
+
+    fn write_srgb_png16_strips(
+        &mut self,
+        name: &str,
+        width: u32,
+        height: u32,
+        strips: &[ParallelIdatStrip],
+    ) -> Result<(), EngineError> {
+        let stored = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        self.zip
+            .start_file(name, stored)
+            .map_err(|e| EngineError::Io(format!("ORA zip start '{name}' failed: {e}")))?;
+        write_png_from_strips(
+            &mut self.zip,
+            width,
+            height,
+            16,
+            PngColorProfile::SrgbIcc,
+            strips,
+        )
+    }
+
+    /// Stream an opaque RGB16 image directly as a 16-bit sRGB ICC PNG into the ORA ZIP
+    /// (zero 128 MiB intermediate RGBA16 buffer and zero intermediate PNG `Vec<u8>` copy).
+    pub(crate) fn add_opaque_rgb16_png(
+        &mut self,
+        name: &str,
+        width: u32,
+        height: u32,
+        rgb16: &[u16],
+    ) -> Result<(), EngineError> {
+        let wu = width as usize;
+        let hu = height as usize;
+        if rgb16.len() != wu * hu * 3 {
+            return Err(EngineError::Io(format!(
+                "OpenRaster opaque RGB16 buffer mismatch for {width}x{height}"
+            )));
+        }
+        let row_triplets = wu * 3;
+        let strips = encode_png_parallel_strips(width, height, 16, |y, dst_row| {
+            let src_row = &rgb16[y * row_triplets..(y + 1) * row_triplets];
+            let (src_px, _) = src_row.as_chunks::<3>();
+            let (dst_px, _) = dst_row.as_chunks_mut::<8>();
+            for (src, dst) in src_px.iter().zip(dst_px.iter_mut()) {
+                dst[0..2].copy_from_slice(&src[0].to_be_bytes());
+                dst[2..4].copy_from_slice(&src[1].to_be_bytes());
+                dst[4..6].copy_from_slice(&src[2].to_be_bytes());
+                dst[6] = 0xFF;
+                dst[7] = 0xFF;
+            }
+        })?;
+        self.write_srgb_png16_strips(name, width, height, &strips)
+    }
+
+    /// Stream-derive an OpenRaster filter layer (big-endian RGBA16 sRGB ICC PNG) directly into the
+    /// ORA ZIP inside the parallel strip encoder callback — eliminates both the 128 MiB RGBA16
+    /// intermediate and the full-layer PNG `Vec<u8>` copy, and fast-paths unchanged pixels.
+    pub(crate) fn add_filter_layer_png(
+        &mut self,
+        name: &str,
+        width: u32,
+        height: u32,
+        backdrop_rgb16: &[u16],
+        target_rgb16: &[u16],
+        op: OraCompositeOp,
+    ) -> Result<u64, EngineError> {
+        let wu = width as usize;
+        let hu = height as usize;
+        let n = wu * hu;
+        if backdrop_rgb16.len() != n * 3 || target_rgb16.len() != n * 3 {
+            return Err(EngineError::Io(format!(
+                "OpenRaster layer derivation buffer mismatch for {width}x{height}"
+            )));
+        }
+        let row_triplets = wu * 3;
+        let clipped = std::sync::atomic::AtomicU64::new(0);
+        let strips = encode_png_parallel_strips(width, height, 16, |y, dst_row| {
+            let b_row = &backdrop_rgb16[y * row_triplets..(y + 1) * row_triplets];
+            let t_row = &target_rgb16[y * row_triplets..(y + 1) * row_triplets];
+            let (b_px, _) = b_row.as_chunks::<3>();
+            let (t_px, _) = t_row.as_chunks::<3>();
+            let (dst_px, _) = dst_row.as_chunks_mut::<8>();
+            let mut local_clipped = 0u64;
+            for ((b, t), dst) in b_px.iter().zip(t_px.iter()).zip(dst_px.iter_mut()) {
+                if b == t {
+                    *dst = [0u8; 8];
+                    continue;
+                }
+                let (px, was_clipped) = derive_ora_filter_pixel(
+                    [u16_unit(b[0]), u16_unit(b[1]), u16_unit(b[2])],
+                    [u16_unit(t[0]), u16_unit(t[1]), u16_unit(t[2])],
+                    op,
+                );
+                local_clipped += u64::from(was_clipped);
+                dst[0..2].copy_from_slice(&unit_u16(px[0]).to_be_bytes());
+                dst[2..4].copy_from_slice(&unit_u16(px[1]).to_be_bytes());
+                dst[4..6].copy_from_slice(&unit_u16(px[2]).to_be_bytes());
+                dst[6..8].copy_from_slice(&unit_u16(px[3]).to_be_bytes());
+            }
+            if local_clipped > 0 {
+                clipped.fetch_add(local_clipped, std::sync::atomic::Ordering::Relaxed);
+            }
+        })?;
+        self.write_srgb_png16_strips(name, width, height, &strips)?;
+        Ok(clipped.into_inner())
+    }
+
+    /// Stream an empty fully-transparent 16-bit sRGB ICC PNG directly into the ORA ZIP (used for
+    /// blank or zero-opacity layers with zero GPU compositing or readback).
+    pub(crate) fn add_transparent_rgba16_png(
+        &mut self,
+        name: &str,
+        width: u32,
+        height: u32,
+    ) -> Result<(), EngineError> {
+        let strips = encode_png_parallel_strips(width, height, 16, |_y, dst_row| {
+            dst_row.fill(0);
+        })?;
+        self.write_srgb_png16_strips(name, width, height, &strips)
     }
 
     pub(crate) fn finish(self) -> Result<W, EngineError> {
@@ -1841,5 +2056,27 @@ mod tests {
             let out = reader.next_frame(&mut decoded).expect("decode PNG8 sRGB");
             assert_eq!(&decoded[..out.buffer_size()], rgba8.as_slice());
         }
+    }
+
+    #[test]
+    fn oetf_u16_fast_matches_exact_f64_powf_within_one_lsb() {
+        let lut = oetf_u16_f32_lut();
+        let mut max_diff = 0u32;
+        for i in 0..=100_000u32 {
+            let v = (i as f32) / 100_000.0;
+            let exact = linear_to_oetf_u16(v);
+            let fast = linear_to_oetf_u16_fast(v, lut);
+            let diff = exact.abs_diff(fast) as u32;
+            max_diff = max_diff.max(diff);
+        }
+        assert!(
+            max_diff <= 1,
+            "oetf_u16_fast diverged from f64::powf by {max_diff} u16 LSB"
+        );
+        assert_eq!(linear_to_oetf_u16_fast(0.0, lut), 0);
+        assert_eq!(linear_to_oetf_u16_fast(1.0, lut), 65535);
+        assert_eq!(linear_to_oetf_u16_fast(f32::NAN, lut), 0);
+        assert_eq!(linear_to_oetf_u16_fast(-0.1, lut), 0);
+        assert_eq!(linear_to_oetf_u16_fast(1.5, lut), 65535);
     }
 }

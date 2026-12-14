@@ -14,21 +14,27 @@ const VIEWPORT_WGSL: &str = include_str!("shaders/viewport.wgsl");
 struct ViewportUniformsGpu {
     view_size: [f32; 2],
     canvas_size: [f32; 2],
+    inv_view_size: [f32; 2],
+    inv_canvas_size: [f32; 2],
     pan: [f32; 2],
-    zoom: f32,
-    rotation_rad: f32,
+    safe_center: [f32; 2],
+    cos_sin_rot: [f32; 2],
+    inv_eff_scale: f32,
+    px_scale: f32,
+    shadow_off_canvas: [f32; 2],
+    lod: f32,
+    inv_scale_factor: f32,
+    rim_weights: [f32; 4],
     flip_x: u32,
     /// Bit 0: `direct_canvas_mode`; Bit 1: `transparent_desk`; Bit 2: `is_premultiplied_alpha`;
     /// Bit 3: `output_srgb` (`DisplayColorSpace::Srgb`); Bit 4: `enable_tpdf_dither`;
     /// Bit 5: `show_mask_overlay` (live viewport masking-fluid film, ADR-0009).
     direct_canvas_mode: u32,
-    scale_factor: f32,
     studio_theme: u32,
-    /// `[top, left, bottom, right]` safe viewport margins in physical pixels (`safe_insets * scale_factor`).
-    safe_insets: [f32; 4],
+    _pad: u32,
 }
 
-const _: () = assert!(core::mem::size_of::<ViewportUniformsGpu>() == 64);
+const _: () = assert!(core::mem::size_of::<ViewportUniformsGpu>() == 112);
 
 /// Renders the Linear Display P3 composite texture into either an interactive `CAMetalLayer`
 /// swapchain (`Bgra8UnormSrgb`) with studio desk surround, or an offscreen RGBA8 export texture.
@@ -275,22 +281,53 @@ impl ViewportRenderer {
             | (u32::from(output_srgb) << 3)
             | (u32::from(enable_tpdf_dither) << 4)
             | (u32::from(show_mask_overlay && !direct_canvas_mode) << 5);
+        let vw = view_width.max(1) as f32;
+        let vh = view_height.max(1) as f32;
+        let cw = canvas_width.max(1) as f32;
+        let ch = canvas_height.max(1) as f32;
+        let safe_top = insets.top * sf;
+        let safe_left = insets.left * sf;
+        let safe_bottom = insets.bottom * sf;
+        let safe_right = insets.right * sf;
+        let safe_w = (vw - safe_left - safe_right).max(64.0);
+        let safe_h = (vh - safe_top - safe_bottom).max(64.0);
+        let safe_center = [safe_left + safe_w * 0.5, safe_top + safe_h * 0.5];
+        let fit_scale = 0.90 * (safe_w / cw).min(safe_h / ch);
+        let zoom = viewport.zoom.clamp(0.05, 16.0);
+        let eff_scale = (fit_scale * zoom).max(1e-4);
+        let inv_eff_scale = 1.0 / eff_scale;
+        let px_scale = sf * inv_eff_scale;
+        let (sin_r, cos_r) = viewport.rotation_rad.sin_cos();
+        let flip_sign = if viewport.flip_x { -1.0f32 } else { 1.0f32 };
+        let sh_dx = flip_sign * (8.0 * px_scale);
+        let sh_dy = 16.0 * px_scale;
+        let shadow_off_canvas = [sh_dx * cos_r + sh_dy * sin_r, -sh_dx * sin_r + sh_dy * cos_r];
+        // Bias -0.185 guarantees `lod == 0.0` strictly whenever `eff_scale >= 0.88`, pairing with lazy mipmaps.
+        let lod = (inv_eff_scale.max(1.0).log2() - 0.185).max(0.0);
+        // Fixed screen-space NW light = (-1/sqrt(2), -1/sqrt(2)); dot(v, nw_light) * sqrt(2) = -(v.x + v.y).
+        let w_left = (-(-flip_sign * cos_r - sin_r)).clamp(0.0, 1.15);
+        let w_right = (-(flip_sign * cos_r + sin_r)).clamp(0.0, 1.15);
+        let w_top = (-(flip_sign * sin_r - cos_r)).clamp(0.0, 1.15);
+        let w_bottom = (-(-flip_sign * sin_r + cos_r)).clamp(0.0, 1.15);
+
         let u = ViewportUniformsGpu {
-            view_size: [view_width.max(1) as f32, view_height.max(1) as f32],
-            canvas_size: [canvas_width.max(1) as f32, canvas_height.max(1) as f32],
+            view_size: [vw, vh],
+            canvas_size: [cw, ch],
+            inv_view_size: [1.0 / vw, 1.0 / vh],
+            inv_canvas_size: [1.0 / cw, 1.0 / ch],
             pan: [viewport.pan_x, viewport.pan_y],
-            zoom: viewport.zoom.clamp(0.05, 16.0),
-            rotation_rad: viewport.rotation_rad,
+            safe_center,
+            cos_sin_rot: [cos_r, sin_r],
+            inv_eff_scale,
+            px_scale,
+            shadow_off_canvas,
+            lod,
+            inv_scale_factor: 1.0 / sf,
+            rim_weights: [w_left, w_right, w_top, w_bottom],
             flip_x: u32::from(viewport.flip_x),
             direct_canvas_mode: mode_flags,
-            scale_factor: sf,
             studio_theme: studio_theme as u32,
-            safe_insets: [
-                insets.top * sf,
-                insets.left * sf,
-                insets.bottom * sf,
-                insets.right * sf,
-            ],
+            _pad: 0,
         };
         queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&u));
 

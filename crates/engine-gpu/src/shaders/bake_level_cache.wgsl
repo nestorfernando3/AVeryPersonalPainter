@@ -60,6 +60,9 @@ struct LevelCacheUniforms {
 @group(0) @binding(21) var<storage, read_write> out_aux_buf: array<u32>;
 
 fn lc_scale_rt_vec4_ks(r_in: vec4<f32>, t_in: vec4<f32>, alpha: f32) -> array<vec4<f32>, 2> {
+    if (all(r_in < vec4<f32>(1e-5)) && all(t_in > vec4<f32>(0.99999))) {
+        return array<vec4<f32>, 2>(vec4<f32>(0.0), vec4<f32>(1.0));
+    }
     let r = clamp(r_in, vec4<f32>(0.0), vec4<f32>(0.9999));
     let t = clamp(t_in, vec4<f32>(0.0), vec4<f32>(1.0) - r);
     let t_safe = max(t, vec4<f32>(1e-5));
@@ -263,7 +266,11 @@ fn bake_level_cache(@builtin(global_invocation_id) gid: vec3<u32>) {
     // `LAYER_BLEND_MULTIPLY_GLAZE` / `LAYER_BLEND_SCREEN_LIGHT`: artistic (non-physical) blend modes.
     var out_rt = bottom_rt;
     if (has_layer) {
-        out_rt = compose_spectral_blend(bottom_rt, layer_rt, cache_u.blend_mode);
+        if (cache_u.has_prev == 0u && cache_u.blend_mode == 0u) {
+            out_rt = layer_rt;
+        } else {
+            out_rt = compose_spectral_blend(bottom_rt, layer_rt, cache_u.blend_mode);
+        }
     }
     let out_aux = vec2<f32>(
         max(bottom_aux.x, layer_wet_opt),
