@@ -468,7 +468,6 @@ struct AdaptiveVerticalScrollContainer<Content: View>: View {
         let needsScroll = (measuredHeight ?? 0) > maxHeight + 0.5
         let scroll = ScrollView(.vertical, showsIndicators: showsIndicators && needsScroll) {
             content()
-                .padding(.vertical, showOverflowEdgeMask && needsScroll ? 8 : 0)
                 .background(
                     GeometryReader { proxy in
                         Color.clear
@@ -478,6 +477,7 @@ struct AdaptiveVerticalScrollContainer<Content: View>: View {
                             }
                     }
                 )
+                .padding(.vertical, showOverflowEdgeMask && needsScroll ? 8 : 0)
         }
         .scrollBounceBehavior(.basedOnSize)
         .scrollDisabled(!needsScroll)

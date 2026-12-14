@@ -130,6 +130,9 @@ public final class ReferenceImageModel {
     private var activeLoadGeneration: UInt64 = 0
 
     @ObservationIgnored
+    private var didEvictActiveReferenceForClosedPanel: Bool = false
+
+    @ObservationIgnored
     public private(set) var referenceSamplingBitmap: ReferenceSamplingBitmap?
 
     @ObservationIgnored
@@ -235,6 +238,9 @@ public final class ReferenceImageModel {
         toneRenderTask = nil
         referenceToneCache.removeAll()
         if canReloadFromDiskSafe() {
+            if referenceImage != nil || referenceDisplayCGImage != nil {
+                didEvictActiveReferenceForClosedPanel = true
+            }
             referenceDisplayCGImage = nil
             referenceSamplingBitmap = nil
             referenceImage = nil
@@ -294,21 +300,37 @@ public final class ReferenceImageModel {
 
     /// Decodes and resamples the reference image to <=2048 px Display P3 off `@MainActor` via
     /// ImageIO thumbnail subsampling, avoiding full-resolution RAM spikes and main-thread stalls.
-    public func loadReferenceImageAsync(from url: URL, persistBookmark: Bool = true) {
+    public func loadReferenceImageAsync(
+        from url: URL,
+        persistBookmark: Bool = true,
+        preserveViewport: Bool = false
+    ) {
         activeLoadGeneration &+= 1
         let generation = activeLoadGeneration
+        if !preserveViewport {
+            didEvictActiveReferenceForClosedPanel = false
+        }
         imageLoadTask?.cancel()
         toneRenderTask?.cancel()
         toneRenderTask = nil
 
         imageLoadTask = Task { @MainActor [weak self] in
             let decoded = await Self.decodeSubsampledDisplayP3BitmapOffMain(from: url)
-            guard !Task.isCancelled, let self, self.activeLoadGeneration == generation else { return }
+            guard let self else { return }
+            if self.activeLoadGeneration == generation {
+                self.imageLoadTask = nil
+            }
+            guard !Task.isCancelled, self.activeLoadGeneration == generation else { return }
             guard let decoded else {
                 self.onToast?(StudioL10n.string("No se pudo cargar la imagen"), url.lastPathComponent)
                 return
             }
-            self.applyDecodedReference(decoded, sourceURL: url, persistBookmark: persistBookmark)
+            self.applyDecodedReference(
+                decoded,
+                sourceURL: url,
+                persistBookmark: persistBookmark,
+                preserveViewport: preserveViewport
+            )
             if self.referenceToneMode != .original {
                 self.prepareDisplayReferenceCGImageAsync(for: self.referenceToneMode)
             }
@@ -321,6 +343,7 @@ public final class ReferenceImageModel {
         persistBookmark: Bool = false
     ) {
         activeLoadGeneration &+= 1
+        didEvictActiveReferenceForClosedPanel = false
         imageLoadTask?.cancel()
         imageLoadTask = nil
         toneRenderTask?.cancel()
@@ -355,8 +378,10 @@ public final class ReferenceImageModel {
     private func applyDecodedReference(
         _ decoded: (bitmap: ReferenceSamplingBitmap, cgImage: CGImage),
         sourceURL: URL,
-        persistBookmark: Bool
+        persistBookmark: Bool,
+        preserveViewport: Bool = false
     ) {
+        didEvictActiveReferenceForClosedPanel = false
         referenceImageURL = sourceURL
         referenceToneCache.removeAll()
         referenceSamplingBitmap = decoded.bitmap
@@ -371,7 +396,9 @@ public final class ReferenceImageModel {
         if persistBookmark {
             saveReferenceImageBookmark(for: sourceURL)
         }
-        resetReferenceView()
+        if !preserveViewport {
+            resetReferenceView()
+        }
     }
 
     public func setReferenceSamplingBitmapForTesting(_ bitmap: ReferenceSamplingBitmap) {
@@ -396,13 +423,20 @@ public final class ReferenceImageModel {
     }
 
     /// Lazily resolves a saved bookmark (or `referenceImageURL` after cache eviction) and decodes
-    /// the downsampled 2048 px Display P3 bitmap off `@MainActor`.
+    /// the downsampled 2048 px Display P3 bitmap off `@MainActor`. Deduplicates overlapping opens
+    /// (`showOrFront` + `.onAppear`), preserves zoom/pan when reloading an evicted image, and
+    /// honors `referenceImageURL` if it differs from an older saved bookmark.
     public func restoreSavedReferenceImageAsync() {
         if referenceImage != nil && referenceDisplayCGImage != nil {
             return
         }
-        // If caches were evicted on panel close while `referenceImageURL` is still known, reload
-        // from bookmark first (to re-acquire security scope if sandboxed) or directly from URL.
+        guard imageLoadTask == nil else {
+            return
+        }
+
+        let preserveViewport = didEvictActiveReferenceForClosedPanel
+        let knownStandardizedURL = referenceImageURL?.standardizedFileURL
+
         if let bookmark = userDefaults.data(forKey: Self.referenceBookmarkDefaultsKey) {
             var isStale = false
             var resolvedURL: URL?
@@ -425,8 +459,28 @@ public final class ReferenceImageModel {
                 resolvedURL = plain
             }
 
+            // If an explicit `referenceImageURL` was loaded without persisting a bookmark and
+            // differs from an older stored bookmark, prefer `referenceImageURL` instead of
+            // reverting to the stale bookmark.
+            if let knownURL = knownStandardizedURL,
+               resolvedURL?.standardizedFileURL != knownURL {
+                loadReferenceImageAsync(
+                    from: knownURL,
+                    persistBookmark: false,
+                    preserveViewport: preserveViewport
+                )
+                return
+            }
+
             guard let url = resolvedURL else {
                 userDefaults.removeObject(forKey: Self.referenceBookmarkDefaultsKey)
+                if let knownURL = knownStandardizedURL {
+                    loadReferenceImageAsync(
+                        from: knownURL,
+                        persistBookmark: false,
+                        preserveViewport: preserveViewport
+                    )
+                }
                 return
             }
 
@@ -438,10 +492,18 @@ public final class ReferenceImageModel {
             activeLoadGeneration &+= 1
             let generation = activeLoadGeneration
             let needsBookmarkRefresh = isStale
-            imageLoadTask?.cancel()
             imageLoadTask = Task { @MainActor [weak self] in
                 let decoded = await Self.decodeSubsampledDisplayP3BitmapOffMain(from: url)
-                guard !Task.isCancelled, let self, self.activeLoadGeneration == generation else {
+                guard let self else {
+                    if didStartAccess {
+                        url.stopAccessingSecurityScopedResource()
+                    }
+                    return
+                }
+                if self.activeLoadGeneration == generation {
+                    self.imageLoadTask = nil
+                }
+                guard !Task.isCancelled, self.activeLoadGeneration == generation else {
                     if didStartAccess {
                         url.stopAccessingSecurityScopedResource()
                     }
@@ -458,13 +520,22 @@ public final class ReferenceImageModel {
                     prev.stopAccessingSecurityScopedResource()
                 }
                 self.activeSecurityScopedReferenceURL = didStartAccess ? url : nil
-                self.applyDecodedReference(decoded, sourceURL: url, persistBookmark: needsBookmarkRefresh)
+                self.applyDecodedReference(
+                    decoded,
+                    sourceURL: url,
+                    persistBookmark: needsBookmarkRefresh,
+                    preserveViewport: preserveViewport
+                )
                 if self.referenceToneMode != .original {
                     self.prepareDisplayReferenceCGImageAsync(for: self.referenceToneMode)
                 }
             }
-        } else if let knownURL = referenceImageURL {
-            loadReferenceImageAsync(from: knownURL, persistBookmark: false)
+        } else if let knownURL = knownStandardizedURL {
+            loadReferenceImageAsync(
+                from: knownURL,
+                persistBookmark: false,
+                preserveViewport: preserveViewport
+            )
         }
     }
 

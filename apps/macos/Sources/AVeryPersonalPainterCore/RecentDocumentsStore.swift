@@ -24,7 +24,7 @@ public final class RecentDocumentsStore {
     /// without touching the filesystem (`fileExists`), suitable for non-blocking startup hydration.
     public func storedRecentURLs() -> [URL] {
         let stored = defaults.stringArray(forKey: storageKey) ?? []
-        return Self.deduplicatedAvppURLs(from: stored)
+        return Array(Self.deduplicatedAvppURLs(from: stored).prefix(Self.maxCount))
     }
 
     /// Returns stored recent `.avpp` URLs ordered most-recent first (capped at `maxCount`).

@@ -496,4 +496,118 @@ struct OptimizationRegressionTests {
         #expect(largeThumb.width == 512)
         #expect(largeThumb.height == 256)
     }
+
+    @Test("ReferenceImageModel preserves zoom/pan across close+reopen, deduplicates opens, and prefers referenceImageURL over stale bookmark")
+    @MainActor
+    func referenceImagePreservesViewportAndHonorsUnbookmarkedURL() async throws {
+        let (defaults, suiteName) = makeIsolatedDefaults(prefix: "ref-viewport")
+        let tempDir = try makeTempDir(prefix: "ref-viewport")
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        let imgA = tempDir.appendingPathComponent("ref-a.png")
+        let imgB = tempDir.appendingPathComponent("ref-b.png")
+        try writePNG(to: imgA, width: 128, height: 128, r: 220, g: 40, b: 40)
+        try writePNG(to: imgB, width: 128, height: 128, r: 30, g: 195, b: 70)
+
+        let refModel = ReferenceImageModel(userDefaults: defaults)
+        refModel.loadReferenceImageAsync(from: imgA, persistBookmark: true)
+        #expect(await waitUntil { refModel.referenceImage != nil })
+
+        // User zooms & pans on imgA, closes panel, and reopens (with overlapping restore calls).
+        refModel.referenceZoom = 2.4
+        refModel.referencePanOffset = CGSize(width: 42, height: -18)
+        refModel.evictDisplayCachesOnPanelClose()
+        refModel.restoreSavedReferenceImageAsync()
+        refModel.restoreSavedReferenceImageAsync() // Overlapping .onAppear call must deduplicate.
+        #expect(await waitUntil { refModel.referenceImage != nil })
+        #expect(abs(refModel.referenceZoom - 2.4) < 1e-6)
+        #expect(refModel.referencePanOffset == CGSize(width: 42, height: -18))
+
+        // Load imgB without persisting bookmark while imgA's bookmark remains in UserDefaults.
+        refModel.loadReferenceImageAsync(from: imgB, persistBookmark: false)
+        #expect(await waitUntil {
+            refModel.referenceImageURL?.standardizedFileURL == imgB.standardizedFileURL
+                && refModel.referenceSamplingBitmap != nil
+        })
+        refModel.referenceZoom = 1.75
+        refModel.evictDisplayCachesOnPanelClose()
+
+        // Reopen must reload imgB (not revert to stale imgA bookmark) and preserve zoom.
+        refModel.restoreSavedReferenceImageAsync()
+        #expect(await waitUntil { refModel.referenceImage != nil && refModel.referenceSamplingBitmap != nil })
+        #expect(refModel.referenceImageURL?.standardizedFileURL == imgB.standardizedFileURL)
+        #expect(abs(refModel.referenceZoom - 1.75) < 1e-6)
+        let sampled = try #require(refModel.sampleAverage5x5(atNormalized: CGPoint(x: 0.5, y: 0.5)))
+        #expect(sampled.g > 0.60 && sampled.r < 0.35)
+    }
+
+    @Test("saveDocumentAsync preserves dirty state when a new edit arrives while save is in flight")
+    @MainActor
+    func saveDocumentAsyncPreservesConcurrentEdits() async throws {
+        let (defaults, suiteName) = makeIsolatedDefaults(prefix: "save-race")
+        let tempDir = try makeTempDir(prefix: "save-race")
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        var controllerBox: DocumentController?
+        let handlers = DocumentFileIOHandlers(
+            saveAsync: { _ in
+                // Simulate a buffered stroke flushing right as save finishes.
+                controllerBox?.markDocumentDirty()
+                return .success(())
+            },
+            loadAsync: { _ in .success(()) },
+            exportAsync: { _, _ in .success(()) },
+            autosaveAsync: { _ in .success(()) },
+            saveSync: { _ in .success(()) },
+            loadSync: { _ in .success(()) },
+            exportSync: { _, _ in .success(()) },
+            autosaveSync: { _ in true }
+        )
+
+        let controller = DocumentController(
+            engineBridge: EngineBridge(),
+            userDefaults: defaults,
+            recentDocumentsStore: RecentDocumentsStore(
+                defaults: defaults,
+                storageKey: "test.save.race.recents",
+                requireExistingFiles: false
+            ),
+            autosaveManager: AutosaveManager(recoveryDirectory: tempDir),
+            ioHandlers: handlers,
+            systemRecentDocumentRecorder: { _ in }
+        )
+        controllerBox = controller
+
+        controller.markDocumentDirty()
+        let saveURL = tempDir.appendingPathComponent("concurrent.avpp")
+        let outcome = await controller.saveDocumentAsync(to: saveURL)
+        if case .failure(let error) = outcome {
+            Issue.record("Unexpected save failure: \(error)")
+        }
+        #expect(controller.currentDocumentURL == saveURL.standardizedFileURL)
+        #expect(controller.hasUnsavedChanges, "Edit landing during saveAsync must not be wiped")
+        #expect(controller.hasUnautosavedChanges)
+    }
+
+    @Test("RecentDocumentsStore.storedRecentURLs caps deduplicated paths at maxCount without disk I/O")
+    func storedRecentURLsCapsAtMaxCount() {
+        let (defaults, suiteName) = makeIsolatedDefaults(prefix: "recents-cap")
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let key = "test.stored.cap"
+        let rawPaths = (1...12).map { "/tmp/nonexistent-avpp/obra-\($0).avpp" }
+        defaults.set(rawPaths, forKey: key)
+
+        let store = RecentDocumentsStore(defaults: defaults, storageKey: key, requireExistingFiles: true)
+        let stored = store.storedRecentURLs()
+        #expect(stored.count == RecentDocumentsStore.maxCount)
+        #expect(stored.first?.lastPathComponent == "obra-1.avpp")
+        #expect(stored.last?.lastPathComponent == "obra-8.avpp")
+    }
 }

@@ -822,8 +822,9 @@ public final class DocumentController {
             }
         }
 
+        let savedRevision = dirtyRevision
         let result = await ioHandlers.saveAsync(standardized)
-        await handleSaveResultAsync(result, url: standardized)
+        await handleSaveResultAsync(result, url: standardized, savedRevision: savedRevision)
         return result
     }
 
@@ -838,9 +839,33 @@ public final class DocumentController {
         return false
     }
 
-    private func handleSaveResultAsync(_ result: Result<Void, EngineError>, url standardized: URL) async {
+    private func handleSaveResultAsync(
+        _ result: Result<Void, EngineError>,
+        url standardized: URL,
+        savedRevision: UInt64
+    ) async {
         switch result {
         case .success:
+            // Cancel any slower startup/sheet refresh so it cannot overwrite the newly recorded URL.
+            recentRefreshTask?.cancel()
+            recentRefreshTask = nil
+
+            currentDocumentURL = standardized
+            // Only clear `hasUnsavedChanges` if no new edits or flushed strokes arrived while
+            // `saveAsync` was in flight; otherwise preserve unsaved status and advance
+            // `lastAutosavedRevision` to the saved snapshot revision.
+            if dirtyRevision == savedRevision {
+                hasUnsavedChanges = false
+            } else {
+                lastAutosavedRevision = savedRevision
+                if !hasUnsavedChanges {
+                    hasUnsavedChanges = true
+                }
+            }
+            pendingRecoveryURL = nil
+            isRecoveryBannerVisible = false
+            recoveryTimestamp = nil
+
             var urlsToDelete: [URL] = [autosaveManager.recoveryFileURL]
             if let restoredURL = restoredRecoveryURL {
                 urlsToDelete.append(restoredURL)
@@ -850,11 +875,6 @@ public final class DocumentController {
             urlsToDelete.append(autosaveManager.recoveryFileURL)
             await AutosaveManager.clearSnapshotsOffMain(urlsToDelete, inside: autosaveManager.recoveryDirectory)
 
-            currentDocumentURL = standardized
-            hasUnsavedChanges = false
-            pendingRecoveryURL = nil
-            isRecoveryBannerVisible = false
-            recoveryTimestamp = nil
             let recordPlan = recentDocumentsStore.makeRecordPlan(for: standardized)
             let keptPaths = await RecentDocumentsStore.executeRefreshPlanOffMain(recordPlan)
             recentDocumentURLs = recentDocumentsStore.commitFilteredPaths(keptPaths, comparingAgainst: recordPlan.storedRaw)
@@ -869,6 +889,8 @@ public final class DocumentController {
     private func handleSaveResult(_ result: Result<Void, EngineError>, url standardized: URL) {
         switch result {
         case .success:
+            recentRefreshTask?.cancel()
+            recentRefreshTask = nil
             currentDocumentURL = standardized
             hasUnsavedChanges = false
             autosaveManager.clearRecovery()
@@ -925,6 +947,8 @@ public final class DocumentController {
     private func handleLoadResultAsync(_ result: Result<Void, EngineError>, url standardized: URL) async {
         switch result {
         case .success:
+            recentRefreshTask?.cancel()
+            recentRefreshTask = nil
             var urlsToDelete: [URL] = [autosaveManager.recoveryFileURL]
             if let restoredURL = restoredRecoveryURL {
                 urlsToDelete.append(restoredURL)
@@ -947,6 +971,8 @@ public final class DocumentController {
         case .failure(let error):
             let exists = await Self.fileExistsOffMain(atPath: standardized.path)
             if !exists {
+                recentRefreshTask?.cancel()
+                recentRefreshTask = nil
                 let removePlan = recentDocumentsStore.makeRemovePlan(for: standardized)
                 let keptPaths = await RecentDocumentsStore.executeRefreshPlanOffMain(removePlan)
                 recentDocumentURLs = recentDocumentsStore.commitFilteredPaths(keptPaths, comparingAgainst: removePlan.storedRaw)

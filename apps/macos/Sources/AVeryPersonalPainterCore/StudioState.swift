@@ -1490,6 +1490,8 @@ public final class StudioModel {
         customPigments[slot] = meta
         selectPigmentWell(slot: slot)
         markDocumentDirty()
+        markMixingTrayDirty()
+        refreshMixingTrayImage()
         showToast(
             message: StudioL10n.string("Pigmento personalizado añadido"),
             detail: "\(finalName) (\(opacity.label))",
