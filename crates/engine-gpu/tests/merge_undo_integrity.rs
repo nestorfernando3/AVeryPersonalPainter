@@ -72,20 +72,19 @@ fn assert_probe_bit_exact(
         actual.has_dry_rt, expected.has_dry_rt,
         "{context}: has_dry_rt mismatch"
     );
-    // `FluidFull` snapshots water in `f16` and rebuilds `fluid_water_f32` via
-    // `unpack_fluid_full_tile_to_water_f32`, so compare `free_water`/`cap_water` bit-exact at
-    // `f16` snapshot precision while keeping every other channel bit-exact at full `f32` bits.
+    // `FluidWaterF32` snapshots water in full `f32` precision, so compare `free_water`/`cap_water`
+    // bit-exact at full `f32` bits along with every other channel.
     assert_eq!(
-        half::f16::from_f32(actual.free_water).to_bits(),
-        half::f16::from_f32(expected.free_water).to_bits(),
-        "{context}: free_water f16 mismatch ({} vs {})",
+        actual.free_water.to_bits(),
+        expected.free_water.to_bits(),
+        "{context}: free_water f32 mismatch ({} vs {})",
         actual.free_water,
         expected.free_water
     );
     assert_eq!(
-        half::f16::from_f32(actual.cap_water).to_bits(),
-        half::f16::from_f32(expected.cap_water).to_bits(),
-        "{context}: cap_water f16 mismatch ({} vs {})",
+        actual.cap_water.to_bits(),
+        expected.cap_water.to_bits(),
+        "{context}: cap_water f32 mismatch ({} vs {})",
         actual.cap_water,
         expected.cap_water
     );

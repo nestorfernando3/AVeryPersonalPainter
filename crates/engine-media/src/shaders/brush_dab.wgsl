@@ -556,10 +556,9 @@ fn apply_dab_tiles(
                 }
 
                 if (tip_mask > 0.001) {
-                    let ff_idx = full_tile_u32_idx(entry.fluid_full_slot, lx, ly);
                     let fw_idx = full_tile_px_idx(entry.fluid_full_slot, lx, ly);
                     let fw_cur = fluid_water_f32[fw_idx];
-                    let ff_zw = unpack2x16float(fluid_full[ff_idx + 1u]);
+                    let ff_zw = unpack2x16float(fluid_full[fw_idx]);
 
                     var free_w = max(fw_cur.x, 0.0);
                     var cap_w = max(fw_cur.y, 0.0);
@@ -839,9 +838,7 @@ fn apply_dab_tiles(
                     }
 
                     fluid_water_f32[fw_idx] = vec2<f32>(free_w, cap_w);
-                    let ff_packed = pack_rgba16f(vec4<f32>(free_w, cap_w, wet_m, evap_e));
-                    fluid_full[ff_idx] = ff_packed.x;
-                    fluid_full[ff_idx + 1u] = ff_packed.y;
+                    fluid_full[fw_idx] = pack_rg16f(vec2<f32>(wet_m, evap_e));
 
                     if (((lx & 1u) == 0u) && ((ly & 1u) == 0u) && entry.fluid_half_slot != UNALLOCATED_SLOT && !is_lifting && !is_dip_pen) {
                         let hx = lx >> 1u;
@@ -1012,10 +1009,9 @@ fn wet_entire_support_pass(@builtin(global_invocation_id) gid: vec3<u32>) {
     let px = vec2<f32>(f32(px_u) + 0.5, f32(py_u) + 0.5);
     let paper = sample_paper_support_baked(px, support_u, paper_height_tex, paper_aux_tex, paper_macro_tex, paper_sampler);
 
-    let ff_idx = full_tile_u32_idx(entry.fluid_full_slot, lx, ly);
     let fw_idx = full_tile_px_idx(entry.fluid_full_slot, lx, ly);
     let fw_cur = fluid_water_f32[fw_idx];
-    let ff_zw = unpack2x16float(fluid_full[ff_idx + 1u]);
+    let ff_zw = unpack2x16float(fluid_full[fw_idx]);
 
     let amt = clamp(dab_u.wet_amount_override, 0.05, 1.2);
     let local_w = amt * (0.88 + 0.24 * (1.0 - paper.x));
@@ -1024,7 +1020,5 @@ fn wet_entire_support_pass(@builtin(global_invocation_id) gid: vec3<u32>) {
     let new_wet = max(ff_zw.x, smoothstep(0.02, 0.10, new_free + new_cap));
 
     fluid_water_f32[fw_idx] = vec2<f32>(new_free, new_cap);
-    let packed = pack_rgba16f(vec4<f32>(new_free, new_cap, new_wet, ff_zw.y));
-    fluid_full[ff_idx] = packed.x;
-    fluid_full[ff_idx + 1u] = packed.y;
+    fluid_full[fw_idx] = pack_rg16f(vec2<f32>(new_wet, ff_zw.y));
 }

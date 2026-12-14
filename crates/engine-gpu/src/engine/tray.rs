@@ -166,6 +166,9 @@ impl WatercolorEngine {
         is_start: bool,
         mode: MixingTrayToolMode,
     ) {
+        if mode == MixingTrayToolMode::SampleOnly && self.mixing_tray.is_none() {
+            return;
+        }
         if is_start && mode != MixingTrayToolMode::SampleOnly {
             self.flush_pending_async_undo_blocking();
             if self.pending_tray_undo.is_some() {
@@ -246,22 +249,23 @@ impl WatercolorEngine {
         self.refresh_telemetry(self.telemetry.sim_hz.max(30.0));
     }
 
-    /// Render the ceramic mixing tray and return a borrowed RGBA8 slice (zero-clone cache hit
-    /// and zero extra 1.81 MiB copy across FFI).
+    /// Render the ceramic mixing tray and return a borrowed RGBA8 slice (zero-clone cache hit,
+    /// reusing `cached_tray_rgba8` in place via `render_rgba8_into` to eliminate 1.8 MiB heap
+    /// allocations per dirty render and zero extra copy across FFI).
     pub fn render_mixing_tray_rgba8_slice(&mut self) -> Result<&[u8], EngineError> {
         if self.tray_render_dirty || self.cached_tray_rgba8.is_none() {
-            let rendered = {
-                let device = &self.gpu.device;
-                let queue = &self.gpu.queue;
-                let pigment_buf = &self.pigment_uniform_buffer;
-                let tray = self
-                    .mixing_tray
-                    .get_or_insert_with(|| CeramicMixingTray::new(device, Arc::clone(pigment_buf)));
-                tray.render_rgba8(device, queue)
-                    .map_err(EngineError::Readback)?
-            };
+            let buf = self.cached_tray_rgba8.get_or_insert_with(Vec::new);
+            let device = &self.gpu.device;
+            let queue = &self.gpu.queue;
+            let pigment_buf = &self.pigment_uniform_buffer;
+            let tray = self
+                .mixing_tray
+                .get_or_insert_with(|| CeramicMixingTray::new(device, Arc::clone(pigment_buf)));
+            if let Err(err) = tray.render_rgba8_into(device, queue, buf) {
+                self.cached_tray_rgba8 = None;
+                return Err(EngineError::Readback(err));
+            }
             self.tray_render_readback_count = self.tray_render_readback_count.saturating_add(1);
-            self.cached_tray_rgba8 = Some(rendered);
             self.tray_render_dirty = false;
         }
         Ok(self
@@ -499,6 +503,44 @@ mod tests {
         assert!(
             neighbor_well1_conc > 0.15,
             "CleanWipe on Well 0 inner wall must NEVER bleed across divider into Well 1 (conc={neighbor_well1_conc:.4})"
+        );
+    }
+
+    #[test]
+    fn sample_only_does_not_lazily_allocate_tray_and_dirty_renders_reuse_rgba8_buffer() {
+        let mut engine =
+            WatercolorEngine::new_headless(EngineConfig::default()).expect("headless GPU init");
+        assert!(engine.mixing_tray.is_none());
+        let before_recipe = engine.active_recipe();
+
+        engine.stroke_mixing_tray_with_mode(
+            80.0,
+            128.0,
+            80.0,
+            128.0,
+            0.8,
+            true,
+            MixingTrayToolMode::SampleOnly,
+        );
+        assert!(
+            engine.mixing_tray.is_none(),
+            "SampleOnly on pristine engine must not lazily allocate CeramicMixingTray"
+        );
+        assert_eq!(engine.active_recipe(), before_recipe);
+
+        let first_ptr = engine
+            .render_mixing_tray_rgba8_slice()
+            .expect("first render")
+            .as_ptr();
+        let w = MIXING_TRAY_WELL_CENTERS[0];
+        engine.deposit_pigment_on_mixing_tray(PigmentId::PyrrolRed as u32, w[0], w[1], 0.8, 0.9);
+        let second_ptr = engine
+            .render_mixing_tray_rgba8_slice()
+            .expect("second dirty render")
+            .as_ptr();
+        assert_eq!(
+            first_ptr, second_ptr,
+            "dirty mixing tray renders must reuse cached_tray_rgba8 in place via render_rgba8_into"
         );
     }
 }

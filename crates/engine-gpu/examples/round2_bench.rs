@@ -377,7 +377,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    // 6. All 18 Retina brush preview cards (`420x96`) via fused single-encoder scratch
+    // 6. All 20 Retina brush preview cards (`420x96`) via fused single-encoder scratch
     {
         engine_2k.set_pigment(PigmentId::UltramarineBlue);
         let start = Instant::now();
@@ -389,16 +389,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         let total_ms = start.elapsed().as_secs_f64() * 1000.0;
         metrics.push(BenchMetric {
-            name: "brush_previews_18_retina",
+            name: "brush_previews_20_retina",
             canvas: "420x96",
             iterations: ToolKind::ALL.len(),
             total_ms: round3(total_ms),
             per_iter_ms: round3(total_ms / ToolKind::ALL.len() as f64),
             output_bytes: Some(total_bytes),
             undo_ram_mib: None,
-            notes: Some(
-                "All 18 ToolKind::ALL Retina cards (pool-preserving single encoder)".to_string(),
-            ),
+            notes: Some(format!(
+                "All {} ToolKind::ALL Retina cards (pool-preserving single encoder)",
+                ToolKind::ALL.len()
+            )),
         });
     }
 

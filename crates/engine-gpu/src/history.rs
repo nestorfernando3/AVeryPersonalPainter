@@ -21,12 +21,12 @@ pub const fn expected_raw_tile_bytes(channel: SnapshotChannel) -> usize {
     match channel {
         // 64x64 x 16 f16 lanes (8 R + 8 T) = 131,072 bytes
         SnapshotChannel::DryRt => 64 * 64 * 16 * 2,
-        // 64x64 x RGBA16F = 32,768 bytes
+        // 64x64 x RGBA16F or 2 x f32 water = 32,768 bytes
         SnapshotChannel::SettledBank(_)
-        | SnapshotChannel::FluidFull
-        | SnapshotChannel::WetBank(_) => 64 * 64 * 4 * 2,
+        | SnapshotChannel::WetBank(_)
+        | SnapshotChannel::FluidWaterF32 => 64 * 64 * 4 * 2,
         // 64x64 x RG16F = 16,384 bytes
-        SnapshotChannel::Graphite => 64 * 64 * 2 * 2,
+        SnapshotChannel::Graphite | SnapshotChannel::FluidFull => 64 * 64 * 2 * 2,
         // 32x32 x RGBA16F = 8,192 bytes
         SnapshotChannel::FluidHalf => 32 * 32 * 4 * 2,
         // 64x64 x R8 masking-fluid reserve = 4,096 bytes (ADR-0009)

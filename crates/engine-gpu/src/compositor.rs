@@ -39,7 +39,7 @@ struct DirtyFilterUniforms {
     scene_state_hash: u32,
 
     force_all: u32,
-    _pad0: u32,
+    render_mode: u32,
     _pad1: u32,
     _pad2: u32,
 };
@@ -64,6 +64,7 @@ struct DirtyFilterUniforms {
 @group(0) @binding(14) var<storage, read_write> filtered_tiles: array<u32>;
 @group(0) @binding(15) var<storage, read_write> indirect_args: array<atomic<u32>>;
 @group(0) @binding(16) var<storage, read> mask_buf: array<u32>;
+@group(0) @binding(17) var<storage, read> fluid_water_f32: array<vec2<f32>>;
 
 var<workgroup> sh_h0: array<u32, 64>;
 var<workgroup> sh_h1: array<u32, 64>;
@@ -101,44 +102,53 @@ fn filter_dirty_tiles(
 
     if (entry.fluid_full_slot != UNALLOCATED_SLOT) {
         let base_slot = entry.fluid_full_slot * 4096u;
+        let hash_evap = filter_u.render_mode != 0u;
         for (var k = lid; k < 4096u; k = k + 64u) {
-            let idx = (base_slot + k) * 2u;
-            let w0 = fluid_full[idx];
-            let w1 = fluid_full[idx + 1u];
+            let px_idx = base_slot + k;
+            let fw = clamp(fluid_water_f32[px_idx], vec2<f32>(0.0), vec2<f32>(65000.0));
+            let w0 = pack2x16float(fw);
+            var w1 = 0u;
+            if (hash_evap) {
+                w1 = fluid_full[px_idx];
+            }
             if ((w0 | w1) != 0u) {
                 h0 = mix_u32(h0, w0 ^ (k * 0x27D4EB2Du));
                 h1 = mix_u32(h1, w1 ^ (k * 0x165667B1u));
             }
         }
-        // Hash 1-pixel fluid_full border strips from the 4 cardinal neighbors so cross-tile
+        // Hash 1-pixel fluid_water_f32 border strips from the 4 cardinal neighbors so cross-tile
         // wet meniscus specular normals never miss a boundary update.
         let tx = tile_idx % filter_u.grid_w;
         let ty = tile_idx / filter_u.grid_w;
         if (tx > 0u) {
             let nb_slot = tile_table[tile_idx - 1u].fluid_full_slot;
             if (nb_slot != UNALLOCATED_SLOT) {
-                let w = fluid_full[full_tile_u32_idx(nb_slot, TILE_SIZE - 1u, lid)];
+                let fw = clamp(fluid_water_f32[full_tile_px_idx(nb_slot, TILE_SIZE - 1u, lid)], vec2<f32>(0.0), vec2<f32>(65000.0));
+                let w = pack2x16float(fw);
                 if (w != 0u) { h0 = mix_u32(h0, w ^ 0x1111u); }
             }
         }
         if (tx + 1u < filter_u.grid_w) {
             let nb_slot = tile_table[tile_idx + 1u].fluid_full_slot;
             if (nb_slot != UNALLOCATED_SLOT) {
-                let w = fluid_full[full_tile_u32_idx(nb_slot, 0u, lid)];
+                let fw = clamp(fluid_water_f32[full_tile_px_idx(nb_slot, 0u, lid)], vec2<f32>(0.0), vec2<f32>(65000.0));
+                let w = pack2x16float(fw);
                 if (w != 0u) { h1 = mix_u32(h1, w ^ 0x2222u); }
             }
         }
         if (ty > 0u) {
             let nb_slot = tile_table[tile_idx - filter_u.grid_w].fluid_full_slot;
             if (nb_slot != UNALLOCATED_SLOT) {
-                let w = fluid_full[full_tile_u32_idx(nb_slot, lid, TILE_SIZE - 1u)];
+                let fw = clamp(fluid_water_f32[full_tile_px_idx(nb_slot, lid, TILE_SIZE - 1u)], vec2<f32>(0.0), vec2<f32>(65000.0));
+                let w = pack2x16float(fw);
                 if (w != 0u) { h0 = mix_u32(h0, w ^ 0x3333u); }
             }
         }
         if (ty + 1u < filter_u.grid_h) {
             let nb_slot = tile_table[tile_idx + filter_u.grid_w].fluid_full_slot;
             if (nb_slot != UNALLOCATED_SLOT) {
-                let w = fluid_full[full_tile_u32_idx(nb_slot, lid, 0u)];
+                let fw = clamp(fluid_water_f32[full_tile_px_idx(nb_slot, lid, 0u)], vec2<f32>(0.0), vec2<f32>(65000.0));
+                let w = pack2x16float(fw);
                 if (w != 0u) { h1 = mix_u32(h1, w ^ 0x4444u); }
             }
         }
@@ -493,7 +503,7 @@ struct DirtyFilterUniformsGpu {
     scene_state_hash: u32,
 
     force_all: u32,
-    _pad0: u32,
+    render_mode: u32,
     _pad1: u32,
     _pad2: u32,
 }
@@ -1112,8 +1122,8 @@ impl SpectralCompositor {
             usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let init_args: [u32; 4] = [TILE_SIZE / 8, TILE_SIZE / 8, 0, 0];
-        let initial_dispatch_args: [u32; 4] = [TILE_SIZE / 8, TILE_SIZE / 8, 0, 1];
+        let init_args: [u32; 4] = [TILE_SIZE / 16, TILE_SIZE / 16, 0, 0];
+        let initial_dispatch_args: [u32; 4] = [TILE_SIZE / 16, TILE_SIZE / 16, 0, 1];
         queue.write_buffer(&indirect_init_buffer, 0, bytemuck::cast_slice(&init_args));
         queue.write_buffer(
             &indirect_dispatch_buffer,
@@ -1170,6 +1180,7 @@ impl SpectralCompositor {
                 bgl_storage_rw(14),
                 bgl_storage_rw(15),
                 bgl_storage_ro(16),
+                bgl_storage_ro(17),
             ],
         });
         let filter_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -1244,6 +1255,7 @@ impl SpectralCompositor {
                     count: None,
                 },
                 bgl_storage_ro(29),
+                bgl_storage_ro(30),
             ],
         });
 
@@ -1996,7 +2008,7 @@ impl SpectralCompositor {
                 },
                 wgpu::BindGroupEntry {
                     binding: 3,
-                    resource: tiles.fluid_full_read_buffer().as_entire_binding(),
+                    resource: tiles.fluid_water_f32_read_buffer().as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 4,
@@ -2263,7 +2275,7 @@ impl SpectralCompositor {
                 },
                 wgpu::BindGroupEntry {
                     binding: 3,
-                    resource: tiles.fluid_full_read_buffer().as_entire_binding(),
+                    resource: tiles.fluid_water_f32_read_buffer().as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 4,
@@ -2490,6 +2502,34 @@ impl SpectralCompositor {
         render_mode: RenderMode,
         timestamp_query: Option<(&wgpu::QuerySet, u32, u32)>,
     ) -> u32 {
+        self.composite_dirty_with_pass_timestamps(
+            device,
+            queue,
+            encoder,
+            active_medium,
+            active_layer_id,
+            active_opacity,
+            active_blend_mode,
+            render_mode,
+            None,
+            timestamp_query,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn composite_dirty_with_pass_timestamps(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        active_medium: &mut dyn MediumModule,
+        active_layer_id: u64,
+        active_opacity: f32,
+        active_blend_mode: LayerBlendMode,
+        render_mode: RenderMode,
+        filter_timestamp_query: Option<(&wgpu::QuerySet, u32, u32)>,
+        composite_timestamp_query: Option<(&wgpu::QuerySet, u32, u32)>,
+    ) -> u32 {
         let (dirty_count, dirty_bounds) = active_medium.flush_dirty_tiles_to_gpu_with_bounds(queue);
         if dirty_count == 0 {
             return 0;
@@ -2552,7 +2592,7 @@ impl SpectralCompositor {
             grid_h: gh,
             scene_state_hash,
             force_all: 0,
-            _pad0: 0,
+            render_mode: render_mode as u32,
             _pad1: 0,
             _pad2: 0,
         };
@@ -2676,6 +2716,10 @@ impl SpectralCompositor {
                     wgpu::BindGroupEntry {
                         binding: 16,
                         resource: tiles.mask_buffer().as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 17,
+                        resource: tiles.fluid_water_f32_read_buffer().as_entire_binding(),
                     },
                 ],
             });
@@ -2873,6 +2917,13 @@ impl SpectralCompositor {
                         binding: 29,
                         resource: active_medium.tile_pool().mask_buffer().as_entire_binding(),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 30,
+                        resource: active_medium
+                            .tile_pool()
+                            .fluid_water_f32_read_buffer()
+                            .as_entire_binding(),
+                    },
                 ],
             });
             if self.cached_bgs.len() >= 8 {
@@ -2892,25 +2943,32 @@ impl SpectralCompositor {
             12,
         );
 
+        let filter_ts =
+            filter_timestamp_query.map(|(qs, start_idx, end_idx)| {
+                wgpu::ComputePassTimestampWrites {
+                    query_set: qs,
+                    beginning_of_pass_write_index: Some(start_idx),
+                    end_of_pass_write_index: Some(end_idx),
+                }
+            });
         let filter_bg = &self.filter_cached_bgs[filter_bg_idx].1;
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("filter_dirty_tiles_pass"),
-                timestamp_writes: None,
+                timestamp_writes: filter_ts,
             });
             pass.set_pipeline(&self.filter_pipeline);
             pass.set_bind_group(0, filter_bg, &[]);
             pass.dispatch_workgroups(dirty_count, 1, 1);
         }
 
-        let comp_ts =
-            timestamp_query.map(
-                |(qs, start_idx, end_idx)| wgpu::ComputePassTimestampWrites {
-                    query_set: qs,
-                    beginning_of_pass_write_index: Some(start_idx),
-                    end_of_pass_write_index: Some(end_idx),
-                },
-            );
+        let comp_ts = composite_timestamp_query.map(|(qs, start_idx, end_idx)| {
+            wgpu::ComputePassTimestampWrites {
+                query_set: qs,
+                beginning_of_pass_write_index: Some(start_idx),
+                end_of_pass_write_index: Some(end_idx),
+            }
+        });
         let bg = &self.cached_bgs[bg_idx].1;
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -3497,6 +3555,10 @@ impl SpectralCompositor {
                         binding: 29,
                         resource: tiles.mask_buffer().as_entire_binding(),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 30,
+                        resource: tiles.fluid_water_f32_read_buffer().as_entire_binding(),
+                    },
                 ],
             });
             scratch.cached_bgs.push((bg_key, bg));
@@ -3511,7 +3573,7 @@ impl SpectralCompositor {
             });
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &scratch.cached_bgs[bg_idx].1, &[]);
-            pass.dispatch_workgroups(TILE_SIZE / 8, TILE_SIZE / 8, dirty_count);
+            pass.dispatch_workgroups(TILE_SIZE / 16, TILE_SIZE / 16, dirty_count);
         }
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {

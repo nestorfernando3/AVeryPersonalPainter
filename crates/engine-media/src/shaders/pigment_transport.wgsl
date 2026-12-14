@@ -67,11 +67,11 @@ fn px_mask_sealed_fast(
 var<workgroup> wg_has_pigment: atomic<u32>;
 var<workgroup> wg_any_work: atomic<u32>;
 var<workgroup> wg_has_settled: atomic<u32>;
-var<workgroup> sh_ff: array<vec4<f32>, 100>;
-var<workgroup> sh_c: array<vec4<f32>, 100>;
-var<workgroup> sh_h: array<f32, 100>;
-var<workgroup> sh_vel: array<vec2<f32>, 36>;
-var<workgroup> sh_seal: array<u32, 100>;
+var<workgroup> sh_ff: array<vec4<f32>, 324>;
+var<workgroup> sh_c: array<vec4<f32>, 324>;
+var<workgroup> sh_h: array<f32, 324>;
+var<workgroup> sh_vel: array<vec2<f32>, 100>;
+var<workgroup> sh_seal: array<u32, 324>;
 
 fn read_full_fast(
     px: i32,
@@ -104,7 +104,7 @@ fn read_full_fast(
     }
     let px_idx = full_tile_px_idx(slot, ux, uy);
     let w = fluid_water_f32_src[px_idx];
-    let zword = fluid_full_src[px_idx * 2u + 1u];
+    let zword = fluid_full_src[px_idx];
     if (w.x <= 0.0 && w.y <= 0.0 && zword == 0u) {
         return vec4<f32>(0.0);
     }
@@ -177,12 +177,40 @@ fn sample_vel_shared(px: i32, py: i32, base_hx: i32, base_hy: i32) -> vec2<f32> 
     let f = fract(hp);
     let sx = u32(i0.x - base_hx);
     let sy = u32(i0.y - base_hy);
-    let row0 = sy * 6u + sx;
+    let row0 = sy * 10u + sx;
     let v00 = sh_vel[row0];
     let v10 = sh_vel[row0 + 1u];
-    let v01 = sh_vel[row0 + 6u];
-    let v11 = sh_vel[row0 + 7u];
+    let v01 = sh_vel[row0 + 10u];
+    let v11 = sh_vel[row0 + 11u];
     return mix(mix(v00, v10, f.x), mix(v01, v11, f.x), f.y);
+}
+
+fn sample_vel_shared_x(px: i32, py: i32, base_hx: i32, base_hy: i32) -> f32 {
+    let hp = vec2<f32>(f32(px) + 0.5, f32(py) + 0.5) * 0.5 - vec2<f32>(0.5);
+    let i0 = vec2<i32>(floor(hp));
+    let f = fract(hp);
+    let sx = u32(i0.x - base_hx);
+    let sy = u32(i0.y - base_hy);
+    let row0 = sy * 10u + sx;
+    return mix(
+        mix(sh_vel[row0].x, sh_vel[row0 + 1u].x, f.x),
+        mix(sh_vel[row0 + 10u].x, sh_vel[row0 + 11u].x, f.x),
+        f.y,
+    );
+}
+
+fn sample_vel_shared_y(px: i32, py: i32, base_hx: i32, base_hy: i32) -> f32 {
+    let hp = vec2<f32>(f32(px) + 0.5, f32(py) + 0.5) * 0.5 - vec2<f32>(0.5);
+    let i0 = vec2<i32>(floor(hp));
+    let f = fract(hp);
+    let sx = u32(i0.x - base_hx);
+    let sy = u32(i0.y - base_hy);
+    let row0 = sy * 10u + sx;
+    return mix(
+        mix(sh_vel[row0].y, sh_vel[row0 + 1u].y, f.x),
+        mix(sh_vel[row0 + 10u].y, sh_vel[row0 + 11u].y, f.x),
+        f.y,
+    );
 }
 
 // Strictly symmetric, mass-conserving face flux for the active bank's 4 pigment slots:
@@ -229,11 +257,15 @@ fn pigment_face_flux(
     let v_edge = 0.74 * step_scale * sim.edge_darkening_strength * (ff_q.w - ff_p.w);
     let backrun_tooth = 1.38 - 0.78 * h_mid;
     let v_backrun = 1.15 * step_scale * sim.backrun_strength * (ff_p.x - ff_q.x) * film_link * backrun_tooth;
-    let valley_mid = clamp(1.0 - h_mid, 0.0, 1.0);
-    let v_grav_out = max(grav_align, 0.0) * (0.95 + 0.60 * valley_mid) * smoothstep(0.05, 0.24, ff_p.x) * step_scale;
-    let v_grav_in = max(-grav_align, 0.0) * (0.95 + 0.60 * valley_mid) * smoothstep(0.05, 0.24, ff_q.x) * step_scale;
-    let v_slope = (h_p - h_q) * (0.28 * grav_mag * film_link * step_scale);
-    let v_base = (v_face + v_edge + v_backrun + v_slope + v_grav_out - v_grav_in) * wet_link;
+    var v_grav = 0.0;
+    if (grav_mag > 0.0001) {
+        let valley_mid = clamp(1.0 - h_mid, 0.0, 1.0);
+        let v_grav_out = max(grav_align, 0.0) * (0.95 + 0.60 * valley_mid) * smoothstep(0.05, 0.24, ff_p.x) * step_scale;
+        let v_grav_in = max(-grav_align, 0.0) * (0.95 + 0.60 * valley_mid) * smoothstep(0.05, 0.24, ff_q.x) * step_scale;
+        let v_slope = (h_p - h_q) * (0.28 * grav_mag * film_link * step_scale);
+        v_grav = v_slope + v_grav_out - v_grav_in;
+    }
+    let v_base = (v_face + v_edge + v_backrun + v_grav) * wet_link;
 
     let valley_slope = (h_p - h_q) * (0.34 * sim.granulation_strength * film_link * wet_link * step_scale);
     let is_tilted = grav_mag > 0.10;
@@ -261,13 +293,14 @@ fn pigment_face_flux(
     return clamp(adv + diff, -cap_in * c_q, cap_out * c_p);
 }
 
-@compute @workgroup_size(8, 8, 1)
+@compute @workgroup_size(16, 16, 1)
 fn pigment_transport_step(
     @builtin(global_invocation_id) gid: vec3<u32>,
     @builtin(local_invocation_id) lid: vec3<u32>,
     @builtin(workgroup_id) wid: vec3<u32>,
 ) {
-    if (lid.x == 0u && lid.y == 0u) {
+    let tid = lid.y * 16u + lid.x;
+    if (tid == 0u) {
         atomicStore(&wg_has_pigment, 0u);
         atomicStore(&wg_any_work, 0u);
         atomicStore(&wg_has_settled, 0u);
@@ -278,7 +311,6 @@ fn pigment_transport_step(
     let drying_mode = sim.drying_mode & DRYING_MODE_MASK;
     let bank = min(bank_u.bank_index, 3u);
     let p_base = bank * 4u;
-    let tid = lid.y * 8u + lid.x;
 
     var valid_tile = false;
     var tile_idx = 0u;
@@ -306,8 +338,8 @@ fn pigment_transport_step(
 
     let tile_px0 = i32(tx * TILE_SIZE);
     let tile_py0 = i32(ty * TILE_SIZE);
-    let wg_lx = wid.x * 8u;
-    let wg_ly = wid.y * 8u;
+    let wg_lx = wid.x * 16u;
+    let wg_ly = wid.y * 16u;
     let base_px = tile_px0 + i32(wg_lx) - 1;
     let base_py = tile_py0 + i32(wg_ly) - 1;
     let lx = gid.x;
@@ -316,23 +348,46 @@ fn pigment_transport_step(
     let py = tile_py0 + i32(ly);
     let has_settled = settled_slot != UNALLOCATED_SLOT;
 
+    let s_idx = (lid.y + 1u) * 18u + (lid.x + 1u);
+    var h_sx = 0u;
+    var h_sy = 0u;
+    if (tid < 64u) {
+        let side = tid >> 4u;
+        let k = tid & 15u;
+        if (side == 0u) {
+            h_sx = 0u; h_sy = k + 1u;
+        } else if (side == 1u) {
+            h_sx = 17u; h_sy = k + 1u;
+        } else if (side == 2u) {
+            h_sx = k + 1u; h_sy = 0u;
+        } else {
+            h_sx = k + 1u; h_sy = 17u;
+        }
+    }
+    let h_idx = h_sy * 18u + h_sx;
+    let h_gx = base_px + i32(h_sx);
+    let h_gy = base_py + i32(h_sy);
+
     var sc_idx = 0u;
     var settled_words = vec2<u32>(0u, 0u);
 
     if (valid_tile) {
-        // Cooperatively load 10x10 `sh_c` (skipping unused 4 corners).
-        for (var idx = tid; idx < 100u; idx += 64u) {
-            let sx = idx % 10u;
-            let sy = idx / 10u;
-            let is_corner = (sx == 0u || sx == 9u) && (sy == 0u || sy == 9u);
-            if (!is_corner) {
-                let words = read_conc_words_fast(base_px + i32(sx), base_py + i32(sy), tile_px0, tile_py0, wet_slot, bank);
-                if ((words.x | words.y) != 0u) {
-                    sh_c[idx] = max(unpack_rgba16f(words), vec4<f32>(0.0));
-                    atomicStore(&wg_any_work, 1u);
-                } else {
-                    sh_c[idx] = vec4<f32>(0.0);
-                }
+        // Direct interior load + cooperative 64-pixel border halo (skipping 4 unused corners, zero %18/18!).
+        let wc_idx = full_tile_u32_idx(wet_slot, lx, ly);
+        let int_words = vec2<u32>(wet_conc_src[wc_idx], wet_conc_src[wc_idx + 1u]);
+        if ((int_words.x | int_words.y) != 0u) {
+            sh_c[s_idx] = max(unpack_rgba16f(int_words), vec4<f32>(0.0));
+            atomicStore(&wg_any_work, 1u);
+        } else {
+            sh_c[s_idx] = vec4<f32>(0.0);
+        }
+        if (tid < 64u) {
+            let words = read_conc_words_fast(h_gx, h_gy, tile_px0, tile_py0, wet_slot, bank);
+            if ((words.x | words.y) != 0u) {
+                sh_c[h_idx] = max(unpack_rgba16f(words), vec4<f32>(0.0));
+                atomicStore(&wg_any_work, 1u);
+            } else {
+                sh_c[h_idx] = vec4<f32>(0.0);
             }
         }
         // Check if center pixel has settled pigment that could rewet.
@@ -351,28 +406,38 @@ fn pigment_transport_step(
     let base_hy = i32((ty * TILE_SIZE + wg_ly) >> 1u) - 1;
 
     if (valid_tile && any_work) {
-        // Cooperatively load 10x10 `sh_ff` & `sh_h` (height-only, ZERO aux_tex!) skipping 4 corners.
-        for (var idx = tid; idx < 100u; idx += 64u) {
-            let sx = idx % 10u;
-            let sy = idx / 10u;
-            let is_corner = (sx == 0u || sx == 9u) && (sy == 0u || sy == 9u);
-            if (!is_corner) {
-                let gx = base_px + i32(sx);
-                let gy = base_py + i32(sy);
-                sh_ff[idx] = read_full_fast(gx, gy, tile_px0, tile_py0, full_slot);
-                let pxc = vec2<f32>(f32(gx) + 0.5, f32(gy) + 0.5);
-                sh_h[idx] = sample_paper_height_baked(pxc, support_u, paper_height_tex, paper_macro_tex, paper_sampler);
-                if (has_mask) {
-                    sh_seal[idx] = select(0u, 1u, px_mask_sealed_fast(gx, gy, tile_px0, tile_py0, local_mask_slot));
-                }
+        // Direct interior load + cooperative 64-pixel border halo for `sh_ff`, `sh_h`, and `sh_seal`!
+        let p_int = full_tile_px_idx(full_slot, lx, ly);
+        let fw_int = fluid_water_f32_src[p_int];
+        let zw_word = fluid_full_src[p_int];
+        var ff_int = vec4<f32>(max(fw_int.x, 0.0), max(fw_int.y, 0.0), 0.0, 0.0);
+        if (zw_word != 0u) {
+            let zw = unpack2x16float(zw_word);
+            ff_int.z = max(zw.x, 0.0);
+            ff_int.w = max(zw.y, 0.0);
+        }
+        sh_ff[s_idx] = ff_int;
+        sh_h[s_idx] = sample_paper_height_baked(vec2<f32>(f32(px) + 0.5, f32(py) + 0.5), support_u, paper_height_tex, paper_macro_tex, paper_sampler);
+        if (has_mask) {
+            var sealed_int = 0u;
+            if (local_mask_slot != UNALLOCATED_SLOT) {
+                sealed_int = select(0u, 1u, unpack_mask_byte(mask_buf[mask_tile_word_idx(local_mask_slot, lx, ly)], lx) >= MASK_SEAL_THRESHOLD);
+            }
+            sh_seal[s_idx] = sealed_int;
+        }
+        if (tid < 64u) {
+            sh_ff[h_idx] = read_full_fast(h_gx, h_gy, tile_px0, tile_py0, full_slot);
+            sh_h[h_idx] = sample_paper_height_baked(vec2<f32>(f32(h_gx) + 0.5, f32(h_gy) + 0.5), support_u, paper_height_tex, paper_macro_tex, paper_sampler);
+            if (has_mask) {
+                sh_seal[h_idx] = select(0u, 1u, px_mask_sealed_fast(h_gx, h_gy, tile_px0, tile_py0, local_mask_slot));
             }
         }
-        // Cooperatively load 6x6 half-res velocity tile (36 loads vs 1,280!).
-        if (tid < 36u) {
+        // Cooperatively load 10x10 half-res velocity tile (100 loads for 256 px!).
+        if (tid < 100u) {
             let tile_hx0 = i32(tx * HALF_TILE_SIZE);
             let tile_hy0 = i32(ty * HALF_TILE_SIZE);
-            let vx = base_hx + i32(tid % 6u);
-            let vy = base_hy + i32(tid / 6u);
+            let vx = base_hx + i32(tid % 10u);
+            let vy = base_hy + i32(tid / 10u);
             sh_vel[tid] = read_half_vel_fast(vx, vy, tile_hx0, tile_hy0, half_slot);
         }
     }
@@ -384,35 +449,29 @@ fn pigment_transport_step(
             wet_conc_dst[dst_idx] = 0u;
             wet_conc_dst[dst_idx + 1u] = 0u;
         } else {
-            let s_idx = (lid.y + 1u) * 10u + (lid.x + 1u);
             let ff_c = sh_ff[s_idx];
             let ff_r = sh_ff[s_idx + 1u];
             let ff_l = sh_ff[s_idx - 1u];
-            let ff_d = sh_ff[s_idx + 10u];
-            let ff_u = sh_ff[s_idx - 10u];
+            let ff_d = sh_ff[s_idx + 18u];
+            let ff_u = sh_ff[s_idx - 18u];
 
             let c_c = sh_c[s_idx];
             let c_r = sh_c[s_idx + 1u];
             let c_l = sh_c[s_idx - 1u];
-            let c_d = sh_c[s_idx + 10u];
-            let c_u = sh_c[s_idx - 10u];
+            let c_d = sh_c[s_idx + 18u];
+            let c_u = sh_c[s_idx - 18u];
 
             let h_c = sh_h[s_idx];
             let h_r = sh_h[s_idx + 1u];
             let h_l = sh_h[s_idx - 1u];
-            let h_d = sh_h[s_idx + 10u];
-            let h_u = sh_h[s_idx - 10u];
+            let h_d = sh_h[s_idx + 18u];
+            let h_u = sh_h[s_idx - 18u];
 
             let vel_c = sample_vel_shared(px, py, base_hx, base_hy);
-            let vel_r = sample_vel_shared(px + 1, py, base_hx, base_hy);
-            let vel_l = sample_vel_shared(px - 1, py, base_hx, base_hy);
-            let vel_d = sample_vel_shared(px, py + 1, base_hx, base_hy);
-            let vel_u = sample_vel_shared(px, py - 1, base_hx, base_hy);
-
-            let v_r = 0.5 * (vel_c.x + vel_r.x);
-            let v_l = -0.5 * (vel_c.x + vel_l.x);
-            let v_d = 0.5 * (vel_c.y + vel_d.y);
-            let v_u = -0.5 * (vel_c.y + vel_u.y);
+            let v_r = 0.5 * (vel_c.x + sample_vel_shared_x(px + 1, py, base_hx, base_hy));
+            let v_l = -0.5 * (vel_c.x + sample_vel_shared_x(px - 1, py, base_hx, base_hy));
+            let v_d = 0.5 * (vel_c.y + sample_vel_shared_y(px, py + 1, base_hx, base_hy));
+            let v_u = -0.5 * (vel_c.y + sample_vel_shared_y(px, py - 1, base_hx, base_hy));
             let grav_mag = length(sim.gravity);
 
             let diff_rates = vec4<f32>(
@@ -468,8 +527,8 @@ fn pigment_transport_step(
                 let sealed_c = sh_seal[s_idx] != 0u;
                 wall_r = wall_r || sealed_c || sh_seal[s_idx + 1u] != 0u;
                 wall_l = wall_l || sealed_c || sh_seal[s_idx - 1u] != 0u;
-                wall_d = wall_d || sealed_c || sh_seal[s_idx + 10u] != 0u;
-                wall_u = wall_u || sealed_c || sh_seal[s_idx - 10u] != 0u;
+                wall_d = wall_d || sealed_c || sh_seal[s_idx + 18u] != 0u;
+                wall_u = wall_u || sealed_c || sh_seal[s_idx - 18u] != 0u;
             }
             let f_r = pigment_face_flux(c_c, ff_c, h_c, c_r, ff_r, h_r, v_r, sim.gravity.x, grav_mag, diff_rates, gran_drift_rates, dt, px + 1 >= i32(sim.canvas_w), wall_r);
             let f_l = pigment_face_flux(c_c, ff_c, h_c, c_l, ff_l, h_l, v_l, -sim.gravity.x, grav_mag, diff_rates, gran_drift_rates, dt, px - 1 < 0, wall_l);

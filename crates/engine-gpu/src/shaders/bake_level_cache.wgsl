@@ -34,7 +34,7 @@ struct LevelCacheUniforms {
 @group(0) @binding(1) var<uniform> pigments: PigmentTable;
 
 @group(0) @binding(2) var<storage, read> tile_table: array<TileEntry>;
-@group(0) @binding(3) var<storage, read> fluid_full: array<u32>;
+@group(0) @binding(3) var<storage, read> fluid_water_f32: array<vec2<f32>>;
 
 @group(0) @binding(4) var<storage, read> wet_conc0: array<u32>;
 @group(0) @binding(5) var<storage, read> wet_conc1: array<u32>;
@@ -253,12 +253,9 @@ fn bake_level_cache(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     if (entry.fluid_full_slot != UNALLOCATED_SLOT) {
-        let ff_idx = full_tile_u32_idx(entry.fluid_full_slot, lx, ly);
-        let fw0 = fluid_full[ff_idx];
-        let fw1 = fluid_full[ff_idx + 1u];
-        if ((fw0 | fw1) != 0u) {
-            let ff = max(unpack_rgba16f(vec2<u32>(fw0, fw1)), vec4<f32>(0.0));
-            layer_wet_opt = clamp((ff.x * 1.45 + ff.y * 0.45) * op, 0.0, 1.0);
+        let fw = max(fluid_water_f32[full_tile_px_idx(entry.fluid_full_slot, lx, ly)], vec2<f32>(0.0));
+        if (fw.x > 0.0 || fw.y > 0.0) {
+            layer_wet_opt = clamp((fw.x * 1.45 + fw.y * 0.45) * op, 0.0, 1.0);
         }
     }
 

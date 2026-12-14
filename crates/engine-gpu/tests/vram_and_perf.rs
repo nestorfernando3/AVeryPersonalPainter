@@ -869,20 +869,36 @@ fn display_color_space_srgb_vs_p3_ks_opacity_and_optional_gpu_timestamps() {
         "K/S opacity scaling must be smoothly monotonic in green absorption (op0={op0:?}, op50={op50:?}, op100={op100:?})"
     );
 
-    // 4. Optional GPU timestamp query profiling: safe regardless of adapter support.
+    // 4. Optional GPU timestamp query profiling: safe regardless of adapter support, and
+    //    measures simulation (`fluid_half`, `fluid_full`, `pigment`), `filter_dirty`, `composite`,
+    //    `mipmap`, and `viewport` passes on a live wet watercolor tick.
     let supported = engine.supports_gpu_timestamps();
     let enabled = engine.set_gpu_profiling_enabled(true);
     assert_eq!(enabled, supported);
     assert_eq!(engine.gpu_profiling_enabled(), supported);
 
-    engine.set_tool(ToolKind::Graphite6B);
-    engine.set_brush_size(40.0);
+    engine.set_tool(ToolKind::WatercolorRound);
+    engine.set_pigment(PigmentId::UltramarineBlue);
+    engine.set_brush_size(44.0);
+    engine.set_brush_water(0.8);
+    engine.set_brush_load(0.8);
     stroke_line(&mut engine, [400.0, 400.0], [520.0, 400.0], 6, 0.85, &mut t);
     engine.tick_and_render(1.0 / 60.0).expect("profiled tick");
     let timings = engine.flush_gpu_timings();
+    assert!(timings.fluid_half_ms.is_finite() && timings.fluid_half_ms >= 0.0);
+    assert!(timings.fluid_full_ms.is_finite() && timings.fluid_full_ms >= 0.0);
+    assert!(timings.pigment_ms.is_finite() && timings.pigment_ms >= 0.0);
+    assert!(timings.filter_dirty_ms.is_finite() && timings.filter_dirty_ms >= 0.0);
     assert!(timings.composite_ms.is_finite() && timings.composite_ms >= 0.0);
     assert!(timings.mipmap_ms.is_finite() && timings.mipmap_ms >= 0.0);
     assert!(timings.viewport_ms.is_finite() && timings.viewport_ms >= 0.0);
+    assert!(timings.total_gpu_ms.is_finite() && timings.total_gpu_ms >= 0.0);
+    if supported {
+        assert!(
+            timings.sample_count > 0 && timings.total_gpu_ms > 0.0,
+            "supported GPU timestamp profiler must capture non-zero total_gpu_ms ({timings:?})"
+        );
+    }
     engine.set_gpu_profiling_enabled(false);
     assert!(!engine.gpu_profiling_enabled());
 }

@@ -82,6 +82,7 @@ struct CompositorUniforms {
 // as `1 + coverage` (ADR-0009): every export path clamps alpha to [0, 1], so the film can only
 // ever appear in the live viewport, which opts in through `VIEWPORT_FLAG_MASK_OVERLAY`.
 @group(0) @binding(29) var<storage, read> mask_buf: array<u32>;
+@group(0) @binding(30) var<storage, read> fluid_water_f32: array<vec2<f32>>;
 
 // Physical period of the pre-baked tileable 256x256 paper macro-noise texture (in millimeters).
 const PAPER_MACRO_NOISE_PERIOD_MM: f32 = 256.0;
@@ -204,9 +205,7 @@ fn read_free_water_neighbor(px: i32, py: i32, tile_px0: i32, tile_py0: i32, loca
     let lx = px - tile_px0;
     let ly = py - tile_py0;
     if (local_full_slot != UNALLOCATED_SLOT && lx >= 0 && lx < i32(TILE_SIZE) && ly >= 0 && ly < i32(TILE_SIZE)) {
-        let idx = full_tile_u32_idx(local_full_slot, u32(lx), u32(ly));
-        let w0 = fluid_full[idx];
-        return select(max(unpack2x16float(w0).x, 0.0), 0.0, w0 == 0u);
+        return max(fluid_water_f32[full_tile_px_idx(local_full_slot, u32(lx), u32(ly))].x, 0.0);
     }
     let tx = u32(px) / TILE_SIZE;
     let ty = u32(py) / TILE_SIZE;
@@ -214,9 +213,7 @@ fn read_free_water_neighbor(px: i32, py: i32, tile_px0: i32, tile_py0: i32, loca
     if (slot == UNALLOCATED_SLOT) {
         return 0.0;
     }
-    let idx = full_tile_u32_idx(slot, u32(px) % TILE_SIZE, u32(py) % TILE_SIZE);
-    let w0 = fluid_full[idx];
-    return select(max(unpack2x16float(w0).x, 0.0), 0.0, w0 == 0u);
+    return max(fluid_water_f32[full_tile_px_idx(slot, u32(px) % TILE_SIZE, u32(py) % TILE_SIZE)].x, 0.0);
 }
 
 fn saunderson_k2_for_water(w: f32) -> f32 {
@@ -349,21 +346,22 @@ fn compose_three_levels_over_paper(
     return array<vec4<f32>, 2>(refl_lo, refl_hi);
 }
 
-var<workgroup> sh_fw: array<f32, 100>;
+var<workgroup> sh_fw: array<f32, 324>;
 var<workgroup> wg_any_free_w: atomic<u32>;
 
-@compute @workgroup_size(8, 8, 1)
+@compute @workgroup_size(16, 16, 1)
 fn composite_dirty_tiles(
     @builtin(global_invocation_id) gid: vec3<u32>,
     @builtin(local_invocation_id) lid: vec3<u32>,
     @builtin(workgroup_id) wid: vec3<u32>,
 ) {
-    let tid = lid.y * 8u + lid.x;
+    let tid = lid.y * 16u + lid.x;
     if (tid == 0u) {
         atomicStore(&wg_any_free_w, 0u);
     }
     workgroupBarrier();
 
+    var valid_tile = false;
     var valid_px = false;
     var tile_idx = 0u;
     var tx = 0u;
@@ -371,57 +369,57 @@ fn composite_dirty_tiles(
     var px_u = 0u;
     var py_u = 0u;
     var full_slot = UNALLOCATED_SLOT;
-    var ff = vec4<f32>(0.0);
+    var fw = vec2<f32>(0.0);
     var free_w = 0.0;
     let lx = gid.x;
     let ly = gid.y;
     let active_op = clamp(comp_u.active_opacity, 0.0, 1.0);
-    let s_idx = (lid.y + 1u) * 10u + (lid.x + 1u);
+    let s_idx = (lid.y + 1u) * 18u + (lid.x + 1u);
 
     if (gid.z < comp_u.dirty_count) {
+        valid_tile = true;
         tile_idx = dirty_tiles[gid.z];
         tx = tile_idx % comp_u.grid_w;
         ty = tile_idx / comp_u.grid_w;
         px_u = tx * TILE_SIZE + lx;
         py_u = ty * TILE_SIZE + ly;
+        full_slot = tile_table[tile_idx].fluid_full_slot;
         if (px_u < comp_u.canvas_w && py_u < comp_u.canvas_h) {
             valid_px = true;
-            full_slot = tile_table[tile_idx].fluid_full_slot;
             if (full_slot != UNALLOCATED_SLOT) {
-                let ff_idx = full_tile_u32_idx(full_slot, lx, ly);
-                let w0 = fluid_full[ff_idx];
-                let w1 = fluid_full[ff_idx + 1u];
-                if ((w0 | w1) != 0u) {
-                    ff = max(unpack_rgba16f(vec2<u32>(w0, w1)), vec4<f32>(0.0));
-                    free_w = ff.x * active_op;
-                    if (free_w > 0.02) {
-                        atomicStore(&wg_any_free_w, 1u);
-                    }
+                fw = max(fluid_water_f32[full_tile_px_idx(full_slot, lx, ly)], vec2<f32>(0.0));
+                free_w = fw.x * active_op;
+                if (free_w > 0.02) {
+                    atomicStore(&wg_any_free_w, 1u);
                 }
             }
-            sh_fw[s_idx] = ff.x;
+            sh_fw[s_idx] = fw.x;
+        } else {
+            sh_fw[s_idx] = 0.0;
         }
     }
     workgroupBarrier();
 
-    // Populate 1-pixel halo of `sh_fw` ONLY when at least one pixel in the 8x8 block has wet sheen!
-    if (atomicLoad(&wg_any_free_w) != 0u && valid_px) {
-        let px_i = i32(px_u);
-        let py_i = i32(py_u);
+    // Populate 64-pixel 1-cell border halo of `sh_fw` ONLY when at least one pixel in the 16x16 block has wet sheen!
+    if (atomicLoad(&wg_any_free_w) != 0u && valid_tile && tid < 64u) {
         let tile_px0 = i32(tx * TILE_SIZE);
         let tile_py0 = i32(ty * TILE_SIZE);
-        if (lid.x == 0u) {
-            sh_fw[s_idx - 1u] = read_free_water_neighbor(px_i - 1, py_i, tile_px0, tile_py0, full_slot);
+        let base_px = tile_px0 + i32(wid.x * 16u) - 1;
+        let base_py = tile_py0 + i32(wid.y * 16u) - 1;
+        let side = tid >> 4u;
+        let k = tid & 15u;
+        var sx = 0u;
+        var sy = 0u;
+        if (side == 0u) {
+            sx = 0u; sy = k + 1u;
+        } else if (side == 1u) {
+            sx = 17u; sy = k + 1u;
+        } else if (side == 2u) {
+            sx = k + 1u; sy = 0u;
+        } else {
+            sx = k + 1u; sy = 17u;
         }
-        if (lid.x == 7u) {
-            sh_fw[s_idx + 1u] = read_free_water_neighbor(px_i + 1, py_i, tile_px0, tile_py0, full_slot);
-        }
-        if (lid.y == 0u) {
-            sh_fw[s_idx - 10u] = read_free_water_neighbor(px_i, py_i - 1, tile_px0, tile_py0, full_slot);
-        }
-        if (lid.y == 7u) {
-            sh_fw[s_idx + 10u] = read_free_water_neighbor(px_i, py_i + 1, tile_px0, tile_py0, full_slot);
-        }
+        sh_fw[sy * 18u + sx] = read_free_water_neighbor(base_px + i32(sx), base_py + i32(sy), tile_px0, tile_py0, full_slot);
     }
     workgroupBarrier();
 
@@ -568,8 +566,7 @@ fn composite_dirty_tiles(
         }
     }
 
-    let cap_w = ff.y * active_op;
-    let evap_e = ff.w * active_op;
+    let cap_w = fw.y * active_op;
     let active_wet_opt = clamp(free_w * 1.45 + cap_w * 0.45, 0.0, 1.0);
     let wet_optical = max(active_wet_opt, max(below_aux.x, above_aux.x));
     let total_burnish = clamp(max(active_burnish, max(below_aux.y, above_aux.y)), 0.0, 1.0);
@@ -638,7 +635,11 @@ fn composite_dirty_tiles(
     // Graphite satin burnish highlight (`bruñido`) on heavily worked 6B crests.
     if (total_burnish > 0.04) {
         let n_burn = normalize(mix(n_paper, vec3<f32>(0.0, 0.0, 1.0), total_burnish * 0.55));
-        let burn_lobe = pow(max(dot(n_burn, half_v), 0.0), 16.0);
+        let b1 = max(dot(n_burn, half_v), 0.0);
+        let b2 = b1 * b1;
+        let b4 = b2 * b2;
+        let b8 = b4 * b4;
+        let burn_lobe = b8 * b8;
         let burn_sheen = (0.010 + 0.085 * burn_lobe) * smoothstep(0.04, 0.85, total_burnish) * (0.65 + 0.35 * paper_h);
         color_p3 = clamp(color_p3 + vec3<f32>(0.76, 0.75, 0.73) * burn_sheen, vec3<f32>(0.0), vec3<f32>(1.0));
     }
@@ -647,21 +648,34 @@ fn composite_dirty_tiles(
     if (free_w > 0.02) {
         let wr = sh_fw[s_idx + 1u];
         let wl = sh_fw[s_idx - 1u];
-        let wd = sh_fw[s_idx + 10u];
-        let wu = sh_fw[s_idx - 10u];
+        let wd = sh_fw[s_idx + 18u];
+        let wu = sh_fw[s_idx - 18u];
         let n_meniscus = normalize(vec3<f32>(
             (wl - wr) * 1.9 - comp_u.gravity.x * 0.14,
             (wu - wd) * 1.9 - comp_u.gravity.y * 0.14,
             1.0,
         ));
         let n_wet = normalize(mix(n_paper, n_meniscus, smoothstep(0.04, 0.35, free_w)));
-        let spec_lobe = pow(max(dot(n_wet, half_v), 0.0), 44.0);
+        let s1 = max(dot(n_wet, half_v), 0.0);
+        let s2 = s1 * s1;
+        let s4 = s2 * s2;
+        let s8 = s4 * s4;
+        let s16 = s8 * s8;
+        let s32 = s16 * s16;
+        let spec_lobe = s32 * s8 * s4;
         let wet_sheen = (0.018 + 0.13 * spec_lobe) * smoothstep(0.03, 0.42, free_w);
         color_p3 = clamp(color_p3 + vec3<f32>(0.97, 0.985, 1.0) * wet_sheen, vec3<f32>(0.0), vec3<f32>(1.0));
     }
 
     // Auxiliary Moisture Map visualization (`RenderMode::MoistureMap`).
     if (comp_u.render_mode == 1u) {
+        var evap_e = 0.0;
+        if (full_slot != UNALLOCATED_SLOT) {
+            let zword = fluid_full[full_tile_px_idx(full_slot, lx, ly)];
+            if (zword != 0u) {
+                evap_e = clamp(unpack2x16float(zword).y, 0.0, 1.0) * active_op;
+            }
+        }
         let luma = dot(color_p3, vec3<f32>(0.2290, 0.6917, 0.0793));
         var base = vec3<f32>(0.76 * luma + 0.18) * vec3<f32>(0.96, 0.97, 0.99);
         let cap_alpha = clamp(cap_w * 1.35, 0.0, 0.58);

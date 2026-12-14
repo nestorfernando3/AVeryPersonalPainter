@@ -25,19 +25,20 @@ pub use support_gpu::{
     SupportGpuResources, SupportGpuUniform, MACRO_NOISE_PHYSICAL_MM, MACRO_NOISE_TEXTURE_SIZE,
 };
 pub use tile_pool::{
-    decode_slab_slot, encode_slab_slot, pack_f16x2, unpack_f16x2,
+    decode_slab_slot, encode_slab_slot, pack_f16x2, split_legacy_fluid_full_tile, unpack_f16x2,
     unpack_fluid_full_tile_to_water_f32, CapturedTileEntry, DryRtMultiSlabPool, GpuTileEntry,
     PingPongSlabPool, PixelPhysicalReadback, RestoreTileEntry, SingleSlabPool, SparseTileChannelId,
     SparseTileManager, TileChannelKind, TilePoolStats, CONC_BANK_TILE_BYTES, DRY_RT_TILE_BYTES,
     FLUID_FULL_TILE_BYTES, FLUID_HALF_TILE_BYTES, FLUID_WATER_F32_TILE_BYTES, GRAPHITE_TILE_BYTES,
-    MAX_DRY_RT_SLABS, MAX_SLAB_BYTES, MAX_TILES_PER_DRY_SLAB, TILE_FLAG_ACTIVE_WET,
-    TILE_FLAG_DIRTY_COMPOSITE, TILE_FLAG_DRY_RT_NEEDS_INIT, TILE_FLAG_HAS_DRY_PAINT,
-    TILE_FLAG_HAS_GRAPHITE, UNALLOCATED_SLOT,
+    LEGACY_FLUID_FULL_TILE_BYTES, MAX_DRY_RT_SLABS, MAX_SLAB_BYTES, MAX_TILES_PER_DRY_SLAB,
+    TILE_FLAG_ACTIVE_WET, TILE_FLAG_DIRTY_COMPOSITE, TILE_FLAG_DRY_RT_NEEDS_INIT,
+    TILE_FLAG_HAS_DRY_PAINT, TILE_FLAG_HAS_GRAPHITE, UNALLOCATED_SLOT,
 };
 pub use watercolor::{
     compute_cfl_substeps, compute_dab_bbox_pixels, create_pigment_table_buffer,
-    write_pigment_table_buffer, BrushReservoirState, SimUniformsGpu, WatercolorMedium,
-    WatercolorPipelines, COMMON_WGSL, MAX_SIM_SUBSTEP_DT,
+    write_pigment_table_buffer, BrushReservoirState, SimPassTimestampQueries, SimUniformsGpu,
+    WatercolorMedium, WatercolorPipelines, COMMON_WGSL, MAX_SIM_SUBSTEP_DT,
+    SIM_TS_BIT_FLUID_FULL, SIM_TS_BIT_FLUID_HALF, SIM_TS_BIT_PIGMENT,
 };
 
 /// Coordinates of a `64x64` sparse tile on the canvas grid.
@@ -52,7 +53,7 @@ pub struct TileCoord {
 pub enum TileChannelFamily {
     /// Half-resolution `32x32` velocity `RG16F` + pressure/divergence `R16F`.
     FluidHalf,
-    /// Full-resolution `64x64` `RGBA16F`: free water, capillary water, wet mask, evap edge.
+    /// Full-resolution `64x64` `RG16F` `(wet_m, evap_e)` + lockstep `2 x f32` `(free_w, cap_w)`.
     FluidFull,
     /// Active wet pigment concentration bank of 4 slots (`RGBA16F`, bank `0..4`).
     WetConcBank(u8),
@@ -264,6 +265,21 @@ pub trait MediumModule {
         steps: u32,
         dt_sec: f32,
     );
+    /// Advance `steps` simulation steps with optional per-phase GPU timestamp queries
+    /// (`fluid_half`, `fluid_full`, `pigment_transport`). Returns a bitmask of
+    /// `SIM_TS_BIT_*` indicating which timestamp query pairs were actually written.
+    fn step_simulation_batch_with_timestamps(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        steps: u32,
+        dt_sec: f32,
+        _timestamps: Option<SimPassTimestampQueries<'_>>,
+    ) -> u8 {
+        self.step_simulation_batch(device, queue, encoder, steps, dt_sec);
+        0
+    }
     fn wet_entire_support(
         &mut self,
         device: &wgpu::Device,
@@ -496,6 +512,21 @@ impl MediumModule for LayerMedium {
     ) {
         self.as_module_mut()
             .step_simulation_batch(device, queue, encoder, steps, dt_sec);
+    }
+
+    #[inline]
+    fn step_simulation_batch_with_timestamps(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        steps: u32,
+        dt_sec: f32,
+        timestamps: Option<SimPassTimestampQueries<'_>>,
+    ) -> u8 {
+        self.as_module_mut().step_simulation_batch_with_timestamps(
+            device, queue, encoder, steps, dt_sec, timestamps,
+        )
     }
 
     #[inline]

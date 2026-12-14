@@ -279,7 +279,7 @@ impl Drop for TempDir {
     }
 }
 
-const ALL_CHANNELS: [SnapshotChannel; 13] = [
+const ALL_CHANNELS: [SnapshotChannel; 14] = [
     SnapshotChannel::DryRt,
     SnapshotChannel::SettledBank(0),
     SnapshotChannel::SettledBank(1),
@@ -288,6 +288,7 @@ const ALL_CHANNELS: [SnapshotChannel; 13] = [
     SnapshotChannel::Graphite,
     SnapshotChannel::FluidHalf,
     SnapshotChannel::FluidFull,
+    SnapshotChannel::FluidWaterF32,
     SnapshotChannel::WetBank(0),
     SnapshotChannel::WetBank(1),
     SnapshotChannel::WetBank(2),
@@ -295,7 +296,7 @@ const ALL_CHANNELS: [SnapshotChannel; 13] = [
     SnapshotChannel::Mask,
 ];
 
-const ALL_CHANNELS_FULL: [SnapshotChannel; 13] = ALL_CHANNELS;
+const ALL_CHANNELS_FULL: [SnapshotChannel; 14] = ALL_CHANNELS;
 
 fn build_zip_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
     let mut cursor = Cursor::new(Vec::new());

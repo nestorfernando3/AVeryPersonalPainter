@@ -185,12 +185,12 @@ fn measure_field_summary(
                         if px >= cw || py >= ch {
                             continue;
                         }
-                        let off = ((ly * TILE_SIZE + lx) as usize) * 8;
+                        let off = ((ly * TILE_SIZE + lx) as usize) * 4;
                         let w1 = u32::from_le_bytes([
-                            bytes[off + 4],
-                            bytes[off + 5],
-                            bytes[off + 6],
-                            bytes[off + 7],
+                            bytes[off],
+                            bytes[off + 1],
+                            bytes[off + 2],
+                            bytes[off + 3],
                         ]);
                         let [wet_m, _] = unpack_f16x2(w1);
                         if wet_m > 0.10 {
