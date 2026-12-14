@@ -70,14 +70,11 @@ struct AquaRightSidebarView: View {
     }
 
     var body: some View {
-        ViewThatFits(in: .vertical) {
-            sidebarContent(expandFlexibleAir: true)
-                .frame(maxHeight: .infinity, alignment: .top)
-
-            ScrollView(.vertical, showsIndicators: false) {
-                sidebarContent(expandFlexibleAir: false)
-            }
+        ScrollView(.vertical, showsIndicators: false) {
+            sidebarContent(expandFlexibleAir: maxAvailableHeight >= 760)
+                .frame(minHeight: maxAvailableHeight, alignment: .top)
         }
+        .scrollBounceBehavior(.basedOnSize)
         .frame(width: 274)
         .frame(maxHeight: .infinity)
         .liquidGlassSidebarPanel(onRight: onRight)

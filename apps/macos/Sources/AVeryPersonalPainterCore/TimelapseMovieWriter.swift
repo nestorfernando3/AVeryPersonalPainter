@@ -3,6 +3,7 @@ import CoreGraphics
 import CoreVideo
 import Foundation
 import ImageIO
+import os
 
 /// Encodes the chronological PNG frames written by `engine_export_timelapse_frames`
 /// (`frame_00000.png` … `frame_{n-1}.png`, sRGB) into an H.264 QuickTime movie with AVFoundation.
@@ -110,39 +111,24 @@ public enum TimelapseMovieWriter {
         writer.startSession(atSourceTime: .zero)
 
         let fps = options.framesPerSecond
+        let holdFrames = Int64((options.holdFinalFrameSeconds * Double(fps)).rounded())
         do {
-            var lastBuffer: CVPixelBuffer?
-            for index in 0..<frameCount {
-                try checkCancellation(isCancelled)
-                let url = frameDirectory.appendingPathComponent(frameName(index))
-                let buffer = try pixelBuffer(for: url, adaptor: adaptor, width: width, height: height)
-                try await append(
-                    buffer,
-                    at: CMTime(value: CMTimeValue(index), timescale: fps),
-                    input: input,
-                    adaptor: adaptor,
-                    writer: writer,
-                    isCancelled: isCancelled
-                )
-                lastBuffer = buffer
-                onProgress?(index + 1, frameCount)
-            }
-            // Hold the finished painting: one extra sample at the end of the hold interval.
-            let holdFrames = Int64((options.holdFinalFrameSeconds * Double(fps)).rounded())
-            if holdFrames > 0, let lastBuffer {
-                try checkCancellation(isCancelled)
-                try await append(
-                    lastBuffer,
-                    at: CMTime(value: CMTimeValue(Int64(frameCount - 1) + holdFrames), timescale: fps),
-                    input: input,
-                    adaptor: adaptor,
-                    writer: writer,
-                    isCancelled: isCancelled
-                )
-            }
+            let pump = MediaReadyFramePump(
+                frameDirectory: frameDirectory,
+                frameCount: frameCount,
+                width: width,
+                height: height,
+                fps: fps,
+                holdFrames: holdFrames,
+                input: input,
+                adaptor: adaptor,
+                writer: writer,
+                isCancelled: isCancelled,
+                onProgress: onProgress
+            )
+            try await pump.run()
 
             try checkCancellation(isCancelled)
-            input.markAsFinished()
             let endFrames = Int64(frameCount) + max(holdFrames, 0)
             writer.endSession(atSourceTime: CMTime(value: CMTimeValue(endFrames), timescale: fps))
             await finishWritingCooperatively(writer)
@@ -191,35 +177,209 @@ public enum TimelapseMovieWriter {
         }
     }
 
-    private static func append(
-        _ buffer: CVPixelBuffer,
-        at time: CMTime,
-        input: AVAssetWriterInput,
-        adaptor: AVAssetWriterInputPixelBufferAdaptor,
-        writer: AVAssetWriter,
-        isCancelled: (@Sendable () -> Bool)?
-    ) async throws {
-        while !input.isReadyForMoreMediaData {
-            try checkCancellation(isCancelled)
-            switch writer.status {
-            case .writing:
-                break
-            case .failed:
-                throw WriterError.writerFailed(writer.error?.localizedDescription ?? "failed")
-            case .cancelled:
-                throw CancellationError()
-            case .completed, .unknown:
-                throw WriterError.writerFailed("unexpected writer status \(writer.status.rawValue)")
-            @unknown default:
-                throw WriterError.writerFailed("unexpected writer status \(writer.status.rawValue)")
-            }
-            try await Task.sleep(for: .milliseconds(2))
+    /// Event-driven `AVAssetWriterInput.requestMediaDataWhenReady(on:using:)` pump that decodes
+    /// and appends each PNG frame inside an explicit `autoreleasepool` without 2 ms polling sleeps.
+    ///
+    /// Thread-safety: all AVFoundation/CoreVideo state is exclusively accessed on `writerQueue`,
+    /// while cancellation and one-shot continuation resumption are synchronized via `lock`.
+    private final class MediaReadyFramePump: @unchecked Sendable {
+        private struct CompletionState {
+            var continuation: CheckedContinuation<Void, any Error>?
+            var completed: Bool = false
+            var taskCancelled: Bool = false
         }
-        guard adaptor.append(buffer, withPresentationTime: time) else {
-            if writer.status == .cancelled {
-                throw CancellationError()
+
+        private let frameDirectory: URL
+        private let frameCount: Int
+        private let width: Int
+        private let height: Int
+        private let fps: Int32
+        private let holdFrames: Int64
+        private let input: AVAssetWriterInput
+        private let adaptor: AVAssetWriterInputPixelBufferAdaptor
+        private let writer: AVAssetWriter
+        private let isCancelled: (@Sendable () -> Bool)?
+        private let onProgress: (@Sendable (_ encodedFrames: Int, _ totalFrames: Int) -> Void)?
+
+        private let writerQueue = DispatchQueue(
+            label: "org.averypersonalpainter.timelapse.mediaReady",
+            qos: .userInitiated
+        )
+        private let lock = OSAllocatedUnfairLock<CompletionState>(initialState: CompletionState())
+
+        private var nextFrameIndex: Int = 0
+        private var finalHoldBuffer: CVPixelBuffer?
+        private var didAppendHoldFrame: Bool = false
+
+        init(
+            frameDirectory: URL,
+            frameCount: Int,
+            width: Int,
+            height: Int,
+            fps: Int32,
+            holdFrames: Int64,
+            input: AVAssetWriterInput,
+            adaptor: AVAssetWriterInputPixelBufferAdaptor,
+            writer: AVAssetWriter,
+            isCancelled: (@Sendable () -> Bool)?,
+            onProgress: (@Sendable (_ encodedFrames: Int, _ totalFrames: Int) -> Void)?
+        ) {
+            self.frameDirectory = frameDirectory
+            self.frameCount = frameCount
+            self.width = width
+            self.height = height
+            self.fps = fps
+            self.holdFrames = holdFrames
+            self.input = input
+            self.adaptor = adaptor
+            self.writer = writer
+            self.isCancelled = isCancelled
+            self.onProgress = onProgress
+        }
+
+        func run() async throws {
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                    let alreadyCancelled: Bool = lock.withLock { state in
+                        if state.taskCancelled || state.completed {
+                            state.completed = true
+                            return true
+                        }
+                        state.continuation = continuation
+                        return false
+                    }
+                    if alreadyCancelled {
+                        continuation.resume(throwing: CancellationError())
+                        return
+                    }
+                    input.requestMediaDataWhenReady(on: writerQueue) { [weak self] in
+                        self?.drainReadyMedia()
+                    }
+                }
+            } onCancel: {
+                self.signalTaskCancelled()
             }
-            throw WriterError.writerFailed(writer.error?.localizedDescription ?? "append failed")
+        }
+
+        private func signalTaskCancelled() {
+            lock.withLock { state in
+                state.taskCancelled = true
+            }
+            writerQueue.async { [weak self] in
+                self?.drainReadyMedia()
+            }
+        }
+
+        private func isStoppedOrCancelled() -> (completed: Bool, cancelled: Bool) {
+            lock.withLock { ($0.completed, $0.taskCancelled) }
+        }
+
+        private func finish(with result: Result<Void, any Error>) {
+            finalHoldBuffer = nil
+            let continuation: CheckedContinuation<Void, any Error>? = lock.withLock { state in
+                guard !state.completed else { return nil }
+                state.completed = true
+                let cont = state.continuation
+                state.continuation = nil
+                return cont
+            }
+            guard let continuation else { return }
+            switch result {
+            case .success:
+                input.markAsFinished()
+                continuation.resume()
+            case .failure(let error):
+                if writer.status == .writing {
+                    writer.cancelWriting()
+                }
+                continuation.resume(throwing: error)
+            }
+        }
+
+        private func drainReadyMedia() {
+            let status = isStoppedOrCancelled()
+            guard !status.completed else { return }
+            if status.cancelled || isCancelled?() == true {
+                finish(with: .failure(CancellationError()))
+                return
+            }
+
+            while input.isReadyForMoreMediaData {
+                let current = isStoppedOrCancelled()
+                guard !current.completed else { return }
+                if current.cancelled || isCancelled?() == true {
+                    finish(with: .failure(CancellationError()))
+                    return
+                }
+
+                switch writer.status {
+                case .writing:
+                    break
+                case .failed:
+                    finish(with: .failure(WriterError.writerFailed(writer.error?.localizedDescription ?? "failed")))
+                    return
+                case .cancelled:
+                    finish(with: .failure(CancellationError()))
+                    return
+                case .completed, .unknown:
+                    finish(with: .failure(WriterError.writerFailed("unexpected writer status \(writer.status.rawValue)")))
+                    return
+                @unknown default:
+                    finish(with: .failure(WriterError.writerFailed("unexpected writer status \(writer.status.rawValue)")))
+                    return
+                }
+
+                if nextFrameIndex < frameCount {
+                    let index = nextFrameIndex
+                    let keepForHold = holdFrames > 0 && index == frameCount - 1
+                    let url = frameDirectory.appendingPathComponent(TimelapseMovieWriter.frameName(index))
+                    do {
+                        try autoreleasepool {
+                            let buffer = try TimelapseMovieWriter.pixelBuffer(
+                                for: url,
+                                adaptor: adaptor,
+                                width: width,
+                                height: height
+                            )
+                            let pts = CMTime(value: CMTimeValue(index), timescale: fps)
+                            guard adaptor.append(buffer, withPresentationTime: pts) else {
+                                if writer.status == .cancelled {
+                                    throw CancellationError()
+                                }
+                                throw WriterError.writerFailed(writer.error?.localizedDescription ?? "append failed")
+                            }
+                            if keepForHold {
+                                finalHoldBuffer = buffer
+                            }
+                        }
+                    } catch {
+                        finish(with: .failure(error))
+                        return
+                    }
+                    nextFrameIndex += 1
+                    onProgress?(index + 1, frameCount)
+                } else if holdFrames > 0 && !didAppendHoldFrame {
+                    if let buffer = finalHoldBuffer {
+                        let holdTime = CMTime(value: CMTimeValue(Int64(frameCount - 1) + holdFrames), timescale: fps)
+                        let appended = autoreleasepool {
+                            adaptor.append(buffer, withPresentationTime: holdTime)
+                        }
+                        finalHoldBuffer = nil
+                        guard appended else {
+                            if writer.status == .cancelled {
+                                finish(with: .failure(CancellationError()))
+                            } else {
+                                finish(with: .failure(WriterError.writerFailed(writer.error?.localizedDescription ?? "append failed")))
+                            }
+                            return
+                        }
+                    }
+                    didAppendHoldFrame = true
+                } else {
+                    finish(with: .success(()))
+                    return
+                }
+            }
         }
     }
 
@@ -229,8 +389,15 @@ public enum TimelapseMovieWriter {
         width: Int,
         height: Int
     ) throws -> CVPixelBuffer {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
+        let sourceOptions: [CFString: Any] = [
+            kCGImageSourceShouldCache: false,
+        ]
+        let imageOptions: [CFString: Any] = [
+            kCGImageSourceShouldCache: false,
+            kCGImageSourceShouldCacheImmediately: false,
+        ]
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions as CFDictionary),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, imageOptions as CFDictionary)
         else {
             throw WriterError.unreadableFrame(url.lastPathComponent)
         }

@@ -77,12 +77,51 @@ public enum AvppPreviewReader {
         throw ReadError.previewMissing
     }
 
-    /// Decoded preview image (keeps its embedded Display P3 profile).
+    /// Decoded preview image (keeps its embedded Display P3 profile) without ImageIO cache retention.
     public static func previewImage(at url: URL) throws -> CGImage {
         let data = try previewPNGData(at: url)
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
+        let sourceOptions: [CFString: Any] = [
+            kCGImageSourceShouldCache: false,
+        ]
+        let imageOptions: [CFString: Any] = [
+            kCGImageSourceShouldCache: false,
+            kCGImageSourceShouldCacheImmediately: false,
+        ]
+        guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions as CFDictionary),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, imageOptions as CFDictionary)
         else {
+            throw ReadError.undecodableImage
+        }
+        return image
+    }
+
+    /// Decodes `preview.png` directly downscaled to fit within `maxPixelSize × maxPixelSize`
+    /// (preserving aspect ratio, never upscaling, and avoiding ImageIO decoded-buffer caching),
+    /// keeping Quick Look `.appex` memory usage bounded even for large embedded previews.
+    public static func thumbnailImage(at url: URL, maxPixelSize: Int) throws -> CGImage {
+        let data = try previewPNGData(at: url)
+        let clampedMaxPixel = max(1, maxPixelSize)
+        let sourceOptions: [CFString: Any] = [
+            kCGImageSourceShouldCache: false,
+        ]
+        guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions as CFDictionary) else {
+            throw ReadError.undecodableImage
+        }
+        let thumbnailOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: clampedMaxPixel,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCache: false,
+            kCGImageSourceShouldCacheImmediately: false,
+        ]
+        if let thumb = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbnailOptions as CFDictionary) {
+            return thumb
+        }
+        let fallbackOptions: [CFString: Any] = [
+            kCGImageSourceShouldCache: false,
+            kCGImageSourceShouldCacheImmediately: false,
+        ]
+        guard let image = CGImageSourceCreateImageAtIndex(source, 0, fallbackOptions as CFDictionary) else {
             throw ReadError.undecodableImage
         }
         return image

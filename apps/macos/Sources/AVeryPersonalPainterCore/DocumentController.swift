@@ -433,10 +433,24 @@ public final class DocumentController {
     /// Upper bound of deferred retries (≈ one extra minute) before falling back to the next interval.
     public static let autosaveDeferredMaxRetries: Int = 20
 
-    /// `true` when there is unsaved work but autosave must wait (active stroke or busy engine).
+    /// `true` when there is un-autosaved work waiting for an active stroke or file operation.
     public var isAutosaveDeferred: Bool {
-        hasUnsavedChanges
+        hasUnautosavedChanges
             && ((isActivelyPaintingProvider?() ?? false) || activeFileOperation != nil)
+    }
+
+    /// Monotonic counter incremented on every document mutation so periodic autosave skips
+    /// redundant GPU readbacks and `.avpp` disk writes when idle with no new edits.
+    @ObservationIgnored
+    public private(set) var dirtyRevision: UInt64 = 0
+
+    /// Revision captured by the most recent successful autosave, explicit save, open, or reset.
+    @ObservationIgnored
+    public private(set) var lastAutosavedRevision: UInt64 = 0
+
+    /// `true` only when the document has unsaved changes that have not yet been autosaved.
+    public var hasUnautosavedChanges: Bool {
+        hasUnsavedChanges && dirtyRevision != lastAutosavedRevision
     }
 
     public let recentDocumentsStore: RecentDocumentsStore
@@ -456,6 +470,9 @@ public final class DocumentController {
 
     @ObservationIgnored
     private var pendingOpenTask: Task<Void, Never>?
+
+    @ObservationIgnored
+    private var recentRefreshTask: Task<Void, Never>?
 
     @ObservationIgnored
     private var activeCancellationToken: ExportCancellationToken?
@@ -491,6 +508,13 @@ public final class DocumentController {
 
     public var hasUnsavedChanges: Bool = false {
         didSet {
+            if hasUnsavedChanges {
+                if dirtyRevision == lastAutosavedRevision {
+                    dirtyRevision &+= 1
+                }
+            } else {
+                lastAutosavedRevision = dirtyRevision
+            }
             if oldValue != hasUnsavedChanges {
                 notifyWindowMetadataChanged()
             }
@@ -554,7 +578,7 @@ public final class DocumentController {
         self.systemRecentDocumentRecorder = systemRecentDocumentRecorder ?? { url in
             NSDocumentController.shared.noteNewRecentDocumentURL(url)
         }
-        self.recentDocumentURLs = resolvedRecents.recentURLs()
+        self.recentDocumentURLs = resolvedRecents.storedRecentURLs()
     }
 
     public var documentDisplayTitle: String {
@@ -569,6 +593,7 @@ public final class DocumentController {
     // MARK: - Dirty State & Window Metadata
 
     public func markDocumentDirty() {
+        dirtyRevision &+= 1
         if !hasUnsavedChanges {
             hasUnsavedChanges = true
         }
@@ -640,19 +665,33 @@ public final class DocumentController {
     }
 
     public func refreshRecentDocuments() {
-        let updated = recentDocumentsStore.recentURLs()
+        recentRefreshTask?.cancel()
+        recentRefreshTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.refreshRecentDocumentsAsync()
+        }
+    }
+
+    public func refreshRecentDocumentsAsync() async {
+        let plan = recentDocumentsStore.makeRefreshPlan()
+        let keptPaths = await RecentDocumentsStore.executeRefreshPlanOffMain(plan)
+        guard !Task.isCancelled else { return }
+        let updated = recentDocumentsStore.commitFilteredPaths(keptPaths, comparingAgainst: plan.storedRaw)
         if updated != recentDocumentURLs {
             recentDocumentURLs = updated
         }
     }
 
     public func clearRecentDocuments() {
+        recentRefreshTask?.cancel()
+        recentRefreshTask = nil
         recentDocumentsStore.clear()
         recentDocumentURLs = []
     }
 
     public func handleEngineAttached() {
         startAutosaveLoop()
+        refreshRecentDocuments()
 
         let queuedAvpp = pendingOpenDocumentURLs.filter {
             $0.isFileURL && $0.pathExtension.lowercased() == "avpp"
@@ -703,25 +742,31 @@ public final class DocumentController {
 
     @discardableResult
     public func performPeriodicAutosaveIfNeeded() -> Bool {
-        guard hasUnsavedChanges,
+        guard hasUnautosavedChanges,
               engineBridge.isAttached,
               !(isActivelyPaintingProvider?() ?? false),
               !isRecoveryBannerVisible,
               activeFileOperation == nil else {
             return false
         }
-        return ioHandlers.autosaveSync(autosaveManager)
+        let capturedRevision = dirtyRevision
+        let ok = ioHandlers.autosaveSync(autosaveManager)
+        if ok {
+            lastAutosavedRevision = capturedRevision
+        }
+        return ok
     }
 
     @discardableResult
     public func performPeriodicAutosaveIfNeededAsync() async -> Bool {
-        guard hasUnsavedChanges,
+        guard hasUnautosavedChanges,
               engineBridge.isAttached,
               !(isActivelyPaintingProvider?() ?? false),
               !isRecoveryBannerVisible,
               activeFileOperation == nil else {
             return false
         }
+        let capturedRevision = dirtyRevision
         let op = FileOperationProgress(kind: .autosaving, documentName: documentDisplayTitle)
         activeFileOperation = op
         defer {
@@ -731,6 +776,7 @@ public final class DocumentController {
         }
         let result = await ioHandlers.autosaveAsync(autosaveManager)
         if case .success = result {
+            lastAutosavedRevision = capturedRevision
             return true
         }
         return false
@@ -777,7 +823,7 @@ public final class DocumentController {
         }
 
         let result = await ioHandlers.saveAsync(standardized)
-        handleSaveResult(result, url: standardized)
+        await handleSaveResultAsync(result, url: standardized)
         return result
     }
 
@@ -790,6 +836,34 @@ public final class DocumentController {
             return true
         }
         return false
+    }
+
+    private func handleSaveResultAsync(_ result: Result<Void, EngineError>, url standardized: URL) async {
+        switch result {
+        case .success:
+            var urlsToDelete: [URL] = [autosaveManager.recoveryFileURL]
+            if let restoredURL = restoredRecoveryURL {
+                urlsToDelete.append(restoredURL)
+                restoredRecoveryURL = nil
+            }
+            autosaveManager.bindToDocument(url: standardized)
+            urlsToDelete.append(autosaveManager.recoveryFileURL)
+            await AutosaveManager.clearSnapshotsOffMain(urlsToDelete, inside: autosaveManager.recoveryDirectory)
+
+            currentDocumentURL = standardized
+            hasUnsavedChanges = false
+            pendingRecoveryURL = nil
+            isRecoveryBannerVisible = false
+            recoveryTimestamp = nil
+            let recordPlan = recentDocumentsStore.makeRecordPlan(for: standardized)
+            let keptPaths = await RecentDocumentsStore.executeRefreshPlanOffMain(recordPlan)
+            recentDocumentURLs = recentDocumentsStore.commitFilteredPaths(keptPaths, comparingAgainst: recordPlan.storedRaw)
+            systemRecentDocumentRecorder(standardized)
+            notifyWindowMetadataChanged()
+            onToast?(StudioL10n.string("Obra guardada"), standardized.lastPathComponent)
+        case .failure(let error):
+            reportError(error, context: .save(url: standardized))
+        }
     }
 
     private func handleSaveResult(_ result: Result<Void, EngineError>, url standardized: URL) {
@@ -833,7 +907,7 @@ public final class DocumentController {
         }
 
         let result = await ioHandlers.loadAsync(standardized)
-        handleLoadResult(result, url: standardized)
+        await handleLoadResultAsync(result, url: standardized)
         return result
     }
 
@@ -846,6 +920,43 @@ public final class DocumentController {
             return true
         }
         return false
+    }
+
+    private func handleLoadResultAsync(_ result: Result<Void, EngineError>, url standardized: URL) async {
+        switch result {
+        case .success:
+            var urlsToDelete: [URL] = [autosaveManager.recoveryFileURL]
+            if let restoredURL = restoredRecoveryURL {
+                urlsToDelete.append(restoredURL)
+                restoredRecoveryURL = nil
+            }
+            await AutosaveManager.clearSnapshotsOffMain(urlsToDelete, inside: autosaveManager.recoveryDirectory)
+            autosaveManager.bindToDocument(url: standardized)
+            currentDocumentURL = standardized
+            onDocumentLoaded?()
+            hasUnsavedChanges = false
+            pendingRecoveryURL = nil
+            isRecoveryBannerVisible = false
+            recoveryTimestamp = nil
+            let recordPlan = recentDocumentsStore.makeRecordPlan(for: standardized)
+            let keptPaths = await RecentDocumentsStore.executeRefreshPlanOffMain(recordPlan)
+            recentDocumentURLs = recentDocumentsStore.commitFilteredPaths(keptPaths, comparingAgainst: recordPlan.storedRaw)
+            systemRecentDocumentRecorder(standardized)
+            notifyWindowMetadataChanged()
+            onToast?(StudioL10n.string("Obra abierta"), standardized.lastPathComponent)
+        case .failure(let error):
+            let exists = await Self.fileExistsOffMain(atPath: standardized.path)
+            if !exists {
+                let removePlan = recentDocumentsStore.makeRemovePlan(for: standardized)
+                let keptPaths = await RecentDocumentsStore.executeRefreshPlanOffMain(removePlan)
+                recentDocumentURLs = recentDocumentsStore.commitFilteredPaths(keptPaths, comparingAgainst: removePlan.storedRaw)
+            }
+            reportError(error, context: .open(url: standardized))
+        }
+    }
+
+    private nonisolated static func fileExistsOffMain(atPath path: String) async -> Bool {
+        FileManager.default.fileExists(atPath: path)
     }
 
     private func handleLoadResult(_ result: Result<Void, EngineError>, url standardized: URL) {
@@ -1081,6 +1192,8 @@ public final class DocumentController {
         stopAutosaveLoop()
         pendingOpenTask?.cancel()
         pendingOpenTask = nil
+        recentRefreshTask?.cancel()
+        recentRefreshTask = nil
         activeCancellationToken?.cancel()
         activeCancellationToken = nil
         autosaveManager.clearRecovery()

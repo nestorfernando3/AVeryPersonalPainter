@@ -238,6 +238,14 @@ public final class ChromeState {
     private var toastTask: Task<Void, Never>?
 
     @ObservationIgnored
+    private var chromeDimRestoreTask: Task<Void, Never>?
+
+    /// Grace window after pen-up before restoring chrome opacity so rapid sketching
+    /// (2–4 strokes/s) does not re-trigger 120 Hz Liquid Glass fade animations every stroke.
+    @ObservationIgnored
+    public var chromeDimRestoreDelay: Duration = .milliseconds(320)
+
+    @ObservationIgnored
     public var onThemeChanged: ((StudioThemeChoice) -> Void)?
 
     @ObservationIgnored
@@ -248,6 +256,12 @@ public final class ChromeState {
 
     @ObservationIgnored
     public var onBrushDynamicsPopoverClosed: (() -> Void)?
+
+    @ObservationIgnored
+    public var onStrokeEnded: (() -> Void)?
+
+    @ObservationIgnored
+    public var onBrushGalleryClosed: (() -> Void)?
 
     public var studioTheme: StudioThemeChoice {
         didSet {
@@ -279,11 +293,37 @@ public final class ChromeState {
     }
 
     public var isFocusMode: Bool = false
-    public var isActivelyPainting: Bool = false
+    public var isActivelyPainting: Bool = false {
+        didSet {
+            guard oldValue != isActivelyPainting else { return }
+            if isActivelyPainting {
+                chromeDimRestoreTask?.cancel()
+                chromeDimRestoreTask = nil
+                if !isChromeDimmedForStroke {
+                    isChromeDimmedForStroke = true
+                }
+            } else {
+                onStrokeEnded?()
+                scheduleChromeDimRestore()
+            }
+        }
+    }
+
+    /// Debounced chrome-dimming signal driven by `isActivelyPainting`. Enters immediately on
+    /// pen-down and holds through `chromeDimRestoreDelay` after pen-up so rapid sketching keeps
+    /// floating glass chrome steady instead of animating opacity every stroke.
+    public private(set) var isChromeDimmedForStroke: Bool = false
+
     public var isPaletteOpen: Bool = false
     public var isPalettePinned: Bool = false
     public var isToolDrawerExpanded: Bool = false
-    public var isBrushGalleryOpen: Bool = false
+    public var isBrushGalleryOpen: Bool = false {
+        didSet {
+            if oldValue && !isBrushGalleryOpen {
+                onBrushGalleryClosed?()
+            }
+        }
+    }
     public var isShortcutsGuideOpen: Bool = false
     public var selectedGalleryCategory: ToolCategoryChoice = .watercolor
 
@@ -529,8 +569,22 @@ public final class ChromeState {
         }
     }
 
+    private func scheduleChromeDimRestore() {
+        chromeDimRestoreTask?.cancel()
+        let delay = chromeDimRestoreDelay
+        chromeDimRestoreTask = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self, !self.isActivelyPainting else { return }
+            if self.isChromeDimmedForStroke {
+                self.isChromeDimmedForStroke = false
+            }
+        }
+    }
+
     public func cancelPendingTasks() {
         toastTask?.cancel()
         toastTask = nil
+        chromeDimRestoreTask?.cancel()
+        chromeDimRestoreTask = nil
     }
 }

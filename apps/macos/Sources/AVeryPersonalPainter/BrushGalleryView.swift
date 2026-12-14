@@ -341,27 +341,12 @@ struct BrushGalleryView: View {
     }
 
     private var adaptiveGalleryGrid: some View {
-        ViewThatFits(in: .vertical) {
+        AdaptiveVerticalScrollContainer(
+            maxHeight: gridMaxScrollHeight,
+            showsIndicators: true,
+            showOverflowEdgeMask: true
+        ) {
             gridContent
-                .fixedSize(horizontal: false, vertical: true)
-
-            ScrollView(.vertical, showsIndicators: true) {
-                gridContent
-                    .padding(.vertical, 8)
-            }
-            .frame(maxHeight: gridMaxScrollHeight)
-            .mask(
-                LinearGradient(
-                    stops: [
-                        .init(color: .clear, location: 0.0),
-                        .init(color: .black, location: 0.03),
-                        .init(color: .black, location: 0.97),
-                        .init(color: .clear, location: 1.0),
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            )
         }
         .frame(maxHeight: gridMaxScrollHeight, alignment: .top)
     }

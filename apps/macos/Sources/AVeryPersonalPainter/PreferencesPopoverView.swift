@@ -21,14 +21,8 @@ struct PreferencesPopoverView: View {
     }
 
     var body: some View {
-        ViewThatFits(in: .vertical) {
+        AdaptiveVerticalScrollContainer(maxHeight: 640) {
             popoverContent
-                .fixedSize(horizontal: false, vertical: true)
-
-            ScrollView(.vertical, showsIndicators: false) {
-                popoverContent
-            }
-            .frame(maxHeight: 640)
         }
         .frame(width: 294)
         .frame(maxHeight: 640)

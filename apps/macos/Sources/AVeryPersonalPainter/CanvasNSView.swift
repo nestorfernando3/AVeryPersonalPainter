@@ -59,10 +59,25 @@ final class CanvasNSView: NSView {
     private var displayLink: CADisplayLink?
     private var lastDisplayTimestamp: CFTimeInterval = 0
     private var lastTelemetryPollTime: CFTimeInterval = 0
-    private var idleFramesRemaining: Int = 24
+    private var frameSchedulingPolicy = CanvasFrameSchedulingPolicy()
+    private var currentFrameRateTier: CanvasFrameRateTier = .passiveSimulation60Hz
+    private var lastCameraGestureTimestamp: CFTimeInterval = 0
     private var lastSurfaceWidth: UInt32 = 0
     private var lastSurfaceHeight: UInt32 = 0
     private var lastScaleFactor: Float = 0
+
+    // Coalescing caches for 240 Hz pointer/tablet events
+    private var hoverCursorGeometryDirty: Bool = false
+    private var lastCursorGeometryRebuildTime: CFTimeInterval = 0
+    private var lastLivePressurePublishTime: CFTimeInterval = 0
+    private var cachedHitTestLocation: CGPoint = .zero
+    private var cachedHitTestTimestamp: CFTimeInterval = -1
+    private var cachedHitTestResult: Bool = false
+    private static let minIdleCursorRebuildInterval: CFTimeInterval = 1.0 / 90.0
+    private static let minLivePressurePublishInterval: CFTimeInterval = 1.0 / 45.0
+    private static let hitTestCacheMaxAge: CFTimeInterval = 1.0 / 30.0
+    private static let hitTestCacheMaxDistance: CGFloat = 4.0
+    private static let cameraGestureHoldSeconds: CFTimeInterval = 0.15
 
     private var hoverTrackingArea: NSTrackingArea?
     private var isPointerInside: Bool = false
@@ -97,6 +112,10 @@ final class CanvasNSView: NSView {
     private var windowResignObserver: NSObjectProtocol?
     private var windowBecomeKeyObserver: NSObjectProtocol?
     private var windowOcclusionObserver: NSObjectProtocol?
+    private var windowWillMiniaturizeObserver: NSObjectProtocol?
+    private var windowDidDeminiaturizeObserver: NSObjectProtocol?
+    private var appDidHideObserver: NSObjectProtocol?
+    private var appDidUnhideObserver: NSObjectProtocol?
 
     init(model: StudioModel) {
         self.model = model
@@ -110,10 +129,23 @@ final class CanvasNSView: NSView {
 
     private func wireModelCallbacks() {
         model.engineBridge.onCanvasNeedsRedraw = { [weak self] in
-            self?.requestCanvasRedraw()
+            guard let self else { return }
+            let interactive = self.model.isActivelyPainting
+                || !self.isInteractionIdle
+                || self.isCameraGestureActive
+                || self.model.engineBridge.hasQueuedStrokeSamples
+            self.requestCanvasRedraw(interactive: interactive)
+        }
+        model.engineBridge.onBackgroundIOChanged = { [weak self] isPerformingIO in
+            guard let self else { return }
+            if isPerformingIO {
+                self.displayLink?.isPaused = true
+            } else {
+                self.requestCanvasRedraw(interactive: false)
+            }
         }
         model.onBrushVisualChanged = { [weak self] in
-            self?.updateHoverCursorGeometry()
+            self?.updateHoverCursorGeometry(forceImmediate: true)
         }
         model.onRequestCanvasSample = { [weak self] in
             guard let self else { return }
@@ -296,20 +328,41 @@ final class CanvasNSView: NSView {
         super.viewWillMove(toWindow: newWindow)
     }
 
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
+    private func removeLifecycleObservers() {
+        let center = NotificationCenter.default
         if let observer = windowResignObserver {
-            NotificationCenter.default.removeObserver(observer)
+            center.removeObserver(observer)
             windowResignObserver = nil
         }
         if let observer = windowBecomeKeyObserver {
-            NotificationCenter.default.removeObserver(observer)
+            center.removeObserver(observer)
             windowBecomeKeyObserver = nil
         }
         if let observer = windowOcclusionObserver {
-            NotificationCenter.default.removeObserver(observer)
+            center.removeObserver(observer)
             windowOcclusionObserver = nil
         }
+        if let observer = windowWillMiniaturizeObserver {
+            center.removeObserver(observer)
+            windowWillMiniaturizeObserver = nil
+        }
+        if let observer = windowDidDeminiaturizeObserver {
+            center.removeObserver(observer)
+            windowDidDeminiaturizeObserver = nil
+        }
+        if let observer = appDidHideObserver {
+            center.removeObserver(observer)
+            appDidHideObserver = nil
+        }
+        if let observer = appDidUnhideObserver {
+            center.removeObserver(observer)
+            appDidUnhideObserver = nil
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        removeLifecycleObservers()
 
         guard let win = window else { return }
         win.acceptsMouseMovedEvents = true
@@ -317,7 +370,8 @@ final class CanvasNSView: NSView {
         // Re-wire model callbacks so re-hosting this view after teardown cleanly restores redraws.
         wireModelCallbacks()
 
-        windowResignObserver = NotificationCenter.default.addObserver(
+        let center = NotificationCenter.default
+        windowResignObserver = center.addObserver(
             forName: NSWindow.didResignKeyNotification,
             object: win,
             queue: .main
@@ -326,37 +380,74 @@ final class CanvasNSView: NSView {
                 self?.handleWindowResignedKey()
             }
         }
-        windowBecomeKeyObserver = NotificationCenter.default.addObserver(
+        windowBecomeKeyObserver = center.addObserver(
             forName: NSWindow.didBecomeKeyNotification,
             object: win,
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.requestCanvasRedraw(minFrames: 8)
+                self?.requestCanvasRedraw(interactive: false)
             }
         }
-        windowOcclusionObserver = NotificationCenter.default.addObserver(
+        windowOcclusionObserver = center.addObserver(
             forName: NSWindow.didChangeOcclusionStateNotification,
             object: win,
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, let w = self.window else { return }
-                if w.occlusionState.contains(.visible) {
-                    self.requestCanvasRedraw(minFrames: 8)
-                } else if !self.model.isActivelyPainting {
+                guard let self else { return }
+                if self.isCanvasVisibleForRendering {
+                    self.requestCanvasRedraw(interactive: false)
+                } else {
                     self.displayLink?.isPaused = true
                 }
             }
         }
+        windowWillMiniaturizeObserver = center.addObserver(
+            forName: NSWindow.willMiniaturizeNotification,
+            object: win,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.displayLink?.isPaused = true
+            }
+        }
+        windowDidDeminiaturizeObserver = center.addObserver(
+            forName: NSWindow.didDeminiaturizeNotification,
+            object: win,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.requestCanvasRedraw(interactive: false)
+            }
+        }
+        appDidHideObserver = center.addObserver(
+            forName: NSApplication.didHideNotification,
+            object: NSApp,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.displayLink?.isPaused = true
+            }
+        }
+        appDidUnhideObserver = center.addObserver(
+            forName: NSApplication.didUnhideNotification,
+            object: NSApp,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.requestCanvasRedraw(interactive: false)
+            }
+        }
 
         syncDrawableSizeAndEnsureEngine()
-        requestCanvasRedraw()
+        requestCanvasRedraw(interactive: false)
     }
 
     override func layout() {
         super.layout()
-        if bounds.size.width > 0 && bounds.size.height > 0 {
+        invalidateHitTestCache()
+        if bounds.size.width > 0 && bounds.size.height > 0 && model.viewportViewSize != bounds.size {
             model.viewportViewSize = bounds.size
         }
         syncDrawableSizeAndEnsureEngine()
@@ -365,7 +456,8 @@ final class CanvasNSView: NSView {
 
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
-        if newSize.width > 0 && newSize.height > 0 {
+        invalidateHitTestCache()
+        if newSize.width > 0 && newSize.height > 0 && model.viewportViewSize != newSize {
             model.viewportViewSize = newSize
         }
         syncDrawableSizeAndEnsureEngine()
@@ -397,6 +489,7 @@ final class CanvasNSView: NSView {
         isRHeld = false
         isIHeld = false
         isPointerInside = false
+        invalidateHitTestCache()
         model.optionDragHUD = nil
         model.closeRadialMenu()
         cancelActiveInteractionIfNeeded()
@@ -406,21 +499,12 @@ final class CanvasNSView: NSView {
 
     private func tearDownSession() {
         isPointerInside = false
+        invalidateHitTestCache()
         setHoverCursorVisible(false)
-        if let observer = windowResignObserver {
-            NotificationCenter.default.removeObserver(observer)
-            windowResignObserver = nil
-        }
-        if let observer = windowBecomeKeyObserver {
-            NotificationCenter.default.removeObserver(observer)
-            windowBecomeKeyObserver = nil
-        }
-        if let observer = windowOcclusionObserver {
-            NotificationCenter.default.removeObserver(observer)
-            windowOcclusionObserver = nil
-        }
+        removeLifecycleObservers()
         resetHeldKeyboardModifiers()
         model.engineBridge.onCanvasNeedsRedraw = nil
+        model.engineBridge.onBackgroundIOChanged = nil
         model.onBrushVisualChanged = nil
         model.onRequestCanvasSample = nil
         model.onRecreateEngineRequested = nil
@@ -526,12 +610,64 @@ final class CanvasNSView: NSView {
             lastSurfaceHeight = pixelHeight
             lastScaleFactor = scaleFloat
             startDisplayLink()
-            requestCanvasRedraw(minFrames: 24)
+            requestCanvasRedraw(interactive: false)
         }
         return result
     }
 
-    // MARK: - ProMotion CADisplayLink (macOS 14+, 60–120 Hz, wgpu-compatible)
+    // MARK: - ProMotion CADisplayLink (macOS 14+, Dynamic 30–120 Hz, wgpu-compatible)
+
+    private var isCameraGestureActive: Bool {
+        switch interactionMode {
+        case .panning, .rotating:
+            return true
+        case .idle, .painting, .adjustingBrush, .radialGesture:
+            return (CACurrentMediaTime() - lastCameraGestureTimestamp) < Self.cameraGestureHoldSeconds
+        }
+    }
+
+    private var isCanvasVisibleForRendering: Bool {
+        guard let win = window else { return false }
+        return win.occlusionState.contains(.visible)
+            && !win.isMiniaturized
+            && !NSApp.isHidden
+            && !model.engineBridge.isPerformingBackgroundIO
+    }
+
+    private func currentSchedulingInput() -> CanvasFrameSchedulingInput {
+        let latest = model.latestTelemetry
+        let win = window
+        return CanvasFrameSchedulingInput(
+            isWindowVisible: win?.occlusionState.contains(.visible) == true,
+            isWindowMiniaturized: win?.isMiniaturized == true,
+            isAppHidden: NSApp.isHidden,
+            isPerformingBackgroundIO: model.engineBridge.isPerformingBackgroundIO,
+            isActivelyPainting: model.isActivelyPainting,
+            isCameraGestureActive: isCameraGestureActive,
+            hasPendingInteractiveMotion: !isInteractionIdle || model.engineBridge.hasQueuedStrokeSamples,
+            hasGravityTilt: hypot(model.gravityX, model.gravityY) > 1e-3,
+            wetStatus: latest.wetStatus,
+            activeTiles: latest.activeTiles,
+            simHz: latest.simHz,
+            showTelemetryHUD: model.showTelemetryHUD
+        )
+    }
+
+    private func applyFrameSchedulingDecision(_ decision: CanvasFrameSchedulingDecision) {
+        guard let link = displayLink else { return }
+        if currentFrameRateTier != decision.frameRateTier {
+            currentFrameRateTier = decision.frameRateTier
+            link.preferredFrameRateRange = decision.frameRateTier.frameRateRange
+        }
+        if decision.shouldPause {
+            if !link.isPaused {
+                link.isPaused = true
+            }
+        } else if link.isPaused {
+            lastDisplayTimestamp = 0
+            link.isPaused = false
+        }
+    }
 
     private func startDisplayLink() {
         stopDisplayLink()
@@ -539,12 +675,16 @@ final class CanvasNSView: NSView {
         // `CAMetalDisplayLink(metalLayer:)` because QuartzCore throws NSInternalInconsistencyException
         // when wgpu's Metal Surface calls `-[CAMetalLayer nextDrawable]`.
         let link = self.displayLink(target: self, selector: #selector(handleDisplayLink(_:)))
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        currentFrameRateTier = .passiveSimulation60Hz
+        link.preferredFrameRateRange = currentFrameRateTier.frameRateRange
         link.add(to: .main, forMode: .common)
         displayLink = link
         lastDisplayTimestamp = 0
         lastTelemetryPollTime = 0
-        idleFramesRemaining = 24
+        frameSchedulingPolicy = CanvasFrameSchedulingPolicy()
+        if !isCanvasVisibleForRendering {
+            link.isPaused = true
+        }
     }
 
     private func stopDisplayLink() {
@@ -552,13 +692,12 @@ final class CanvasNSView: NSView {
         displayLink = nil
     }
 
-    private func requestCanvasRedraw(minFrames: Int = 18) {
-        idleFramesRemaining = max(idleFramesRemaining, minFrames)
-        guard let link = displayLink else { return }
-        if link.isPaused {
-            lastDisplayTimestamp = 0
-            link.isPaused = false
-        }
+    private func requestCanvasRedraw(interactive: Bool = false) {
+        let decision = frameSchedulingPolicy.recordRedrawRequest(
+            interactive: interactive,
+            input: currentSchedulingInput()
+        )
+        applyFrameSchedulingDecision(decision)
     }
 
     private var isInteractionIdle: Bool {
@@ -571,8 +710,12 @@ final class CanvasNSView: NSView {
     }
 
     private func renderDisplayLinkFrame(targetTimestamp: CFTimeInterval) {
-        guard model.engineBridge.isAttached else { return }
-        if model.engineBridge.isPerformingBackgroundIO {
+        guard model.engineBridge.isAttached else {
+            displayLink?.isPaused = true
+            return
+        }
+        if !isCanvasVisibleForRendering {
+            displayLink?.isPaused = true
             return
         }
         if model.engineBridge.isDeviceLost || model.engineBridge.isPoisoned {
@@ -600,38 +743,29 @@ final class CanvasNSView: NSView {
 
         let now = CACurrentMediaTime()
         let pollInterval = model.isActivelyPainting ? (1.0 / 30.0) : (1.0 / 12.0)
-        let forceFinalPoll = idleFramesRemaining <= 2
+        let forceFinalPoll = frameSchedulingPolicy.idleFramesRemaining <= 1
         if forceFinalPoll || (now - lastTelemetryPollTime >= pollInterval) {
             lastTelemetryPollTime = now
-            let prevWater = model.telemetry.brushWaterRemaining
-            let prevPigment = model.telemetry.brushPigmentRemaining
+            let prevWater = model.latestTelemetry.brushWaterRemaining
+            let prevPigment = model.latestTelemetry.brushPigmentRemaining
             let snapshot = model.engineBridge.pollTelemetry()
             model.handlePolledTelemetry(snapshot)
             if isPointerInside && (
                 abs(snapshot.brushWaterRemaining - prevWater) > 0.005
                 || abs(snapshot.brushPigmentRemaining - prevPigment) > 0.005
             ) {
-                updateHoverCursorGeometry()
+                hoverCursorGeometryDirty = true
             }
         }
 
-        // Demand-driven power management: keep 120 Hz ProMotion running while painting,
-        // gesturing, simulating wet watercolor, or showing the live FPS HUD; pause cleanly
-        // to 0% GPU/CPU once the sheet is completely dry and settled.
-        let isCanvasActive = model.isActivelyPainting
-            || !isInteractionIdle
-            || model.engineBridge.hasQueuedStrokeSamples
-            || model.telemetry.activeTiles > 0
-            || model.telemetry.wetStatus != .dry
-            || model.showTelemetryHUD
-        if isCanvasActive {
-            idleFramesRemaining = 24
-        } else {
-            idleFramesRemaining -= 1
-            if idleFramesRemaining <= 0 {
-                displayLink?.isPaused = true
-            }
+        // Apply any coalesced hover/stylus cursor geometry rebuild at display-link cadence
+        // (60–120 Hz) rather than rebuilding CGPaths on every 240 Hz tablet event.
+        if hoverCursorGeometryDirty {
+            updateHoverCursorGeometry(forceImmediate: true)
         }
+
+        let decision = frameSchedulingPolicy.evaluateAfterFrame(input: currentSchedulingInput())
+        applyFrameSchedulingDecision(decision)
     }
 
     // MARK: - Coordinate & Tablet Normalization Helpers
@@ -814,18 +948,42 @@ final class CanvasNSView: NSView {
             spikeMitigator.reset()
         }
         interactionMode = .idle
+        model.brushSettings.isInteractiveBrushAdjustmentActive = false
         model.optionDragHUD = nil
-        if model.liveStylusPressure != 0.0 {
-            model.liveStylusPressure = 0.0
-        }
+        publishLiveStylusPressure(0.0, force: true)
         setMouseCoalescingDisabled(false)
         setActivelyPainting(false)
     }
 
+    private func publishLiveStylusPressure(_ pressure: Float, force: Bool = false) {
+        if !force {
+            guard model.isBrushDynamicsPopoverOpen else { return }
+            let now = CACurrentMediaTime()
+            guard (now - lastLivePressurePublishTime) >= Self.minLivePressurePublishInterval,
+                  abs(model.liveStylusPressure - pressure) > 0.005 else {
+                return
+            }
+            lastLivePressurePublishTime = now
+            model.liveStylusPressure = pressure
+            return
+        }
+        if model.liveStylusPressure != pressure {
+            lastLivePressurePublishTime = CACurrentMediaTime()
+            model.liveStylusPressure = pressure
+        }
+    }
+
     // MARK: - Hover Brush Ring, Reservoir Micro-Arcs & Fine Dot Cursor Overlay
+
+    private func invalidateHitTestCache() {
+        cachedHitTestTimestamp = -1
+    }
 
     private func setHoverCursorVisible(_ visible: Bool) {
         let shouldShow = visible && !isSpaceHeld && !isRHeld && !model.radialMenu.isOpen
+        if !shouldShow {
+            hoverCursorGeometryDirty = false
+        }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         cursorShadowLayer.isHidden = !shouldShow
@@ -839,27 +997,98 @@ final class CanvasNSView: NSView {
         CATransaction.commit()
     }
 
-    private func isUnobstructedCanvasPoint(windowLocation: CGPoint) -> Bool {
+    private func isUnobstructedCanvasPoint(windowLocation: CGPoint, forceFresh: Bool = false) -> Bool {
         guard let win = window, win.isKeyWindow, win.attachedSheet == nil else {
             return false
         }
         let pt = convert(windowLocation, from: nil)
         guard bounds.contains(pt) else { return false }
+
+        let now = CACurrentMediaTime()
+        if !forceFresh,
+           cachedHitTestTimestamp >= 0,
+           (now - cachedHitTestTimestamp) < Self.hitTestCacheMaxAge,
+           hypot(windowLocation.x - cachedHitTestLocation.x, windowLocation.y - cachedHitTestLocation.y)
+               < Self.hitTestCacheMaxDistance {
+            return cachedHitTestResult
+        }
+
+        var unobstructed = true
         if let contentView = win.contentView {
             let ptInSuper = contentView.superview?.convert(windowLocation, from: nil) ?? windowLocation
             if let hit = contentView.hitTest(ptInSuper) {
-                return hit === self || hit.isDescendant(of: self)
+                unobstructed = (hit === self || hit.isDescendant(of: self))
             }
         }
-        return true
+        cachedHitTestLocation = windowLocation
+        cachedHitTestTimestamp = now
+        cachedHitTestResult = unobstructed
+        return unobstructed
+    }
+
+    private func updateHoverCursorPositionFast(_ pos: CGPoint) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        cursorShadowLayer.position = pos
+        cursorRingLayer.position = pos
+        cursorShadowLayer.isHidden = false
+        cursorRingLayer.isHidden = false
+        if hasVisibleWaterArc {
+            waterArcShadowLayer.position = pos
+            waterArcLayer.position = pos
+            waterArcShadowLayer.isHidden = false
+            waterArcLayer.isHidden = false
+        }
+        if hasVisiblePigmentArc {
+            pigmentArcShadowLayer.position = pos
+            pigmentArcLayer.position = pos
+            pigmentArcShadowLayer.isHidden = false
+            pigmentArcLayer.isHidden = false
+        }
+        CATransaction.commit()
     }
 
     private func updateHoverCursor(viewPointAppKit: CGPoint) {
         lastHoverPointView = viewPointAppKit
-        updateHoverCursorGeometry()
+        // Coalesce full CGPath/tilt/arc geometry rebuilds to display-link cadence (or <=90 Hz when
+        // displayLink is paused on a dry idle canvas) while keeping layer position 1:1 responsive.
+        if lastCursorVisualKey != nil,
+           isPointerInside,
+           window?.isKeyWindow == true,
+           window?.attachedSheet == nil,
+           bounds.contains(viewPointAppKit),
+           !isSpaceHeld,
+           !isRHeld,
+           !model.radialMenu.isOpen {
+            switch interactionMode {
+            case .panning, .rotating, .radialGesture:
+                setHoverCursorVisible(false)
+                return
+            case .idle, .painting, .adjustingBrush:
+                break
+            }
+            if let link = displayLink, !link.isPaused {
+                updateHoverCursorPositionFast(viewPointAppKit)
+                hoverCursorGeometryDirty = true
+                return
+            }
+            let now = CACurrentMediaTime()
+            if (now - lastCursorGeometryRebuildTime) < Self.minIdleCursorRebuildInterval {
+                updateHoverCursorPositionFast(viewPointAppKit)
+                return
+            }
+        }
+        updateHoverCursorGeometry(forceImmediate: true)
     }
 
-    private func updateHoverCursorGeometry() {
+    private func updateHoverCursorGeometry(forceImmediate: Bool = true) {
+        if !forceImmediate, let link = displayLink, !link.isPaused {
+            hoverCursorGeometryDirty = true
+            return
+        }
+        hoverCursorGeometryDirty = false
+        lastCursorGeometryRebuildTime = CACurrentMediaTime()
+
         guard isPointerInside,
               window?.isKeyWindow == true,
               window?.attachedSheet == nil,
@@ -908,17 +1137,18 @@ final class CanvasNSView: NSView {
             && tool.medium == .watercolor
             && tool != .absorbentSponge
 
+        let liveTelemetry = model.latestTelemetry
         let waterFrac: CGFloat = showWetReservoirArcs
-            ? CGFloat(min(max(model.telemetry.brushWaterRemaining, 0.0), 1.0))
+            ? CGFloat(min(max(liveTelemetry.brushWaterRemaining, 0.0), 1.0))
             : 0.0
         let showPigmentArc = showWetReservoirArcs && tool.usesPigmentLoad && !model.activeRecipe.isCleanWater
         let pigmentFrac: CGFloat = showPigmentArc
-            ? CGFloat(min(max(model.telemetry.brushPigmentRemaining, 0.0), 1.0))
+            ? CGFloat(min(max(liveTelemetry.brushPigmentRemaining, 0.0), 1.0))
             : 0.0
 
-        let swatchRQ = showPigmentArc ? Int((model.telemetry.activeRecipeR * 255.0).rounded()) : 0
-        let swatchGQ = showPigmentArc ? Int((model.telemetry.activeRecipeG * 255.0).rounded()) : 0
-        let swatchBQ = showPigmentArc ? Int((model.telemetry.activeRecipeB * 255.0).rounded()) : 0
+        let swatchRQ = showPigmentArc ? Int((liveTelemetry.activeRecipeR * 255.0).rounded()) : 0
+        let swatchGQ = showPigmentArc ? Int((liveTelemetry.activeRecipeG * 255.0).rounded()) : 0
+        let swatchBQ = showPigmentArc ? Int((liveTelemetry.activeRecipeB * 255.0).rounded()) : 0
 
         let visualKey = HoverCursorVisualKey(
             cursorStyle: cursorStyle,
@@ -939,25 +1169,7 @@ final class CanvasNSView: NSView {
 
         // Zero-allocation fast path when only pointer `(x, y)` changed (99%+ of 240 Hz hover/drag events).
         if visualKey == lastCursorVisualKey {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            cursorShadowLayer.position = pos
-            cursorRingLayer.position = pos
-            cursorShadowLayer.isHidden = false
-            cursorRingLayer.isHidden = false
-            if hasVisibleWaterArc {
-                waterArcShadowLayer.position = pos
-                waterArcLayer.position = pos
-                waterArcShadowLayer.isHidden = false
-                waterArcLayer.isHidden = false
-            }
-            if hasVisiblePigmentArc {
-                pigmentArcShadowLayer.position = pos
-                pigmentArcLayer.position = pos
-                pigmentArcShadowLayer.isHidden = false
-                pigmentArcLayer.isHidden = false
-            }
-            CATransaction.commit()
+            updateHoverCursorPositionFast(pos)
             return
         }
 
@@ -1095,7 +1307,7 @@ final class CanvasNSView: NSView {
     // MARK: - AppKit Mouse, Tablet & Sidecar Events
 
     override func mouseEntered(with event: NSEvent) {
-        guard isUnobstructedCanvasPoint(windowLocation: event.locationInWindow) else {
+        guard isUnobstructedCanvasPoint(windowLocation: event.locationInWindow, forceFresh: true) else {
             isPointerInside = false
             setHoverCursorVisible(false)
             return
@@ -1107,6 +1319,7 @@ final class CanvasNSView: NSView {
 
     override func mouseExited(with event: NSEvent) {
         isPointerInside = false
+        invalidateHitTestCache()
         setHoverCursorVisible(false)
     }
 
@@ -1155,9 +1368,7 @@ final class CanvasNSView: NSView {
             isPointerInside = bounds.contains(pt)
             updateHoverCursor(viewPointAppKit: pt)
             let sample = buildStrokeSample(from: event, phase: .move, pointerKind: pointerKind)
-            if model.isBrushDynamicsPopoverOpen {
-                model.liveStylusPressure = sample.pressure
-            }
+            publishLiveStylusPressure(sample.pressure)
             enqueueIfNotDuplicate(sample)
         } else if isUnobstructedCanvasPoint(windowLocation: event.locationInWindow) {
             isPointerInside = true
@@ -1215,6 +1426,7 @@ final class CanvasNSView: NSView {
 
         // Spring-loaded `Option` + drag -> Live Brush Size (horizontal) & Water (vertical)
         if event.modifierFlags.contains(.option) {
+            model.brushSettings.isInteractiveBrushAdjustmentActive = true
             interactionMode = .adjustingBrush(
                 anchorYDown: screenYDown,
                 startSize: model.brushSize,
@@ -1249,7 +1461,7 @@ final class CanvasNSView: NSView {
 
         let sample = buildStrokeSample(from: event, phase: .down, pointerKind: pointerKind)
         if model.isBrushDynamicsPopoverOpen {
-            model.liveStylusPressure = sample.pressure
+            publishLiveStylusPressure(sample.pressure, force: true)
         }
         enqueueIfNotDuplicate(sample)
 
@@ -1308,9 +1520,7 @@ final class CanvasNSView: NSView {
 
         case .painting(let pointerKind):
             let sample = buildStrokeSample(from: event, phase: .move, pointerKind: pointerKind)
-            if model.isBrushDynamicsPopoverOpen {
-                model.liveStylusPressure = sample.pressure
-            }
+            publishLiveStylusPressure(sample.pressure)
             enqueueIfNotDuplicate(sample)
             let pt = convert(event.locationInWindow, from: nil)
             isPointerInside = bounds.contains(pt)
@@ -1321,10 +1531,9 @@ final class CanvasNSView: NSView {
     override func mouseUp(with event: NSEvent) {
         defer {
             interactionMode = .idle
+            model.brushSettings.isInteractiveBrushAdjustmentActive = false
             model.optionDragHUD = nil
-            if model.liveStylusPressure != 0.0 {
-                model.liveStylusPressure = 0.0
-            }
+            publishLiveStylusPressure(0.0, force: true)
             setMouseCoalescingDisabled(false)
             setActivelyPainting(false)
             if isSpaceHeld {
@@ -1334,8 +1543,8 @@ final class CanvasNSView: NSView {
             }
             let pt = convert(event.locationInWindow, from: nil)
             lastHoverPointView = pt
-            isPointerInside = isUnobstructedCanvasPoint(windowLocation: event.locationInWindow)
-            updateHoverCursorGeometry()
+            isPointerInside = isUnobstructedCanvasPoint(windowLocation: event.locationInWindow, forceFresh: true)
+            updateHoverCursorGeometry(forceImmediate: true)
         }
 
         if case .painting(let pointerKind) = interactionMode {
@@ -1426,6 +1635,7 @@ final class CanvasNSView: NSView {
     // MARK: - Trackpad & Mouse Navigation Gestures
 
     override func scrollWheel(with event: NSEvent) {
+        lastCameraGestureTimestamp = CACurrentMediaTime()
         let screenYDown = viewPointYDown(from: event)
 
         if event.modifierFlags.contains(.option) {
@@ -1453,12 +1663,14 @@ final class CanvasNSView: NSView {
     }
 
     override func magnify(with event: NSEvent) {
+        lastCameraGestureTimestamp = CACurrentMediaTime()
         let factor = exp(Double(event.magnification))
         let screenYDown = viewPointYDown(from: event)
         applyZoom(factor: factor, anchorScreenYDown: screenYDown)
     }
 
     override func rotate(with event: NSEvent) {
+        lastCameraGestureTimestamp = CACurrentMediaTime()
         if event.phase == .began {
             gestureUnSnappedRotation = model.camera.rotationRad
             rotationSnapEngaged = abs(model.camera.rotationRad) < 1e-4

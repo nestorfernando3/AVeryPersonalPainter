@@ -24,7 +24,7 @@ final class ReferencePanelController: NSObject, NSWindowDelegate {
         let targetPanel = ensurePanel(relativeTo: mainWindow)
         syncAppearanceAndLevel(on: targetPanel)
         if model.referenceImage == nil {
-            model.restoreSavedReferenceImageIfAvailable()
+            model.restoreSavedReferenceImageAsync()
         }
         // CRITICAL: `orderFront(nil)` — never `makeKeyAndOrderFront` — so keyboard shortcuts
         // and stylus focus stay anchored on the main studio canvas.
@@ -35,6 +35,7 @@ final class ReferencePanelController: NSObject, NSWindowDelegate {
     func close() {
         panel?.close()
         model.isReferenceWindowOpen = false
+        model.evictReferenceCachesOnPanelClose()
     }
 
     func updateTheme(_ theme: StudioThemeChoice) {
@@ -66,6 +67,7 @@ final class ReferencePanelController: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         model.isReferenceWindowOpen = false
+        model.evictReferenceCachesOnPanelClose()
     }
 
     private func ensurePanel(relativeTo mainWindow: NSWindow?) -> NSPanel {
@@ -305,11 +307,17 @@ struct ReferenceImageWindowView: View {
         .onAppear {
             model.isReferenceWindowOpen = true
             if model.referenceImage == nil {
-                model.restoreSavedReferenceImageIfAvailable()
+                model.restoreSavedReferenceImageAsync()
+            } else if model.referenceToneMode != .original {
+                model.prepareReferenceToneImageAsync(for: model.referenceToneMode)
             }
+        }
+        .onChange(of: model.referenceToneMode) { _, mode in
+            model.prepareReferenceToneImageAsync(for: mode)
         }
         .onDisappear {
             model.isReferenceWindowOpen = false
+            model.evictReferenceCachesOnPanelClose()
         }
     }
 
@@ -440,7 +448,10 @@ struct ReferenceImageWindowView: View {
                     // (ZERO glass tint, blur, or refraction over the reference photograph).
                     neutralGalleryBacking
 
-                    let cachedCG = model.displayReferenceCGImage(for: model.referenceToneMode)
+                    // Observe tone cache revision so off-main CoreImage tone renders swap in cleanly
+                    // without ever running CoreImage synchronously on `@MainActor` inside `body`.
+                    let _ = model.referenceToneCacheRevision
+                    let cachedCG = model.cachedDisplayReferenceCGImage(for: model.referenceToneMode)
                     let displaySize = cachedCG.map { CGSize(width: $0.width, height: $0.height) } ?? nsImage.size
                     let fittedRect = aspectFitRect(imageSize: displaySize, in: proxy.size)
 
@@ -838,14 +849,14 @@ struct ReferenceImageWindowView: View {
             panel.beginSheetModal(for: sheetWindow) { response in
                 guard response == .OK, let url = panel.url else { return }
                 Task { @MainActor in
-                    _ = targetModel.loadReferenceImage(from: url, persistBookmark: true)
+                    targetModel.loadReferenceImageAsync(from: url, persistBookmark: true)
                 }
             }
         } else {
             panel.begin { response in
                 guard response == .OK, let url = panel.url else { return }
                 Task { @MainActor in
-                    _ = targetModel.loadReferenceImage(from: url, persistBookmark: true)
+                    targetModel.loadReferenceImageAsync(from: url, persistBookmark: true)
                 }
             }
         }
@@ -867,7 +878,7 @@ struct ReferenceImageWindowView: View {
             }
             guard let url = resolvedURL else { return }
             Task { @MainActor in
-                _ = targetModel.loadReferenceImage(from: url, persistBookmark: true)
+                targetModel.loadReferenceImageAsync(from: url, persistBookmark: true)
             }
         }
         return true

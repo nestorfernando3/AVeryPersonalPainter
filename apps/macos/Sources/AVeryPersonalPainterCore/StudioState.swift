@@ -51,6 +51,22 @@ public final class StudioModel {
     @ObservationIgnored
     private var brushPreviewTask: Task<Void, Never>?
 
+    @ObservationIgnored
+    private var deferredBrushPreviewBatch: (tools: [ToolChoice], generation: UInt64)?
+
+    /// Monotonic mixing-tray dirty/rendered generations so unchanged state or a folded palette
+    /// skips redundant 1.8 MB GPU readbacks and `CGImage` allocations.
+    @ObservationIgnored
+    public private(set) var mixingTrayDirtyGeneration: UInt64 = 1
+
+    @ObservationIgnored
+    public private(set) var mixingTrayRenderedGeneration: UInt64 = 0
+
+    /// Always-fresh snapshot updated on every poll without invalidating SwiftUI observers when
+    /// only high-frequency metrics changed while the Telemetry HUD is hidden.
+    @ObservationIgnored
+    public private(set) var latestTelemetry: TelemetrySnapshot = TelemetrySnapshot()
+
     // MARK: - Palette, Pigments, Support, Layers, Camera & Telemetry State
 
     public var customPigments: [Int: PigmentMetadata] = [:]
@@ -126,6 +142,10 @@ public final class StudioModel {
     public var activeLayerIndex: Int = 0
     public var camera: ViewportCamera = ViewportCamera()
     public var telemetry: TelemetrySnapshot = TelemetrySnapshot()
+
+    /// Cached canvas pixel dimensions decoupled from 12–30 Hz `telemetry` updates so SwiftUI
+    /// views reading `activeCanvasSize` are not invalidated during strokes.
+    public private(set) var cachedCanvasSize: CGSize = .zero
 
     /// Discrete engine status properties decoupled from 12–30 Hz `fps`/`gpuFrameMs` telemetry polling.
     public var canUndo: Bool = false
@@ -223,7 +243,9 @@ public final class StudioModel {
         brushSettings.onToolSelected = { [weak self] tool in
             guard let self else { return }
             self.chrome.selectedGalleryCategory = tool.category
-            self.ensureBrushPreviewsLoaded(for: [tool])
+            if self.isBrushGalleryOpen {
+                self.ensureBrushPreviewsLoaded(for: [tool])
+            }
         }
         brushSettings.onToast = { [weak self] message, detail in
             self?.showToast(message: message, detail: detail)
@@ -238,13 +260,21 @@ public final class StudioModel {
             self?.onBrushVisualChanged?()
         }
         chrome.onShowTelemetryHUDEnabled = { [weak self] in
-            self?.engineBridge.onCanvasNeedsRedraw?()
+            // Poll fresh metrics once immediately when the HUD opens without forcing a 120 Hz
+            // displayLink wakeup on a dry idle canvas.
+            self?.refreshTelemetrySoon()
         }
         chrome.onBrushDynamicsPopoverClosed = { [weak self] in
             guard let self else { return }
             if self.brushSettings.liveStylusPressure != 0.0 {
                 self.brushSettings.liveStylusPressure = 0.0
             }
+        }
+        chrome.onStrokeEnded = { [weak self] in
+            self?.resumeDeferredBrushPreviewsIfNeeded()
+        }
+        chrome.onBrushGalleryClosed = { [weak self] in
+            self?.cancelPendingBrushPreviewWork()
         }
 
         referenceImageModel.onToast = { [weak self] message, detail in
@@ -373,6 +403,7 @@ public final class StudioModel {
         get { chrome.isActivelyPainting }
         set { chrome.isActivelyPainting = newValue }
     }
+    public var isChromeDimmedForStroke: Bool { chrome.isChromeDimmedForStroke }
     public var isPaletteOpen: Bool {
         get { chrome.isPaletteOpen }
         set { chrome.isPaletteOpen = newValue }
@@ -691,6 +722,10 @@ public final class StudioModel {
         referenceImageModel.loadReferenceImage(from: url, persistBookmark: persistBookmark)
     }
 
+    public func loadReferenceImageAsync(from url: URL, persistBookmark: Bool = true) {
+        referenceImageModel.loadReferenceImageAsync(from: url, persistBookmark: persistBookmark)
+    }
+
     public func loadReferenceImage(_ image: NSImage, sourceURL: URL? = nil, persistBookmark: Bool = false) {
         referenceImageModel.loadReferenceImage(image, sourceURL: sourceURL, persistBookmark: persistBookmark)
     }
@@ -701,6 +736,26 @@ public final class StudioModel {
 
     public func restoreSavedReferenceImageIfAvailable() {
         referenceImageModel.restoreSavedReferenceImageIfAvailable()
+    }
+
+    public func restoreSavedReferenceImageAsync() {
+        referenceImageModel.restoreSavedReferenceImageAsync()
+    }
+
+    public func evictReferenceCachesOnPanelClose() {
+        referenceImageModel.evictDisplayCachesOnPanelClose()
+    }
+
+    public var referenceToneCacheRevision: UInt64 {
+        referenceImageModel.toneCacheRevision
+    }
+
+    public func cachedDisplayReferenceCGImage(for mode: ReferenceToneMode) -> CGImage? {
+        referenceImageModel.cachedDisplayReferenceCGImage(for: mode)
+    }
+
+    public func prepareReferenceToneImageAsync(for mode: ReferenceToneMode) {
+        referenceImageModel.prepareDisplayReferenceCGImageAsync(for: mode)
     }
 
     public func displayReferenceCGImage(for mode: ReferenceToneMode) -> CGImage? {
@@ -724,8 +779,8 @@ public final class StudioModel {
     // MARK: - Derived Properties
 
     public var activeCanvasSize: CGSize {
-        if telemetry.canvasWidth > 0 && telemetry.canvasHeight > 0 {
-            return CGSize(width: CGFloat(telemetry.canvasWidth), height: CGFloat(telemetry.canvasHeight))
+        if cachedCanvasSize.width > 0 && cachedCanvasSize.height > 0 {
+            return cachedCanvasSize
         }
         return canvasPreset.pixelSize
     }
@@ -813,9 +868,11 @@ public final class StudioModel {
     /// Invoked immediately after `CanvasNSView` attaches the Rust Metal engine and syncs config.
     public func handleEngineAttached() {
         documentController.handleEngineAttached()
-        ensureBrushPreviewsLoaded(for: [selectedTool] + favoriteTools)
-        if referenceImage == nil {
-            restoreSavedReferenceImageIfAvailable()
+        if isBrushGalleryOpen {
+            ensureBrushPreviewsLoaded(for: selectedGalleryCategory.tools)
+        }
+        if referenceImageModel.isReferenceWindowOpen && referenceImage == nil {
+            restoreSavedReferenceImageAsync()
         }
     }
 
@@ -847,14 +904,35 @@ public final class StudioModel {
 
     public func prepareForCleanTermination() {
         brushSettings.flushPendingToolMemoryPersistence()
-        brushPreviewTask?.cancel()
-        brushPreviewTask = nil
+        cancelPendingBrushPreviewWork()
         chrome.cancelPendingTasks()
         referenceImageModel.stopAccessingSecurityScopedResource()
         documentController.prepareForCleanTermination()
     }
 
     // MARK: - Brush Previews & Quick Controls
+
+    private func cancelPendingBrushPreviewWork() {
+        brushPreviewTask?.cancel()
+        brushPreviewTask = nil
+        deferredBrushPreviewBatch = nil
+    }
+
+    private func resumeDeferredBrushPreviewsIfNeeded() {
+        guard !isActivelyPainting,
+              isBrushGalleryOpen,
+              engineBridge.isAttached,
+              let deferred = deferredBrushPreviewBatch else {
+            return
+        }
+        deferredBrushPreviewBatch = nil
+        guard deferred.generation == brushPreviewGeneration else { return }
+        scheduleBrushPreviewBatch(
+            tools: deferred.tools,
+            generation: deferred.generation,
+            debounceMilliseconds: 0
+        )
+    }
 
     public func ensureBrushPreviewsLoaded(for tools: [ToolChoice]? = nil) {
         guard engineBridge.isAttached else { return }
@@ -870,13 +948,12 @@ public final class StudioModel {
 
     public func invalidateBrushPreviews(debounceMilliseconds: UInt64 = 140) {
         brushPreviewGeneration &+= 1
-        guard engineBridge.isAttached else { return }
+        cancelPendingBrushPreviewWork()
+        guard engineBridge.isAttached, isBrushGalleryOpen else { return }
 
         var priorityTools: [ToolChoice] = [selectedTool]
-        if isBrushGalleryOpen {
-            for tool in selectedGalleryCategory.tools where !priorityTools.contains(tool) {
-                priorityTools.append(tool)
-            }
+        for tool in selectedGalleryCategory.tools where !priorityTools.contains(tool) {
+            priorityTools.append(tool)
         }
         scheduleBrushPreviewBatch(
             tools: priorityTools,
@@ -891,21 +968,40 @@ public final class StudioModel {
         debounceMilliseconds: UInt64
     ) {
         brushPreviewTask?.cancel()
+        brushPreviewTask = nil
+        if isActivelyPainting {
+            deferredBrushPreviewBatch = (tools: tools, generation: generation)
+            return
+        }
+        deferredBrushPreviewBatch = nil
         brushPreviewTask = Task { [weak self] in
             if debounceMilliseconds > 0 {
                 try? await Task.sleep(for: .milliseconds(debounceMilliseconds))
             }
-            for tool in tools {
+            for idx in tools.indices {
                 guard !Task.isCancelled, let self else { return }
                 guard self.engineBridge.isAttached, self.brushPreviewGeneration == generation else { return }
 
-                while self.isActivelyPainting {
-                    try? await Task.sleep(for: .milliseconds(32))
-                    guard !Task.isCancelled, self.brushPreviewGeneration == generation else { return }
+                // Event-driven deferral: park remaining tools instead of polling `Task.sleep(32ms)`.
+                // `chrome.onStrokeEnded` resumes the batch immediately on pen-up.
+                if self.isActivelyPainting {
+                    self.deferredBrushPreviewBatch = (
+                        tools: Array(tools[idx...]),
+                        generation: generation
+                    )
+                    return
                 }
 
+                let tool = tools[idx]
                 await Task.yield()
                 guard !Task.isCancelled, self.brushPreviewGeneration == generation else { return }
+                if self.isActivelyPainting {
+                    self.deferredBrushPreviewBatch = (
+                        tools: Array(tools[idx...]),
+                        generation: generation
+                    )
+                    return
+                }
                 if self.brushPreviewRenderedGeneration[tool] == generation && self.brushPreviews[tool] != nil {
                     continue
                 }
@@ -1234,6 +1330,7 @@ public final class StudioModel {
             applyRecipe(single, customSwatch: pigmentMetadata(forSlot: slot)?.swatchColor)
         }
         markDocumentDirty()
+        markMixingTrayDirty()
         refreshMixingTrayImage()
         refreshTelemetrySoon()
 
@@ -1446,10 +1543,12 @@ public final class StudioModel {
                 }
             }
             markDocumentDirty()
+            markMixingTrayDirty()
             refreshMixingTrayImage()
 
         case .waterDropper, .cleanWipe:
             markDocumentDirty()
+            markMixingTrayDirty()
             refreshMixingTrayImage()
 
         case .sampleOnly:
@@ -1479,13 +1578,25 @@ public final class StudioModel {
     public func clearMixingTray() {
         engineBridge.clearMixingTray()
         markDocumentDirty()
+        markMixingTrayDirty()
         refreshMixingTrayImage()
         showToast(message: StudioL10n.string("Mesa de mezcla limpia"), detail: nil)
     }
 
-    public func refreshMixingTrayImage() {
+    public func markMixingTrayDirty() {
+        mixingTrayDirtyGeneration &+= 1
+    }
+
+    public func refreshMixingTrayImage(force: Bool = false) {
+        if !force {
+            guard isPaletteUnfolded else { return }
+            if mixingTrayImage != nil && mixingTrayRenderedGeneration == mixingTrayDirtyGeneration {
+                return
+            }
+        }
         if let image = engineBridge.renderMixingTrayImage() {
             mixingTrayImage = image
+            mixingTrayRenderedGeneration = mixingTrayDirtyGeneration
             mixingTrayRevision += 1
         }
     }
@@ -1875,6 +1986,7 @@ public final class StudioModel {
         if engineBridge.undo() {
             markDocumentDirty()
             refreshLayersFromEngine()
+            markMixingTrayDirty()
             refreshMixingTrayImage()
             showToast(message: StudioL10n.string("Deshecho"), detail: nil)
         }
@@ -1884,6 +1996,7 @@ public final class StudioModel {
         if engineBridge.redo() {
             markDocumentDirty()
             refreshLayersFromEngine()
+            markMixingTrayDirty()
             refreshMixingTrayImage()
             showToast(message: StudioL10n.string("Rehecho"), detail: nil)
         }
@@ -1915,7 +2028,14 @@ public final class StudioModel {
 
     private func syncDocumentStateAfterLoad() {
         let t = engineBridge.pollTelemetry()
+        latestTelemetry = t
         telemetry = t
+        if t.canvasWidth > 0 && t.canvasHeight > 0 {
+            let nextSize = CGSize(width: CGFloat(t.canvasWidth), height: CGFloat(t.canvasHeight))
+            if cachedCanvasSize != nextSize {
+                cachedCanvasSize = nextSize
+            }
+        }
         if let matched = CanvasPresetChoice.matchingDimensions(width: t.canvasWidth, height: t.canvasHeight) {
             documentController.setCanvasPresetFromEngineSync(matched)
         }
@@ -1929,6 +2049,7 @@ public final class StudioModel {
         hasCustomSampledSwatch = false
         resetCamera()
         refreshLayersFromEngine()
+        markMixingTrayDirty()
         refreshMixingTrayImage()
         invalidateBrushPreviews()
         onBrushVisualChanged?()
@@ -1940,8 +2061,10 @@ public final class StudioModel {
         supportKind = support
         supportWarmth = warmth
         documentController.completeNewDocumentCreation(preset: preset)
+        cachedCanvasSize = preset.pixelSize
         resetCamera()
         refreshLayersFromEngine()
+        markMixingTrayDirty()
         refreshMixingTrayImage()
         invalidateBrushPreviews()
         onBrushVisualChanged?()
@@ -1960,6 +2083,18 @@ public final class StudioModel {
     }
 
     public func handlePolledTelemetry(_ snapshot: TelemetrySnapshot) {
+        latestTelemetry = snapshot
+
+        if snapshot.canvasWidth > 0 && snapshot.canvasHeight > 0 {
+            let nextCanvasSize = CGSize(
+                width: CGFloat(snapshot.canvasWidth),
+                height: CGFloat(snapshot.canvasHeight)
+            )
+            if cachedCanvasSize != nextCanvasSize {
+                cachedCanvasSize = nextCanvasSize
+            }
+        }
+
         let layerMetaChanged = snapshot.layerCount != telemetryLayerCount
             || snapshot.activeLayerIndex != telemetry.activeLayerIndex
             || snapshot.wetStatus != wetStatus
@@ -1978,6 +2113,10 @@ public final class StudioModel {
             telemetryActiveRecipeB = snapshot.activeRecipeB
         }
 
+        // When the Telemetry HUD is hidden, ignore tiny `<0.01` brush reservoir fluctuations so
+        // `@Observable` `telemetry` doesn't invalidate SwiftUI readers at 30 Hz during strokes
+        // (`CanvasNSView` reads `latestTelemetry` directly for smooth cursor arcs).
+        let reservoirThreshold: Float = showTelemetryHUD ? 0.002 : 0.01
         let functionalTelemetryChanged = layerMetaChanged
             || snapshot.canUndo != telemetry.canUndo
             || snapshot.canRedo != telemetry.canRedo
@@ -1985,8 +2124,8 @@ public final class StudioModel {
             || snapshot.redoSteps != telemetry.redoSteps
             || snapshot.canvasWidth != telemetry.canvasWidth
             || snapshot.canvasHeight != telemetry.canvasHeight
-            || abs(snapshot.brushWaterRemaining - telemetry.brushWaterRemaining) > 0.002
-            || abs(snapshot.brushPigmentRemaining - telemetry.brushPigmentRemaining) > 0.002
+            || abs(snapshot.brushWaterRemaining - telemetry.brushWaterRemaining) > reservoirThreshold
+            || abs(snapshot.brushPigmentRemaining - telemetry.brushPigmentRemaining) > reservoirThreshold
             || abs(snapshot.activeRecipeR - telemetry.activeRecipeR) > 1e-4
             || abs(snapshot.activeRecipeG - telemetry.activeRecipeG) > 1e-4
             || abs(snapshot.activeRecipeB - telemetry.activeRecipeB) > 1e-4
@@ -2023,6 +2162,7 @@ public final class StudioModel {
         engineBridge.setViewportSafeInsets(camera.safeInsets)
         engineBridge.setViewport(camera)
         refreshLayersFromEngine()
+        markMixingTrayDirty()
         refreshMixingTrayImage()
         onThemeChanged?(studioTheme)
     }
