@@ -34,14 +34,8 @@ struct BrushDynamicsPopoverView: View {
     }
 
     var body: some View {
-        ViewThatFits(in: .vertical) {
+        AdaptiveVerticalScrollContainer(maxHeight: 420) {
             popoverContent
-                .fixedSize(horizontal: false, vertical: true)
-
-            ScrollView(.vertical, showsIndicators: false) {
-                popoverContent
-            }
-            .frame(maxHeight: 420)
         }
         .frame(width: 300)
         .frame(maxHeight: 420)

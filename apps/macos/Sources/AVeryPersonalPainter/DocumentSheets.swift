@@ -882,15 +882,18 @@ struct AboutView: View {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.0-beta.1"
     }
 
-    private var licenseText: String {
+    private static let cachedLicenseText: String = {
         loadBundledText(named: "LICENSE")
             ?? "Licensed under the Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0)."
-    }
+    }()
 
-    private var noticeText: String {
+    private static let cachedNoticeText: String = {
         loadBundledText(named: "NOTICE")
             ?? StudioL10n.string("AVeryPersonalPainter — Estudio pictórico nativo bajo licencia Apache-2.0.")
-    }
+    }()
+
+    private var licenseText: String { Self.cachedLicenseText }
+    private var noticeText: String { Self.cachedNoticeText }
 
     var body: some View {
         ZStack {
@@ -1018,7 +1021,7 @@ struct AboutView: View {
         .preferredColorScheme(model.studioTheme.colorScheme)
     }
 
-    private func loadBundledText(named resourceName: String) -> String? {
+    private static func loadBundledText(named resourceName: String) -> String? {
         if let url = Bundle.main.url(forResource: resourceName, withExtension: nil),
            let text = try? String(contentsOf: url, encoding: .utf8) {
             return text

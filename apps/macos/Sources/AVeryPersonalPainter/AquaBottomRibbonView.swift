@@ -2,11 +2,6 @@ import AVeryPersonalPainterCore
 import AppKit
 import SwiftUI
 
-@MainActor
-private final class AquaRibbonHoverState: ObservableObject {
-    @Published var hoveredID: String?
-}
-
 /// Reference box tracking active S/M/L tier crossings during horizontal sphere scrub for crisp haptics.
 @MainActor
 private final class RibbonScrubTierTracker {
@@ -26,7 +21,6 @@ struct AquaBottomRibbonView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var strokeNamespace
     @GestureState private var isScrubbingSize: Bool = false
-    @StateObject private var hoverState = AquaRibbonHoverState()
 
     private var _rinsePulseCount = SwiftUI.State<Int>(initialValue: 0)
     private var _rinseRippleVisible = SwiftUI.State<Bool>(initialValue: false)
@@ -91,9 +85,8 @@ struct AquaBottomRibbonView: View {
         .frame(height: 60)
         .liquidGlassOrganicRibbon(interactive: false)
         .overlay(OrganicRibbonMicroDroplets())
-        .opacity(model.isActivelyPainting ? 0.22 : 1.0)
-        .allowsHitTesting(!model.isActivelyPainting)
-        .animation(reduceMotion ? nil : LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
+        .opacity(model.isChromeDimmedForStroke ? 0.22 : 1.0)
+        .animation(reduceMotion ? nil : LiquidGlassMotion.strokeDim, value: model.isChromeDimmedForStroke)
     }
 
     // MARK: - Left Cluster: 3 Graduated 3D Mercury-Crystal Size Spheres
@@ -173,41 +166,16 @@ struct AquaBottomRibbonView: View {
         activeTier: Int,
         label: String
     ) -> some View {
-        let sphereID = "sizeSphere-\(tier)"
-        let isActive = activeTier == tier
-        let isHovered = hoverState.hoveredID == sphereID
-        let microSwell: CGFloat = if reduceMotion {
-            1.0
-        } else if isScrubbingSize {
-            isActive ? 1.07 : 1.02
-        } else if isHovered {
-            1.05
-        } else {
-            1.0
+        AquaSizeSphereCell(
+            diameter: diameter,
+            targetWidth: targetWidth,
+            isActive: activeTier == tier,
+            isScrubbingSize: isScrubbingSize,
+            label: label
+        ) {
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+            model.selectBrushSizeTier(tier)
         }
-
-        return AquaGlassSizeSphere(diameter: diameter, isActive: isActive)
-            .scaleEffect(microSwell)
-            .animation(
-                reduceMotion ? .none : (isScrubbingSize ? LiquidGlassMotion.sliderSwell : LiquidGlassMotion.hoverEase),
-                value: microSwell
-            )
-            .frame(width: targetWidth, height: 44)
-            .contentShape(Rectangle())
-            .onHover { hovering in
-                if hovering {
-                    hoverState.hoveredID = sphereID
-                } else if hoverState.hoveredID == sphereID {
-                    hoverState.hoveredID = nil
-                }
-            }
-            .accessibilityElement()
-            .accessibilityLabel(label)
-            .accessibilityAddTraits(isActive ? [.isButton, .isSelected] : .isButton)
-            .accessibilityAction {
-                NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
-                model.selectBrushSizeTier(tier)
-            }
     }
 
     private var scrubSizeBadge: some View {
@@ -367,10 +335,131 @@ struct AquaBottomRibbonView: View {
         action: @escaping () -> Void,
         @ViewBuilder icon: @escaping (Bool) -> Icon
     ) -> some View {
-        let isHovered = hoverState.hoveredID == id
+        AquaRibbonIconButton(
+            width: width,
+            isActive: isActive,
+            usesMatchedStrokeCushion: usesMatchedStrokeCushion,
+            strokeNamespace: strokeNamespace,
+            help: help,
+            accessibilityLabel: accessibilityLabel,
+            action: action,
+            icon: icon
+        )
+    }
+
+    /// Triggers an expanding crystalline cyan meniscus ripple + gentle buoyant tumbler bounce
+    /// on Water Tumbler rinse (`W`), cleanly respecting `accessibilityReduceMotion`.
+    private func triggerWaterRinsePulse() {
+        guard !reduceMotion else {
+            rinseRippleVisible = false
+            rinseRippleExpanded = false
+            rinseGlassBouncing = false
+            return
+        }
+        let generation = rinsePulseCount &+ 1
+        rinsePulseCount = generation
+
+        rinseRippleExpanded = false
+        rinseRippleVisible = true
+        rinseGlassBouncing = false
+
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(16))
+            guard !Task.isCancelled, rinsePulseCount == generation else { return }
+
+            withAnimation(.easeOut(duration: 0.44)) {
+                rinseRippleExpanded = true
+            }
+            withAnimation(.spring(response: 0.22, dampingFraction: 0.56)) {
+                rinseGlassBouncing = true
+            }
+
+            try? await Task.sleep(for: .milliseconds(140))
+            guard !Task.isCancelled, rinsePulseCount == generation else { return }
+            withAnimation(LiquidGlassMotion.pressSpring) {
+                rinseGlassBouncing = false
+            }
+
+            try? await Task.sleep(for: .milliseconds(320))
+            guard !Task.isCancelled, rinsePulseCount == generation else { return }
+            rinseRippleVisible = false
+            rinseRippleExpanded = false
+        }
+    }
+}
+
+// MARK: - Isolated Per-Item Hover Leaves (Zero Sibling Canvas Re-Evaluations)
+
+private struct AquaSizeSphereCell: View {
+    let diameter: CGFloat
+    let targetWidth: CGFloat
+    let isActive: Bool
+    let isScrubbingSize: Bool
+    let label: String
+    let selectAction: () -> Void
+
+    private var _isHovered = SwiftUI.State<Bool>(initialValue: false)
+    private var isHovered: Bool {
+        get { _isHovered.wrappedValue }
+        nonmutating set { _isHovered.wrappedValue = newValue }
+    }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let microSwell: CGFloat = if reduceMotion {
+            1.0
+        } else if isScrubbingSize {
+            isActive ? 1.07 : 1.02
+        } else if isHovered {
+            1.05
+        } else {
+            1.0
+        }
+
+        AquaGlassSizeSphere(diameter: diameter, isActive: isActive)
+            .scaleEffect(microSwell)
+            .animation(
+                reduceMotion ? .none : (isScrubbingSize ? LiquidGlassMotion.sliderSwell : LiquidGlassMotion.hoverEase),
+                value: microSwell
+            )
+            .frame(width: targetWidth, height: 44)
+            .contentShape(Rectangle())
+            .onHover { hovering in
+                if isHovered != hovering {
+                    isHovered = hovering
+                }
+            }
+            .accessibilityElement()
+            .accessibilityLabel(label)
+            .accessibilityAddTraits(isActive ? [.isButton, .isSelected] : .isButton)
+            .accessibilityAction {
+                selectAction()
+            }
+    }
+}
+
+private struct AquaRibbonIconButton<Icon: View>: View {
+    let width: CGFloat
+    let isActive: Bool
+    let usesMatchedStrokeCushion: Bool
+    let strokeNamespace: Namespace.ID
+    let help: String
+    let accessibilityLabel: String
+    let action: () -> Void
+    @ViewBuilder let icon: (Bool) -> Icon
+
+    private var _isHovered = SwiftUI.State<Bool>(initialValue: false)
+    private var isHovered: Bool {
+        get { _isHovered.wrappedValue }
+        nonmutating set { _isHovered.wrappedValue = newValue }
+    }
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
         let dark = colorScheme == .dark
 
-        return Button {
+        Button {
             NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
             if usesMatchedStrokeCushion && !reduceMotion {
                 withAnimation(LiquidGlassMotion.lensSpring) {
@@ -381,8 +470,6 @@ struct AquaBottomRibbonView: View {
             }
         } label: {
             ZStack {
-                // Whisper-soft luminous aqua-crystal active cushion (gliding via matchedGeometryEffect
-                // across the 3 calligraphic stroke icons; zero boxy borders)
                 if isActive {
                     if usesMatchedStrokeCushion {
                         softAquaCrystalCushion(width: width, dark: dark)
@@ -393,7 +480,6 @@ struct AquaBottomRibbonView: View {
                     }
                 }
 
-                // Delicate whisper-soft liquid glass hover shimmer on pointer-over
                 if isHovered {
                     Capsule(style: .continuous)
                         .fill(
@@ -425,10 +511,8 @@ struct AquaBottomRibbonView: View {
         }
         .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.91))
         .onHover { hovering in
-            if hovering {
-                hoverState.hoveredID = id
-            } else if hoverState.hoveredID == id {
-                hoverState.hoveredID = nil
+            if isHovered != hovering {
+                isHovered = hovering
             }
         }
         .help(help)
@@ -482,45 +566,5 @@ struct AquaBottomRibbonView: View {
                 .blur(radius: 0.9)
         }
         .allowsHitTesting(false)
-    }
-
-    /// Triggers an expanding crystalline cyan meniscus ripple + gentle buoyant tumbler bounce
-    /// on Water Tumbler rinse (`W`), cleanly respecting `accessibilityReduceMotion`.
-    private func triggerWaterRinsePulse() {
-        guard !reduceMotion else {
-            rinseRippleVisible = false
-            rinseRippleExpanded = false
-            rinseGlassBouncing = false
-            return
-        }
-        let generation = rinsePulseCount &+ 1
-        rinsePulseCount = generation
-
-        rinseRippleExpanded = false
-        rinseRippleVisible = true
-        rinseGlassBouncing = false
-
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(16))
-            guard !Task.isCancelled, rinsePulseCount == generation else { return }
-
-            withAnimation(.easeOut(duration: 0.44)) {
-                rinseRippleExpanded = true
-            }
-            withAnimation(.spring(response: 0.22, dampingFraction: 0.56)) {
-                rinseGlassBouncing = true
-            }
-
-            try? await Task.sleep(for: .milliseconds(140))
-            guard !Task.isCancelled, rinsePulseCount == generation else { return }
-            withAnimation(LiquidGlassMotion.pressSpring) {
-                rinseGlassBouncing = false
-            }
-
-            try? await Task.sleep(for: .milliseconds(320))
-            guard !Task.isCancelled, rinsePulseCount == generation else { return }
-            rinseRippleVisible = false
-            rinseRippleExpanded = false
-        }
     }
 }

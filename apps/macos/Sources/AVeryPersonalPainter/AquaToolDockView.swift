@@ -2,11 +2,6 @@ import AVeryPersonalPainterCore
 import AppKit
 import SwiftUI
 
-@MainActor
-private final class AquaDockHoverState: ObservableObject {
-    @Published var hoveredID: String?
-}
-
 /// Plush floating vertical 3D crystal Liquid Glass tool tube (`width: 60 pt`) positioned along the
 /// canvas margin (LEFT by default for right-handed artists, cleanly mirrored to RIGHT for left-handed).
 /// Houses 11 large (`27 pt`) glossy 3D aqua-crystal instrument icons matching the AQUA • Atelier studio.
@@ -18,7 +13,6 @@ struct AquaToolDockView: View {
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var dockNamespace
-    @StateObject private var hoverState = AquaDockHoverState()
 
     private var isToolModified: Bool {
         model.isToolModifiedFromDefault(model.selectedTool)
@@ -196,9 +190,8 @@ struct AquaToolDockView: View {
             reduceMotion ? nil : LiquidGlassMotion.lensSpring,
             value: activeDockToolID
         )
-        .opacity(model.isActivelyPainting ? 0.22 : 1.0)
-        .allowsHitTesting(!model.isActivelyPainting)
-        .animation(reduceMotion ? nil : LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
+        .opacity(model.isChromeDimmedForStroke ? 0.22 : 1.0)
+        .animation(reduceMotion ? nil : LiquidGlassMotion.strokeDim, value: model.isChromeDimmedForStroke)
     }
 
     // MARK: - Subviews
@@ -253,86 +246,17 @@ struct AquaToolDockView: View {
         action: @escaping () -> Void,
         @ViewBuilder icon: @escaping (Bool) -> Icon
     ) -> some View {
-        let isHovered = hoverState.hoveredID == id
-        let shouldShowMatchedLens = usesMatchedDockLens && activeDockToolID == id
-        let shouldShowIndependentLens = !usesMatchedDockLens && isActive
-
-        return Button {
-            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
-            if usesMatchedDockLens && !reduceMotion {
-                withAnimation(LiquidGlassMotion.lensSpring) {
-                    action()
-                }
-            } else {
-                action()
-            }
-        } label: {
-            ZStack {
-                if shouldShowMatchedLens {
-                    activeCrystalDropletLens
-                        .matchedGeometryEffect(id: "aquaActiveDockLens", in: dockNamespace)
-                        .transition(reduceMotion ? .opacity : .scale(scale: 0.84).combined(with: .opacity))
-                } else if shouldShowIndependentLens {
-                    activeCrystalDropletLens
-                        .transition(reduceMotion ? .opacity : .scale(scale: 0.84).combined(with: .opacity))
-                } else if isHovered {
-                    Circle()
-                        .fill(
-                            colorScheme == .dark
-                                ? Color.white.opacity(0.11)
-                                : Color.white.opacity(0.48)
-                        )
-                        .overlay(
-                            Circle()
-                                .strokeBorder(
-                                    colorScheme == .dark
-                                        ? Color.white.opacity(0.22)
-                                        : Color.white.opacity(0.88),
-                                    lineWidth: 0.8
-                                )
-                        )
-                        .frame(width: 42, height: 42)
-                }
-
-                icon(isActive)
-                    .scaleEffect(isHovered && !isActive && !reduceMotion ? 1.06 : 1.0)
-                    .animation(
-                        reduceMotion ? .none : LiquidGlassMotion.hoverEase,
-                        value: isHovered && !isActive
-                    )
-            }
-            .frame(width: 42, height: 42)
-            .contentShape(Circle())
-            .animation(
-                reduceMotion ? nil : LiquidGlassMotion.lensSpring,
-                value: shouldShowIndependentLens
-            )
-            .animation(
-                reduceMotion ? nil : LiquidGlassMotion.hoverEase,
-                value: isHovered
-            )
-        }
-        .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.91))
-        .onHover { hovering in
-            if hovering {
-                hoverState.hoveredID = id
-            } else if hoverState.hoveredID == id {
-                hoverState.hoveredID = nil
-            }
-        }
-        .help(help)
-        .accessibilityLabel(accessibilityLabel)
-        .accessibilityAddTraits(isActive ? .isSelected : [])
-    }
-
-    private var activeCrystalDropletLens: some View {
-        Circle()
-            .fill(Color.clear)
-            .frame(width: 42, height: 42)
-            .liquidGlassLens(
-                in: Circle(),
-                tint: AtelierPalette.ceruleanWet.opacity(colorScheme == .dark ? 0.34 : 0.24)
-            )
+        AquaDockItemButton(
+            isActive: isActive,
+            shouldShowMatchedLens: usesMatchedDockLens && activeDockToolID == id,
+            shouldShowIndependentLens: !usesMatchedDockLens && isActive,
+            usesMatchedDockLens: usesMatchedDockLens,
+            dockNamespace: dockNamespace,
+            help: help,
+            accessibilityLabel: accessibilityLabel,
+            action: action,
+            icon: icon
+        )
     }
 
     /// Lush curved outer-edge skylight highlight + thick blown-crystal vertical Fresnel bevel along
@@ -429,5 +353,146 @@ struct AquaToolDockView: View {
 
     private func isToolActive(_ tool: ToolChoice) -> Bool {
         model.selectedTool == tool && !model.stylusEraserActive
+    }
+}
+
+/// Isolated dock button leaf holding its own hover `@State` so moving the pointer across the 11
+/// tools only updates the hovered item instead of re-evaluating all sibling `AquaDockIcon` canvases.
+private struct AquaDockItemButton<Icon: View>: View {
+    let isActive: Bool
+    let shouldShowMatchedLens: Bool
+    let shouldShowIndependentLens: Bool
+    let usesMatchedDockLens: Bool
+    let dockNamespace: Namespace.ID
+    let help: String
+    let accessibilityLabel: String
+    let action: () -> Void
+    @ViewBuilder let icon: (Bool) -> Icon
+
+    private var _isHovered = SwiftUI.State<Bool>(initialValue: false)
+    private var isHovered: Bool {
+        get { _isHovered.wrappedValue }
+        nonmutating set { _isHovered.wrappedValue = newValue }
+    }
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Button {
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+            if usesMatchedDockLens && !reduceMotion {
+                withAnimation(LiquidGlassMotion.lensSpring) {
+                    action()
+                }
+            } else {
+                action()
+            }
+        } label: {
+            ZStack {
+                if shouldShowMatchedLens {
+                    activeCrystalDropletLens
+                        .matchedGeometryEffect(id: "aquaActiveDockLens", in: dockNamespace)
+                        .transition(reduceMotion ? .opacity : .scale(scale: 0.84).combined(with: .opacity))
+                } else if shouldShowIndependentLens {
+                    activeCrystalDropletLens
+                        .transition(reduceMotion ? .opacity : .scale(scale: 0.84).combined(with: .opacity))
+                } else if isHovered {
+                    Circle()
+                        .fill(
+                            colorScheme == .dark
+                                ? Color.white.opacity(0.11)
+                                : Color.white.opacity(0.48)
+                        )
+                        .overlay(
+                            Circle()
+                                .strokeBorder(
+                                    colorScheme == .dark
+                                        ? Color.white.opacity(0.22)
+                                        : Color.white.opacity(0.88),
+                                    lineWidth: 0.8
+                                )
+                        )
+                        .frame(width: 42, height: 42)
+                }
+
+                icon(isActive)
+                    .scaleEffect(isHovered && !isActive && !reduceMotion ? 1.06 : 1.0)
+                    .animation(
+                        reduceMotion ? .none : LiquidGlassMotion.hoverEase,
+                        value: isHovered && !isActive
+                    )
+            }
+            .frame(width: 42, height: 42)
+            .contentShape(Circle())
+            .animation(
+                reduceMotion ? nil : LiquidGlassMotion.lensSpring,
+                value: shouldShowIndependentLens
+            )
+            .animation(
+                reduceMotion ? nil : LiquidGlassMotion.hoverEase,
+                value: isHovered
+            )
+        }
+        .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.91))
+        .onHover { hovering in
+            if isHovered != hovering {
+                isHovered = hovering
+            }
+        }
+        .help(help)
+        .accessibilityLabel(accessibilityLabel)
+        .accessibilityAddTraits(isActive ? .isSelected : [])
+    }
+
+    /// Lightweight specular crystal droplet highlight inside the glass dock capsule (avoids nested
+    /// `.glassEffect` inside `.liquidGlassCapsule`).
+    private var activeCrystalDropletLens: some View {
+        let dark = colorScheme == .dark
+        return Circle()
+            .fill(
+                RadialGradient(
+                    colors: dark
+                        ? [
+                            Color.white.opacity(0.26),
+                            AtelierPalette.ceruleanWet.opacity(0.36),
+                            LiquidGlassTokens.aquaCeruleanLight.opacity(0.14),
+                        ]
+                        : [
+                            Color.white.opacity(0.88),
+                            LiquidGlassTokens.aquaCeruleanLight.opacity(0.42),
+                            AtelierPalette.ceruleanWet.opacity(0.22),
+                        ],
+                    center: UnitPoint(x: 0.36, y: 0.28),
+                    startRadius: 2,
+                    endRadius: 24
+                )
+            )
+            .overlay(
+                Circle()
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: dark
+                                ? [
+                                    Color.white.opacity(0.56),
+                                    LiquidGlassTokens.aquaCeruleanLight.opacity(0.46),
+                                    Color.white.opacity(0.14),
+                                ]
+                                : [
+                                    Color.white.opacity(0.98),
+                                    LiquidGlassTokens.aquaCeruleanLight.opacity(0.76),
+                                    AtelierPalette.ceruleanWet.opacity(0.36),
+                                ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 1.0
+                    )
+            )
+            .frame(width: 42, height: 42)
+            .shadow(
+                color: AtelierPalette.ceruleanWet.opacity(dark ? 0.34 : 0.20),
+                radius: 5,
+                y: 2
+            )
     }
 }

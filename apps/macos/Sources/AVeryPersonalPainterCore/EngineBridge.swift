@@ -802,6 +802,10 @@ public final class EngineBridge {
     /// `CanvasNSView` wakes its demand-driven `CADisplayLink` immediately.
     public var onCanvasNeedsRedraw: (() -> Void)?
 
+    /// Invoked when background I/O starts (`true`, so `CanvasNSView` immediately pauses
+    /// `CADisplayLink`) and when background I/O finishes and returns handle ownership (`false`).
+    public var onBackgroundIOChanged: ((Bool) -> Void)?
+
     /// Invoked ONCE per unhealthy engine transition (GPU device lost, poisoned panic, or ABI mismatch)
     /// so `StudioModel` / `DocumentController` can alert the user with a recovery sheet.
     public var onEngineHealthFailure: ((EngineError) -> Void)?
@@ -1984,6 +1988,7 @@ public final class EngineBridge {
         }
 
         isPerformingBackgroundIO = true
+        onBackgroundIOChanged?(true)
         leasedHandleBox = box
         handleBox = nil
         let handleAddress = UInt(bitPattern: raw)
@@ -2001,6 +2006,7 @@ public final class EngineBridge {
             handleBox = returnedBox
             // Flush strokes buffered during the lease in order (ring first, then overflow).
             drainStrokeSamples()
+            onBackgroundIOChanged?(false)
         }
 
         if case .failure(let error) = outcome.result {

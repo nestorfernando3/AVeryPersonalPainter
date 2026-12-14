@@ -819,6 +819,9 @@ final class MixingTrayNSView: NSView {
             isStart: false,
             mode: activeStrokeMode
         )
+        if activeStrokeMode != .sampleOnly {
+            model.markMixingTrayDirty()
+        }
         hasUnflushedStrokeSinceRefresh = true
 
         if !pendingCoalescedRefresh {
@@ -852,8 +855,10 @@ final class MixingTrayNSView: NSView {
 
         if wasStroking {
             if finishedMode != .sampleOnly {
-                model.refreshMixingTrayImage()
-                syncPorcelainContents(model.mixingTrayImage)
+                if hadPending {
+                    model.refreshMixingTrayImage()
+                    syncPorcelainContents(model.mixingTrayImage)
+                }
                 model.commitMixingTrayStroke()
             }
             if hadPending && (finishedMode == .mixBrush || finishedMode == .sampleOnly) && model.engineBridge.isAttached {

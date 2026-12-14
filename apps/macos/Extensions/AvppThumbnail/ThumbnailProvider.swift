@@ -9,9 +9,13 @@ final class ThumbnailProvider: QLThumbnailProvider {
         for request: QLFileThumbnailRequest,
         _ handler: @escaping (QLThumbnailReply?, Error?) -> Void
     ) {
+        let maxPixelSide = max(
+            1,
+            Int(ceil(max(request.maximumSize.width, request.maximumSize.height) * max(request.scale, 1.0)))
+        )
         let image: CGImage
         do {
-            image = try AvppPreviewReader.previewImage(at: request.fileURL)
+            image = try AvppPreviewReader.thumbnailImage(at: request.fileURL, maxPixelSize: maxPixelSide)
         } catch {
             handler(nil, error)
             return

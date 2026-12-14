@@ -415,16 +415,6 @@ struct RadialMenuView: View {
         }
         .frame(width: Self.wheelDiameter, height: Self.wheelDiameter)
         .liquidGlassCircle(tone: .regular, interactive: false, shadowRadius: 24, shadowY: 10)
-        .shadow(
-            color: LiquidGlassTokens.shadowColor(for: colorScheme, strength: 0.95),
-            radius: 24,
-            y: 10
-        )
-        .shadow(
-            color: Color.black.opacity(colorScheme == .dark ? 0.22 : 0.06),
-            radius: 5,
-            y: 2
-        )
     }
 
     private var wheelFrostVeil: some View {

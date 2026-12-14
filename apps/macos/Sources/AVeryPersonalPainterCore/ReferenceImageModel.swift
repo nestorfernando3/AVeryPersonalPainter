@@ -2,6 +2,7 @@ import AppKit
 import CoreGraphics
 import CoreImage
 import Foundation
+import ImageIO
 import Observation
 import SwiftUI
 
@@ -92,13 +93,20 @@ public struct ReferenceSamplingBitmap: Equatable, Sendable {
 public final class ReferenceImageModel {
     private static let referenceBookmarkDefaultsKey = "avpp.referenceImageBookmark"
 
-    private static let referenceCIContext: CIContext = {
-        let p3 = CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
-        return CIContext(options: [
-            .workingColorSpace: p3,
-            .outputColorSpace: p3,
-        ])
-    }()
+    /// Thread-safe shared Display P3 `CIContext` (`CIContext` is documented immutable and
+    /// thread-safe for concurrent `createCGImage` calls off `@MainActor`).
+    private final class ThreadSafeCIContext: @unchecked Sendable {
+        static let shared = ThreadSafeCIContext()
+        let context: CIContext
+
+        private init() {
+            let p3 = CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
+            self.context = CIContext(options: [
+                .workingColorSpace: p3,
+                .outputColorSpace: p3,
+            ])
+        }
+    }
 
     @ObservationIgnored
     private let userDefaults: UserDefaults
@@ -113,6 +121,15 @@ public final class ReferenceImageModel {
     private var referenceToneCache: [ReferenceToneMode: CGImage] = [:]
 
     @ObservationIgnored
+    private var imageLoadTask: Task<Void, Never>?
+
+    @ObservationIgnored
+    private var toneRenderTask: Task<Void, Never>?
+
+    @ObservationIgnored
+    private var activeLoadGeneration: UInt64 = 0
+
+    @ObservationIgnored
     public private(set) var referenceSamplingBitmap: ReferenceSamplingBitmap?
 
     @ObservationIgnored
@@ -121,6 +138,8 @@ public final class ReferenceImageModel {
     public var isReferenceWindowOpen: Bool = false
     public var referenceImage: NSImage? = nil
     public var referenceImageURL: URL? = nil
+    /// Bumped whenever an off-main-actor CoreImage tone render populates `referenceToneCache`.
+    public private(set) var toneCacheRevision: UInt64 = 0
     public var referenceOpacity: Double = 1.0 {
         didSet {
             let clamped = referenceOpacity.isFinite ? min(max(referenceOpacity, 0.15), 1.0) : 1.0
@@ -185,10 +204,52 @@ public final class ReferenceImageModel {
     }
 
     public func stopAccessingSecurityScopedResource() {
+        imageLoadTask?.cancel()
+        imageLoadTask = nil
+        toneRenderTask?.cancel()
+        toneRenderTask = nil
         if let scopedURL = activeSecurityScopedReferenceURL {
             scopedURL.stopAccessingSecurityScopedResource()
             activeSecurityScopedReferenceURL = nil
         }
+    }
+
+    /// Number of cached value-study tone textures currently retained in memory (primarily for tests/telemetry).
+    public var cachedToneImageCount: Int {
+        referenceToneCache.count
+    }
+
+    /// `true` when the panel has either a disk URL or a saved bookmark from which its downsampled
+    /// pixel buffers can be lazily reloaded on next open.
+    public var canReloadReferenceFromDisk: Bool {
+        referenceImageURL != nil || userDefaults.data(forKey: Self.referenceBookmarkDefaultsKey) != nil
+    }
+
+    /// Evicts CoreImage tone caches (and full pixel buffers when reloadable from disk/bookmark)
+    /// when the Reference Panel closes so closed panels hold ~0 MB instead of 80–250+ MB.
+    public func evictDisplayCachesOnPanelClose() {
+        activeLoadGeneration &+= 1
+        imageLoadTask?.cancel()
+        imageLoadTask = nil
+        toneRenderTask?.cancel()
+        toneRenderTask = nil
+        referenceToneCache.removeAll()
+        if canReloadFromDiskSafe() {
+            referenceDisplayCGImage = nil
+            referenceSamplingBitmap = nil
+            referenceImage = nil
+            if let scopedURL = activeSecurityScopedReferenceURL {
+                scopedURL.stopAccessingSecurityScopedResource()
+                activeSecurityScopedReferenceURL = nil
+            }
+        }
+    }
+
+    private func canReloadFromDiskSafe() -> Bool {
+        if referenceImageURL != nil {
+            return true
+        }
+        return userDefaults.data(forKey: Self.referenceBookmarkDefaultsKey) != nil
     }
 
     /// Clamps reference image pan offset so at least 25% of the image (or 100% of the viewport when
@@ -217,12 +278,41 @@ public final class ReferenceImageModel {
 
     @discardableResult
     public func loadReferenceImage(from url: URL, persistBookmark: Bool = true) -> Bool {
-        guard let img = NSImage(contentsOf: url) else {
+        activeLoadGeneration &+= 1
+        imageLoadTask?.cancel()
+        imageLoadTask = nil
+        toneRenderTask?.cancel()
+        toneRenderTask = nil
+
+        guard let decoded = Self.decodeSubsampledDisplayP3Bitmap(from: url) else {
             onToast?(StudioL10n.string("No se pudo cargar la imagen"), url.lastPathComponent)
             return false
         }
-        loadReferenceImage(img, sourceURL: url, persistBookmark: persistBookmark)
+        applyDecodedReference(decoded, sourceURL: url, persistBookmark: persistBookmark)
         return true
+    }
+
+    /// Decodes and resamples the reference image to <=2048 px Display P3 off `@MainActor` via
+    /// ImageIO thumbnail subsampling, avoiding full-resolution RAM spikes and main-thread stalls.
+    public func loadReferenceImageAsync(from url: URL, persistBookmark: Bool = true) {
+        activeLoadGeneration &+= 1
+        let generation = activeLoadGeneration
+        imageLoadTask?.cancel()
+        toneRenderTask?.cancel()
+        toneRenderTask = nil
+
+        imageLoadTask = Task { @MainActor [weak self] in
+            let decoded = await Self.decodeSubsampledDisplayP3BitmapOffMain(from: url)
+            guard !Task.isCancelled, let self, self.activeLoadGeneration == generation else { return }
+            guard let decoded else {
+                self.onToast?(StudioL10n.string("No se pudo cargar la imagen"), url.lastPathComponent)
+                return
+            }
+            self.applyDecodedReference(decoded, sourceURL: url, persistBookmark: persistBookmark)
+            if self.referenceToneMode != .original {
+                self.prepareDisplayReferenceCGImageAsync(for: self.referenceToneMode)
+            }
+        }
     }
 
     public func loadReferenceImage(
@@ -230,20 +320,56 @@ public final class ReferenceImageModel {
         sourceURL: URL? = nil,
         persistBookmark: Bool = false
     ) {
-        referenceImage = image
+        activeLoadGeneration &+= 1
+        imageLoadTask?.cancel()
+        imageLoadTask = nil
+        toneRenderTask?.cancel()
+        toneRenderTask = nil
+
         referenceImageURL = sourceURL
         referenceToneCache.removeAll()
         referenceDisplayCGImage = nil
         referenceSamplingBitmap = nil
 
         if let decoded = Self.buildCachedDisplayP3SamplingBitmap(from: image) {
+            // Retain ONLY the <=2048 px downsampled CGImage-backed NSImage so the full-resolution
+            // source NSImage (48–192 MB) is dropped immediately after resampling.
             referenceSamplingBitmap = decoded.bitmap
             referenceDisplayCGImage = decoded.cgImage
             referenceToneCache[.original] = decoded.cgImage
+            referenceImage = NSImage(
+                cgImage: decoded.cgImage,
+                size: NSSize(width: decoded.bitmap.width, height: decoded.bitmap.height)
+            )
+            toneCacheRevision &+= 1
+        } else {
+            referenceImage = image
         }
 
         if persistBookmark, let url = sourceURL {
             saveReferenceImageBookmark(for: url)
+        }
+        resetReferenceView()
+    }
+
+    private func applyDecodedReference(
+        _ decoded: (bitmap: ReferenceSamplingBitmap, cgImage: CGImage),
+        sourceURL: URL,
+        persistBookmark: Bool
+    ) {
+        referenceImageURL = sourceURL
+        referenceToneCache.removeAll()
+        referenceSamplingBitmap = decoded.bitmap
+        referenceDisplayCGImage = decoded.cgImage
+        referenceToneCache[.original] = decoded.cgImage
+        // Share the 2048 px CGImage directly instead of retaining a separate full-res NSImage.
+        referenceImage = NSImage(
+            cgImage: decoded.cgImage,
+            size: NSSize(width: decoded.bitmap.width, height: decoded.bitmap.height)
+        )
+        toneCacheRevision &+= 1
+        if persistBookmark {
+            saveReferenceImageBookmark(for: sourceURL)
         }
         resetReferenceView()
     }
@@ -266,6 +392,79 @@ public final class ReferenceImageModel {
         ))
         if let bookmark {
             userDefaults.set(bookmark, forKey: Self.referenceBookmarkDefaultsKey)
+        }
+    }
+
+    /// Lazily resolves a saved bookmark (or `referenceImageURL` after cache eviction) and decodes
+    /// the downsampled 2048 px Display P3 bitmap off `@MainActor`.
+    public func restoreSavedReferenceImageAsync() {
+        if referenceImage != nil && referenceDisplayCGImage != nil {
+            return
+        }
+        // If caches were evicted on panel close while `referenceImageURL` is still known, reload
+        // from bookmark first (to re-acquire security scope if sandboxed) or directly from URL.
+        if let bookmark = userDefaults.data(forKey: Self.referenceBookmarkDefaultsKey) {
+            var isStale = false
+            var resolvedURL: URL?
+            var isSecurityScoped = false
+
+            if let scoped = try? URL(
+                resolvingBookmarkData: bookmark,
+                options: [.withSecurityScope],
+                relativeTo: nil,
+                bookmarkDataIsStale: &isStale
+            ) {
+                resolvedURL = scoped
+                isSecurityScoped = true
+            } else if let plain = try? URL(
+                resolvingBookmarkData: bookmark,
+                options: [],
+                relativeTo: nil,
+                bookmarkDataIsStale: &isStale
+            ) {
+                resolvedURL = plain
+            }
+
+            guard let url = resolvedURL else {
+                userDefaults.removeObject(forKey: Self.referenceBookmarkDefaultsKey)
+                return
+            }
+
+            var didStartAccess = false
+            if isSecurityScoped {
+                didStartAccess = url.startAccessingSecurityScopedResource()
+            }
+
+            activeLoadGeneration &+= 1
+            let generation = activeLoadGeneration
+            let needsBookmarkRefresh = isStale
+            imageLoadTask?.cancel()
+            imageLoadTask = Task { @MainActor [weak self] in
+                let decoded = await Self.decodeSubsampledDisplayP3BitmapOffMain(from: url)
+                guard !Task.isCancelled, let self, self.activeLoadGeneration == generation else {
+                    if didStartAccess {
+                        url.stopAccessingSecurityScopedResource()
+                    }
+                    return
+                }
+                guard let decoded else {
+                    if didStartAccess {
+                        url.stopAccessingSecurityScopedResource()
+                    }
+                    self.userDefaults.removeObject(forKey: Self.referenceBookmarkDefaultsKey)
+                    return
+                }
+                if let prev = self.activeSecurityScopedReferenceURL, prev != url {
+                    prev.stopAccessingSecurityScopedResource()
+                }
+                self.activeSecurityScopedReferenceURL = didStartAccess ? url : nil
+                self.applyDecodedReference(decoded, sourceURL: url, persistBookmark: needsBookmarkRefresh)
+                if self.referenceToneMode != .original {
+                    self.prepareDisplayReferenceCGImageAsync(for: self.referenceToneMode)
+                }
+            }
+        } else if let knownURL = referenceImageURL {
+            loadReferenceImageAsync(from: knownURL, persistBookmark: false)
         }
     }
 
@@ -305,7 +504,7 @@ public final class ReferenceImageModel {
         }
 
         guard FileManager.default.fileExists(atPath: url.path),
-              let img = NSImage(contentsOf: url) else {
+              let decoded = Self.decodeSubsampledDisplayP3Bitmap(from: url) else {
             if didStartAccess {
                 url.stopAccessingSecurityScopedResource()
             }
@@ -317,7 +516,45 @@ public final class ReferenceImageModel {
             prev.stopAccessingSecurityScopedResource()
         }
         activeSecurityScopedReferenceURL = didStartAccess ? url : nil
-        loadReferenceImage(img, sourceURL: url, persistBookmark: isStale)
+        applyDecodedReference(decoded, sourceURL: url, persistBookmark: isStale)
+    }
+
+    private nonisolated static func decodeSubsampledDisplayP3BitmapOffMain(
+        from url: URL
+    ) async -> (bitmap: ReferenceSamplingBitmap, cgImage: CGImage)? {
+        decodeSubsampledDisplayP3Bitmap(from: url)
+    }
+
+    /// Decodes an image URL directly to <=2048 px using ImageIO thumbnail subsampling so huge
+    /// photographs never allocate full-resolution decoded buffers in RAM.
+    private nonisolated static func decodeSubsampledDisplayP3Bitmap(
+        from url: URL
+    ) -> (bitmap: ReferenceSamplingBitmap, cgImage: CGImage)? {
+        let sourceOptions: [CFString: Any] = [
+            kCGImageSourceShouldCache: false,
+        ]
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions as CFDictionary) else {
+            return nil
+        }
+        let thumbOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: ReferenceSamplingBitmap.maxEdge,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCache: false,
+            kCGImageSourceShouldCacheImmediately: false,
+        ]
+        let sourceCG: CGImage?
+        if let subsampled = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary) {
+            sourceCG = subsampled
+        } else {
+            let fallbackOptions: [CFString: Any] = [
+                kCGImageSourceShouldCache: false,
+                kCGImageSourceShouldCacheImmediately: false,
+            ]
+            sourceCG = CGImageSourceCreateImageAtIndex(source, 0, fallbackOptions as CFDictionary)
+        }
+        guard let cg = sourceCG else { return nil }
+        return buildCachedDisplayP3SamplingBitmap(fromCGImage: cg)
     }
 
     private static func buildCachedDisplayP3SamplingBitmap(
@@ -326,6 +563,12 @@ public final class ReferenceImageModel {
         guard let sourceCG = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
             return nil
         }
+        return buildCachedDisplayP3SamplingBitmap(fromCGImage: sourceCG)
+    }
+
+    private nonisolated static func buildCachedDisplayP3SamplingBitmap(
+        fromCGImage sourceCG: CGImage
+    ) -> (bitmap: ReferenceSamplingBitmap, cgImage: CGImage)? {
         let srcW = sourceCG.width
         let srcH = sourceCG.height
         guard srcW > 0, srcH > 0 else { return nil }
@@ -373,8 +616,41 @@ public final class ReferenceImageModel {
         return (bitmap, cgImage)
     }
 
+    /// Pure non-blocking cache lookup for SwiftUI view bodies (falls back to `.original` while an
+    /// asynchronous CoreImage tone render is in flight so `@MainActor` never stalls on CoreImage).
+    public func cachedDisplayReferenceCGImage(for mode: ReferenceToneMode) -> CGImage? {
+        if let cached = referenceToneCache[mode] {
+            return cached
+        }
+        return referenceDisplayCGImage
+    }
+
+    /// Renders a value-study tone image (`Grises`, `3 tonos`, `5 tonos`) off `@MainActor` and
+    /// caches it in `referenceToneCache`, bumping `toneCacheRevision` when ready.
+    public func prepareDisplayReferenceCGImageAsync(for mode: ReferenceToneMode) {
+        if referenceToneCache[mode] != nil {
+            return
+        }
+        guard let baseCG = referenceDisplayCGImage else { return }
+        if mode == .original {
+            referenceToneCache[.original] = baseCG
+            toneCacheRevision &+= 1
+            return
+        }
+        let generation = activeLoadGeneration
+        toneRenderTask?.cancel()
+        toneRenderTask = Task { @MainActor [weak self] in
+            let rendered = await Self.renderToneImageOffMain(baseCG: baseCG, mode: mode)
+            guard !Task.isCancelled, let self, self.activeLoadGeneration == generation else { return }
+            if let rendered {
+                self.referenceToneCache[mode] = rendered
+                self.toneCacheRevision &+= 1
+            }
+        }
+    }
+
     /// Returns a cached Display P3 `CGImage` for the requested value-study mode
-    /// (`Color`, `Grises`, `3 tonos`, `5 tonos`) so switching modes is instantaneous.
+    /// (`Color`, `Grises`, `3 tonos`, `5 tonos`), rendering synchronously if not yet cached.
     public func displayReferenceCGImage(for mode: ReferenceToneMode) -> CGImage? {
         if let cached = referenceToneCache[mode] {
             return cached
@@ -386,7 +662,22 @@ public final class ReferenceImageModel {
             referenceToneCache[.original] = baseCG
             return baseCG
         }
+        let rendered = Self.renderToneImage(baseCG: baseCG, mode: mode) ?? baseCG
+        referenceToneCache[mode] = rendered
+        return rendered
+    }
 
+    private nonisolated static func renderToneImageOffMain(
+        baseCG: CGImage,
+        mode: ReferenceToneMode
+    ) async -> CGImage? {
+        renderToneImage(baseCG: baseCG, mode: mode)
+    }
+
+    private nonisolated static func renderToneImage(
+        baseCG: CGImage,
+        mode: ReferenceToneMode
+    ) -> CGImage? {
         let inputCI = CIImage(cgImage: baseCG)
         guard let desatFilter = CIFilter(name: "CIColorControls") else {
             return baseCG
@@ -409,11 +700,7 @@ public final class ReferenceImageModel {
         }
 
         let extent = inputCI.extent
-        guard let rendered = Self.referenceCIContext.createCGImage(outputCI, from: extent) else {
-            return baseCG
-        }
-        referenceToneCache[mode] = rendered
-        return rendered
+        return ThreadSafeCIContext.shared.context.createCGImage(outputCI, from: extent)
     }
 
     /// Exact Display P3 / sRGB electro-optical transfer function (gamma-encoded -> linear light).
