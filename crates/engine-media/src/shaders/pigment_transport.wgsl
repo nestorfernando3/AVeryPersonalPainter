@@ -25,27 +25,43 @@ struct BankUniform {
 @group(0) @binding(11) var<storage, read_write> tile_stats_flags: array<atomic<u32>>;
 
 @group(0) @binding(12) var paper_height_tex: texture_2d<f32>;
-@group(0) @binding(13) var paper_aux_tex: texture_2d<f32>;
-@group(0) @binding(14) var paper_sampler: sampler;
-@group(0) @binding(15) var<storage, read> fluid_water_f32_src: array<vec2<f32>>;
-@group(0) @binding(16) var paper_macro_tex: texture_2d<f32>;
+@group(0) @binding(13) var paper_sampler: sampler;
+@group(0) @binding(14) var<storage, read> fluid_water_f32_src: array<vec2<f32>>;
+@group(0) @binding(15) var paper_macro_tex: texture_2d<f32>;
 // Masking-fluid reserve (`R8x4` packed, ADR-0009): sealed pixels are zero-flux walls.
-@group(0) @binding(17) var<storage, read> mask_buf: array<u32>;
+@group(0) @binding(16) var<storage, read> mask_buf: array<u32>;
 
-// True iff full-res pixel `(px, py)` is sealed by dried masking fluid (outside canvas = open).
-fn px_mask_sealed(px: i32, py: i32) -> bool {
+// Fast local-tile-first check whether full-res pixel `(px, py)` is sealed by dried masking fluid.
+fn px_mask_sealed_fast(
+    px: i32,
+    py: i32,
+    tile_px0: i32,
+    tile_py0: i32,
+    local_mask_slot: u32,
+) -> bool {
     if (px < 0 || py < 0 || px >= i32(sim.canvas_w) || py >= i32(sim.canvas_h)) {
         return false;
     }
-    let tx = u32(px) / TILE_SIZE;
-    let ty = u32(py) / TILE_SIZE;
-    let slot = tile_table[ty * sim.grid_w + tx].mask_slot;
+    let lx = px - tile_px0;
+    let ly = py - tile_py0;
+    var slot = UNALLOCATED_SLOT;
+    var ux = 0u;
+    var uy = 0u;
+    if (lx >= 0 && lx < i32(TILE_SIZE) && ly >= 0 && ly < i32(TILE_SIZE)) {
+        slot = local_mask_slot;
+        ux = u32(lx);
+        uy = u32(ly);
+    } else {
+        let tx = u32(px) / TILE_SIZE;
+        let ty = u32(py) / TILE_SIZE;
+        slot = tile_table[ty * sim.grid_w + tx].mask_slot;
+        ux = u32(px) % TILE_SIZE;
+        uy = u32(py) % TILE_SIZE;
+    }
     if (slot == UNALLOCATED_SLOT) {
         return false;
     }
-    let lx = u32(px) % TILE_SIZE;
-    let ly = u32(py) % TILE_SIZE;
-    return unpack_mask_byte(mask_buf[mask_tile_word_idx(slot, lx, ly)], lx) >= MASK_SEAL_THRESHOLD;
+    return unpack_mask_byte(mask_buf[mask_tile_word_idx(slot, ux, uy)], ux) >= MASK_SEAL_THRESHOLD;
 }
 
 var<workgroup> wg_has_pigment: atomic<u32>;
@@ -55,6 +71,7 @@ var<workgroup> sh_ff: array<vec4<f32>, 100>;
 var<workgroup> sh_c: array<vec4<f32>, 100>;
 var<workgroup> sh_h: array<f32, 100>;
 var<workgroup> sh_vel: array<vec2<f32>, 36>;
+var<workgroup> sh_seal: array<u32, 100>;
 
 fn read_full_fast(
     px: i32,
@@ -257,6 +274,8 @@ fn pigment_transport_step(
     }
     workgroupBarrier();
 
+    let has_mask = (sim.drying_mode & SIM_FLAG_HAS_MASK) != 0u;
+    let drying_mode = sim.drying_mode & DRYING_MODE_MASK;
     let bank = min(bank_u.bank_index, 3u);
     let p_base = bank * 4u;
     let tid = lid.y * 8u + lid.x;
@@ -267,16 +286,19 @@ fn pigment_transport_step(
     var full_slot = UNALLOCATED_SLOT;
     var half_slot = UNALLOCATED_SLOT;
     var settled_slot = UNALLOCATED_SLOT;
+    var local_mask_slot = UNALLOCATED_SLOT;
     var tx = 0u;
     var ty = 0u;
     if (gid.z < sim.active_count) {
         tile_idx = active_tiles[gid.z];
-        wet_slot = tile_table[tile_idx].wet_conc_slots[bank];
-        full_slot = tile_table[tile_idx].fluid_full_slot;
+        let entry = tile_table[tile_idx];
+        wet_slot = entry.wet_conc_slots[bank];
+        full_slot = entry.fluid_full_slot;
         if (wet_slot != UNALLOCATED_SLOT && full_slot != UNALLOCATED_SLOT) {
             valid_tile = true;
-            half_slot = tile_table[tile_idx].fluid_half_slot;
-            settled_slot = tile_table[tile_idx].settled_slots[bank];
+            half_slot = entry.fluid_half_slot;
+            settled_slot = entry.settled_slots[bank];
+            local_mask_slot = entry.mask_slot;
             tx = tile_idx % sim.grid_w;
             ty = tile_idx / sim.grid_w;
         }
@@ -340,6 +362,9 @@ fn pigment_transport_step(
                 sh_ff[idx] = read_full_fast(gx, gy, tile_px0, tile_py0, full_slot);
                 let pxc = vec2<f32>(f32(gx) + 0.5, f32(gy) + 0.5);
                 sh_h[idx] = sample_paper_height_baked(pxc, support_u, paper_height_tex, paper_macro_tex, paper_sampler);
+                if (has_mask) {
+                    sh_seal[idx] = select(0u, 1u, px_mask_sealed_fast(gx, gy, tile_px0, tile_py0, local_mask_slot));
+                }
             }
         }
         // Cooperatively load 6x6 half-res velocity tile (36 loads vs 1,280!).
@@ -439,11 +464,13 @@ fn pigment_transport_step(
             }
 
             // Masking fluid seals faces exactly like unallocated tiles (ADR-0009).
-            let sealed_c = px_mask_sealed(px, py);
-            wall_r = wall_r || sealed_c || px_mask_sealed(px + 1, py);
-            wall_l = wall_l || sealed_c || px_mask_sealed(px - 1, py);
-            wall_d = wall_d || sealed_c || px_mask_sealed(px, py + 1);
-            wall_u = wall_u || sealed_c || px_mask_sealed(px, py - 1);
+            if (has_mask) {
+                let sealed_c = sh_seal[s_idx] != 0u;
+                wall_r = wall_r || sealed_c || sh_seal[s_idx + 1u] != 0u;
+                wall_l = wall_l || sealed_c || sh_seal[s_idx - 1u] != 0u;
+                wall_d = wall_d || sealed_c || sh_seal[s_idx + 10u] != 0u;
+                wall_u = wall_u || sealed_c || sh_seal[s_idx - 10u] != 0u;
+            }
             let f_r = pigment_face_flux(c_c, ff_c, h_c, c_r, ff_r, h_r, v_r, sim.gravity.x, grav_mag, diff_rates, gran_drift_rates, dt, px + 1 >= i32(sim.canvas_w), wall_r);
             let f_l = pigment_face_flux(c_c, ff_c, h_c, c_l, ff_l, h_l, v_l, -sim.gravity.x, grav_mag, diff_rates, gran_drift_rates, dt, px - 1 < 0, wall_l);
             let f_d = pigment_face_flux(c_c, ff_c, h_c, c_d, ff_d, h_d, v_d, sim.gravity.y, grav_mag, diff_rates, gran_drift_rates, dt, py + 1 >= i32(sim.canvas_h), wall_d);
@@ -470,9 +497,9 @@ fn pigment_transport_step(
             let thin_boost = 0.65 + 7.5 * thin_factor * thin_factor;
             let edge_boost = 1.0 + 3.0 * evap_e * sim.edge_darkening_strength * flow_keep_suspended;
             var settle_base = 0.080 * flow_keep_suspended;
-            if (sim.drying_mode == DRYING_INSTANT_BURST) {
+            if (drying_mode == DRYING_INSTANT_BURST) {
                 settle_base = 1.45;
-            } else if (sim.drying_mode == DRYING_PAUSED) {
+            } else if (drying_mode == DRYING_PAUSED) {
                 settle_base = 0.045 * flow_keep_suspended;
             }
 
@@ -488,7 +515,7 @@ fn pigment_transport_step(
             }
 
             var delta_rewet = vec4<f32>(0.0);
-            if (has_settled && free_w > 0.14 && sim.drying_mode != DRYING_INSTANT_BURST) {
+            if (has_settled && free_w > 0.14 && drying_mode != DRYING_INSTANT_BURST) {
                 let rewet_drive = smoothstep(0.14, 0.55, free_w) * sim.rewet_rate * 0.34 * dt;
                 let lift_ability = clamp(vec4<f32>(1.0) - stain_vec, vec4<f32>(0.0), vec4<f32>(1.0));
                 let rewet_frac = clamp(lift_ability * rewet_drive, vec4<f32>(0.0), vec4<f32>(0.28));

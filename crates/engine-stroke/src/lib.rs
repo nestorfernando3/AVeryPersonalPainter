@@ -216,21 +216,11 @@ impl PressureCurve {
         }
     }
 
-    pub fn eval(&self, raw: f32) -> f32 {
-        if !raw.is_finite() {
-            return 0.0;
-        }
-        let dz = if self.deadzone.is_finite() {
-            self.deadzone.clamp(0.0, 0.20)
-        } else {
-            0.02
-        };
-        let p = raw.clamp(0.0, 1.0);
-        if p <= dz {
-            return 0.0;
-        }
-        let denom = (1.0 - dz).max(1e-5);
-        let norm = ((p - dz) / denom).clamp(0.0, 1.0);
+    /// Evaluate the pressure transfer curve on an already-normalized input `norm ∈ [0.0, 1.0]`
+    /// (post-deadzone). Used both by [`Self::eval`] and to precompute the 256-entry LUT in
+    /// [`BrushTipEmitter`].
+    #[inline]
+    pub(crate) fn eval_normalized(&self, norm: f32) -> f32 {
         if norm <= 0.0 {
             return 0.0;
         }
@@ -268,6 +258,24 @@ impl PressureCurve {
             PressureCurvePreset::Balanced => norm,
             PressureCurvePreset::Firm => norm.powf(1.42),
         }
+    }
+
+    pub fn eval(&self, raw: f32) -> f32 {
+        if !raw.is_finite() {
+            return 0.0;
+        }
+        let dz = if self.deadzone.is_finite() {
+            self.deadzone.clamp(0.0, 0.20)
+        } else {
+            0.02
+        };
+        let p = raw.clamp(0.0, 1.0);
+        if p <= dz {
+            return 0.0;
+        }
+        let denom = (1.0 - dz).max(1e-5);
+        let norm = ((p - dz) / denom).clamp(0.0, 1.0);
+        self.eval_normalized(norm)
     }
 }
 

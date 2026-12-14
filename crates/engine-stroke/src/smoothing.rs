@@ -13,7 +13,6 @@ use crate::{PointerKind, StrokePhase};
 
 /// Maximum physical velocity impulse clamped to protect GPU fluid stability (`px/s`).
 const MAX_VELOCITY_PX_PER_SEC: f32 = 8000.0;
-const ARCLEN_ACCURACY: f64 = 1e-3;
 const INV_ARCLEN_ACCURACY: f64 = 1e-4;
 
 /// Filtered stylus control point feeding the spline reconstructor.
@@ -115,12 +114,38 @@ fn sanitize_spacing(step: f32) -> f64 {
     }
 }
 
+/// Cached circular trig values stored per pushed sample to avoid recomputing
+/// `sin`/`cos` across every window element on each 240 Hz push.
+#[derive(Copy, Clone, Debug)]
+struct CircularWindowEntry {
+    point: FilteredControlPoint,
+    az_sin: f64,
+    az_cos: f64,
+    rot_sin: f64,
+    rot_cos: f64,
+}
+
+impl CircularWindowEntry {
+    #[inline]
+    fn from_point(point: FilteredControlPoint) -> Self {
+        let (az_sin, az_cos) = (point.azimuth as f64).sin_cos();
+        let (rot_sin, rot_cos) = (point.barrel_rotation as f64).sin_cos();
+        Self {
+            point,
+            az_sin,
+            az_cos,
+            rot_sin,
+            rot_cos,
+        }
+    }
+}
+
 /// Sliding-window smoother for `SmoothCircular` mode with weighted linear averaging
 /// for position/pressure/altitude and true circular angular mean for azimuth & barrel rotation.
 #[derive(Clone, Debug)]
 pub struct CircularWindowSmoother {
     window_size: usize,
-    window: VecDeque<FilteredControlPoint>,
+    window: VecDeque<CircularWindowEntry>,
 }
 
 impl Default for CircularWindowSmoother {
@@ -148,16 +173,17 @@ impl CircularWindowSmoother {
         point: FilteredControlPoint,
         phase: StrokePhase,
     ) -> FilteredControlPoint {
+        let entry = CircularWindowEntry::from_point(point);
         if phase == StrokePhase::Down {
             self.window.clear();
-            self.window.push_back(point);
+            self.window.push_back(entry);
             return point;
         }
 
         if self.window.len() >= self.window_size {
             self.window.pop_front();
         }
-        self.window.push_back(point);
+        self.window.push_back(entry);
 
         let n = self.window.len();
         if n == 1 {
@@ -175,20 +201,18 @@ impl CircularWindowSmoother {
         let mut rot_sin = 0.0f64;
         let mut rot_cos = 0.0f64;
 
-        for (i, pt) in self.window.iter().enumerate() {
+        for (i, item) in self.window.iter().enumerate() {
             let w = (i + 1) as f32;
             w_sum += w;
-            pos_acc += pt.pos * w;
-            pressure_acc += pt.pressure * w;
-            altitude_acc += pt.altitude * w;
+            pos_acc += item.point.pos * w;
+            pressure_acc += item.point.pressure * w;
+            altitude_acc += item.point.altitude * w;
 
             let wf = w as f64;
-            let az = pt.azimuth as f64;
-            let rot = pt.barrel_rotation as f64;
-            az_sin += wf * az.sin();
-            az_cos += wf * az.cos();
-            rot_sin += wf * rot.sin();
-            rot_cos += wf * rot.cos();
+            az_sin += wf * item.az_sin;
+            az_cos += wf * item.az_cos;
+            rot_sin += wf * item.rot_sin;
+            rot_cos += wf * item.rot_cos;
         }
 
         let inv_w = 1.0 / w_sum;
@@ -291,17 +315,29 @@ pub fn centripetal_catmull_rom_segment(p0: Vec2, p1: Vec2, p2: Vec2, p3: Vec2) -
 /// from dab 0 and stationary taps emit one clean centered `STROKE_START | STROKE_END` dab.
 #[derive(Clone, Debug)]
 pub struct CatmullRomArcResampler {
-    history: VecDeque<FilteredControlPoint>,
+    history: [FilteredControlPoint; 4],
+    history_len: usize,
     arc_carry: f64,
     last_tangent: Vec2,
     active: bool,
     start_emitted: bool,
 }
 
+const ZERO_CONTROL_POINT: FilteredControlPoint = FilteredControlPoint {
+    pos: Vec2::ZERO,
+    pressure: 0.0,
+    altitude: FRAC_PI_2,
+    azimuth: 0.0,
+    barrel_rotation: 0.0,
+    time_sec: 0.0,
+    pointer_kind: PointerKind::Pen,
+};
+
 impl Default for CatmullRomArcResampler {
     fn default() -> Self {
         Self {
-            history: VecDeque::new(),
+            history: [ZERO_CONTROL_POINT; 4],
+            history_len: 0,
             arc_carry: 0.0,
             last_tangent: Vec2::X,
             active: false,
@@ -316,7 +352,7 @@ impl CatmullRomArcResampler {
     }
 
     pub fn reset(&mut self) {
-        self.history.clear();
+        self.history_len = 0;
         self.arc_carry = 0.0;
         self.last_tangent = Vec2::X;
         self.active = false;
@@ -325,6 +361,19 @@ impl CatmullRomArcResampler {
 
     pub fn is_active(&self) -> bool {
         self.active
+    }
+
+    #[inline]
+    fn push_history(&mut self, point: FilteredControlPoint) {
+        if self.history_len < 4 {
+            self.history[self.history_len] = point;
+            self.history_len += 1;
+        } else {
+            self.history[0] = self.history[1];
+            self.history[1] = self.history[2];
+            self.history[2] = self.history[3];
+            self.history[3] = point;
+        }
     }
 
     /// Feed a filtered control point and emit strictly arc-length-spaced [`ResampledPoint`]s.
@@ -340,7 +389,7 @@ impl CatmullRomArcResampler {
         if phase == StrokePhase::Down || !self.active {
             self.reset();
             self.active = true;
-            self.history.push_back(point);
+            self.push_history(point);
             if phase == StrokePhase::Up {
                 self.start_emitted = true;
                 out.push(ResampledPoint {
@@ -361,14 +410,13 @@ impl CatmullRomArcResampler {
         }
 
         // Ignore duplicate zero-displacement Move samples unless lifting up.
-        if phase != StrokePhase::Up {
-            if let Some(prev) = self.history.back_mut() {
-                if prev.pos.distance(point.pos) < 1e-3 {
-                    if !self.start_emitted {
-                        prev.pressure = prev.pressure.max(point.pressure);
-                    }
-                    return;
+        if phase != StrokePhase::Up && self.history_len > 0 {
+            let prev = &mut self.history[self.history_len - 1];
+            if prev.pos.distance(point.pos) < 1e-3 {
+                if !self.start_emitted {
+                    prev.pressure = prev.pressure.max(point.pressure);
                 }
+                return;
             }
         }
 
@@ -425,9 +473,9 @@ impl CatmullRomArcResampler {
             });
         }
 
-        self.history.push_back(point);
+        self.push_history(point);
 
-        match self.history.len() {
+        match self.history_len {
             2 => {
                 // Only have [p0, p1]. Wait 1 sample for p2 unless stroke is lifting up now.
                 if phase == StrokePhase::Up {
@@ -470,10 +518,7 @@ impl CatmullRomArcResampler {
                 }
             }
             _ => {
-                // Keep window at 4 points [p0, p1, p2, p3]: emit interior span [p1, p2].
-                while self.history.len() > 4 {
-                    self.history.pop_front();
-                }
+                // Window has 4 points [p0, p1, p2, p3]: emit interior span [p1, p2].
                 let p0 = self.history[0];
                 let p1 = self.history[1];
                 let p2 = self.history[2];
@@ -512,8 +557,26 @@ impl CatmullRomArcResampler {
         F: Fn(f32, PointerKind) -> f32,
     {
         let bez = centripetal_catmull_rom_segment(p0.pos, p1.pos, p2.pos, p3.pos);
-        let seg_len = bez.arclen(ARCLEN_ACCURACY);
+        let deriv_curve = bez.deriv();
+
+        // Fast upper bound from control polygon length avoids building the 16-entry LUT on
+        // tiny sub-spacing spans during slow 240 Hz input.
+        let first_spacing = sanitize_spacing(spacing_for_pressure(p1.pressure, p1.pointer_kind));
+        let mut s = if self.arc_carry >= first_spacing {
+            1e-4
+        } else {
+            first_spacing - self.arc_carry
+        };
+        let ctrl_ub = bez.p0.distance(bez.p1) + bez.p1.distance(bez.p2) + bez.p2.distance(bez.p3);
+        if !ctrl_ub.is_finite() || ctrl_ub <= 1e-5 {
+            return None;
+        }
+        let seg_len = bez.arclen(INV_ARCLEN_ACCURACY);
         if !seg_len.is_finite() || seg_len <= 1e-5 {
+            return None;
+        }
+        if s > seg_len + 1e-4 {
+            self.arc_carry += seg_len;
             return None;
         }
 
@@ -521,23 +584,14 @@ impl CatmullRomArcResampler {
         let speed = ((seg_len as f32) / dt).min(MAX_VELOCITY_PX_PER_SEC);
         let chord_dir = (p2.pos - p1.pos).normalize_or_zero();
 
-        let first_spacing = sanitize_spacing(spacing_for_pressure(p1.pressure, p1.pointer_kind));
-        let mut s = if self.arc_carry >= first_spacing {
-            1e-4
-        } else {
-            first_spacing - self.arc_carry
-        };
-
         let mut last_emitted_s: Option<f64> = None;
         while s <= seg_len + 1e-4 {
             let clamped_s = s.min(seg_len);
-            let u = bez
-                .inv_arclen(clamped_s, INV_ARCLEN_ACCURACY)
-                .clamp(0.0, 1.0);
+            let u = bez.inv_arclen(clamped_s, INV_ARCLEN_ACCURACY).clamp(0.0, 1.0);
             let u_f32 = u as f32;
 
             let pt = bez.eval(u);
-            let deriv = bez.deriv().eval(u);
+            let deriv = deriv_curve.eval(u);
             let deriv_vec = Vec2::new(deriv.x as f32, deriv.y as f32);
             let tangent = if deriv_vec.length_squared() > 1e-8 {
                 deriv_vec.normalize()

@@ -3,14 +3,16 @@
 //! Non-Negative Least Squares (NNLS) + nonlinear Kubelka-Munk reflectance refinement
 //! onto the active pigment set (ADR-0004 & Issue #9).
 
+use std::sync::OnceLock;
+
 use crate::pigment::{CustomOpacityLevel, PigmentCatalog, PigmentProfile, PigmentRecipe};
 use crate::spectral::{
-    gamut_map_linear_p3_oklch, kubelka_compose_layers, kubelka_munk_layer, linear_p3_to_oklch,
+    gamut_map_linear_p3_oklch, kubelka_compose_layers, kubelka_munk_layer, linear_p3_to_oklab,
     mix_kubelka_munk_ks, saunderson_apply, saunderson_inverse, saunderson_k2_for_water,
     spectral_to_linear_p3, spectral_to_linear_p3_matrix, ColorP3, Spectral8, SpectralPair,
     CANONICAL_BAND_COUNT,
 };
-use crate::MAX_PIGMENT_SLOTS;
+use crate::{CUSTOM_PIGMENT_SLOT_START, MAX_PIGMENT_SLOTS};
 
 /// Baseline warm cotton paper reflectance spectrum matching `PigmentCatalog` previews.
 const CANONICAL_PAPER_REFLECTANCE: [f64; CANONICAL_BAND_COUNT] =
@@ -39,6 +41,54 @@ pub struct SampledRecipeResult {
     pub fallback_ks: Option<(Spectral8, Spectral8)>,
 }
 
+struct UpsampleHessianCache {
+    m: [[f64; CANONICAL_BAND_COUNT]; 3],
+    h: [[f64; CANONICAL_BAND_COUNT]; CANONICAL_BAND_COUNT],
+}
+
+fn upsample_hessian_cache() -> &'static UpsampleHessianCache {
+    static CACHE: OnceLock<UpsampleHessianCache> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        let m_f32 = spectral_to_linear_p3_matrix();
+        let mut m = [[0.0f64; CANONICAL_BAND_COUNT]; 3];
+        for row in 0..3 {
+            for col in 0..CANONICAL_BAND_COUNT {
+                m[row][col] = m_f32[row][col] as f64;
+            }
+        }
+
+        // Exact 8x8 SPD Hessian H = M^T M + λ₁ D₁^T D₁ + λ₂ D₂^T D₂.
+        let lambda1 = 1.5e-4f64;
+        let lambda2 = 8.0e-5f64;
+        let mut h = [[0.0f64; CANONICAL_BAND_COUNT]; CANONICAL_BAND_COUNT];
+        for i in 0..CANONICAL_BAND_COUNT {
+            for ch in 0..3 {
+                for j in 0..CANONICAL_BAND_COUNT {
+                    h[i][j] += m[ch][i] * m[ch][j];
+                }
+            }
+        }
+        // First-difference smoothness penalty: Σ (r_{i+1} - r_i)^2
+        for i in 0..(CANONICAL_BAND_COUNT - 1) {
+            h[i][i] += lambda1;
+            h[i + 1][i + 1] += lambda1;
+            h[i][i + 1] -= lambda1;
+            h[i + 1][i] -= lambda1;
+        }
+        // Second-difference curvature penalty: Σ (r_i - 2 r_{i+1} + r_{i+2})^2
+        for i in 0..(CANONICAL_BAND_COUNT - 2) {
+            let idx = [i, i + 1, i + 2];
+            let coeff = [1.0, -2.0, 1.0];
+            for a in 0..3 {
+                for b in 0..3 {
+                    h[idx[a]][idx[b]] += lambda2 * coeff[a] * coeff[b];
+                }
+            }
+        }
+        UpsampleHessianCache { m, h }
+    })
+}
+
 /// Optimize a maximally smooth physical 8-band reflectance `r ∈ [0.001, 0.999]^8` whose
 /// CIE 1931 2° D65 -> Linear Display P3 projection matches `color` via active-set projected
 /// damped Gauss-Newton on the strictly convex regularized least-squares objective:
@@ -47,43 +97,13 @@ fn upsample_p3_to_smooth_reflectance(color: ColorP3) -> Spectral8 {
     let mapped = gamut_map_linear_p3_oklch(color);
     let target = [mapped.r as f64, mapped.g as f64, mapped.b as f64];
 
-    let m_f32 = spectral_to_linear_p3_matrix();
-    let mut m = [[0.0f64; CANONICAL_BAND_COUNT]; 3];
-    for row in 0..3 {
-        for col in 0..CANONICAL_BAND_COUNT {
-            m[row][col] = m_f32[row][col] as f64;
-        }
-    }
-
-    // Build exact 8x8 SPD Hessian H = M^T M + λ₁ D₁^T D₁ + λ₂ D₂^T D₂ and g0 = M^T c.
-    let lambda1 = 1.5e-4f64;
-    let lambda2 = 8.0e-5f64;
-    let mut h = [[0.0f64; CANONICAL_BAND_COUNT]; CANONICAL_BAND_COUNT];
+    let cache = upsample_hessian_cache();
+    let m = &cache.m;
+    let h = &cache.h;
     let mut g0 = [0.0f64; CANONICAL_BAND_COUNT];
-
     for i in 0..CANONICAL_BAND_COUNT {
         for ch in 0..3 {
             g0[i] += m[ch][i] * target[ch];
-            for j in 0..CANONICAL_BAND_COUNT {
-                h[i][j] += m[ch][i] * m[ch][j];
-            }
-        }
-    }
-    // First-difference smoothness penalty: Σ (r_{i+1} - r_i)^2
-    for i in 0..(CANONICAL_BAND_COUNT - 1) {
-        h[i][i] += lambda1;
-        h[i + 1][i + 1] += lambda1;
-        h[i][i + 1] -= lambda1;
-        h[i + 1][i] -= lambda1;
-    }
-    // Second-difference curvature penalty: Σ (r_i - 2 r_{i+1} + r_{i+2})^2
-    for i in 0..(CANONICAL_BAND_COUNT - 2) {
-        let idx = [i, i + 1, i + 2];
-        let coeff = [1.0, -2.0, 1.0];
-        for a in 0..3 {
-            for b in 0..3 {
-                h[idx[a]][idx[b]] += lambda2 * coeff[a] * coeff[b];
-            }
         }
     }
 
@@ -346,67 +366,92 @@ pub fn nnls_match_pigments(
         target_od[band] = (p / r).ln().max(0.0);
     }
 
+    // Precompute Gram matrix G = A^T A and A^T b once so backward stepwise NNLS re-solves
+    // assemble Cholesky sub-systems in O(1) per entry without re-dot-producting 8 bands.
+    let mut gram = [[0.0f64; MAX_PIGMENT_SLOTS]; MAX_PIGMENT_SLOTS];
+    let mut atb_full = [0.0f64; MAX_PIGMENT_SLOTS];
+    for i in 0..n {
+        let mut ab = 0.0f64;
+        for row in 0..CANONICAL_BAND_COUNT {
+            ab += a_mat[row][i] * target_od[row];
+        }
+        atb_full[i] = ab;
+        for j in i..n {
+            let mut g = 0.0f64;
+            for row in 0..CANONICAL_BAND_COUNT {
+                g += a_mat[row][i] * a_mat[row][j];
+            }
+            gram[i][j] = g;
+            gram[j][i] = g;
+        }
+    }
+
     // Step 2: Exact Lawson-Hanson active-set NNLS in optical-density space.
     let all_mask = [true; MAX_PIGMENT_SLOTS];
-    let nnls_weights = lawson_hanson_nnls(&a_mat, &target_od, n, &all_mask);
+    let nnls_weights = lawson_hanson_nnls(&a_mat, &target_od, &gram, &atb_full, n, &all_mask);
 
-    // Collect active pigments and enforce the ADR-0004 1..=3 pigment sparsity cap via
-    // backward stepwise NNLS re-solving rather than uncalibrated truncation.
-    let mut active: Vec<(usize, f64)> = nnls_weights[..n]
-        .iter()
-        .copied()
-        .enumerate()
-        .filter(|&(_, w)| w > 1e-4)
-        .collect();
-    active.sort_by(|a, b| b.1.total_cmp(&a.1));
+    // Collect active pigments on the stack and enforce the ADR-0004 1..=3 pigment sparsity cap
+    // via backward stepwise NNLS re-solving rather than uncalibrated truncation.
+    let mut active = [(0usize, 0.0f64); MAX_PIGMENT_SLOTS];
+    let mut active_len = 0usize;
+    for (i, &w) in nnls_weights.iter().enumerate().take(n) {
+        if w > 1e-4 {
+            active[active_len] = (i, w);
+            active_len += 1;
+        }
+    }
+    active[..active_len].sort_by(|a, b| b.1.total_cmp(&a.1));
 
-    if active.len() > 3 {
+    if active_len > 3 {
         // Keep up to top 6 OD candidates and iteratively drop the least-essential pigment.
-        active.truncate(6);
-        let mut keep_indices: Vec<usize> = active.iter().map(|&(i, _)| i).collect();
-        while keep_indices.len() > 3 {
+        let mut keep_len = active_len.min(6);
+        let mut keep_indices = [0usize; 6];
+        for i in 0..keep_len {
+            keep_indices[i] = active[i].0;
+        }
+        while keep_len > 3 {
             let mut best_drop_pos = 0usize;
             let mut best_err = f64::INFINITY;
-            for drop_pos in 0..keep_indices.len() {
+            for drop_pos in 0..keep_len {
                 let mut mask = [false; MAX_PIGMENT_SLOTS];
-                for (pos, &idx) in keep_indices.iter().enumerate() {
+                for (pos, &idx) in keep_indices.iter().enumerate().take(keep_len) {
                     if pos != drop_pos {
                         mask[idx] = true;
                     }
                 }
-                let sub_w = lawson_hanson_nnls(&a_mat, &target_od, n, &mask);
+                let sub_w = lawson_hanson_nnls(&a_mat, &target_od, &gram, &atb_full, n, &mask);
                 let err = od_residual_sq(&a_mat, &target_od, n, &sub_w);
                 if err < best_err {
                     best_err = err;
                     best_drop_pos = drop_pos;
                 }
             }
-            keep_indices.remove(best_drop_pos);
+            for pos in best_drop_pos..(keep_len - 1) {
+                keep_indices[pos] = keep_indices[pos + 1];
+            }
+            keep_len -= 1;
         }
         let mut mask = [false; MAX_PIGMENT_SLOTS];
-        for &idx in &keep_indices {
+        for &idx in keep_indices.iter().take(keep_len) {
             mask[idx] = true;
         }
-        let refit = lawson_hanson_nnls(&a_mat, &target_od, n, &mask);
-        active = keep_indices
-            .into_iter()
-            .filter_map(|idx| (refit[idx] > 1e-4).then_some((idx, refit[idx])))
-            .collect();
+        let refit = lawson_hanson_nnls(&a_mat, &target_od, &gram, &atb_full, n, &mask);
+        active_len = 0;
+        for &idx in keep_indices.iter().take(keep_len) {
+            if refit[idx] > 1e-4 {
+                active[active_len] = (idx, refit[idx]);
+                active_len += 1;
+            }
+        }
     }
 
     // Handle pure white / near-paper / bright-scatterer targets where OD weights are empty.
-    if active.is_empty() {
+    if active_len == 0 {
         let mut best_idx = 0usize;
         let mut best_w = 0.25f64;
         let mut best_mse = f64::INFINITY;
         for (j, _) in candidates.iter().take(n).enumerate() {
-            let mut num = 0.0f64;
-            let mut den = 1e-9f64;
-            for band in 0..CANONICAL_BAND_COUNT {
-                num += a_mat[band][j] * target_od[band];
-                den += a_mat[band][j] * a_mat[band][j];
-            }
-            let w_guess = (num / den).clamp(0.05, 2.0);
+            let w_guess = (atb_full[j] / (gram[j][j] + 1e-9)).clamp(0.05, 2.0);
             let pred = eval_mix_reflectance(candidates, &paper_pair, &[(j, w_guess)]);
             let mse = spectral_mse(&pred, &target_clean);
             if mse < best_mse {
@@ -415,55 +460,85 @@ pub fn nnls_match_pigments(
                 best_w = w_guess;
             }
         }
-        active.push((best_idx, best_w));
+        active[0] = (best_idx, best_w);
+        active_len = 1;
     }
 
     // Step 3: Nonlinear Kubelka-Munk reflectance refinement (projected damped Gauss-Newton).
-    let mut selected: Vec<(usize, f64)> = active;
-    refine_weights_km_reflectance(candidates, &paper_pair, &target_clean, &mut selected, 4);
+    let mut selected = [(0usize, 0.0f64); 4];
+    let mut selected_len = active_len.min(3);
+    selected[..selected_len].copy_from_slice(&active[..selected_len]);
+    refine_weights_km_reflectance(
+        candidates,
+        &paper_pair,
+        &target_clean,
+        &mut selected[..selected_len],
+        4,
+    );
 
     // If a high-scattering opaque white candidate (e.g. PW6) exists and wasn't selected by
     // pure absorption OD, test adding it for bright/pastel mixtures and keep only if it helps.
-    if selected.len() < 3 {
-        let cur_pred = eval_mix_reflectance(candidates, &paper_pair, &selected);
+    if selected_len < 3 {
+        let cur_pred = eval_mix_reflectance(candidates, &paper_pair, &selected[..selected_len]);
         let cur_mse = spectral_mse(&cur_pred, &target_clean);
         if cur_mse > 1e-5 {
             if let Some((white_idx, _)) = candidates.iter().take(n).enumerate().find(|(j, c)| {
-                c.s.mean() > 1.0 && c.k.mean() < 0.1 && !selected.iter().any(|&(idx, _)| idx == *j)
+                c.s.mean() > 1.0
+                    && c.k.mean() < 0.1
+                    && !selected[..selected_len].iter().any(|&(idx, _)| idx == *j)
             }) {
-                let mut with_white = selected.clone();
-                with_white.push((white_idx, 0.25));
+                let mut with_white = selected;
+                let with_white_len = selected_len + 1;
+                with_white[selected_len] = (white_idx, 0.25);
                 refine_weights_km_reflectance(
                     candidates,
                     &paper_pair,
                     &target_clean,
-                    &mut with_white,
+                    &mut with_white[..with_white_len],
                     4,
                 );
-                let new_pred = eval_mix_reflectance(candidates, &paper_pair, &with_white);
+                let new_pred =
+                    eval_mix_reflectance(candidates, &paper_pair, &with_white[..with_white_len]);
                 let new_mse = spectral_mse(&new_pred, &target_clean);
                 if new_mse + 1e-5 < cur_mse * 0.85 {
                     selected = with_white;
+                    selected_len = with_white_len;
                 }
             }
         }
     }
 
     // Prune negligible numerical dust (< 1.5% relative weight) if dropping it preserves color match.
-    selected.retain(|&(_, w)| w > 1e-4);
-    selected.sort_by(|a, b| b.1.total_cmp(&a.1));
-    while selected.len() > 1 {
-        let sum_w: f64 = selected.iter().map(|&(_, w)| w).sum();
-        let smallest_w = selected.last().map(|&(_, w)| w).unwrap_or(0.0);
+    let mut write_idx = 0usize;
+    for read_idx in 0..selected_len {
+        if selected[read_idx].1 > 1e-4 {
+            selected[write_idx] = selected[read_idx];
+            write_idx += 1;
+        }
+    }
+    selected_len = write_idx;
+    selected[..selected_len].sort_by(|a, b| b.1.total_cmp(&a.1));
+    while selected_len > 1 {
+        let sum_w: f64 = selected[..selected_len].iter().map(|&(_, w)| w).sum();
+        let smallest_w = selected[selected_len - 1].1;
         if sum_w > 1e-6 && smallest_w / sum_w < 0.015 {
-            let cur_pred = eval_mix_reflectance(candidates, &paper_pair, &selected);
+            let cur_pred = eval_mix_reflectance(candidates, &paper_pair, &selected[..selected_len]);
             let cur_de = oklab_delta_e(target_p3, spectral_to_linear_p3(&cur_pred));
-            let mut trimmed = selected[..selected.len() - 1].to_vec();
-            refine_weights_km_reflectance(candidates, &paper_pair, &target_clean, &mut trimmed, 3);
-            let trim_pred = eval_mix_reflectance(candidates, &paper_pair, &trimmed);
+            let mut trimmed = selected;
+            let trimmed_len = selected_len - 1;
+            refine_weights_km_reflectance(
+                candidates,
+                &paper_pair,
+                &target_clean,
+                &mut trimmed[..trimmed_len],
+                3,
+            );
+            let trim_pred =
+                eval_mix_reflectance(candidates, &paper_pair, &trimmed[..trimmed_len]);
             let trim_de = oklab_delta_e(target_p3, spectral_to_linear_p3(&trim_pred));
             if trim_de <= cur_de + 0.20 && trim_de < 0.50 {
                 selected = trimmed;
+                selected_len = trimmed_len;
                 continue;
             }
         }
@@ -473,7 +548,7 @@ pub fn nnls_match_pigments(
     // Build normalized 16-slot PigmentRecipe.
     let mut slots = [0.0f32; MAX_PIGMENT_SLOTS];
     let mut total_w = 0.0f64;
-    for &(idx, w) in &selected {
+    for &(idx, w) in &selected[..selected_len] {
         let slot = candidates[idx].id.as_index();
         if slot < MAX_PIGMENT_SLOTS && w > 0.0 {
             slots[slot] += w as f32;
@@ -489,7 +564,7 @@ pub fn nnls_match_pigments(
         slots[candidates[0].id.as_index().min(MAX_PIGMENT_SLOTS - 1)] = 1.0;
     }
 
-    let matched_refl = eval_mix_reflectance(candidates, &paper_pair, &selected);
+    let matched_refl = eval_mix_reflectance(candidates, &paper_pair, &selected[..selected_len]);
     let matched_p3 = spectral_to_linear_p3(&matched_refl);
     let delta_e_approx = oklab_delta_e(target_p3, matched_p3);
 
@@ -531,16 +606,27 @@ pub fn recipe_preview_p3(
     custom_slots: &[crate::pigment::PigmentGpuData],
     paper: &Spectral8,
 ) -> ColorP3 {
-    let table = catalog.to_gpu_slot_table_with_custom(custom_slots);
+    let all_pigments = catalog.all_pigments();
     let mut k_sum = [0.0f32; CANONICAL_BAND_COUNT];
     let mut s_sum = [0.0f32; CANONICAL_BAND_COUNT];
     let mut w_sum = 0.0f32;
     for (i, &w) in recipe.slots.iter().enumerate() {
         if w > 1e-5 {
             w_sum += w;
-            for b in 0..CANONICAL_BAND_COUNT {
-                k_sum[b] += w * table[i].k[b];
-                s_sum[b] += w * table[i].s[b];
+            if i < all_pigments.len() {
+                let p = &all_pigments[i];
+                for b in 0..CANONICAL_BAND_COUNT {
+                    k_sum[b] += w * p.k.bands[b];
+                    s_sum[b] += w * p.s.bands[b];
+                }
+            } else if i >= CUSTOM_PIGMENT_SLOT_START {
+                let custom_idx = i - CUSTOM_PIGMENT_SLOT_START;
+                if let Some(custom) = custom_slots.get(custom_idx) {
+                    for b in 0..CANONICAL_BAND_COUNT {
+                        k_sum[b] += w * custom.k[b];
+                        s_sum[b] += w * custom.s[b];
+                    }
+                }
             }
         }
     }
@@ -594,11 +680,11 @@ fn sanitize_paper_reflectance(r: &Spectral8) -> Spectral8 {
 /// Approximate CIE ΔE perceptual distance via OKLab Euclidean norm (~100 * ||ΔOKLab||).
 #[inline]
 fn oklab_delta_e(a: ColorP3, b: ColorP3) -> f32 {
-    let la = linear_p3_to_oklch(a);
-    let lb = linear_p3_to_oklch(b);
-    let da = la.c * la.h.cos() - lb.c * lb.h.cos();
-    let db = la.c * la.h.sin() - lb.c * lb.h.sin();
-    let dl = la.l - lb.l;
+    let [la, aa, ba] = linear_p3_to_oklab(a);
+    let [lb, ab, bb] = linear_p3_to_oklab(b);
+    let dl = la - lb;
+    let da = aa - ab;
+    let db = ba - bb;
     (dl * dl + da * da + db * db).sqrt() * 100.0
 }
 
@@ -735,6 +821,8 @@ fn refine_weights_km_reflectance(
 fn lawson_hanson_nnls(
     a: &[[f64; MAX_PIGMENT_SLOTS]; CANONICAL_BAND_COUNT],
     b: &[f64; CANONICAL_BAND_COUNT],
+    gram: &[[f64; MAX_PIGMENT_SLOTS]; MAX_PIGMENT_SLOTS],
+    atb_full: &[f64; MAX_PIGMENT_SLOTS],
     n: usize,
     allowed: &[bool; MAX_PIGMENT_SLOTS],
 ) -> [f64; MAX_PIGMENT_SLOTS] {
@@ -802,12 +890,9 @@ fn lawson_hanson_nnls(
             let mut atb = [0.0f64; CANONICAL_BAND_COUNT];
             for i in 0..p_len {
                 let ci = p_idx[i];
-                for row in 0..CANONICAL_BAND_COUNT {
-                    atb[i] += a[row][ci] * b[row];
-                    for j in 0..p_len {
-                        let cj = p_idx[j];
-                        ata[i][j] += a[row][ci] * a[row][cj];
-                    }
+                atb[i] = atb_full[ci];
+                for j in 0..p_len {
+                    ata[i][j] = gram[ci][p_idx[j]];
                 }
                 ata[i][i] += 1e-10;
             }

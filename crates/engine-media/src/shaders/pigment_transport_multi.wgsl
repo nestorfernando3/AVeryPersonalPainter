@@ -1,6 +1,11 @@
 // Fused Multi-Bank Pass C: Processes all active pigment banks (up to 4 banks = 16 pigment slots)
 // in ONE single compute dispatch, sharing 10x10 fluid_full, 10x10 paper height, 6x6 half-res velocity,
-// and all 4 conservative hydrodynamic face geometries across every bank (3x-4x less memory/texture traffic!).
+// optional 10x10 mask cache, and all 4 conservative hydrodynamic face geometries across every bank.
+//
+// Phase 0 performs an early `wg_bank_has_work` scan across active banks (checking both `wet_conc`
+// stencil words and center `settled_conc` words so `force_dry_settle` and rewetting are 100%
+// preserved) BEFORE fetching `sh_ff`, `sh_h` (288 tex fetches/wg), `sh_vel`, `sh_seal`, or running
+// `compute_face_hydro` / `pow(...)`. All `workgroupBarrier()` calls sit in strictly uniform flow.
 
 struct BankMaskUniform {
     active_mask: u32,
@@ -37,37 +42,54 @@ struct BankMaskUniform {
 @group(0) @binding(20) var<storage, read_write> tile_stats_flags: array<atomic<u32>>;
 
 @group(0) @binding(21) var paper_height_tex: texture_2d<f32>;
-@group(0) @binding(22) var paper_aux_tex: texture_2d<f32>;
-@group(0) @binding(23) var paper_sampler: sampler;
-@group(0) @binding(24) var<storage, read> fluid_water_f32_src: array<vec2<f32>>;
-@group(0) @binding(25) var paper_macro_tex: texture_2d<f32>;
+@group(0) @binding(22) var paper_sampler: sampler;
+@group(0) @binding(23) var<storage, read> fluid_water_f32_src: array<vec2<f32>>;
+@group(0) @binding(24) var paper_macro_tex: texture_2d<f32>;
 // Masking-fluid reserve (`R8x4` packed, ADR-0009): sealed pixels are zero-flux walls.
-@group(0) @binding(26) var<storage, read> mask_buf: array<u32>;
+@group(0) @binding(25) var<storage, read> mask_buf: array<u32>;
 
-// True iff full-res pixel `(px, py)` is sealed by dried masking fluid (outside canvas = open).
-fn px_mask_sealed(px: i32, py: i32) -> bool {
+// Fast local-tile-first check whether full-res pixel `(px, py)` is sealed by dried masking fluid.
+fn px_mask_sealed_fast_m(
+    px: i32,
+    py: i32,
+    tile_px0: i32,
+    tile_py0: i32,
+    local_mask_slot: u32,
+) -> bool {
     if (px < 0 || py < 0 || px >= i32(sim.canvas_w) || py >= i32(sim.canvas_h)) {
         return false;
     }
-    let tx = u32(px) / TILE_SIZE;
-    let ty = u32(py) / TILE_SIZE;
-    let slot = tile_table[ty * sim.grid_w + tx].mask_slot;
+    let lx = px - tile_px0;
+    let ly = py - tile_py0;
+    var slot = UNALLOCATED_SLOT;
+    var ux = 0u;
+    var uy = 0u;
+    if (lx >= 0 && lx < i32(TILE_SIZE) && ly >= 0 && ly < i32(TILE_SIZE)) {
+        slot = local_mask_slot;
+        ux = u32(lx);
+        uy = u32(ly);
+    } else {
+        let tx = u32(px) / TILE_SIZE;
+        let ty = u32(py) / TILE_SIZE;
+        slot = tile_table[ty * sim.grid_w + tx].mask_slot;
+        ux = u32(px) % TILE_SIZE;
+        uy = u32(py) % TILE_SIZE;
+    }
     if (slot == UNALLOCATED_SLOT) {
         return false;
     }
-    let lx = u32(px) % TILE_SIZE;
-    let ly = u32(py) % TILE_SIZE;
-    return unpack_mask_byte(mask_buf[mask_tile_word_idx(slot, lx, ly)], lx) >= MASK_SEAL_THRESHOLD;
+    return unpack_mask_byte(mask_buf[mask_tile_word_idx(slot, ux, uy)], ux) >= MASK_SEAL_THRESHOLD;
 }
 
 var<workgroup> wg_has_pigment: atomic<u32>;
-var<workgroup> wg_any_work: atomic<u32>;
+var<workgroup> wg_bank_has_work: atomic<u32>;
 var<workgroup> wg_settled_nonempty: atomic<u32>;
 var<workgroup> wg_settled_checked: atomic<u32>;
 var<workgroup> sh_ff: array<vec4<f32>, 100>;
 var<workgroup> sh_c: array<vec4<f32>, 100>;
 var<workgroup> sh_h: array<f32, 100>;
 var<workgroup> sh_vel: array<vec2<f32>, 36>;
+var<workgroup> sh_seal: array<u32, 100>;
 
 struct FaceHydro {
     // mode: 0 = dry/no-link, 1 = interior link, 2 = outside canvas drain
@@ -328,15 +350,21 @@ fn pigment_transport_multi_step(
     let tid = lid.y * 8u + lid.x;
     if (tid == 0u) {
         atomicStore(&wg_has_pigment, 0u);
+        atomicStore(&wg_bank_has_work, 0u);
         atomicStore(&wg_settled_nonempty, 0u);
         atomicStore(&wg_settled_checked, 0u);
     }
     workgroupBarrier();
 
+    let has_mask = (sim.drying_mode & SIM_FLAG_HAS_MASK) != 0u;
+    let drying_mode = sim.drying_mode & DRYING_MODE_MASK;
+    let active_mask = bank_mask_u.active_mask;
+
     var has_tile = false;
     var tile_idx = 0u;
     var full_slot = UNALLOCATED_SLOT;
     var half_slot = UNALLOCATED_SLOT;
+    var local_mask_slot = UNALLOCATED_SLOT;
     var wet_slots = vec4<u32>(UNALLOCATED_SLOT);
     var settled_slots = vec4<u32>(UNALLOCATED_SLOT);
     var tx = 0u;
@@ -351,6 +379,7 @@ fn pigment_transport_multi_step(
             if (any(wet_slots != vec4<u32>(UNALLOCATED_SLOT))) {
                 has_tile = true;
                 half_slot = entry.fluid_half_slot;
+                local_mask_slot = entry.mask_slot;
                 tx = tile_idx % sim.grid_w;
                 ty = tile_idx / sim.grid_w;
             }
@@ -371,8 +400,63 @@ fn pigment_transport_multi_step(
     let base_hx = i32((tx * TILE_SIZE + wg_lx) >> 1u) - 1;
     let base_hy = i32((ty * TILE_SIZE + wg_ly) >> 1u) - 1;
 
-    // Load shared hydrodynamics ONCE for ALL active pigment banks!
+    // Phase 0: Scan active banks for ANY wet or settled pigment BEFORE fetching `sh_ff`,
+    // `sh_h` (288 tex fetches/wg), `sh_vel`, `sh_seal`, or running `compute_face_hydro`.
+    // Also caches per-bank `settled_conc` raw words in registers to avoid reading them twice.
+    var settled_words_all = array<vec2<u32>, 4>(
+        vec2<u32>(0u, 0u),
+        vec2<u32>(0u, 0u),
+        vec2<u32>(0u, 0u),
+        vec2<u32>(0u, 0u),
+    );
     if (has_tile) {
+        for (var bank = 0u; bank < 4u; bank = bank + 1u) {
+            if ((active_mask & (1u << bank)) == 0u) {
+                continue;
+            }
+            let wet_slot = wet_slots[bank];
+            if (wet_slot == UNALLOCATED_SLOT) {
+                continue;
+            }
+            let settled_slot = settled_slots[bank];
+            let has_settled = settled_slot != UNALLOCATED_SLOT;
+            if (has_settled && tid == 0u) {
+                atomicOr(&wg_settled_checked, 1u << bank);
+            }
+            var found = false;
+            if (has_settled && in_canvas) {
+                let sc_idx = full_tile_u32_idx(settled_slot, lx, ly);
+                let sw = read_settled_bank_words(bank, sc_idx);
+                settled_words_all[bank] = sw;
+                if ((sw.x | sw.y) != 0u) {
+                    found = true;
+                }
+            }
+            if (!found) {
+                for (var idx = tid; idx < 100u; idx += 64u) {
+                    let sx = idx % 10u;
+                    let sy = idx / 10u;
+                    let is_corner = (sx == 0u || sx == 9u) && (sy == 0u || sy == 9u);
+                    if (!is_corner) {
+                        let words = read_conc_words_fast_m(base_px + i32(sx), base_py + i32(sy), tile_px0, tile_py0, wet_slot, bank);
+                        if ((words.x | words.y) != 0u) {
+                            found = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (found) {
+                atomicOr(&wg_bank_has_work, 1u << bank);
+            }
+        }
+    }
+    workgroupBarrier();
+
+    let work_mask = atomicLoad(&wg_bank_has_work);
+
+    // Phase 1: Load shared hydrodynamics ONCE for ALL active banks ONLY when at least one bank has work!
+    if (has_tile && work_mask != 0u) {
         for (var idx = tid; idx < 100u; idx += 64u) {
             let sx = idx % 10u;
             let sy = idx / 10u;
@@ -383,6 +467,9 @@ fn pigment_transport_multi_step(
                 sh_ff[idx] = read_full_fast_m(gx, gy, tile_px0, tile_py0, full_slot);
                 let pxc = vec2<f32>(f32(gx) + 0.5, f32(gy) + 0.5);
                 sh_h[idx] = sample_paper_height_baked(pxc, support_u, paper_height_tex, paper_macro_tex, paper_sampler);
+                if (has_mask) {
+                    sh_seal[idx] = select(0u, 1u, px_mask_sealed_fast_m(gx, gy, tile_px0, tile_py0, local_mask_slot));
+                }
             }
         }
         if (tid < 36u) {
@@ -401,14 +488,12 @@ fn pigment_transport_multi_step(
     var face_l = FaceHydro(0u, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
     var face_d = FaceHydro(0u, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
     var face_u = FaceHydro(0u, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-    var free_w = 0.0;
-    var cap_w = 0.0;
     var valley_factor = 0.0;
     var settle_common = 0.0;
     var rewet_drive = 0.0;
     var force_dry_settle = false;
 
-    if (has_tile && in_canvas) {
+    if (has_tile && in_canvas && work_mask != 0u) {
         let ff_c = sh_ff[s_idx];
         let ff_r = sh_ff[s_idx + 1u];
         let ff_l = sh_ff[s_idx - 1u];
@@ -443,19 +528,25 @@ fn pigment_transport_multi_step(
         let tile_fwall_u = (ly == 0u) && (ty > 0u)
             && (tile_table[tile_idx - sim.grid_w].fluid_full_slot == UNALLOCATED_SLOT);
         // Masking fluid seals faces exactly like unallocated tiles: no advection, no diffusion (ADR-0009).
-        let sealed_c = px_mask_sealed(px, py);
-        let fwall_r = tile_fwall_r || sealed_c || px_mask_sealed(px + 1, py);
-        let fwall_l = tile_fwall_l || sealed_c || px_mask_sealed(px - 1, py);
-        let fwall_d = tile_fwall_d || sealed_c || px_mask_sealed(px, py + 1);
-        let fwall_u = tile_fwall_u || sealed_c || px_mask_sealed(px, py - 1);
+        var fwall_r = tile_fwall_r;
+        var fwall_l = tile_fwall_l;
+        var fwall_d = tile_fwall_d;
+        var fwall_u = tile_fwall_u;
+        if (has_mask) {
+            let sealed_c = sh_seal[s_idx] != 0u;
+            fwall_r = tile_fwall_r || sealed_c || sh_seal[s_idx + 1u] != 0u;
+            fwall_l = tile_fwall_l || sealed_c || sh_seal[s_idx - 1u] != 0u;
+            fwall_d = tile_fwall_d || sealed_c || sh_seal[s_idx + 10u] != 0u;
+            fwall_u = tile_fwall_u || sealed_c || sh_seal[s_idx - 10u] != 0u;
+        }
 
         face_r = compute_face_hydro(ff_c, h_c, ff_r, h_r, v_r, sim.gravity.x, grav_mag, dt, px + 1 >= i32(sim.canvas_w), fwall_r);
         face_l = compute_face_hydro(ff_c, h_c, ff_l, h_l, v_l, -sim.gravity.x, grav_mag, dt, px - 1 < 0, fwall_l);
         face_d = compute_face_hydro(ff_c, h_c, ff_d, h_d, v_d, sim.gravity.y, grav_mag, dt, py + 1 >= i32(sim.canvas_h), fwall_d);
         face_u = compute_face_hydro(ff_c, h_c, ff_u, h_u, v_u, -sim.gravity.y, grav_mag, dt, py - 1 < 0, fwall_u);
 
-        free_w = ff_c.x;
-        cap_w = ff_c.y;
+        let free_w = ff_c.x;
+        let cap_w = ff_c.y;
         let evap_e = ff_c.w;
 
         let valley = pow(clamp(1.0 - h_c, 0.0, 1.0), 1.40);
@@ -466,38 +557,31 @@ fn pigment_transport_multi_step(
         let thin_boost = 0.65 + 7.5 * thin_factor * thin_factor;
         let edge_boost = 1.0 + 3.0 * evap_e * sim.edge_darkening_strength * flow_keep_suspended;
         var settle_base = 0.080 * flow_keep_suspended;
-        if (sim.drying_mode == DRYING_INSTANT_BURST) {
+        if (drying_mode == DRYING_INSTANT_BURST) {
             settle_base = 1.45;
-        } else if (sim.drying_mode == DRYING_PAUSED) {
+        } else if (drying_mode == DRYING_PAUSED) {
             settle_base = 0.045 * flow_keep_suspended;
         }
         settle_common = settle_base * dt * thin_boost * edge_boost;
         force_dry_settle = free_w < 0.002 && cap_w < 0.002;
-        if (free_w > 0.14 && sim.drying_mode != DRYING_INSTANT_BURST) {
+        if (free_w > 0.14 && drying_mode != DRYING_INSTANT_BURST) {
             rewet_drive = smoothstep(0.14, 0.55, free_w) * sim.rewet_rate * 0.34 * dt;
         }
     }
 
-    // Iterate uniformly over active global banks (0..4) reusing `sh_c` & precomputed `face_*`!
-    let active_mask = bank_mask_u.active_mask;
+    // Phase 2: Iterate uniformly over active global banks (0..4) reusing `sh_c` & precomputed `face_*`!
     for (var bank = 0u; bank < 4u; bank = bank + 1u) {
         if ((active_mask & (1u << bank)) == 0u) {
             continue;
         }
-        if (tid == 0u) {
-            atomicStore(&wg_any_work, 0u);
-        }
-        workgroupBarrier();
 
         let wet_slot = wet_slots[bank];
         let settled_slot = settled_slots[bank];
         let bank_valid = has_tile && wet_slot != UNALLOCATED_SLOT;
         let has_settled = settled_slot != UNALLOCATED_SLOT;
+        let bank_has_work = (work_mask & (1u << bank)) != 0u;
 
-        var sc_idx = 0u;
-        var settled_words = vec2<u32>(0u, 0u);
-
-        if (bank_valid) {
+        if (bank_valid && bank_has_work) {
             for (var idx = tid; idx < 100u; idx += 64u) {
                 let sx = idx % 10u;
                 let sy = idx / 10u;
@@ -506,29 +590,17 @@ fn pigment_transport_multi_step(
                     let words = read_conc_words_fast_m(base_px + i32(sx), base_py + i32(sy), tile_px0, tile_py0, wet_slot, bank);
                     if ((words.x | words.y) != 0u) {
                         sh_c[idx] = max(unpack_rgba16f(words), vec4<f32>(0.0));
-                        atomicStore(&wg_any_work, 1u);
                     } else {
                         sh_c[idx] = vec4<f32>(0.0);
                     }
                 }
             }
-            if (has_settled && in_canvas) {
-                sc_idx = full_tile_u32_idx(settled_slot, lx, ly);
-                settled_words = read_settled_bank_words(bank, sc_idx);
-                if ((settled_words.x | settled_words.y) != 0u) {
-                    atomicStore(&wg_any_work, 1u);
-                }
-            }
         }
         workgroupBarrier();
 
-        let any_work = atomicLoad(&wg_any_work) != 0u;
-        if (bank_valid && has_settled && tid == 0u) {
-            atomicOr(&wg_settled_checked, 1u << bank);
-        }
         if (bank_valid) {
             let dst_idx = full_tile_u32_idx(wet_slot, lx, ly);
-            if (!any_work || !in_canvas) {
+            if (!bank_has_work || !in_canvas) {
                 write_wet_bank_words(bank, dst_idx, vec2<u32>(0u, 0u));
             } else {
                 let p_base = bank * 4u;
@@ -575,6 +647,7 @@ fn pigment_transport_multi_step(
 
                 var conc = clamp(c_c - (f_r + f_l + f_d + f_u), vec4<f32>(0.0), vec4<f32>(5.0));
 
+                let settled_words = settled_words_all[bank];
                 var settled = vec4<f32>(0.0);
                 if (has_settled && (settled_words.x | settled_words.y) != 0u) {
                     settled = max(unpack_rgba16f(settled_words), vec4<f32>(0.0));
@@ -626,6 +699,7 @@ fn pigment_transport_multi_step(
 
                 write_wet_bank_words(bank, dst_idx, pack_rgba16f(conc));
                 if (has_settled && any(settled != settled_orig)) {
+                    let sc_idx = full_tile_u32_idx(settled_slot, lx, ly);
                     write_settled_bank_words(bank, sc_idx, pack_rgba16f(settled));
                 }
                 if (has_settled && (settled.x + settled.y + settled.z + settled.w > 1e-4)) {

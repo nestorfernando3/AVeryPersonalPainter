@@ -37,8 +37,8 @@ use bytemuck::{Pod, Zeroable};
 use serde::{Deserialize, Serialize};
 
 use crate::spectral::{
-    kubelka_compose_layers, kubelka_munk_layer, mix_kubelka_munk_ks, saunderson_apply,
-    saunderson_k2_for_water, spectral_to_linear_p3, ColorP3, Spectral8, SpectralPair,
+    kubelka_compose_layers, kubelka_munk_layer, saunderson_apply, saunderson_k2_for_water,
+    spectral_to_linear_p3, ColorP3, Spectral8, SpectralPair, CANONICAL_BAND_COUNT,
 };
 use crate::{CUSTOM_PIGMENT_SLOT_COUNT, CUSTOM_PIGMENT_SLOT_START, MAX_PIGMENT_SLOTS};
 
@@ -598,13 +598,21 @@ impl PigmentCatalog {
 
     /// Evaluate a wet Kubelka-Munk mixture of pigments from weighted `(PigmentId, proportion)` pairs.
     pub fn mix_wet_layer(&self, weights: &[(PigmentId, f32)], thickness: f32) -> SpectralPair {
-        let mut terms: Vec<(f32, &Spectral8, &Spectral8)> = Vec::with_capacity(weights.len());
+        let mut k_mix = [0.0f32; CANONICAL_BAND_COUNT];
+        let mut s_mix = [0.0f32; CANONICAL_BAND_COUNT];
         for &(id, weight) in weights {
+            if !weight.is_finite() || weight <= 0.0 {
+                continue;
+            }
             let p = self.get(id);
-            terms.push((weight, &p.k, &p.s));
+            for band in 0..CANONICAL_BAND_COUNT {
+                let kb = p.k.bands[band];
+                let sb = p.s.bands[band];
+                k_mix[band] += weight * if kb.is_nan() || kb <= 0.0 { 0.0 } else { kb };
+                s_mix[band] += weight * if sb.is_nan() || sb <= 0.0 { 0.0 } else { sb };
+            }
         }
-        let (k_mix, s_mix) = mix_kubelka_munk_ks(&terms);
-        kubelka_munk_layer(&k_mix, &s_mix, thickness)
+        kubelka_munk_layer(&Spectral8::new(k_mix), &Spectral8::new(s_mix), thickness)
     }
 
     /// Build the full 16-slot GPU pigment table (slots 0..14 populated with traditional pigments).
