@@ -8,9 +8,20 @@
 struct ViewportUniforms {
     view_size: vec2<f32>,
     canvas_size: vec2<f32>,
+    inv_view_size: vec2<f32>,
+    inv_canvas_size: vec2<f32>,
     pan: vec2<f32>,
-    zoom: f32,
-    rotation_rad: f32,
+    safe_center: vec2<f32>,
+    // [cos(rotation_rad), sin(rotation_rad)] precomputed on CPU
+    cos_sin_rot: vec2<f32>,
+    inv_eff_scale: f32,
+    px_scale: f32,
+    // Pre-rotated physical drop shadow offset in canvas pixels
+    shadow_off_canvas: vec2<f32>,
+    lod: f32,
+    inv_scale_factor: f32,
+    // Precomputed NW deckle rim directional weights [left, right, top, bottom]
+    rim_weights: vec4<f32>,
     flip_x: u32,
     // Bit 0: direct_canvas_mode
     // Bit 1: transparent_desk
@@ -19,10 +30,8 @@ struct ViewportUniforms {
     // Bit 4: enable_tpdf_dither (apply perceptual 8-bit TPDF dither to canvas washes)
     // Bit 5: show_mask_overlay (live viewport only: tint masking fluid, ADR-0009)
     direct_canvas_mode: u32,
-    scale_factor: f32,
     studio_theme: u32,
-    // [top, left, bottom, right] in physical pixels
-    safe_insets: vec4<f32>,
+    _pad: u32,
 };
 
 @group(0) @binding(0) var<uniform> u: ViewportUniforms;
@@ -129,108 +138,96 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let show_mask_overlay = (u.direct_canvas_mode & 32u) != 0u;
 
     if (is_direct) {
-        let uv = pos.xy / max(u.view_size, vec2<f32>(1.0));
+        let uv = pos.xy * u.inv_view_size;
         let raw_col = textureSampleLevel(composite_tex, composite_sampler, uv, 0.0).rgb;
         let out_col = apply_display_color_and_tpdf_dither(raw_col, pos.xy, output_srgb, enable_dither);
         return vec4<f32>(out_col, 1.0);
     }
 
-    let safe_w = max(u.view_size.x - u.safe_insets.y - u.safe_insets.w, 64.0);
-    let safe_h = max(u.view_size.y - u.safe_insets.x - u.safe_insets.z, 64.0);
-    let safe_center = vec2<f32>(u.safe_insets.y + safe_w * 0.5, u.safe_insets.x + safe_h * 0.5);
-    let fit_scale = 0.90 * min(
-        safe_w / max(u.canvas_size.x, 1.0),
-        safe_h / max(u.canvas_size.y, 1.0),
-    );
-    let eff_scale = max(fit_scale * max(u.zoom, 0.05), 1e-4);
-
-    var dx = (pos.x - safe_center.x) / eff_scale;
-    var dy = (pos.y - safe_center.y) / eff_scale;
+    var dx = (pos.x - u.safe_center.x) * u.inv_eff_scale;
+    var dy = (pos.y - u.safe_center.y) * u.inv_eff_scale;
     if (u.flip_x != 0u) {
         dx = -dx;
     }
 
-    let c = cos(u.rotation_rad);
-    let s = sin(u.rotation_rad);
+    let c = u.cos_sin_rot.x;
+    let s = u.cos_sin_rot.y;
     let rx = dx * c + dy * s;
     let ry = -dx * s + dy * c;
 
-    let cx = u.canvas_size.x * 0.5 + rx - u.pan.x;
-    let cy = u.canvas_size.y * 0.5 + ry - u.pan.y;
-    let uv = vec2<f32>(cx / max(u.canvas_size.x, 1.0), cy / max(u.canvas_size.y, 1.0));
+    let half_ext = u.canvas_size * 0.5;
+    let cx = half_ext.x + rx - u.pan.x;
+    let cy = half_ext.y + ry - u.pan.y;
+    let uv = vec2<f32>(cx, cy) * u.inv_canvas_size;
 
-    let view_uv = pos.xy / max(u.view_size, vec2<f32>(1.0));
     let is_dark = u.studio_theme == 1u;
 
-    // Scale-invariant physical drop & contact shadows cast by the cotton sheet onto the studio desk,
-    // anchored strictly to fixed screen-space north-west studio light regardless of canvas rotation or flip_x.
-    // `px_scale = scale_factor / eff_scale` converts logical screen points -> canvas pixels so 2K and 4K
-    // sheets cast the exact same refined physical shadow at every zoom level!
-    let half_ext = u.canvas_size * 0.5;
+    // Anti-aliased 1-screen-pixel crisp cotton paper edge evaluated FIRST so interior canvas
+    // pixels (`paper_cov >= 0.999`) completely bypass studio desk noise, shadow SDF, and desk
+    // TPDF dithering (saving ~6 pow() + smooth_noise_2d + sin weave ALU on 70-100% of pixels!).
     let sheet_rel = vec2<f32>(cx, cy) - half_ext;
     let sheet_sdf = sd_box(sheet_rel, half_ext);
-    let px_scale = max(u.scale_factor, 1.0) / eff_scale;
-    let flip_sign = select(1.0, -1.0, u.flip_x != 0u);
-    let sh_dx = flip_sign * (8.0 * px_scale);
-    let sh_dy = 16.0 * px_scale;
-    let shadow_off_canvas = vec2<f32>(sh_dx * c + sh_dy * s, -sh_dx * s + sh_dy * c);
-    let shadow_sdf = sd_box(sheet_rel - shadow_off_canvas, half_ext);
-    let shadow_blur = 34.0 * px_scale;
-    let shadow_mult = select(0.17, 0.50, is_dark);
-    let contact_mult = select(0.13, 0.26, is_dark);
-    let shadow_alpha = smoothstep(shadow_blur, -6.0 * px_scale, shadow_sdf) * shadow_mult;
-    let contact_shadow = smoothstep(5.0 * px_scale, -1.0 * px_scale, sheet_sdf) * contact_mult;
-
-    // Anti-aliased 1-screen-pixel crisp cotton paper edge.
-    let px_in_canvas = 1.0 / eff_scale;
+    let px_in_canvas = u.inv_eff_scale;
     let paper_cov = smoothstep(px_in_canvas * 0.65, -px_in_canvas * 0.65, sheet_sdf);
 
-    let sh_a = clamp(max(shadow_alpha, contact_shadow) * select(1.18, 1.30, is_dark), 0.0, 0.72);
+    var sh_a = 0.0;
     let sh_rgb = vec3<f32>(0.02, 0.025, 0.035);
-
     var desk_col = vec3<f32>(0.0);
-    if (is_transparent_desk) {
-        if (paper_cov <= 0.001) {
-            if (sh_a <= 0.0005) {
-                return vec4<f32>(0.0);
+
+    if (paper_cov < 0.999) {
+        // Scale-invariant physical drop & contact shadows cast by the cotton sheet onto the studio
+        // desk, anchored strictly to fixed screen-space NW studio light.
+        let px_scale = u.px_scale;
+        let shadow_sdf = sd_box(sheet_rel - u.shadow_off_canvas, half_ext);
+        let shadow_blur = 34.0 * px_scale;
+        let shadow_mult = select(0.17, 0.50, is_dark);
+        let contact_mult = select(0.13, 0.26, is_dark);
+        let shadow_alpha = smoothstep(shadow_blur, -6.0 * px_scale, shadow_sdf) * shadow_mult;
+        let contact_shadow = smoothstep(5.0 * px_scale, -1.0 * px_scale, sheet_sdf) * contact_mult;
+
+        if (is_transparent_desk) {
+            sh_a = clamp(max(shadow_alpha, contact_shadow) * select(1.18, 1.30, is_dark), 0.0, 0.72);
+            if (paper_cov <= 0.001) {
+                if (sh_a <= 0.0005) {
+                    return vec4<f32>(0.0);
+                }
+                let out_sh_rgb = select(sh_rgb, sh_rgb * sh_a, is_premul);
+                return vec4<f32>(out_sh_rgb, sh_a);
             }
-            let out_sh_rgb = select(sh_rgb, sh_rgb * sh_a, is_premul);
-            return vec4<f32>(out_sh_rgb, sh_a);
-        }
-    } else {
-        // Warm architectural studio desk surround (Linear Display P3):
-        //   0 = LightStone (warm travertine/linen stone with subtle weave & overhead north gallery light)
-        //   1 = DarkNeutral (warm museum charcoal slate with velvety micro-grain & quiet radial falloff)
-        let norm_screen = view_uv * 2.0 - vec2<f32>(1.0);
-        let dist_sq = dot(norm_screen, norm_screen);
-        let sp = pos.xy / max(u.scale_factor, 1.0);
-        if (is_dark) {
-            let base_dark = vec3<f32>(0.068, 0.064, 0.060);
-            let radial_falloff = clamp(1.0 - 0.12 * dist_sq, 0.80, 1.02);
-            let velvet_n = (smooth_noise_2d(sp * 0.55) * 0.65 + screen_hash(floor(sp)) * 0.35 - 0.5) * 0.006;
-            desk_col = base_dark * radial_falloff + vec3<f32>(velvet_n);
         } else {
-            let base_light = vec3<f32>(0.700, 0.678, 0.642);
-            let north_grad = clamp(1.0 + 0.036 * (0.38 - view_uv.y) - 0.028 * dist_sq, 0.90, 1.04);
-            let weave_u = sin(sp.x * 1.15 + smooth_noise_2d(sp * 0.09) * 2.2);
-            let weave_v = sin(sp.y * 1.15 + smooth_noise_2d(sp * 0.09 + vec2<f32>(19.3, 7.1)) * 2.2);
-            let linen_fine = smooth_noise_2d(sp * 0.42) - 0.5;
-            let travertine = (0.32 * weave_u * weave_v + 0.68 * linen_fine) * 0.015;
-            desk_col = base_light * north_grad + vec3<f32>(travertine * 1.0, travertine * 0.98, travertine * 0.94);
-        }
+            // Warm architectural studio desk surround (Linear Display P3):
+            //   0 = LightStone (warm travertine/linen stone with subtle weave & overhead north gallery light)
+            //   1 = DarkNeutral (warm museum charcoal slate with velvety micro-grain & quiet radial falloff)
+            let view_uv = pos.xy * u.inv_view_size;
+            let norm_screen = view_uv * 2.0 - vec2<f32>(1.0);
+            let dist_sq = dot(norm_screen, norm_screen);
+            let sp = pos.xy * u.inv_scale_factor;
+            if (is_dark) {
+                let base_dark = vec3<f32>(0.068, 0.064, 0.060);
+                let radial_falloff = clamp(1.0 - 0.12 * dist_sq, 0.80, 1.02);
+                let velvet_n = (smooth_noise_2d(sp * 0.55) * 0.65 + screen_hash(floor(sp)) * 0.35 - 0.5) * 0.006;
+                desk_col = base_dark * radial_falloff + vec3<f32>(velvet_n);
+            } else {
+                let base_light = vec3<f32>(0.700, 0.678, 0.642);
+                let north_grad = clamp(1.0 + 0.036 * (0.38 - view_uv.y) - 0.028 * dist_sq, 0.90, 1.04);
+                let weave_u = sin(sp.x * 1.15 + smooth_noise_2d(sp * 0.09) * 2.2);
+                let weave_v = sin(sp.y * 1.15 + smooth_noise_2d(sp * 0.09 + vec2<f32>(19.3, 7.1)) * 2.2);
+                let linen_fine = smooth_noise_2d(sp * 0.42) - 0.5;
+                let travertine = (0.32 * weave_u * weave_v + 0.68 * linen_fine) * 0.015;
+                desk_col = base_light * north_grad + vec3<f32>(travertine * 1.0, travertine * 0.98, travertine * 0.94);
+            }
 
-        desk_col *= (1.0 - max(shadow_alpha, contact_shadow));
-        desk_col = apply_display_color_and_tpdf_dither(desk_col, pos.xy, output_srgb, true);
+            desk_col *= (1.0 - max(shadow_alpha, contact_shadow));
+            desk_col = apply_display_color_and_tpdf_dither(desk_col, pos.xy, output_srgb, true);
 
-        if (paper_cov <= 0.001) {
-            return vec4<f32>(desk_col, 1.0);
+            if (paper_cov <= 0.001) {
+                return vec4<f32>(desk_col, 1.0);
+            }
         }
     }
 
     let clamped_uv = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0));
-    // Bias -0.185 guarantees `lod == 0.0` strictly whenever `eff_scale >= 0.88`, pairing with lazy mipmaps.
-    let lod = max(log2(max(1.0 / eff_scale, 1.0)) - 0.185, 0.0);
-    let comp_sample = textureSampleLevel(composite_tex, composite_sampler, clamped_uv, lod);
+    let comp_sample = textureSampleLevel(composite_tex, composite_sampler, clamped_uv, u.lod);
     var paper_col = clamp(comp_sample.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
 
     // Masking fluid film (ADR-0009): the compositor stores `1 + coverage` in alpha. Only the live
@@ -245,32 +242,33 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     }
 
     // Crisp 1-pixel warm cotton deckle rim highlight catching fixed screen-space NW studio light
-    // regardless of canvas rotation or horizontal flip.
+    // (skipped completely on interior pixels more than `edge_span` inside the sheet).
     let edge_span = 1.25 * px_in_canvas;
-    let left_rim = (1.0 - smoothstep(0.0, edge_span, max(cx, 0.0))) * step(0.0, cx);
-    let right_rim = (1.0 - smoothstep(0.0, edge_span, max(u.canvas_size.x - cx, 0.0))) * step(0.0, u.canvas_size.x - cx);
-    let top_rim = (1.0 - smoothstep(0.0, edge_span, max(cy, 0.0))) * step(0.0, cy);
-    let bottom_rim = (1.0 - smoothstep(0.0, edge_span, max(u.canvas_size.y - cy, 0.0))) * step(0.0, u.canvas_size.y - cy);
+    if (sheet_sdf > -edge_span) {
+        let left_rim = (1.0 - smoothstep(0.0, edge_span, max(cx, 0.0))) * step(0.0, cx);
+        let right_rim = (1.0 - smoothstep(0.0, edge_span, max(u.canvas_size.x - cx, 0.0))) * step(0.0, u.canvas_size.x - cx);
+        let top_rim = (1.0 - smoothstep(0.0, edge_span, max(cy, 0.0))) * step(0.0, cy);
+        let bottom_rim = (1.0 - smoothstep(0.0, edge_span, max(u.canvas_size.y - cy, 0.0))) * step(0.0, u.canvas_size.y - cy);
 
-    let nw_light = normalize(vec2<f32>(-0.70710678, -0.70710678));
-    let w_left = clamp(dot(vec2<f32>(-flip_sign * c, -s), nw_light) * 1.41421356, 0.0, 1.15);
-    let w_right = clamp(dot(vec2<f32>(flip_sign * c, s), nw_light) * 1.41421356, 0.0, 1.15);
-    let w_top = clamp(dot(vec2<f32>(flip_sign * s, -c), nw_light) * 1.41421356, 0.0, 1.15);
-    let w_bottom = clamp(dot(vec2<f32>(-flip_sign * s, c), nw_light) * 1.41421356, 0.0, 1.15);
-    let nw_rim = max(
-        max(left_rim * w_left, right_rim * w_right),
-        max(top_rim * w_top, bottom_rim * w_bottom),
-    );
-    let rim_strength = select(0.042, 0.068, is_dark);
-    paper_col = clamp(
-        paper_col + vec3<f32>(1.0, 0.988, 0.962) * (nw_rim * rim_strength),
-        vec3<f32>(0.0),
-        vec3<f32>(1.0),
-    );
+        let nw_rim = max(
+            max(left_rim * u.rim_weights.x, right_rim * u.rim_weights.y),
+            max(top_rim * u.rim_weights.z, bottom_rim * u.rim_weights.w),
+        );
+        let rim_strength = select(0.042, 0.068, is_dark);
+        paper_col = clamp(
+            paper_col + vec3<f32>(1.0, 0.988, 0.962) * (nw_rim * rim_strength),
+            vec3<f32>(0.0),
+            vec3<f32>(1.0),
+        );
+    }
 
     // Apply display color-space conversion (P3 vs sRGB) + perceptual TPDF micro-dithering to the
     // canvas sheet BEFORE blending with the desk so opaque & transparent-desk outputs match bit-for-bit!
     paper_col = apply_display_color_and_tpdf_dither(paper_col, pos.xy, output_srgb, enable_dither);
+
+    if (paper_cov >= 0.999) {
+        return vec4<f32>(paper_col, 1.0);
+    }
 
     if (is_transparent_desk) {
         let out_a = clamp(paper_cov + sh_a * (1.0 - paper_cov), 0.0, 1.0);

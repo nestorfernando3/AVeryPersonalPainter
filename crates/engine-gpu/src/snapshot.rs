@@ -2,12 +2,43 @@
 //! shared between `engine-gpu/src/history.rs`, `engine-gpu/src/document.rs`, and `engine-gpu/src/lib.rs`
 //! (ADR-0006 & Issue #12).
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::sync::{Arc, OnceLock};
 
 use engine_core::{
     CanvasSizePreset, CustomPigmentEntry, LayerInfo, PigmentRecipe, PigmentSetKind, SupportKind,
 };
 use serde::{Deserialize, Serialize};
+
+/// Compress `raw` with 4-byte LE uncompressed length prefix using a thread-local reusable
+/// `lz4_flex::block::CompressTable` and output scratch buffer — avoids per-tile 16 KiB
+/// hash-table allocation/zeroing and oversized output buffer realloc/shrink!
+pub(crate) fn compress_prepend_size_fast(raw: &[u8]) -> Vec<u8> {
+    thread_local! {
+        // Box `CompressTable` so thread-local storage itself stays pointer-aligned (avoids macOS
+        // arm64 TLS over-alignment traps for wide/SIMD-aligned stack structs while allocating once
+        // per worker thread).
+        static SCRATCH: RefCell<(Box<lz4_flex::block::CompressTable>, Vec<u8>)> = RefCell::new((
+            Box::new(lz4_flex::block::CompressTable::large()),
+            Vec::with_capacity(4 + lz4_flex::block::get_maximum_output_size(MAX_SNAPSHOT_TILE_BYTES)),
+        ));
+    }
+    SCRATCH.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let (table, buf) = &mut *guard;
+        let max_comp = lz4_flex::block::get_maximum_output_size(raw.len());
+        let needed = 4 + max_comp;
+        if buf.len() < needed {
+            buf.resize(needed, 0);
+        }
+        buf[..4].copy_from_slice(&(raw.len() as u32).to_le_bytes());
+        let written =
+            lz4_flex::block::compress_into_with_table(raw, &mut buf[4..needed], table.as_mut())
+                .expect("lz4 scratch buffer sized to get_maximum_output_size");
+        buf[..4 + written].to_vec()
+    })
+}
 
 /// Channel identifier for sparse `64x64` tile payloads stored in CoW undo deltas and `.avpp` files.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -52,10 +83,55 @@ impl CompressedTilePayload {
         Self { lz4_bytes: None }
     }
 
+    /// Singleton shared empty tile payload (`Arc::clone` = zero heap allocation).
+    pub fn empty_arc() -> Arc<Self> {
+        static EMPTY: OnceLock<Arc<CompressedTilePayload>> = OnceLock::new();
+        Arc::clone(EMPTY.get_or_init(|| Arc::new(Self::empty())))
+    }
+
     pub fn from_raw(raw: &[u8]) -> Self {
         Self {
-            lz4_bytes: Some(lz4_flex::compress_prepend_size(raw)),
+            lz4_bytes: Some(compress_prepend_size_fast(raw)),
         }
+    }
+
+    /// Validate and decompress into caller-supplied `scratch` (must have `scratch.len() >= expected_bytes`),
+    /// returning `Ok(true)` if non-empty and valid, `Ok(false)` if empty, or `Err` on corruption/size mismatch.
+    /// Zero per-tile heap allocation — used for transactional streaming undo Phase 1 verification.
+    pub fn validate_exact_into_scratch(
+        &self,
+        expected_bytes: usize,
+        scratch: &mut [u8],
+    ) -> Result<bool, String> {
+        let Some(bytes) = self.lz4_bytes.as_deref() else {
+            return Ok(false);
+        };
+        if bytes.len() < 4 {
+            return Err(format!(
+                "lz4 decompress failed: truncated size prefix ({} bytes < 4)",
+                bytes.len()
+            ));
+        }
+        let declared_len = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
+        if declared_len != expected_bytes {
+            return Err(format!(
+                "lz4 decompress rejected: declared uncompressed size {declared_len} != expected {expected_bytes}"
+            ));
+        }
+        if scratch.len() < expected_bytes {
+            return Err(format!(
+                "lz4 scratch too small: {} < {expected_bytes}",
+                scratch.len()
+            ));
+        }
+        let written = lz4_flex::block::decompress_into(&bytes[4..], &mut scratch[..expected_bytes])
+            .map_err(|e| format!("lz4 decompress failed: {e}"))?;
+        if written != expected_bytes {
+            return Err(format!(
+                "lz4 decompress size mismatch: expected {expected_bytes} bytes, decompressed {written}"
+            ));
+        }
+        Ok(true)
     }
 
     /// Decompress the tile payload after validating its 4-byte little-endian uncompressed size
@@ -180,10 +256,11 @@ pub struct AvppArchiveData {
 #[derive(Clone, Debug)]
 pub struct UndoDelta {
     pub label: String,
-    /// Modified sparse tiles before the action (restored on Undo).
-    pub before_tiles: BTreeMap<TileChannelKey, CompressedTilePayload>,
+    /// Modified sparse tiles before the action (restored on Undo), shared via `Arc` across
+    /// consecutive overlapping deltas (`before[k+1] == after[k]`) to avoid duplicate RAM copies.
+    pub before_tiles: BTreeMap<TileChannelKey, Arc<CompressedTilePayload>>,
     /// Modified sparse tiles after the action (restored on Redo).
-    pub after_tiles: BTreeMap<TileChannelKey, CompressedTilePayload>,
+    pub after_tiles: BTreeMap<TileChannelKey, Arc<CompressedTilePayload>>,
     /// Optional layer-stack / support structural snapshot before/after for structural actions
     /// (add/delete/duplicate/reorder/merge layer, support swap, clear).
     pub before_meta: Option<StructuralStateSnapshot>,
@@ -210,13 +287,13 @@ impl UndoDelta {
 }
 
 /// Structural metadata + optional full layer snapshots for layer stack & support undo actions.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct StructuralStateSnapshot {
     pub support_kind: SupportKind,
     pub support_warmth: f32,
     pub active_layer_index: usize,
     pub layers: Vec<LayerInfo>,
-    pub tray: Option<MixingTraySnapshot>,
+    pub tray: Option<Arc<MixingTraySnapshot>>,
 }
 
 impl StructuralStateSnapshot {

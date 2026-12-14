@@ -293,12 +293,12 @@ pub unsafe extern "C" fn engine_render_mixing_tray_rgba8(
             );
             return false;
         }
-        match eng.inner.render_mixing_tray_rgba8() {
+        match eng.inner.render_mixing_tray_rgba8_slice() {
             Ok(bytes) if bytes.len() == MIXING_TRAY_RGBA8_BYTES => {
                 // SAFETY: `out_buf` is non-null, `u8` has alignment 1, and caller guarantees
                 // `buf_len >= MIXING_TRAY_RGBA8_BYTES` writable bytes.
                 let dst = unsafe { slice::from_raw_parts_mut(out_buf, MIXING_TRAY_RGBA8_BYTES) };
-                dst.copy_from_slice(&bytes);
+                dst.copy_from_slice(bytes);
                 true
             }
             Ok(bytes) => {
