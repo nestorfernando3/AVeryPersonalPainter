@@ -215,20 +215,37 @@ public final class AutosaveManager {
 
     /// Removes a specific recovery snapshot (and its sibling `.tmp` file if present).
     public func clearSnapshot(at url: URL) {
-        let standardizedDir = recoveryDirectory.standardizedFileURL.path
-        let standardizedTarget = url.standardizedFileURL
-        guard standardizedTarget.deletingLastPathComponent().path == standardizedDir else {
-            return
-        }
-        removeIfExists(standardizedTarget)
-        let siblingTemp = standardizedTarget.appendingPathExtension("tmp")
-        removeIfExists(siblingTemp)
+        Self.removeSnapshotFiles(at: [url], inside: recoveryDirectory)
+    }
+
+    /// Offloads deletion of recovery snapshots and sibling `.tmp` files off the caller's actor
+    /// using only `Sendable` `URL` values so `AutosaveManager` never crosses actor domains.
+    public nonisolated static func clearSnapshotsOffMain(_ urls: [URL], inside directory: URL) async {
+        removeSnapshotFiles(at: urls, inside: directory)
     }
 
     /// Removes a legacy single-file `recovery.avpp` (and `recovery.avpp.tmp`) if present.
     public func clearLegacyRecovery() {
         removeIfExists(legacyRecoveryFileURL)
         removeIfExists(recoveryDirectory.appendingPathComponent(Self.tempRecoveryFilename, isDirectory: false))
+    }
+
+    private nonisolated static func removeSnapshotFiles(at urls: [URL], inside directory: URL) {
+        let standardizedDir = directory.standardizedFileURL.path
+        let fm = FileManager.default
+        for url in urls {
+            let standardizedTarget = url.standardizedFileURL
+            guard standardizedTarget.deletingLastPathComponent().path == standardizedDir else {
+                continue
+            }
+            if fm.fileExists(atPath: standardizedTarget.path) {
+                try? fm.removeItem(at: standardizedTarget)
+            }
+            let siblingTemp = standardizedTarget.appendingPathExtension("tmp")
+            if fm.fileExists(atPath: siblingTemp.path) {
+                try? fm.removeItem(at: siblingTemp)
+            }
+        }
     }
 
     private func isNonEmptyFile(at url: URL) -> Bool {

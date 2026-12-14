@@ -2,11 +2,6 @@ import AVeryPersonalPainterCore
 import AppKit
 import SwiftUI
 
-@MainActor
-private final class AtelierTopBarHoverState: ObservableObject {
-    @Published var hoveredID: String?
-}
-
 /// Sculpted AQUA • Atelier Two-Line Crystal Liquid Glass Top Capsule centered cleanly above the
 /// cotton paper safe area, paired with a coalescing Rotation droplet pill (`15° ↺`) inside
 /// `LiquidGlassContainer` whenever the canvas is rotated.
@@ -16,15 +11,8 @@ private final class AtelierTopBarHoverState: ObservableObject {
 struct AtelierTopBarView: View {
     @Bindable var model: StudioModel
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var topBarNamespace
-    @Namespace private var topHoverNamespace
-    @StateObject private var hoverState = AtelierTopBarHoverState()
-
-    private var isRotated: Bool {
-        abs(model.camera.rotationDegrees) >= 0.5
-    }
 
     var body: some View {
         LiquidGlassContainer(spacing: 10) {
@@ -40,20 +28,14 @@ struct AtelierTopBarView: View {
                 .overlay(upperSpecularRibbon)
                 .liquidGlassID("topBarCapsule", in: topBarNamespace)
 
-                // Dynamic Coalescing Rotation Droplet (buds smoothly beside the top capsule ONLY when rotated != 0°)
-                if isRotated {
-                    rotationBadgePill
-                        .liquidGlassID("topBarRotation", in: topBarNamespace, transition: .materialize)
-                        .transition(reduceMotion ? .opacity : .scale(scale: 0.86).combined(with: .opacity))
-                }
+                // Isolated leaf: 120 Hz camera rotation never invalidates the main top bar capsule.
+                AtelierTopBarRotationDroplet(model: model, namespace: topBarNamespace)
             }
         }
-        .animation(reduceMotion ? nil : LiquidGlassMotion.morphSpring, value: isRotated)
-        .opacity(model.isActivelyPainting ? 0.22 : 1.0)
-        .allowsHitTesting(!model.isActivelyPainting)
-        .animation(reduceMotion ? nil : LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
-        .onChange(of: model.isActivelyPainting) { _, isPainting in
-            if isPainting {
+        .opacity(model.isChromeDimmedForStroke ? 0.22 : 1.0)
+        .animation(reduceMotion ? nil : LiquidGlassMotion.strokeDim, value: model.isChromeDimmedForStroke)
+        .onChange(of: model.isChromeDimmedForStroke) { _, isDimmed in
+            if isDimmed {
                 model.dismissTransientPopoversForStroke()
             }
         }
@@ -75,47 +57,174 @@ struct AtelierTopBarView: View {
                 .padding(.leading, 10)
                 .padding(.trailing, 4)
 
-            documentTitleMenu
+            AtelierDocumentTitleMenu(model: model)
         }
     }
 
-    private var documentTitleMenu: some View {
-        let isHovered = hoverState.hoveredID == "docTitle"
-        return Menu {
-            documentMenuItems
-        } label: {
-            HStack(spacing: 5) {
-                if model.hasUnsavedChanges {
-                    Circle()
-                        .fill(AtelierPalette.amberUnsaved)
-                        .frame(width: 5.5, height: 5.5)
-                        .shadow(color: AtelierPalette.amberUnsaved.opacity(0.45), radius: 2.2)
-                        .help(StudioL10n.string("Cambios sin guardar"))
-                }
-                Text(model.documentDisplayTitle)
-                    .font(LiquidGlassTokens.Typography.label)
-                    .foregroundStyle(.primary.opacity(0.84))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .frame(maxWidth: 210, alignment: .leading)
+    // MARK: - Line 2: Clean, Evenly Spaced 8-Item Typographic Row
+
+    private var editorialMenuRow: some View {
+        HStack(spacing: 4) {
+            AtelierEditorialMenuItem(
+                title: StudioL10n.string("Archivo"),
+                help: StudioL10n.string("Archivo: Nuevo, Abrir, Guardar, Volver o Exportar")
+            ) {
+                AtelierDocumentMenuItems(model: model)
             }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 1.5)
-            .background(documentTitleHoverPill(isHovered: isHovered))
-            .contentShape(Capsule(style: .continuous))
+
+            // Isolated leaf so 120 Hz camera zoom/rotation updates never invalidate sibling items.
+            AtelierLienzoMenuItem(model: model)
+
+            AtelierEditorialActionItem(
+                title: StudioL10n.string("Pigmento"),
+                isActive: model.isPaletteUnfolded,
+                help: StudioL10n.string("Desplegar o plegar la paleta y su mesa de mezcla (P)")
+            ) {
+                model.togglePalette()
+            }
+
+            AtelierEditorialMenuItem(
+                title: StudioL10n.string("Agua"),
+                help: StudioL10n.string("Enjuagar pincel, secar capa, pausar secado, humedecer soporte o mapa de humedad")
+            ) {
+                Button(StudioL10n.string("Enjuagar útil en vaso (W)")) {
+                    model.rinseBrush()
+                }
+                Button(StudioL10n.string("Secar capa al instante (D)")) {
+                    model.dryInstantly()
+                }
+                Button(model.dryingPaused ? StudioL10n.string("Reanudar secado") : StudioL10n.string("Pausar secado")) {
+                    model.dryingPaused.toggle()
+                }
+                Divider()
+                Button(StudioL10n.string("Humedecer todo el soporte")) {
+                    model.wetEntireSupport()
+                }
+                Toggle(StudioL10n.string("Mapa de humedad"), isOn: $model.renderMoistureMap)
+            }
+
+            capasButton
+            soporteButton
+            preferenciasButton
+            ayudaButton
         }
-        .menuStyle(.button)
-        .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.97))
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .onHover { hovering in
-            updateHover(id: "docTitle", hovering: hovering)
-        }
-        .help(StudioL10n.string("Documento: Nuevo, Abrir, Guardar, Volver o Exportar"))
     }
 
-    @ViewBuilder
-    private var documentMenuItems: some View {
+    private var capasButton: some View {
+        let layerCount = Int(model.telemetryLayerCount)
+        let wetLabel = model.wetStatus.label
+
+        return AtelierEditorialActionItem(
+            title: StudioL10n.string("Capas"),
+            isActive: model.isLayersPopoverOpen,
+            help: StudioL10n.string("Capas del soporte (\(layerCount) · \(wetLabel))")
+        ) {
+            model.isLayersPopoverOpen.toggle()
+        }
+        .accessibilityValue("\(layerCount), \(wetLabel)")
+        .popover(isPresented: $model.isLayersPopoverOpen, arrowEdge: .bottom) {
+            LayersPopoverView(model: model)
+        }
+    }
+
+    private var soporteButton: some View {
+        AtelierEditorialActionItem(
+            title: StudioL10n.string("Soporte"),
+            isActive: model.isSupportPopoverOpen,
+            help: StudioL10n.string("Soporte de algodón: \(model.supportKind.label)")
+        ) {
+            model.isSupportPopoverOpen.toggle()
+        }
+        .popover(isPresented: $model.isSupportPopoverOpen, arrowEdge: .bottom) {
+            SupportPopoverView(model: model)
+        }
+    }
+
+    private var preferenciasButton: some View {
+        AtelierEditorialActionItem(
+            title: StudioL10n.string("Preferencias"),
+            isActive: model.isPreferencesPopoverOpen,
+            help: StudioL10n.string("Preferencias del estudio (⌘,)")
+        ) {
+            model.isPreferencesPopoverOpen.toggle()
+        }
+        .popover(isPresented: $model.isPreferencesPopoverOpen, arrowEdge: .bottom) {
+            PreferencesPopoverView(model: model)
+        }
+    }
+
+    private var ayudaButton: some View {
+        AtelierEditorialActionItem(
+            title: StudioL10n.string("Ayuda"),
+            isActive: model.isShortcutsGuideOpen,
+            help: StudioL10n.string("Guía del estudio y atajos (⌘/)")
+        ) {
+            model.isShortcutsGuideOpen = true
+        }
+    }
+
+    // MARK: - Optical Styling Helpers
+
+    /// Sculpted glossy upper-edge curved glass specular highlight + cool lower crystal bounce
+    /// evoking a lush blown-glass crystal lozenge catching overhead studio skylight.
+    private var upperSpecularRibbon: some View {
+        GeometryReader { proxy in
+            ZStack(alignment: .top) {
+                Capsule(style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: colorScheme == .dark
+                                ? [
+                                    Color.white.opacity(0.24),
+                                    Color.white.opacity(0.08),
+                                    Color.clear,
+                                ]
+                                : [
+                                    Color.white.opacity(0.86),
+                                    Color.white.opacity(0.32),
+                                    Color.clear,
+                                ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .frame(height: max(proxy.size.height * 0.42, 16))
+                    .padding(.horizontal, 14)
+                    .padding(.top, 1.5)
+
+                Capsule(style: .continuous)
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: colorScheme == .dark
+                                ? [
+                                    Color.white.opacity(0.36),
+                                    Color.clear,
+                                    LiquidGlassTokens.Ramp.cerulean810a.opacity(0.20),
+                                ]
+                                : [
+                                    Color.white.opacity(0.98),
+                                    Color.white.opacity(0.18),
+                                    LiquidGlassTokens.Ramp.cerulean840.opacity(0.36),
+                                ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 1.1
+                    )
+                    .padding(1.2)
+            }
+        }
+        .clipShape(Capsule(style: .continuous))
+        .allowsHitTesting(false)
+    }
+}
+
+// MARK: - Isolated Per-Item Hover & Camera Leaves
+
+private struct AtelierDocumentMenuItems: View {
+    let model: StudioModel
+
+    var body: some View {
         Button(StudioL10n.string("Nuevo pliego… (⌘N)")) {
             model.isNewDocumentSheetOpen = true
         }
@@ -138,35 +247,81 @@ struct AtelierTopBarView: View {
             model.isExportImageSheetOpen = true
         }
     }
+}
 
-    // MARK: - Line 2: Clean, Evenly Spaced 8-Item Typographic Row
-
-    private var editorialMenuRow: some View {
-        HStack(spacing: 4) {
-            archivoMenu
-            lienzoMenu
-            pigmentoButton
-            aguaMenu
-            capasButton
-            soporteButton
-            preferenciasButton
-            ayudaButton
-        }
-        .animation(reduceMotion ? .none : LiquidGlassMotion.hoverEase, value: hoverState.hoveredID)
+private struct AtelierDocumentTitleMenu: View {
+    let model: StudioModel
+    private var _isHovered = SwiftUI.State<Bool>(initialValue: false)
+    private var isHovered: Bool {
+        get { _isHovered.wrappedValue }
+        nonmutating set { _isHovered.wrappedValue = newValue }
     }
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var archivoMenu: some View {
-        editorialMenu(
-            id: "menuArchivo",
-            title: StudioL10n.string("Archivo"),
-            help: StudioL10n.string("Archivo: Nuevo, Abrir, Guardar, Volver o Exportar")
-        ) {
-            documentMenuItems
+    var body: some View {
+        Menu {
+            AtelierDocumentMenuItems(model: model)
+        } label: {
+            HStack(spacing: 5) {
+                if model.hasUnsavedChanges {
+                    Circle()
+                        .fill(AtelierPalette.amberUnsaved)
+                        .frame(width: 5.5, height: 5.5)
+                        .shadow(color: AtelierPalette.amberUnsaved.opacity(0.45), radius: 2.2)
+                        .help(StudioL10n.string("Cambios sin guardar"))
+                }
+                Text(model.documentDisplayTitle)
+                    .font(LiquidGlassTokens.Typography.label)
+                    .foregroundStyle(.primary.opacity(0.84))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: 210, alignment: .leading)
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1.5)
+            .background {
+                if isHovered {
+                    Capsule(style: .continuous)
+                        .fill(colorScheme == .dark ? Color.white.opacity(0.10) : Color.white.opacity(0.56))
+                        .overlay(
+                            Capsule(style: .continuous)
+                                .strokeBorder(
+                                    colorScheme == .dark ? Color.white.opacity(0.18) : Color.white.opacity(0.84),
+                                    lineWidth: 0.65
+                                )
+                                .allowsHitTesting(false)
+                        )
+                        .transition(.opacity)
+                }
+            }
+            .contentShape(Capsule(style: .continuous))
         }
+        .menuStyle(.button)
+        .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.97))
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .onHover { hovering in
+            guard isHovered != hovering else { return }
+            if reduceMotion {
+                isHovered = hovering
+            } else {
+                withAnimation(LiquidGlassMotion.hoverEase) {
+                    isHovered = hovering
+                }
+            }
+        }
+        .help(StudioL10n.string("Documento: Nuevo, Abrir, Guardar, Volver o Exportar"))
     }
+}
 
-    private var lienzoMenu: some View {
+private struct AtelierLienzoMenuItem: View {
+    @Bindable var model: StudioModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
         let zoomPercent = Int((Double(model.camera.zoom) * 100.0).rounded())
+        let isRotated = abs(model.camera.rotationDegrees) >= 0.5
         let isLight = model.studioTheme == .lightStone
         let rotLeftKeys = ShortcutsCatalog.entry(for: .rotateLeft15).displayKeys
         let rotRightKeys = ShortcutsCatalog.entry(for: .rotateRight15).displayKeys
@@ -175,8 +330,7 @@ struct AtelierTopBarView: View {
         let refKeys = ShortcutsCatalog.entry(for: .referenceImagePanel).displayKeys
         let focusKeys = ShortcutsCatalog.entry(for: .toggleFocusMode).displayKeys
 
-        return editorialMenu(
-            id: "menuLienzo",
+        AtelierEditorialMenuItem(
             title: StudioL10n.string("Lienzo"),
             help: StudioL10n.string("Deshacer, rehacer, zoom, rotación, espejo, referencia, tema y modo foco")
         ) {
@@ -252,135 +406,118 @@ struct AtelierTopBarView: View {
             Toggle(StudioL10n.string("HUD de telemetría"), isOn: $model.showTelemetryHUD)
         }
     }
+}
 
-    private var pigmentoButton: some View {
-        editorialActionButton(
-            id: "itemPigmento",
-            title: StudioL10n.string("Pigmento"),
-            isActive: model.isPaletteUnfolded,
-            help: StudioL10n.string("Desplegar o plegar la paleta y su mesa de mezcla (P)")
-        ) {
-            model.togglePalette()
-        }
-    }
+private struct AtelierTopBarRotationDroplet: View {
+    let model: StudioModel
+    let namespace: Namespace.ID
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var aguaMenu: some View {
-        editorialMenu(
-            id: "menuAgua",
-            title: StudioL10n.string("Agua"),
-            help: StudioL10n.string("Enjuagar pincel, secar capa, pausar secado, humedecer soporte o mapa de humedad")
-        ) {
-            Button(StudioL10n.string("Enjuagar útil en vaso (W)")) {
-                model.rinseBrush()
+    var body: some View {
+        let isRotated = abs(model.camera.rotationDegrees) >= 0.5
+        Group {
+            if isRotated {
+                let formattedDeg = "\(model.camera.rotationDegrees.formatted(.number.precision(.fractionLength(0))))°"
+                let resetRotKeys = ShortcutsCatalog.entry(for: .resetRotation).displayKeys
+                Button {
+                    NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+                    if reduceMotion {
+                        model.resetRotation()
+                    } else {
+                        withAnimation(LiquidGlassMotion.lensSpring) {
+                            model.resetRotation()
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(formattedDeg)
+                            .font(LiquidGlassTokens.Typography.monoLabel)
+                            .monospacedDigit()
+                        Image(systemName: "arrow.counterclockwise")
+                            .font(LiquidGlassTokens.Typography.iconMicro)
+                    }
+                    .foregroundStyle(LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast))
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 8)
+                    .contentShape(Capsule(style: .continuous))
+                }
+                .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.95))
+                .liquidGlassCapsule(
+                    tone: .regular,
+                    tint: LiquidGlassTokens.aquaCeruleanLight.opacity(colorScheme == .dark ? 0.22 : 0.18),
+                    interactive: true,
+                    shadowRadius: 14,
+                    shadowY: 5
+                )
+                .help(StudioL10n.string("Restablecer rotación del pliego a 0° (\(resetRotKeys))"))
+                .accessibilityLabel(StudioL10n.string("Rotación del pliego \(formattedDeg), pulsar para restablecer a 0°"))
+                .liquidGlassID("topBarRotation", in: namespace, transition: .materialize)
+                .transition(reduceMotion ? .opacity : .scale(scale: 0.86).combined(with: .opacity))
             }
-            Button(StudioL10n.string("Secar capa al instante (D)")) {
-                model.dryInstantly()
-            }
-            Button(model.dryingPaused ? StudioL10n.string("Reanudar secado") : StudioL10n.string("Pausar secado")) {
-                model.dryingPaused.toggle()
-            }
-            Divider()
-            Button(StudioL10n.string("Humedecer todo el soporte")) {
-                model.wetEntireSupport()
-            }
-            Toggle(StudioL10n.string("Mapa de humedad"), isOn: $model.renderMoistureMap)
         }
+        .animation(reduceMotion ? nil : LiquidGlassMotion.morphSpring, value: isRotated)
     }
+}
 
-    private var capasButton: some View {
-        let layerCount = Int(model.telemetryLayerCount)
-        let wetLabel = model.wetStatus.label
+private struct AtelierEditorialActionItem: View {
+    let title: String
+    let isActive: Bool
+    let help: String
+    let action: () -> Void
 
-        return editorialActionButton(
-            id: "itemCapas",
-            title: StudioL10n.string("Capas"),
-            isActive: model.isLayersPopoverOpen,
-            help: StudioL10n.string("Capas del soporte (\(layerCount) · \(wetLabel))")
-        ) {
-            model.isLayersPopoverOpen.toggle()
-        }
-        .accessibilityValue("\(layerCount), \(wetLabel)")
-        .popover(isPresented: $model.isLayersPopoverOpen, arrowEdge: .bottom) {
-            LayersPopoverView(model: model)
-        }
+    private var _isHovered = SwiftUI.State<Bool>(initialValue: false)
+    private var isHovered: Bool {
+        get { _isHovered.wrappedValue }
+        nonmutating set { _isHovered.wrappedValue = newValue }
     }
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var soporteButton: some View {
-        editorialActionButton(
-            id: "itemSoporte",
-            title: StudioL10n.string("Soporte"),
-            isActive: model.isSupportPopoverOpen,
-            help: StudioL10n.string("Soporte de algodón: \(model.supportKind.label)")
-        ) {
-            model.isSupportPopoverOpen.toggle()
-        }
-        .popover(isPresented: $model.isSupportPopoverOpen, arrowEdge: .bottom) {
-            SupportPopoverView(model: model)
-        }
-    }
-
-    private var preferenciasButton: some View {
-        editorialActionButton(
-            id: "itemPreferencias",
-            title: StudioL10n.string("Preferencias"),
-            isActive: model.isPreferencesPopoverOpen,
-            help: StudioL10n.string("Preferencias del estudio (⌘,)")
-        ) {
-            model.isPreferencesPopoverOpen.toggle()
-        }
-        .popover(isPresented: $model.isPreferencesPopoverOpen, arrowEdge: .bottom) {
-            PreferencesPopoverView(model: model)
-        }
-    }
-
-    private var ayudaButton: some View {
-        editorialActionButton(
-            id: "itemAyuda",
-            title: StudioL10n.string("Ayuda"),
-            isActive: model.isShortcutsGuideOpen,
-            help: StudioL10n.string("Guía del estudio y atajos (⌘/)")
-        ) {
-            model.isShortcutsGuideOpen = true
-        }
-    }
-
-    private func editorialActionButton(
-        id: String,
-        title: String,
-        isActive: Bool,
-        help: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        let isHovered = hoverState.hoveredID == id
+    var body: some View {
         let accentFg = LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast)
-
-        return Button(action: action) {
+        Button(action: action) {
             Text(title)
                 .font(isActive ? LiquidGlassTokens.Typography.labelSemibold : LiquidGlassTokens.Typography.labelMedium)
                 .foregroundStyle(isActive ? accentFg : .primary)
                 .lineLimit(1)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 2.5)
-                .background(editorialItemBackground(isActive: isActive, isHovered: isHovered))
+                .background(AtelierEditorialItemBackground(isActive: isActive, isHovered: isHovered))
                 .contentShape(Capsule(style: .continuous))
         }
         .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.96))
         .fixedSize()
         .onHover { hovering in
-            updateHover(id: id, hovering: hovering)
+            guard isHovered != hovering else { return }
+            if reduceMotion {
+                isHovered = hovering
+            } else {
+                withAnimation(LiquidGlassMotion.hoverEase) {
+                    isHovered = hovering
+                }
+            }
         }
         .help(help)
     }
+}
 
-    private func editorialMenu<MenuContent: View>(
-        id: String,
-        title: String,
-        help: String,
-        @ViewBuilder content: () -> MenuContent
-    ) -> some View {
-        let isHovered = hoverState.hoveredID == id
+private struct AtelierEditorialMenuItem<MenuContent: View>: View {
+    let title: String
+    let help: String
+    @ViewBuilder let content: () -> MenuContent
 
-        return Menu {
+    private var _isHovered = SwiftUI.State<Bool>(initialValue: false)
+    private var isHovered: Bool {
+        get { _isHovered.wrappedValue }
+        nonmutating set { _isHovered.wrappedValue = newValue }
+    }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Menu {
             content()
         } label: {
             Text(title)
@@ -389,7 +526,7 @@ struct AtelierTopBarView: View {
                 .lineLimit(1)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 2.5)
-                .background(editorialItemBackground(isActive: false, isHovered: isHovered))
+                .background(AtelierEditorialItemBackground(isActive: false, isHovered: isHovered))
                 .contentShape(Capsule(style: .continuous))
         }
         .menuStyle(.button)
@@ -397,114 +534,31 @@ struct AtelierTopBarView: View {
         .menuIndicator(.hidden)
         .fixedSize()
         .onHover { hovering in
-            updateHover(id: id, hovering: hovering)
+            guard isHovered != hovering else { return }
+            if reduceMotion {
+                isHovered = hovering
+            } else {
+                withAnimation(LiquidGlassMotion.hoverEase) {
+                    isHovered = hovering
+                }
+            }
         }
         .help(help)
     }
+}
 
-    // MARK: - Coalescing Rotation Droplet Pill
+private struct AtelierEditorialItemBackground: View {
+    let isActive: Bool
+    let isHovered: Bool
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var rotationBadgePill: some View {
-        let formattedDeg = "\(model.camera.rotationDegrees.formatted(.number.precision(.fractionLength(0))))°"
-        let resetRotKeys = ShortcutsCatalog.entry(for: .resetRotation).displayKeys
-        return Button {
-            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
-            if reduceMotion {
-                model.resetRotation()
-            } else {
-                withAnimation(LiquidGlassMotion.lensSpring) {
-                    model.resetRotation()
-                }
-            }
-        } label: {
-            HStack(spacing: 4) {
-                Text(formattedDeg)
-                    .font(LiquidGlassTokens.Typography.monoLabel)
-                    .monospacedDigit()
-                Image(systemName: "arrow.counterclockwise")
-                    .font(LiquidGlassTokens.Typography.iconMicro)
-            }
-            .foregroundStyle(LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast))
-            .padding(.horizontal, 11)
-            .padding(.vertical, 8)
-            .contentShape(Capsule(style: .continuous))
-        }
-        .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.95))
-        .liquidGlassCapsule(
-            tone: .regular,
-            tint: LiquidGlassTokens.aquaCeruleanLight.opacity(colorScheme == .dark ? 0.22 : 0.18),
-            interactive: true,
-            shadowRadius: 14,
-            shadowY: 5
-        )
-        .help(StudioL10n.string("Restablecer rotación del pliego a 0° (\(resetRotKeys))"))
-        .accessibilityLabel(StudioL10n.string("Rotación del pliego \(formattedDeg), pulsar para restablecer a 0°"))
-    }
-
-    // MARK: - Optical Styling Helpers
-
-    /// Sculpted glossy upper-edge curved glass specular highlight + cool lower crystal bounce
-    /// evoking a lush blown-glass crystal lozenge catching overhead studio skylight.
-    private var upperSpecularRibbon: some View {
-        GeometryReader { proxy in
-            ZStack(alignment: .top) {
-                // Glossy upper-edge skylight arc hugging the curved top crown
-                Capsule(style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: colorScheme == .dark
-                                ? [
-                                    Color.white.opacity(0.24),
-                                    Color.white.opacity(0.08),
-                                    Color.clear,
-                                ]
-                                : [
-                                    Color.white.opacity(0.86),
-                                    Color.white.opacity(0.32),
-                                    Color.clear,
-                                ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                    .frame(height: max(proxy.size.height * 0.42, 16))
-                    .padding(.horizontal, 14)
-                    .padding(.top, 1.5)
-
-                // Fine bright razor highlight line right beneath the top Fresnel bevel
-                Capsule(style: .continuous)
-                    .strokeBorder(
-                        LinearGradient(
-                            colors: colorScheme == .dark
-                                ? [
-                                    Color.white.opacity(0.36),
-                                    Color.clear,
-                                    LiquidGlassTokens.Ramp.cerulean810a.opacity(0.20),
-                                ]
-                                : [
-                                    Color.white.opacity(0.98),
-                                    Color.white.opacity(0.18),
-                                    LiquidGlassTokens.Ramp.cerulean840.opacity(0.36),
-                                ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        ),
-                        lineWidth: 1.1
-                    )
-                    .padding(1.2)
-            }
-        }
-        .clipShape(Capsule(style: .continuous))
-        .allowsHitTesting(false)
-    }
-
-    /// Serene icy-cerulean crystal refraction for open Line 2 popovers/panels paired with a
-    /// gliding `matchedGeometryEffect` traveling crystal hover lens across all 8 editorial links.
-    private func editorialItemBackground(isActive: Bool, isHovered: Bool) -> some View {
+    var body: some View {
         let dark = colorScheme == .dark
         let accentFg = LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast)
 
-        return ZStack {
+        ZStack {
             if isActive {
                 Capsule(style: .continuous)
                     .fill(
@@ -593,45 +647,9 @@ struct AtelierTopBarView: View {
                         radius: 3.0,
                         y: 1.0
                     )
-                    .matchedGeometryEffect(id: "topBarHoverLens", in: topHoverNamespace)
                     .transition(.opacity)
             }
         }
         .animation(reduceMotion ? .none : LiquidGlassMotion.hoverEase, value: isActive)
-    }
-
-    @ViewBuilder
-    private func documentTitleHoverPill(isHovered: Bool) -> some View {
-        if isHovered {
-            Capsule(style: .continuous)
-                .fill(
-                    colorScheme == .dark
-                        ? Color.white.opacity(0.10)
-                        : Color.white.opacity(0.56)
-                )
-                .overlay(
-                    Capsule(style: .continuous)
-                        .strokeBorder(
-                            colorScheme == .dark
-                                ? Color.white.opacity(0.18)
-                                : Color.white.opacity(0.84),
-                            lineWidth: 0.65
-                        )
-                        .allowsHitTesting(false)
-                )
-                .transition(.opacity)
-        }
-    }
-
-    private func updateHover(id: String, hovering: Bool) {
-        let nextID: String? = hovering ? id : (hoverState.hoveredID == id ? nil : hoverState.hoveredID)
-        guard hoverState.hoveredID != nextID else { return }
-        if reduceMotion {
-            hoverState.hoveredID = nextID
-        } else {
-            withAnimation(LiquidGlassMotion.hoverEase) {
-                hoverState.hoveredID = nextID
-            }
-        }
     }
 }

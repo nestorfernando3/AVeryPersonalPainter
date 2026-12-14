@@ -124,107 +124,47 @@ struct StudioView: View {
                     )
 
                     if model.isBrushDynamicsPopoverOpen {
-                        dockBrushDynamicsPanelLayer
-                            .transition(
-                                reduceMotion
-                                    ? .opacity
-                                    : .scale(
-                                        scale: 0.94,
-                                        anchor: sidebarOnRight ? .bottomLeading : .bottomTrailing
-                                    )
-                                    .combined(with: .opacity)
-                            )
+                        StudioBrushDynamicsLayer(
+                            model: model,
+                            sidebarOnRight: sidebarOnRight
+                        )
+                        .transition(
+                            reduceMotion
+                                ? .opacity
+                                : .scale(
+                                    scale: 0.94,
+                                    anchor: sidebarOnRight ? .bottomLeading : .bottomTrailing
+                                )
+                                .combined(with: .opacity)
+                        )
                     }
                 } else {
-                    focusModeExitHint
+                    StudioFocusModeExitHint(model: model, sidebarOnRight: sidebarOnRight)
                 }
 
-                if !model.camera.isDefault && (model.isFocusMode || abs(model.camera.zoom - 1.0) >= 0.015 || model.camera.flipX) {
-                    VStack {
-                        HStack {
-                            if !sidebarOnRight { Spacer() }
-                            ViewportStatusPill(model: model)
-                                .padding(.top, model.isFocusMode ? (sidebarOnRight ? 44 : 14) : 78)
-                                .padding(sidebarOnRight ? .leading : .trailing, model.isFocusMode ? 14 : 86)
-                            if sidebarOnRight { Spacer() }
-                        }
-                        Spacer()
-                    }
-                    .ignoresSafeArea(.container, edges: .top)
-                    .opacity(model.isActivelyPainting ? 0.28 : 1.0)
-                    .allowsHitTesting(!model.isActivelyPainting)
-                    .animation(reduceMotion ? nil : LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
-                }
+                // Isolated leaf overlays: 120 Hz camera gestures, 30 Hz telemetry, radial drags,
+                // option-drag HUD, and file/toast banners NEVER invalidate root `StudioView.body`.
+                StudioViewportStatusOverlay(model: model, sidebarOnRight: sidebarOnRight)
 
-                // Active background file I/O banner, crash recovery banner & quiet studio toast
-                if model.activeFileOperation != nil || model.isRecoveryBannerVisible || model.toast != nil {
-                    let secondaryPanelOpen = !model.isFocusMode && (model.isPaletteOpen || model.isBrushGalleryOpen)
-                    LiquidGlassContainer(spacing: 8) {
-                        VStack(spacing: 8) {
-                            if secondaryPanelOpen { Spacer() }
+                StudioBannerStackOverlay(
+                    model: model,
+                    safeLeft: safeLeft,
+                    safeRight: safeRight,
+                    bannerNamespace: bannerNamespace
+                )
 
-                            if let fileOp = model.activeFileOperation {
-                                fileOperationBanner(fileOp)
-                                    .liquidGlassID("fileOperationBanner", in: bannerNamespace, transition: .materialize)
-                                    .allowsHitTesting(fileOp.isCancellable)
-                                    .transition(reduceMotion ? .opacity : .move(edge: secondaryPanelOpen ? .bottom : .top).combined(with: .opacity))
-                            }
+                StudioOptionDragOverlay(model: model, containerWidth: proxy.size.width)
 
-                            if model.isRecoveryBannerVisible {
-                                recoveryBanner
-                                    .liquidGlassID("recoveryBanner", in: bannerNamespace, transition: .materialize)
-                                    .opacity(model.isActivelyPainting ? 0.28 : 1.0)
-                                    .allowsHitTesting(!model.isActivelyPainting)
-                                    .transition(reduceMotion ? .opacity : .move(edge: secondaryPanelOpen ? .bottom : .top).combined(with: .opacity))
-                            }
+                StudioTelemetryHUDOverlay(
+                    model: model,
+                    sidebarOnRight: sidebarOnRight,
+                    bottomPadding: proxy.size.width < 1360 ? 86 : 18
+                )
 
-                            if let toast = model.toast {
-                                toastPill(toast)
-                                    .liquidGlassID("studioToast", in: bannerNamespace, transition: .materialize)
-                                    .allowsHitTesting(false)
-                                    .transition(reduceMotion ? .opacity : .move(edge: secondaryPanelOpen ? .bottom : .top).combined(with: .opacity))
-                            }
-
-                            if !secondaryPanelOpen { Spacer() }
-                        }
-                    }
-                    .padding(.leading, safeLeft)
-                    .padding(.trailing, safeRight)
-                    .padding(.top, secondaryPanelOpen ? 0 : (model.isFocusMode ? 14 : 78))
-                    .padding(.bottom, secondaryPanelOpen ? 86 : 0)
-                    .ignoresSafeArea(.container, edges: .top)
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: model.activeFileOperation)
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: model.isRecoveryBannerVisible)
-                    .animation(reduceMotion ? nil : LiquidGlassMotion.morphSpring, value: secondaryPanelOpen)
-                    .animation(reduceMotion ? nil : LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
-                }
-
-                if let hud = model.optionDragHUD {
-                    optionDragPill(hud)
-                        .position(
-                            x: min(max(hud.locationYDown.x, 110), max(proxy.size.width - 110, 110)),
-                            y: max(hud.locationYDown.y - 46, 44)
-                        )
-                        .allowsHitTesting(false)
-                }
-
-                if !model.isFocusMode && model.showTelemetryHUD {
-                    bottomDockSideCorner(bottomPadding: proxy.size.width < 1360 ? 86 : 18) {
-                        TelemetryHUDView(model: model)
-                    }
-                    .opacity(model.isActivelyPainting ? 0.26 : 0.96)
-                    .allowsHitTesting(false)
-                    .animation(reduceMotion ? nil : LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
-                }
-
-                if model.radialMenu.isOpen {
-                    RadialMenuView(
-                        model: model,
-                        center: model.radialMenu.centerYDown,
-                        containerSize: CGSize(width: proxy.size.width, height: fullWindowHeight)
-                    )
-                    .ignoresSafeArea()
-                }
+                StudioRadialMenuOverlay(
+                    model: model,
+                    containerSize: CGSize(width: proxy.size.width, height: fullWindowHeight)
+                )
 
                 if model.isWelcomeVisible && !model.isFocusMode {
                     WelcomeTipsView(model: model)
@@ -340,6 +280,29 @@ struct StudioView: View {
     // MARK: - Zone 4: Full-Height Aqua Sidebar + Sliding Brush Gallery / Physical Palette
 
     private func sidebarChromeLayer(totalHeight: CGFloat, secondaryMaxHeight: CGFloat) -> some View {
+        StudioSidebarChromeLayer(
+            model: model,
+            sidebarOnRight: sidebarOnRight,
+            totalHeight: totalHeight,
+            secondaryMaxHeight: secondaryMaxHeight,
+            chromeNamespace: chromeNamespace,
+            paletteNamespace: paletteNamespace
+        )
+    }
+}
+
+// MARK: - Isolated Leaf Chrome & HUD Overlays (Zero Root `StudioView` Invalidation)
+
+private struct StudioSidebarChromeLayer: View {
+    let model: StudioModel
+    let sidebarOnRight: Bool
+    let totalHeight: CGFloat
+    let secondaryMaxHeight: CGFloat
+    let chromeNamespace: Namespace.ID
+    let paletteNamespace: Namespace.ID
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
         LiquidGlassContainer(spacing: 14) {
             HStack(alignment: .top, spacing: 0) {
                 if sidebarOnRight {
@@ -357,8 +320,7 @@ struct StudioView: View {
                     .frame(width: 274)
                     .frame(maxHeight: .infinity)
                     .ignoresSafeArea(.container, edges: .vertical)
-                    .opacity(model.isActivelyPainting ? 0.26 : 1.0)
-                    .allowsHitTesting(!model.isActivelyPainting)
+                    .opacity(model.isChromeDimmedForStroke ? 0.26 : 1.0)
                     .zIndex(1)
                 } else {
                     AquaRightSidebarView(
@@ -371,8 +333,7 @@ struct StudioView: View {
                     .frame(width: 274)
                     .frame(maxHeight: .infinity)
                     .ignoresSafeArea(.container, edges: .vertical)
-                    .opacity(model.isActivelyPainting ? 0.26 : 1.0)
-                    .allowsHitTesting(!model.isActivelyPainting)
+                    .opacity(model.isChromeDimmedForStroke ? 0.26 : 1.0)
                     .zIndex(1)
 
                     secondaryStudioPanel(maxHeight: secondaryMaxHeight, transitionEdge: .leading)
@@ -383,7 +344,7 @@ struct StudioView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: sidebarOnRight ? .topTrailing : .topLeading)
         .ignoresSafeArea(.container, edges: .top)
-        .animation(reduceMotion ? nil : LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
+        .animation(reduceMotion ? nil : LiquidGlassMotion.strokeDim, value: model.isChromeDimmedForStroke)
         .animation(reduceMotion ? nil : LiquidGlassMotion.morphSpring, value: model.isPaletteOpen)
         .animation(reduceMotion ? nil : LiquidGlassMotion.morphSpring, value: model.isBrushGalleryOpen)
     }
@@ -396,8 +357,7 @@ struct StudioView: View {
                 .padding(sidebarOnRight ? .trailing : .leading, 12)
                 .padding(.top, 78)
                 .padding(.bottom, 86)
-                .opacity(model.isActivelyPainting ? 0.26 : 1.0)
-                .allowsHitTesting(!model.isActivelyPainting)
+                .opacity(model.isChromeDimmedForStroke ? 0.26 : 1.0)
                 .transition(reduceMotion ? .opacity : .move(edge: transitionEdge).combined(with: .opacity))
         } else if model.isPaletteOpen {
             PhysicalPaletteView(
@@ -409,16 +369,20 @@ struct StudioView: View {
                 .liquidGlassID("studioSecondaryPanel", in: chromeNamespace, transition: .materialize)
                 .padding(.top, 78)
                 .padding(.bottom, 86)
-                .opacity(model.isActivelyPainting ? 0.26 : 1.0)
-                .allowsHitTesting(!model.isActivelyPainting)
+                .opacity(model.isChromeDimmedForStroke ? 0.26 : 1.0)
                 // Opacity only: the pans already travel from their kidney wells.
                 .transition(.opacity)
         }
     }
+}
 
-    // MARK: - Floating Brush Dynamics Liquid Glass Panel
+private struct StudioBrushDynamicsLayer: View {
+    let model: StudioModel
+    let sidebarOnRight: Bool
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var dockBrushDynamicsPanelLayer: some View {
+    var body: some View {
         VStack(spacing: 0) {
             Spacer(minLength: 0)
 
@@ -471,35 +435,22 @@ struct StudioView: View {
         .padding(.bottom, 16)
         .padding(sidebarOnRight ? .leading : .trailing, 84)
         .ignoresSafeArea(.container, edges: .top)
-        .opacity(model.isActivelyPainting ? 0.22 : 1.0)
-        .allowsHitTesting(!model.isActivelyPainting)
-        .animation(reduceMotion ? nil : LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
+        .opacity(model.isChromeDimmedForStroke ? 0.22 : 1.0)
+        .animation(reduceMotion ? nil : LiquidGlassMotion.strokeDim, value: model.isChromeDimmedForStroke)
         .onExitCommand {
             model.closeBrushDynamicsPopover()
         }
     }
+}
 
-    // MARK: - Bottom Corner Helper & Focus Mode Exit Pill
+private struct StudioFocusModeExitHint: View {
+    let model: StudioModel
+    let sidebarOnRight: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private func bottomDockSideCorner<Content: View>(
-        bottomPadding: CGFloat,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        VStack {
-            Spacer()
-            HStack {
-                if !sidebarOnRight { Spacer() }
-                content()
-                    .padding(sidebarOnRight ? .leading : .trailing, 86)
-                    .padding(.bottom, bottomPadding)
-                if sidebarOnRight { Spacer() }
-            }
-        }
-    }
-
-    private var focusModeExitHint: some View {
+    var body: some View {
         let focusKeys = ShortcutsCatalog.entry(for: .toggleFocusMode).displayKeys
-        return VStack {
+        VStack {
             HStack {
                 if sidebarOnRight { Spacer() }
                 Button {
@@ -523,12 +474,165 @@ struct StudioView: View {
             Spacer()
         }
         .ignoresSafeArea(.container, edges: .top)
-        .opacity(model.isActivelyPainting ? 0.14 : 0.84)
-        .allowsHitTesting(!model.isActivelyPainting)
-        .animation(reduceMotion ? nil : LiquidGlassMotion.strokeDim, value: model.isActivelyPainting)
+        .opacity(model.isChromeDimmedForStroke ? 0.14 : 0.84)
+        .animation(reduceMotion ? nil : LiquidGlassMotion.strokeDim, value: model.isChromeDimmedForStroke)
     }
+}
 
-    // MARK: - Transient On-Canvas Liquid Glass HUDs & Progress Banner
+private struct StudioViewportStatusOverlay: View {
+    let model: StudioModel
+    let sidebarOnRight: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        if !model.camera.isDefault && (model.isFocusMode || abs(model.camera.zoom - 1.0) >= 0.015 || model.camera.flipX) {
+            VStack {
+                HStack {
+                    if !sidebarOnRight { Spacer() }
+                    ViewportStatusPill(model: model)
+                        .padding(.top, model.isFocusMode ? (sidebarOnRight ? 44 : 14) : 78)
+                        .padding(sidebarOnRight ? .leading : .trailing, model.isFocusMode ? 14 : 86)
+                    if sidebarOnRight { Spacer() }
+                }
+                Spacer()
+            }
+            .ignoresSafeArea(.container, edges: .top)
+            .opacity(model.isChromeDimmedForStroke ? 0.28 : 1.0)
+            .animation(reduceMotion ? nil : LiquidGlassMotion.strokeDim, value: model.isChromeDimmedForStroke)
+        }
+    }
+}
+
+private struct StudioOptionDragOverlay: View {
+    let model: StudioModel
+    let containerWidth: CGFloat
+
+    var body: some View {
+        if let hud = model.optionDragHUD {
+            HStack(spacing: 10) {
+                HStack(spacing: 4) {
+                    Text(StudioL10n.string("Tamaño"))
+                        .foregroundStyle(.secondary)
+                    Text(verbatim: "\(Int(hud.sizePx.rounded())) px")
+                        .fontWeight(.semibold)
+                        .monospacedDigit()
+                }
+                if hud.showWater {
+                    LiquidGlassDivider(.vertical(height: 11))
+                    HStack(spacing: 4) {
+                        Text(StudioL10n.string("Agua"))
+                            .foregroundStyle(.secondary)
+                        Text(verbatim: "\(Int((hud.water * 100.0).rounded()))%")
+                            .fontWeight(.semibold)
+                            .monospacedDigit()
+                    }
+                }
+            }
+            .font(LiquidGlassTokens.Typography.roundedHUD)
+            .padding(.horizontal, 13)
+            .padding(.vertical, 6.5)
+            .liquidGlassCapsule(tone: .regular, interactive: false, shadowRadius: 14, shadowY: 4)
+            .position(
+                x: min(max(hud.locationYDown.x, 110), max(containerWidth - 110, 110)),
+                y: max(hud.locationYDown.y - 46, 44)
+            )
+            .allowsHitTesting(false)
+        }
+    }
+}
+
+private struct StudioTelemetryHUDOverlay: View {
+    let model: StudioModel
+    let sidebarOnRight: Bool
+    let bottomPadding: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        if !model.isFocusMode && model.showTelemetryHUD {
+            VStack {
+                Spacer()
+                HStack {
+                    if !sidebarOnRight { Spacer() }
+                    TelemetryHUDView(model: model)
+                        .padding(sidebarOnRight ? .leading : .trailing, 86)
+                        .padding(.bottom, bottomPadding)
+                    if sidebarOnRight { Spacer() }
+                }
+            }
+            .opacity(model.isChromeDimmedForStroke ? 0.26 : 0.96)
+            .allowsHitTesting(false)
+            .animation(reduceMotion ? nil : LiquidGlassMotion.strokeDim, value: model.isChromeDimmedForStroke)
+        }
+    }
+}
+
+private struct StudioRadialMenuOverlay: View {
+    let model: StudioModel
+    let containerSize: CGSize
+
+    var body: some View {
+        if model.radialMenu.isOpen {
+            RadialMenuView(
+                model: model,
+                center: model.radialMenu.centerYDown,
+                containerSize: containerSize
+            )
+            .ignoresSafeArea()
+        }
+    }
+}
+
+private struct StudioBannerStackOverlay: View {
+    let model: StudioModel
+    let safeLeft: CGFloat
+    let safeRight: CGFloat
+    let bannerNamespace: Namespace.ID
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        if model.activeFileOperation != nil || model.isRecoveryBannerVisible || model.toast != nil {
+            let secondaryPanelOpen = !model.isFocusMode && (model.isPaletteOpen || model.isBrushGalleryOpen)
+            LiquidGlassContainer(spacing: 8) {
+                VStack(spacing: 8) {
+                    if secondaryPanelOpen { Spacer() }
+
+                    if let fileOp = model.activeFileOperation {
+                        fileOperationBanner(fileOp)
+                            .liquidGlassID("fileOperationBanner", in: bannerNamespace, transition: .materialize)
+                            .allowsHitTesting(fileOp.isCancellable)
+                            .transition(reduceMotion ? .opacity : .move(edge: secondaryPanelOpen ? .bottom : .top).combined(with: .opacity))
+                    }
+
+                    if model.isRecoveryBannerVisible {
+                        recoveryBanner
+                            .liquidGlassID("recoveryBanner", in: bannerNamespace, transition: .materialize)
+                            .opacity(model.isChromeDimmedForStroke ? 0.28 : 1.0)
+                            .transition(reduceMotion ? .opacity : .move(edge: secondaryPanelOpen ? .bottom : .top).combined(with: .opacity))
+                    }
+
+                    if let toast = model.toast {
+                        toastPill(toast)
+                            .liquidGlassID("studioToast", in: bannerNamespace, transition: .materialize)
+                            .allowsHitTesting(false)
+                            .transition(reduceMotion ? .opacity : .move(edge: secondaryPanelOpen ? .bottom : .top).combined(with: .opacity))
+                    }
+
+                    if !secondaryPanelOpen { Spacer() }
+                }
+            }
+            .padding(.leading, safeLeft)
+            .padding(.trailing, safeRight)
+            .padding(.top, secondaryPanelOpen ? 0 : (model.isFocusMode ? 14 : 78))
+            .padding(.bottom, secondaryPanelOpen ? 86 : 0)
+            .ignoresSafeArea(.container, edges: .top)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: model.activeFileOperation)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: model.isRecoveryBannerVisible)
+            .animation(reduceMotion ? nil : LiquidGlassMotion.morphSpring, value: secondaryPanelOpen)
+            .animation(reduceMotion ? nil : LiquidGlassMotion.strokeDim, value: model.isChromeDimmedForStroke)
+        }
+    }
 
     private func fileOperationBanner(_ operation: FileOperationProgress) -> some View {
         let accent = LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast)
@@ -617,32 +721,6 @@ struct StudioView: View {
             shadowRadius: 14,
             shadowY: 5
         )
-    }
-
-    private func optionDragPill(_ hud: OptionDragHUDState) -> some View {
-        HStack(spacing: 10) {
-            HStack(spacing: 4) {
-                Text(StudioL10n.string("Tamaño"))
-                    .foregroundStyle(.secondary)
-                Text(verbatim: "\(Int(hud.sizePx.rounded())) px")
-                    .fontWeight(.semibold)
-                    .monospacedDigit()
-            }
-            if hud.showWater {
-                LiquidGlassDivider(.vertical(height: 11))
-                HStack(spacing: 4) {
-                    Text(StudioL10n.string("Agua"))
-                        .foregroundStyle(.secondary)
-                    Text(verbatim: "\(Int((hud.water * 100.0).rounded()))%")
-                        .fontWeight(.semibold)
-                        .monospacedDigit()
-                }
-            }
-        }
-        .font(LiquidGlassTokens.Typography.roundedHUD)
-        .padding(.horizontal, 13)
-        .padding(.vertical, 6.5)
-        .liquidGlassCapsule(tone: .regular, interactive: false, shadowRadius: 14, shadowY: 4)
     }
 
     private func toastPill(_ toast: StudioToast) -> some View {
