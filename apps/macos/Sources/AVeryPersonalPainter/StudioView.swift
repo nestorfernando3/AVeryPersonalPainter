@@ -303,44 +303,58 @@ private struct StudioSidebarChromeLayer: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        LiquidGlassContainer(spacing: 14) {
-            HStack(alignment: .top, spacing: 0) {
-                if sidebarOnRight {
-                    Spacer(minLength: 0)
+        ZStack(alignment: sidebarOnRight ? .topTrailing : .topLeading) {
+            LiquidGlassContainer(spacing: 14) {
+                HStack(alignment: .top, spacing: 0) {
+                    if sidebarOnRight {
+                        Spacer(minLength: 0)
 
-                    secondaryStudioPanel(maxHeight: secondaryMaxHeight, transitionEdge: .trailing)
+                        secondaryStudioPanel(maxHeight: secondaryMaxHeight, transitionEdge: .trailing)
 
-                    AquaRightSidebarView(
-                        model: model,
-                        onRight: true,
-                        maxAvailableHeight: totalHeight,
-                        paletteNamespace: reduceMotion ? nil : paletteNamespace
-                    )
-                    .liquidGlassID("aquaSidebar", in: chromeNamespace)
-                    .frame(width: 274)
-                    .frame(maxHeight: .infinity)
-                    .ignoresSafeArea(.container, edges: .vertical)
-                    .opacity(model.isChromeDimmedForStroke ? 0.26 : 1.0)
-                    .zIndex(1)
-                } else {
-                    AquaRightSidebarView(
-                        model: model,
-                        onRight: false,
-                        maxAvailableHeight: totalHeight,
-                        paletteNamespace: reduceMotion ? nil : paletteNamespace
-                    )
-                    .liquidGlassID("aquaSidebar", in: chromeNamespace)
-                    .frame(width: 274)
-                    .frame(maxHeight: .infinity)
-                    .ignoresSafeArea(.container, edges: .vertical)
-                    .opacity(model.isChromeDimmedForStroke ? 0.26 : 1.0)
-                    .zIndex(1)
+                        AquaRightSidebarView(
+                            model: model,
+                            onRight: true,
+                            maxAvailableHeight: totalHeight,
+                            paletteNamespace: reduceMotion ? nil : paletteNamespace
+                        )
+                        .liquidGlassID("aquaSidebar", in: chromeNamespace)
+                        .frame(width: AquaKidneyPaletteLayout.sidebarWidth)
+                        .frame(maxHeight: .infinity)
+                        .ignoresSafeArea(.container, edges: .vertical)
+                        .opacity(model.isChromeDimmedForStroke ? 0.26 : 1.0)
+                        .zIndex(1)
+                    } else {
+                        AquaRightSidebarView(
+                            model: model,
+                            onRight: false,
+                            maxAvailableHeight: totalHeight,
+                            paletteNamespace: reduceMotion ? nil : paletteNamespace
+                        )
+                        .liquidGlassID("aquaSidebar", in: chromeNamespace)
+                        .frame(width: AquaKidneyPaletteLayout.sidebarWidth)
+                        .frame(maxHeight: .infinity)
+                        .ignoresSafeArea(.container, edges: .vertical)
+                        .opacity(model.isChromeDimmedForStroke ? 0.26 : 1.0)
+                        .zIndex(1)
 
-                    secondaryStudioPanel(maxHeight: secondaryMaxHeight, transitionEdge: .leading)
+                        secondaryStudioPanel(maxHeight: secondaryMaxHeight, transitionEdge: .leading)
 
-                    Spacer(minLength: 0)
+                        Spacer(minLength: 0)
+                    }
                 }
             }
+
+            // Cantilevered breakout crystal kidney palette floating above the sidebar's inner glass seam
+            // so its sculpted upper lobe, waist dewdrops, and live center gradient bloom reach boldly
+            // out of the panel into the studio workspace without clipping or hit-test truncation.
+            AquaKidneyPaletteView(
+                model: model,
+                onRight: sidebarOnRight,
+                maxAvailableHeight: totalHeight,
+                paletteNamespace: reduceMotion ? nil : paletteNamespace
+            )
+            .opacity(model.isChromeDimmedForStroke ? 0.26 : 1.0)
+            .zIndex(20)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: sidebarOnRight ? .topTrailing : .topLeading)
         .ignoresSafeArea(.container, edges: .top)
