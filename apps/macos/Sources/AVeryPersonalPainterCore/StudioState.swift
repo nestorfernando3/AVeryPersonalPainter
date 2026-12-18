@@ -258,10 +258,14 @@ public final class StudioModel {
             self?.onBrushVisualChanged?()
         }
         brushSettings.onWaterChanged = { [weak self] water in
-            self?.activeRecipe.water = water
+            guard let self, abs(self.activeRecipe.water - water) > 1e-5 else { return }
+            self.activeRecipe.water = water
+            self.refreshActiveSwatchFromEngineIfAttached()
         }
         brushSettings.onLoadChanged = { [weak self] load in
-            self?.activeRecipe.load = load
+            guard let self, abs(self.activeRecipe.load - load) > 1e-5 else { return }
+            self.activeRecipe.load = load
+            self.refreshActiveSwatchFromEngineIfAttached()
         }
         brushSettings.onToolSelected = { [weak self] tool in
             guard let self else { return }
@@ -1143,13 +1147,48 @@ public final class StudioModel {
         }
     }
 
-    public func resolveBeerLambertPreviewP3(for recipe: PigmentRecipeModel) -> (r: Float, g: Float, b: Float) {
-        KidneyGradientSampler.evaluateBeerLambertDisplayP3(
-            recipe: recipe,
+    private func refreshActiveSwatchFromEngineIfAttached() {
+        guard !activeRecipe.isCleanWater,
+              let painted = engineBridge.previewRecipesDisplayP3([activeRecipe])?.first else { return }
+        activeRecipeSwatchColor = Color(
+            .displayP3,
+            red: Double(painted.r),
+            green: Double(painted.g),
+            blue: Double(painted.b),
+            opacity: 1.0
+        )
+        hasCustomSampledSwatch = true
+    }
+
+    /// Display P3 colors the brush will actually paint for `recipes`, using the engine's exact
+    /// spectral Kubelka-Munk preview. Falls back to the RGB Beer-Lambert approximation only when the
+    /// engine is unattached or leased for background I/O.
+    public func paintPreviewDisplayP3(for recipes: [PigmentRecipeModel]) -> [(r: Float, g: Float, b: Float)] {
+        if let exact = engineBridge.previewRecipesDisplayP3(recipes), exact.count == recipes.count {
+            return exact
+        }
+        let approximate = KidneyGradientSampler.approximateEvaluator(
             catalog: factoryPigments,
             customPigments: customPigments,
             paperP3: activePaperDisplayP3()
         )
+        return approximate(recipes)
+    }
+
+    public func paintPreviewDisplayP3(for recipe: PigmentRecipeModel) -> (r: Float, g: Float, b: Float) {
+        paintPreviewDisplayP3(for: [recipe]).first ?? (0.5, 0.5, 0.5)
+    }
+
+    public func paintPreviewColor(for recipe: PigmentRecipeModel) -> Color {
+        let p = paintPreviewDisplayP3(for: recipe)
+        return Color(.displayP3, red: Double(p.r), green: Double(p.g), blue: Double(p.b), opacity: 1.0)
+    }
+
+    /// Batch evaluator handed to the kidney gradient so disc, loupe and brush share one color model.
+    public var recipeColorEvaluator: KidneyRecipeColorEvaluator {
+        { [weak self] recipes in
+            self?.paintPreviewDisplayP3(for: recipes) ?? recipes.map { _ in (0.5, 0.5, 0.5) }
+        }
     }
 
     public var activeRecipeDisplayP3Components: (r: Float, g: Float, b: Float) {
@@ -1196,24 +1235,13 @@ public final class StudioModel {
         let targetWater = brushWater < 0.08 ? selectedTool.defaultWater : brushWater
         let recipe = PigmentRecipeModel.single(slot: slot, water: targetWater, load: targetLoad)
         applyRecipe(recipe, customSwatch: pigmentMetadata(forSlot: slot)?.swatchColor)
-        if slot < 14 {
-            engineBridge.setPigmentIndex(UInt32(slot))
-        }
     }
 
     public func selectCuratedMix(_ mix: CuratedSimpleMix) {
         if !selectedTool.usesPigmentLoad {
             selectTool(lastWatercolorPaintTool)
         }
-        let p3 = mix.previewDisplayP3(catalog: factoryPigments, paperP3: activePaperDisplayP3())
-        let swatch = Color(
-            .displayP3,
-            red: Double(p3.r),
-            green: Double(p3.g),
-            blue: Double(p3.b),
-            opacity: 1.0
-        )
-        applyRecipe(mix.recipe, customSwatch: swatch, namedTitle: mix.fullName)
+        applyRecipe(mix.recipe, customSwatch: paintPreviewColor(for: mix.recipe), namedTitle: mix.fullName)
     }
 
     public func blendPigmentIntoActiveRecipe(slot: Int, ratio: Float = 0.35) {
@@ -1237,7 +1265,7 @@ public final class StudioModel {
             selectTool(lastWatercolorPaintTool)
         }
         if activeRecipe.isCleanWater {
-            let p3 = resolveBeerLambertPreviewP3(for: added)
+            let p3 = paintPreviewDisplayP3(for: added)
             let color = Color(.displayP3, red: Double(p3.r), green: Double(p3.g), blue: Double(p3.b), opacity: 1.0)
             applyRecipe(added, customSwatch: color)
             return
@@ -1267,7 +1295,7 @@ public final class StudioModel {
         let water = activeRecipe.water * keep + added.water * r
         let load = max(activeRecipe.load * keep + added.load * r, 0.30)
         let blended = PigmentRecipeModel(slots: cleanSlots, water: water, load: load)
-        let p3 = resolveBeerLambertPreviewP3(for: blended)
+        let p3 = paintPreviewDisplayP3(for: blended)
         let color = Color(.displayP3, red: Double(p3.r), green: Double(p3.g), blue: Double(p3.b), opacity: 1.0)
         applyRecipe(blended, customSwatch: color)
 
@@ -1316,17 +1344,30 @@ public final class StudioModel {
 
         activeRecipe = recipe
         activeNamedRecipeTitle = recipe.isCleanWater ? nil : namedTitle
-        if let swatch = customSwatch {
+        // NOTE: never follow this with `setPigmentIndex` — `engine_set_pigment` replaces the brush
+        // recipe with a single pigment and would silently collapse every mixture.
+        engineBridge.setPigmentRecipe(recipe)
+        brushWater = recipe.water
+        brushLoad = recipe.load
+
+        // What you see is what you paint: prefer the engine's own spectral preview of the recipe;
+        // `customSwatch` is only a fallback while the engine is unattached (tests, cold launch).
+        if recipe.isCleanWater {
+            hasCustomSampledSwatch = false
+        } else if let painted = engineBridge.previewRecipesDisplayP3([recipe])?.first {
+            activeRecipeSwatchColor = Color(
+                .displayP3,
+                red: Double(painted.r),
+                green: Double(painted.g),
+                blue: Double(painted.b),
+                opacity: 1.0
+            )
+            hasCustomSampledSwatch = true
+        } else if let swatch = customSwatch {
             activeRecipeSwatchColor = swatch
             hasCustomSampledSwatch = true
         } else {
             hasCustomSampledSwatch = false
-        }
-        engineBridge.setPigmentRecipe(recipe)
-        brushWater = recipe.water
-        brushLoad = recipe.load
-        if let dom = recipe.dominantSlot, dom < 14 {
-            engineBridge.setPigmentIndex(UInt32(dom))
         }
 
         let nextRGB = resolvedPreviewRGB(for: recipe)

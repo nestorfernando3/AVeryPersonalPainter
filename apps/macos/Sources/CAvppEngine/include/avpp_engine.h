@@ -1074,6 +1074,20 @@ bool engine_get_custom_pigment(const struct AvppEngine *engine,
                                struct AvppCustomPigmentMetaC *out_meta);
 
 /**
+ * Evaluate `count` pigment recipes with the engine's exact spectral Kubelka-Munk preview model
+ * (identical to telemetry `active_recipe_r/g/b`) and write transfer-encoded Display P3 triples
+ * (`[0.0, 1.0]`) into `out_rgb` (`3 * count` floats). Does not change the active brush recipe.
+ *
+ * # Safety
+ * `engine` must be null or a valid live `AvppEngine` pointer; `recipes` must point to `count`
+ * readable `AvppRecipeC` values and `out_rgb` to `3 * count` writable `f32` values.
+ */
+bool engine_preview_recipes_p3(const struct AvppEngine *engine,
+                               const struct AvppRecipeC *recipes,
+                               uintptr_t count,
+                               float *out_rgb);
+
+/**
  * Set stroke stabilization mode (Direct 1€ Filter vs. Smooth Circular).
  *
  * # Safety

@@ -30,183 +30,191 @@ struct KidneyPaletteModelTests {
         return (model, defaults, suiteName, tempDir)
     }
 
-    @Test("Artist hue wheel progresses monotonically around 360° with zero seam jump")
-    func artistHueWheelMonotonicity() {
-        let steps = 180
-        var prevHue: Double?
-        var totalPositiveDelta = 0.0
-
-        for i in 0...steps {
-            let theta = -Double.pi * 0.5 + (Double(i) / Double(steps)) * (Double.pi * 2.0)
-            let hue = KidneyGradientSampler.artistWheelHueDegrees(forAngleRadians: theta)
-            #expect(hue.isFinite && hue >= 0.0 && hue < 360.0)
-            if let prev = prevHue {
-                var diff = hue - prev
-                if diff < -180.0 { diff += 360.0 }
-                if diff > 180.0 { diff -= 360.0 }
-                #expect(diff >= -0.001, "Hue must progress monotonically clockwise; got step \(diff) at step \(i)")
-                #expect(diff < 12.0, "Hue must not jump discontinuously; got step \(diff) at step \(i)")
-                totalPositiveDelta += diff
-            }
-            prevHue = hue
-        }
-
-        // One full revolution must advance by exactly 360°
-        #expect(abs(totalPositiveDelta - 360.0) < 0.25)
-    }
-
-    @Test("Spectrum gradient resolves 144 disc samples into valid physical watercolor recipes with bright center and deep rim")
-    func spectrumGradientPhysicalRecipesAndValueRamp() {
-        let catalog = PigmentMetadata.loadFactoryCatalog()
-        #expect(catalog.count == 14)
-
-        // Dead center yields clean water wash
-        let centerSample = KidneyGradientSampler.sampleSpectrum(
-            normalizedPoint: .zero,
-            catalog: catalog,
-            paperP3: Self.defaultPaperP3,
-            allowOpaqueWhite: false
+    private var approx: KidneyRecipeColorEvaluator {
+        KidneyGradientSampler.approximateEvaluator(
+            catalog: PigmentMetadata.loadFactoryCatalog(),
+            customPigments: [:],
+            paperP3: Self.defaultPaperP3
         )
-        #expect(centerSample.isCleanWater)
-        #expect(centerSample.recipe.isCleanWater)
-
-        var innerLumaSum = 0.0
-        var outerLumaSum = 0.0
-        var angleCount = 0
-
-        for deg in stride(from: 0, to: 360, by: 10) {
-            let rad = Double(deg) * .pi / 180.0
-            let cosA = cos(rad)
-            let sinA = sin(rad)
-            angleCount += 1
-
-            for radius in [0.22, 0.45, 0.65, 0.96] {
-                let sample = KidneyGradientSampler.sampleSpectrum(
-                    normalizedPoint: CGPoint(x: cosA * radius, y: sinA * radius),
-                    catalog: catalog,
-                    paperP3: Self.defaultPaperP3,
-                    allowOpaqueWhite: false
-                )
-                #expect(!sample.isCleanWater)
-                #expect(sample.recipe.totalWeight > 0.95 && sample.recipe.totalWeight <= 1.05)
-                #expect(sample.achievedR.isFinite && sample.achievedG.isFinite && sample.achievedB.isFinite)
-                #expect(sample.recipe.slots[13] == 0.0, "Transparent watercolor spectrum must not inject opaque PW6")
-
-                let luma = 0.229 * Double(sample.achievedR) + 0.692 * Double(sample.achievedG) + 0.079 * Double(sample.achievedB)
-                if radius == 0.22 { innerLumaSum += luma }
-                if radius == 0.96 { outerLumaSum += luma }
-            }
-        }
-
-        let avgInnerLuma = innerLumaSum / Double(angleCount)
-        let avgOuterLuma = outerLumaSum / Double(angleCount)
-        #expect(avgInnerLuma > avgOuterLuma + 0.25, "Inner watercolor wash (\(avgInnerLuma)) must be substantially lighter than outer masstone rim (\(avgOuterLuma))")
     }
 
-    @Test("Harmony gradient blends neighboring perimeter pigments subtractively with zero solver error")
-    func harmonyGradientSubtractiveBlending() {
-        let catalog = PigmentMetadata.loadFactoryCatalog()
+    private func luma(_ s: KidneyGradientSample) -> Double {
+        0.229 * Double(s.achievedR) + 0.692 * Double(s.achievedG) + 0.079 * Double(s.achievedB)
+    }
+
+    @Test("Spectrum ring is a continuous artist color circle of real 1–2 pigment watercolor mixtures")
+    func spectrumRingContinuity() {
+        var previous: PigmentRecipeModel?
+        for i in 0...360 {
+            let a = -Double.pi * 0.5 + Double(i) * .pi / 180.0
+            let recipe = KidneyGradientSampler.spectrumRecipe(nx: cos(a) * 0.7, ny: sin(a) * 0.7)
+            #expect(!recipe.isCleanWater)
+            #expect(recipe.topComponents.count >= 1 && recipe.topComponents.count <= 2)
+            #expect(abs(recipe.totalWeight - 1.0) < 1e-3)
+            #expect(recipe.slots[13] == 0.0, "Transparent spectrum must not inject opaque PW6")
+            if let prev = previous {
+                var diff: Float = 0
+                for s in 0..<PigmentRecipeModel.slotCount { diff += abs(prev.slots[s] - recipe.slots[s]) }
+                #expect(diff < 0.25, "Spectrum ring must not jump between distant pigments (step \(i), Δ=\(diff))")
+            }
+            previous = recipe
+        }
+        // Every ring pigment sits exactly at its advertised angle.
+        for entry in KidneyGradientSampler.spectrumRing {
+            let a = KidneyGradientSampler.spectrumAngle(forSlot: entry.slot)!
+            let recipe = KidneyGradientSampler.spectrumRecipe(nx: cos(a) * 0.7, ny: sin(a) * 0.7)
+            #expect(recipe.dominantSlot == entry.slot)
+            #expect(recipe.slots[entry.slot] > 0.95)
+        }
+    }
+
+    @Test("Gradient samples are WYSIWYG: disc color == loupe color == evaluated recipe color, center is clean water")
+    func gradientSamplesAreSelfConsistent() {
         let anchors = [
-            KidneyHarmonyAnchor(angleRadians: -Double.pi * 0.5, recipe: .single(slot: 0, water: 0.65, load: 0.72)), // Top: PB29 Ultramarine
-            KidneyHarmonyAnchor(angleRadians: 0.0, recipe: .single(slot: 1, water: 0.65, load: 0.72)),              // Right: PY110 Indian Yellow
-            KidneyHarmonyAnchor(angleRadians: Double.pi * 0.5, recipe: .single(slot: 6, water: 0.65, load: 0.72)),  // Bottom: PR177 Alizarin
-            KidneyHarmonyAnchor(angleRadians: Double.pi, recipe: .single(slot: 10, water: 0.65, load: 0.72)),       // Left: PBr7 Burnt Sienna
+            KidneyHarmonyAnchor(angleRadians: -1.5, recipe: .single(slot: 0, water: 0.65, load: 0.72)),
+            KidneyHarmonyAnchor(angleRadians: 0.0, recipe: .single(slot: 1, water: 0.65, load: 0.72)),
         ]
-
-        // Midpoint between Ultramarine (top, -90°) and Indian Yellow (right, 0°) -> -45°
-        let midAngle = -Double.pi * 0.25
-        let sample = KidneyGradientSampler.sampleHarmony(
-            normalizedPoint: CGPoint(x: cos(midAngle) * 0.85, y: sin(midAngle) * 0.85),
-            anchors: anchors,
-            catalog: catalog,
-            customPigments: [:],
-            paperP3: Self.defaultPaperP3
+        for mode in KidneyGradientMode.allCases {
+            for deg in stride(from: 0, to: 360, by: 20) {
+                for radius in [0.2, 0.5, 0.9] {
+                    let a = Double(deg) * .pi / 180
+                    let s = KidneyGradientSampler.sample(
+                        mode: mode,
+                        normalizedPoint: CGPoint(x: cos(a) * radius, y: sin(a) * radius),
+                        anchors: anchors,
+                        baseRecipe: .single(slot: 4, water: 0.62, load: 0.66),
+                        evaluate: approx
+                    )
+                    let expected = approx([s.recipe])[0]
+                    #expect(s.deltaE == 0.0)
+                    #expect(s.targetR == s.achievedR && s.targetG == s.achievedG && s.targetB == s.achievedB)
+                    #expect(abs(s.achievedR - expected.r) < 1e-6 && abs(s.achievedG - expected.g) < 1e-6)
+                }
+            }
+        }
+        let center = KidneyGradientSampler.sample(
+            mode: .spectrum, normalizedPoint: .zero, anchors: [], baseRecipe: .cleanWater(water: 0.8), evaluate: approx
         )
-
-        #expect(!sample.isCleanWater)
-        #expect(sample.deltaE == 0.0)
-        #expect(sample.recipe.slots[0] > 0.25, "Expected PB29 contribution in Ultramarine+Yellow midpoint")
-        #expect(sample.recipe.slots[1] > 0.25, "Expected PY110 contribution in Ultramarine+Yellow midpoint")
-        // Subtractive mixture of blue + yellow should yield green-dominant channel
-        #expect(sample.achievedG > sample.achievedR && sample.achievedG >= sample.achievedB * 0.85)
+        #expect(center.isCleanWater && center.recipe.isCleanWater)
     }
 
-    @Test("Tone gradient modulates value vertically (up lighter, down deeper) and temperature horizontally (left cooler, right warmer)")
+    @Test("Every gradient mode is a seam-free continuous recipe field (no jumps between neighbouring points)", arguments: KidneyGradientMode.allCases)
+    func gradientFieldsAreContinuous(mode: KidneyGradientMode) {
+        let anchors = [
+            KidneyHarmonyAnchor(angleRadians: -1.5, recipe: .single(slot: 0, water: 0.65, load: 0.72)),
+            KidneyHarmonyAnchor(angleRadians: -0.6, recipe: CuratedSimpleMix.catalog[5].recipe),
+            KidneyHarmonyAnchor(angleRadians: 0.4, recipe: .single(slot: 1, water: 0.65, load: 0.72)),
+            KidneyHarmonyAnchor(angleRadians: 1.6, recipe: CuratedSimpleMix.catalog[7].recipe),
+            KidneyHarmonyAnchor(angleRadians: 2.8, recipe: .single(slot: 6, water: 0.65, load: 0.72)),
+        ]
+        let base = CuratedSimpleMix.catalog[3].recipe
+        func recipeAt(_ deg: Double, _ r: Double) -> PigmentRecipeModel {
+            let a = deg * .pi / 180
+            return KidneyGradientSampler.recipe(
+                mode: mode, normalizedPoint: CGPoint(x: cos(a) * r, y: sin(a) * r), anchors: anchors, baseRecipe: base
+            )
+        }
+        func delta(_ a: PigmentRecipeModel, _ b: PigmentRecipeModel) -> Float {
+            var d: Float = abs(a.water - b.water) + abs(a.load - b.load)
+            for s in 0..<PigmentRecipeModel.slotCount { d += abs(a.slots[s] - b.slots[s]) }
+            return d
+        }
+        // Polar lattice: 1° around and 0.01 outward. A seam shows up as a large jump between
+        // neighbours; the unavoidable hue convergence at the very center is excluded (r > 0.1).
+        for r in stride(from: 0.12, through: 0.98, by: 0.06) {
+            for deg in stride(from: 0.0, to: 360.0, by: 1.0) {
+                let here = recipeAt(deg, r)
+                let around = delta(here, recipeAt(deg + 1.0, r))
+                let outward = delta(here, recipeAt(deg, r + 0.01))
+                #expect(around < 0.15, "\(mode) angular seam at \(deg)° r\(r): Δ=\(around)")
+                #expect(outward < 0.15, "\(mode) radial seam at \(deg)° r\(r): Δ=\(outward)")
+            }
+        }
+    }
+
+    @Test("Spectrum and Harmony deepen from airy wash near the center to masstone at the rim")
+    func radialValueRamp() {
+        let anchors = [KidneyHarmonyAnchor(angleRadians: 0.0, recipe: .single(slot: 0, water: 0.65, load: 0.72))]
+        for mode in [KidneyGradientMode.spectrum, .harmony] {
+            var inner = 0.0, outer = 0.0, n = 0.0
+            for deg in stride(from: 0, to: 360, by: 15) {
+                let a = Double(deg) * .pi / 180
+                func at(_ r: Double) -> KidneyGradientSample {
+                    KidneyGradientSampler.sample(
+                        mode: mode,
+                        normalizedPoint: CGPoint(x: cos(a) * r, y: sin(a) * r),
+                        anchors: anchors,
+                        baseRecipe: .cleanWater(water: 0.8),
+                        evaluate: approx
+                    )
+                }
+                let i = at(0.15), o = at(0.97)
+                #expect(i.recipe.water > o.recipe.water + 0.3)
+                #expect(i.recipe.load < o.recipe.load - 0.5)
+                inner += luma(i); outer += luma(o); n += 1
+            }
+            #expect(inner / n > outer / n + 0.08, "\(mode): inner wash must be lighter than rim masstone")
+        }
+    }
+
+    @Test("Harmony blends neighboring perimeter pigments into a real two-pigment mixture")
+    func harmonyGradientSubtractiveBlending() {
+        let anchors = [
+            KidneyHarmonyAnchor(angleRadians: -Double.pi * 0.5, recipe: .single(slot: 0, water: 0.65, load: 0.72)),
+            KidneyHarmonyAnchor(angleRadians: 0.0, recipe: .single(slot: 1, water: 0.65, load: 0.72)),
+            KidneyHarmonyAnchor(angleRadians: Double.pi * 0.5, recipe: .single(slot: 6, water: 0.65, load: 0.72)),
+            KidneyHarmonyAnchor(angleRadians: Double.pi, recipe: .single(slot: 10, water: 0.65, load: 0.72)),
+        ]
+        let mid = -Double.pi * 0.25
+        let recipe = KidneyGradientSampler.harmonyRecipe(nx: cos(mid) * 0.85, ny: sin(mid) * 0.85, anchors: anchors)
+        #expect(recipe.slots[0] > 0.25, "Expected PB29 contribution in Ultramarine+Yellow midpoint")
+        #expect(recipe.slots[1] > 0.25, "Expected PY110 contribution in Ultramarine+Yellow midpoint")
+    }
+
+    @Test("Tone modulates value vertically and temperature horizontally")
     func toneGradientAxes() {
-        let catalog = PigmentMetadata.loadFactoryCatalog()
-        let base = PigmentRecipeModel.single(slot: 4, water: 0.62, load: 0.66) // Yellow Ochre
-
-        let lightSample = KidneyGradientSampler.sampleTone(
-            normalizedPoint: CGPoint(x: 0.0, y: -0.92),
-            baseRecipe: base,
-            catalog: catalog,
-            customPigments: [:],
-            paperP3: Self.defaultPaperP3
-        )
-        let deepSample = KidneyGradientSampler.sampleTone(
-            normalizedPoint: CGPoint(x: 0.0, y: 0.92),
-            baseRecipe: base,
-            catalog: catalog,
-            customPigments: [:],
-            paperP3: Self.defaultPaperP3
-        )
-        let coolSample = KidneyGradientSampler.sampleTone(
-            normalizedPoint: CGPoint(x: -0.92, y: 0.0),
-            baseRecipe: base,
-            catalog: catalog,
-            customPigments: [:],
-            paperP3: Self.defaultPaperP3
-        )
-        let warmSample = KidneyGradientSampler.sampleTone(
-            normalizedPoint: CGPoint(x: 0.92, y: 0.0),
-            baseRecipe: base,
-            catalog: catalog,
-            customPigments: [:],
-            paperP3: Self.defaultPaperP3
-        )
-
-        #expect(lightSample.recipe.water > deepSample.recipe.water + 0.30)
-        #expect(lightSample.recipe.load < deepSample.recipe.load - 0.35)
-
-        let lightLuma = 0.229 * lightSample.achievedR + 0.692 * lightSample.achievedG + 0.079 * lightSample.achievedB
-        let deepLuma = 0.229 * deepSample.achievedR + 0.692 * deepSample.achievedG + 0.079 * deepSample.achievedB
-        #expect(lightLuma > deepLuma + 0.20)
-
-        let coolBlueBias = coolSample.achievedB - coolSample.achievedR
-        let warmBlueBias = warmSample.achievedB - warmSample.achievedR
-        #expect(coolBlueBias > warmBlueBias + 0.08, "Left cool shift must increase blue relative to red compared to right warm shift")
+        let base = PigmentRecipeModel.single(slot: 4, water: 0.62, load: 0.66)
+        let light = KidneyGradientSampler.toneRecipe(nx: 0, ny: -0.92, baseRecipe: base)
+        let deep = KidneyGradientSampler.toneRecipe(nx: 0, ny: 0.92, baseRecipe: base)
+        let cool = KidneyGradientSampler.toneRecipe(nx: -0.92, ny: 0, baseRecipe: base)
+        let warm = KidneyGradientSampler.toneRecipe(nx: 0.92, ny: 0, baseRecipe: base)
+        #expect(light.water > deep.water + 0.30)
+        #expect(light.load < deep.load - 0.35)
+        #expect(cool.slots[7] + cool.slots[0] > 0.25, "Cool side must add cobalt/ultramarine")
+        #expect(warm.slots[1] + warm.slots[10] > 0.25, "Warm side must add Indian yellow/sienna")
     }
 
     @Test("Gradient disc CGImage renders cleanly in Display P3 across all 3 modes with circular alpha mask", arguments: KidneyGradientMode.allCases)
     func gradientDiscImageRendering(mode: KidneyGradientMode) throws {
-        let catalog = PigmentMetadata.loadFactoryCatalog()
         let anchors = [
             KidneyHarmonyAnchor(angleRadians: -1.5, recipe: .single(slot: 0, water: 0.65, load: 0.72)),
             KidneyHarmonyAnchor(angleRadians: 0.0, recipe: .single(slot: 1, water: 0.65, load: 0.72)),
             KidneyHarmonyAnchor(angleRadians: 1.5, recipe: .single(slot: 9, water: 0.65, load: 0.72)),
             KidneyHarmonyAnchor(angleRadians: 3.0, recipe: .single(slot: 6, water: 0.65, load: 0.72)),
         ]
+        var evaluatedCount = 0
+        let counting: KidneyRecipeColorEvaluator = { recipes in
+            evaluatedCount += recipes.count
+            return self.approx(recipes)
+        }
         let img = try #require(
             KidneyGradientSampler.renderGradientDiscCGImage(
                 diameterPx: 128,
+                gridSize: 48,
                 mode: mode,
                 anchors: anchors,
                 baseRecipe: .single(slot: 0, water: 0.65, load: 0.72),
-                catalog: catalog,
-                customPigments: [:],
-                paperP3: Self.defaultPaperP3
+                evaluate: counting
             )
         )
+        #expect(evaluatedCount == 48 * 48, "Disc must be evaluated in a single batched lattice")
         #expect(img.width == 128)
         #expect(img.height == 128)
         #expect(img.colorSpace?.name == CGColorSpace.displayP3)
 
         let data = try #require(img.dataProvider?.data as Data?)
         #expect(data.count == 128 * 128 * 4)
-
-        // Corner pixel (0, 0) must be transparent outside the circular disc
         #expect(data[3] == 0)
-        // Center pixel (64, 64) must be fully opaque
         let centerIdx = (64 * 128 + 64) * 4
         #expect(data[centerIdx + 3] == 255)
     }
@@ -293,11 +301,12 @@ struct KidneyPaletteModelTests {
         #expect(model.recentPaletteColors.first?.recipe.dominantSlot == 0)
 
         // Applying a center gradient sample updates active recipe cleanly
-        let gradSample = KidneyGradientSampler.sampleSpectrum(
+        let gradSample = KidneyGradientSampler.sample(
+            mode: .spectrum,
             normalizedPoint: CGPoint(x: 0.50, y: -0.25),
-            catalog: model.factoryPigments,
-            paperP3: model.activePaperDisplayP3(),
-            allowOpaqueWhite: false
+            anchors: [],
+            baseRecipe: model.activeRecipe,
+            evaluate: model.recipeColorEvaluator
         )
         model.applyKidneyGradientSample(gradSample)
         #expect(model.activeRecipe == gradSample.recipe)

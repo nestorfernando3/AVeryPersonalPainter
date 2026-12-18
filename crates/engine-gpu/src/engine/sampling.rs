@@ -127,6 +127,17 @@ impl WatercolorEngine {
         ]
     }
 
+    /// Linear Display P3 preview of arbitrary `recipes` using the exact same 8-band Kubelka-Munk
+    /// model (catalog + custom slots `14`/`15` + active paper reflectance) as the telemetry
+    /// `active_recipe_p3`, so UI palettes can show precisely what the brush will paint.
+    pub fn preview_recipes_p3(&self, recipes: &[PigmentRecipe], out: &mut [ColorP3]) {
+        let custom = self.custom_gpu_slots();
+        let paper = self.support_gpu.descriptor().paper_reflectance;
+        for (dst, recipe) in out.iter_mut().zip(recipes.iter()) {
+            *dst = recipe_preview_p3(recipe, &self.catalog, &custom, &paper);
+        }
+    }
+
     pub(crate) fn upload_pigment_table(&self) {
         let custom = self.custom_gpu_slots();
         let table = self.catalog.to_gpu_slot_table_with_custom(&custom);
