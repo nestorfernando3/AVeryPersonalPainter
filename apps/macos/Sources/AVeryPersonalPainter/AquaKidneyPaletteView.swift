@@ -515,7 +515,6 @@ struct AquaKidneyPaletteView: View {
 
     private func positionedWells(for m: AquaKidneyPaletteLayout.Metrics) -> [PositionedWell] {
         let center = terraceCenter(for: m)
-        let paper = model.activePaperDisplayP3()
         let catalog = model.factoryPigments
 
         func makeWell(
@@ -639,9 +638,11 @@ struct AquaKidneyPaletteView: View {
 
         case .mixes:
             let mixes = CuratedSimpleMix.catalog
+            // Well colors come from the engine's spectral preview: exactly what the brush will paint.
+            let mixColors = model.paintPreviewDisplayP3(for: mixes.map(\.recipe))
             return mixes.enumerated().compactMap { idx, mix in
-                guard idx < Self.nineWellArcAnchors.count else { return nil }
-                let p3 = mix.previewDisplayP3(catalog: catalog, paperP3: paper)
+                guard idx < Self.nineWellArcAnchors.count, idx < mixColors.count else { return nil }
+                let p3 = mixColors[idx]
                 let colors = tintVariants(r: p3.r, g: p3.g, b: p3.b)
                 let parts = mix.componentSwatches(catalog: catalog)
                 let formula = mix.formulaCaption(catalog: catalog)
@@ -669,7 +670,10 @@ struct AquaKidneyPaletteView: View {
                 guard idx < Self.nineWellArcAnchors.count else { break }
                 let saved = idx < model.savedMixtures.count ? model.savedMixtures[idx] : nil
                 if let saved {
-                    let colors = tintVariants(r: saved.previewR, g: saved.previewG, b: saved.previewB)
+                    let painted = model.paintPreviewDisplayP3(
+                        for: saved.resolvedRecipe(catalog: catalog, customPigments: model.customPigments)
+                    )
+                    let colors = tintVariants(r: painted.r, g: painted.g, b: painted.b)
                     let shortLabel = KidneyPaletteFormatting.compactSavedWellLabel(
                         name: saved.name,
                         slotIndex: idx
@@ -1255,16 +1259,25 @@ struct AquaKidneyPaletteView: View {
         let qDil = Int((dilution * 24.0).rounded())
         let paper = model.activePaperDisplayP3()
         let qPaper = "\(Int(paper.r * 100))-\(Int(paper.g * 100))-\(Int(paper.b * 100))"
+        // Custom `+` pigments and engine availability change the evaluated colors, so key on them too.
+        let qCustom = model.customPigments.keys.sorted().map { slot -> String in
+            let m = model.customPigments[slot]
+            return "\(slot):\(Int((m?.previewR ?? 0) * 255))-\(Int((m?.previewG ?? 0) * 255))-\(Int((m?.previewB ?? 0) * 255))"
+        }.joined(separator: ",")
+        let qEngine = model.engineBridge.isAttached ? "E" : "A"
+        let env = "\(qPaper)|\(qDil)|\(qCustom)|\(qEngine)"
         switch mode {
         case .spectrum:
-            return "spec|\(qPaper)|\(qDil)"
+            return "spec|\(env)"
         case .harmony:
-            let ids = wells.map(\.id).joined(separator: ",")
-            return "harm|\(model.selectedKidneyBank.rawValue)|\(ids)|\(qPaper)|\(qDil)"
+            let recipesKey = wells.compactMap(\.harmonyRecipe).map { r in
+                r.topComponents.map { "\($0.slot):\(Int(($0.fraction * 100).rounded()))" }.joined(separator: "+")
+            }.joined(separator: ",")
+            return "harm|\(recipesKey)|\(env)"
         case .tone:
             let slotsKey = baseRecipe.topComponents.map { "\($0.slot):\(Int(($0.fraction * 100).rounded()))" }.joined(separator: ",")
             let wl = "\(Int((baseRecipe.water * 20).rounded()))-\(Int((baseRecipe.load * 20).rounded()))"
-            return "tone|\(slotsKey)|\(wl)|\(qPaper)|\(qDil)"
+            return "tone|\(slotsKey)|\(wl)|\(env)"
         }
     }
 
@@ -1284,10 +1297,8 @@ struct AquaKidneyPaletteView: View {
             mode: mode,
             anchors: harmonyAnchors(from: wells),
             baseRecipe: gradientInitialRecipe,
-            catalog: model.factoryPigments,
-            customPigments: model.customPigments,
-            paperP3: model.activePaperDisplayP3(),
-            dilutionOffset: gradientDilutionOffset
+            dilutionOffset: gradientDilutionOffset,
+            evaluate: model.recipeColorEvaluator
         )
         cachedGradientImage = img
         cachedGradientSignature = sig
@@ -1298,35 +1309,14 @@ struct AquaKidneyPaletteView: View {
             x: offset.x / Self.bloomRadius,
             y: offset.y / Self.bloomRadius
         )
-        let paper = model.activePaperDisplayP3()
-        switch model.selectedKidneyGradientMode {
-        case .spectrum:
-            return KidneyGradientSampler.sampleSpectrum(
-                normalizedPoint: normPt,
-                catalog: model.factoryPigments,
-                paperP3: paper,
-                allowOpaqueWhite: model.selectedTool == .gouacheOpaque,
-                dilutionOffset: gradientDilutionOffset
-            )
-        case .harmony:
-            return KidneyGradientSampler.sampleHarmony(
-                normalizedPoint: normPt,
-                anchors: harmonyAnchors(from: wells),
-                catalog: model.factoryPigments,
-                customPigments: model.customPigments,
-                paperP3: paper,
-                dilutionOffset: gradientDilutionOffset
-            )
-        case .tone:
-            return KidneyGradientSampler.sampleTone(
-                normalizedPoint: normPt,
-                baseRecipe: gradientInitialRecipe,
-                catalog: model.factoryPigments,
-                customPigments: model.customPigments,
-                paperP3: paper,
-                dilutionOffset: gradientDilutionOffset
-            )
-        }
+        return KidneyGradientSampler.sample(
+            mode: model.selectedKidneyGradientMode,
+            normalizedPoint: normPt,
+            anchors: harmonyAnchors(from: wells),
+            baseRecipe: gradientInitialRecipe,
+            dilutionOffset: gradientDilutionOffset,
+            evaluate: model.recipeColorEvaluator
+        )
     }
 
     private func beginGradientBloom(initialOffset: CGPoint, wells: [PositionedWell]) {
@@ -1522,20 +1512,17 @@ struct AquaKidneyPaletteView: View {
                     .strokeBorder(Color.white.opacity(0.32), lineWidth: 0.7)
                     .frame(width: Self.bloomDiameter * 0.56, height: Self.bloomDiameter * 0.56)
 
-                // Tiny pigment anchor dots showing where the active bank's pigments sit on the wheel
+                // Pigment anchor dots at their exact positions on the Spectrum ring
                 ForEach(wells) { well in
-                    if case .purePigment(let meta) = well.kind {
-                        let pos = KidneyGradientSampler.approximateSpectrumPosition(
-                            forDisplayP3Red: meta.previewR,
-                            green: meta.previewG,
-                            blue: meta.previewB
-                        )
+                    if case .purePigment(let meta) = well.kind,
+                       let angle = KidneyGradientSampler.spectrumAngle(forSlot: meta.id) {
+                        let rr = Self.bloomRadius - 8
                         Circle()
                             .fill(meta.swatchColor)
                             .frame(width: 6.5, height: 6.5)
                             .overlay(Circle().strokeBorder(Color.white.opacity(0.90), lineWidth: 1.0))
                             .shadow(color: Color.black.opacity(0.30), radius: 1.5)
-                            .offset(x: pos.x * (Self.bloomRadius - 6), y: pos.y * (Self.bloomRadius - 6))
+                            .offset(x: CGFloat(cos(angle)) * rr, y: CGFloat(sin(angle)) * rr)
                     }
                 }
             }
@@ -1771,6 +1758,7 @@ struct AquaKidneyPaletteView: View {
                 let pt = platePoint(Self.recentPearlAnchors[idx], metrics: m)
                 AquaRecentColorPearlButton(
                     recent: recent,
+                    swatch: model.paintPreviewColor(for: recent.recipe),
                     diameter: 18 * compactScale,
                     onSelect: {
                         NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
@@ -3151,6 +3139,8 @@ private struct AquaWaistWaterDropletButton: View {
 
 private struct AquaRecentColorPearlButton: View {
     let recent: RecentPaletteColor
+    /// Engine-evaluated color of `recent.recipe` (what the brush will paint).
+    let swatch: Color
     let diameter: CGFloat
     let onSelect: () -> Void
     let onBlendDash: () -> Void
@@ -3171,7 +3161,7 @@ private struct AquaRecentColorPearlButton: View {
         } label: {
             ZStack {
                 Circle()
-                    .fill(recent.swatchColor)
+                    .fill(swatch)
                     .frame(width: diameter, height: diameter)
                     .overlay(
                         Circle()
@@ -3192,7 +3182,7 @@ private struct AquaRecentColorPearlButton: View {
                             )
                     )
                     .shadow(
-                        color: recent.swatchColor.opacity(dark ? 0.48 : 0.28),
+                        color: swatch.opacity(dark ? 0.48 : 0.28),
                         radius: isHovered ? 4.5 : 2.5,
                         y: 1
                     )

@@ -226,9 +226,13 @@ struct CustomPigmentAndLeaseTests {
         }
         try #require(bridge.isPerformingBackgroundIO, "Expected background dry lease to hold the handle")
 
+        // `applyRecipe` stores the engine's exact painted color; a failed sample must leave it untouched.
+        let swatchFlagBeforeLeasedSample = leasedModel.hasCustomSampledSwatch
+        let swatchBeforeLeasedSample = leasedModel.activeRecipeSwatchColor
         leasedModel.sampleCanvasPhysical(canvasPoint: CGPoint(x: 512, y: 512))
         #expect(leasedModel.activeRecipe == expectedRecipe)
-        #expect(!leasedModel.hasCustomSampledSwatch)
+        #expect(leasedModel.hasCustomSampledSwatch == swatchFlagBeforeLeasedSample)
+        #expect(leasedModel.activeRecipeSwatchColor == swatchBeforeLeasedSample)
         #expect(leasedModel.toast?.message.contains("Muestreo físico seco") != true)
 
         _ = await leaseTask.value

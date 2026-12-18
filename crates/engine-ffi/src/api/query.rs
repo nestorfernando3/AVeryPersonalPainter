@@ -2,14 +2,14 @@
 
 use std::sync::OnceLock;
 
-use engine_core::{linear_p3_encode_transfer, PigmentCatalog};
+use engine_core::{linear_p3_encode_transfer, ColorP3, PigmentCatalog, PigmentRecipe};
 
 use crate::convert::{default_dry_telemetry, sanitize_f32, write_utf8_fixed};
 use crate::guard::{ffi_guard, with_engine_mut, with_engine_ref, AvppEngine};
 use crate::status::{set_last_error, AvppStatus};
 use crate::types::{
-    AvppCustomOpacityLevel, AvppCustomPigmentMetaC, AvppPigmentMetaC, AvppSampledRecipeC,
-    EngineTelemetryC,
+    AvppCustomOpacityLevel, AvppCustomPigmentMetaC, AvppPigmentMetaC, AvppRecipeC,
+    AvppSampledRecipeC, EngineTelemetryC,
 };
 
 /// Query static metadata for one of the 14 traditional factory pigments (`index` in `0..14`).
@@ -155,6 +155,63 @@ pub unsafe extern "C" fn engine_get_custom_pigment(
     };
     // SAFETY: Caller guarantees `engine` is null or a valid live `AvppEngine` pointer.
     unsafe { with_engine_ref("engine_get_custom_pigment", engine, false, body) }
+}
+
+/// Maximum recipes accepted by a single `engine_preview_recipes_p3` call.
+const MAX_PREVIEW_RECIPES: usize = 65_536;
+
+/// Evaluate `count` pigment recipes with the engine's exact spectral Kubelka-Munk preview model
+/// (identical to telemetry `active_recipe_r/g/b`) and write transfer-encoded Display P3 triples
+/// (`[0.0, 1.0]`) into `out_rgb` (`3 * count` floats). Does not change the active brush recipe.
+///
+/// # Safety
+/// `engine` must be null or a valid live `AvppEngine` pointer; `recipes` must point to `count`
+/// readable `AvppRecipeC` values and `out_rgb` to `3 * count` writable `f32` values.
+#[no_mangle]
+pub unsafe extern "C" fn engine_preview_recipes_p3(
+    engine: *const AvppEngine,
+    recipes: *const AvppRecipeC,
+    count: usize,
+    out_rgb: *mut f32,
+) -> bool {
+    let body = |eng: &crate::guard::AvppEngineBody| {
+        if count == 0 {
+            return true;
+        }
+        if recipes.is_null() || !recipes.is_aligned() || out_rgb.is_null() || !out_rgb.is_aligned()
+        {
+            set_last_error(
+                AvppStatus::InvalidArgument,
+                "engine_preview_recipes_p3: null or misaligned recipes/output pointer",
+            );
+            return false;
+        }
+        if count > MAX_PREVIEW_RECIPES {
+            set_last_error(
+                AvppStatus::InvalidArgument,
+                format!(
+                    "engine_preview_recipes_p3: count {count} exceeds maximum {MAX_PREVIEW_RECIPES}"
+                ),
+            );
+            return false;
+        }
+        // SAFETY: `recipes` is non-null, aligned, and caller guarantees `count` readable values.
+        let input = unsafe { core::slice::from_raw_parts(recipes, count) };
+        // SAFETY: `out_rgb` is non-null, aligned, and caller guarantees `3 * count` writable floats.
+        let output = unsafe { core::slice::from_raw_parts_mut(out_rgb, count * 3) };
+        let parsed: Vec<PigmentRecipe> = input.iter().map(|r| PigmentRecipe::from(*r)).collect();
+        let mut colors = vec![ColorP3::default(); count];
+        eng.inner.preview_recipes_p3(&parsed, &mut colors);
+        for (chunk, color) in output.as_chunks_mut::<3>().0.iter_mut().zip(colors.iter()) {
+            let [r, g, b] = linear_p3_encode_transfer(*color);
+            chunk[0] = sanitize_f32(r, 0.5).clamp(0.0, 1.0);
+            chunk[1] = sanitize_f32(g, 0.5).clamp(0.0, 1.0);
+            chunk[2] = sanitize_f32(b, 0.5).clamp(0.0, 1.0);
+        }
+        true
+    };
+    // SAFETY: Caller guarantees `engine` is null or a valid live `AvppEngine` pointer.
+    unsafe { with_engine_ref("engine_preview_recipes_p3", engine, false, body) }
 }
 
 #[cfg(test)]
@@ -331,5 +388,82 @@ mod tests {
         }
 
         let _ = std::fs::remove_file(&temp_path);
+    }
+
+    #[test]
+    fn preview_recipes_ffi_matches_telemetry_without_changing_active_recipe() {
+        use crate::api::brush::{engine_get_pigment_recipe, engine_set_pigment_recipe};
+
+        let inner =
+            WatercolorEngine::new_headless(EngineConfig::default()).expect("headless engine");
+        let eng = AvppEngine::new_headless_for_test(inner);
+
+        let mut blue_yellow = PigmentRecipe {
+            slots: [0.0; 16],
+            water: 0.62,
+            load: 0.74,
+        };
+        blue_yellow.slots[0] = 0.5;
+        blue_yellow.slots[1] = 0.5;
+        let mut crimson = blue_yellow;
+        crimson.slots = [0.0; 16];
+        crimson.slots[6] = 1.0;
+        let recipes = [AvppRecipeC::from(blue_yellow), AvppRecipeC::from(crimson)];
+        let mut out = [0.0f32; 6];
+
+        // SAFETY: `eng` is a live engine; buffers sized for 2 recipes / 6 floats.
+        unsafe {
+            let before = engine_get_pigment_recipe(eng);
+            assert!(engine_preview_recipes_p3(
+                eng,
+                recipes.as_ptr(),
+                2,
+                out.as_mut_ptr()
+            ));
+            assert_eq!(
+                engine_get_pigment_recipe(eng),
+                before,
+                "preview must not mutate brush"
+            );
+
+            for (i, recipe) in recipes.iter().enumerate() {
+                engine_set_pigment_recipe(eng.cast(), *recipe);
+                let t = engine_get_telemetry(eng);
+                assert!((t.active_recipe_r - out[i * 3]).abs() < 1e-5);
+                assert!((t.active_recipe_g - out[i * 3 + 1]).abs() < 1e-5);
+                assert!((t.active_recipe_b - out[i * 3 + 2]).abs() < 1e-5);
+            }
+            // Blue + yellow must resolve green-dominant; crimson red-dominant.
+            assert!(out[1] > out[0] && out[1] > out[2]);
+            assert!(out[3] > out[4] && out[3] > out[5]);
+
+            // Pointer / count validation.
+            assert!(engine_preview_recipes_p3(
+                eng,
+                recipes.as_ptr(),
+                0,
+                core::ptr::null_mut()
+            ));
+            assert!(!engine_preview_recipes_p3(
+                eng,
+                core::ptr::null(),
+                2,
+                out.as_mut_ptr()
+            ));
+            assert_eq!(engine_last_status(), AvppStatus::InvalidArgument as u32);
+            assert!(!engine_preview_recipes_p3(
+                eng,
+                recipes.as_ptr(),
+                2,
+                core::ptr::null_mut()
+            ));
+            assert!(!engine_preview_recipes_p3(
+                core::ptr::null(),
+                recipes.as_ptr(),
+                2,
+                out.as_mut_ptr()
+            ));
+            engine_destroy(eng);
+        }
     }
 }

@@ -430,185 +430,289 @@ public struct KidneyHarmonyAnchor: Equatable, Sendable {
     }
 }
 
-/// Pure, deterministic, zero-allocation-friendly physical watercolor gradient math engine
-/// driving the center press-and-drag chromatic disc in `AquaKidneyPaletteView`.
+/// Batch recipe → transfer-encoded Display P3 evaluator. In the app this is the Rust engine's exact
+/// spectral Kubelka-Munk preview (`StudioModel.recipeColorEvaluator`), so the gradient disc, the
+/// loupe and the painted stroke all share one color model.
+public typealias KidneyRecipeColorEvaluator = ([PigmentRecipeModel]) -> [(r: Float, g: Float, b: Float)]
+
+/// Physical watercolor gradient field driving the center press-and-drag disc in `AquaKidneyPaletteView`.
+///
+/// Every point of the disc *is* a real pigment recipe (`recipe(mode:…)`); its color is whatever the
+/// evaluator says that recipe paints. There is no separate "target" color that a solver tries to
+/// approximate, so what the artist sees under the reticle is exactly what lands on the paper.
 public enum KidneyGradientSampler {
     private nonisolated static let sharedDisplayP3ColorSpace: CGColorSpace =
         CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
 
-    /// Painter's RYB-balanced cyclic hue warp knots `(t in [0, 1] -> unwrapped hue in degrees)`
-    /// starting from top (`-π/2`, Crimson/Rose) sweeping clockwise through Scarlet → Golden Yellow
-    /// → Lemon → Botanical Green → Viridian → Teal → Cobalt/Ultramarine → Violet → Crimson.
-    private static let artistHueKnots: [(t: Double, hue: Double)] = [
-        (0.00, 346.0), // Top (-90°): Alizarin Crimson / Rose
-        (0.11, 372.0), // -50°: Pyrrol Scarlet (12°)
-        (0.22, 398.0), // -10°: Warm Amber / Indian Yellow (38°)
-        (0.34, 419.0), // +32°: Lemon Yellow (59°)
-        (0.47, 472.0), // +79°: Botanical Leaf Green (112°)
-        (0.59, 518.0), // +122°: Viridian Emerald (158°)
-        (0.71, 558.0), // +165°: Turquoise / Cerulean (198°)
-        (0.83, 592.0), // -151°: Cobalt / Ultramarine (232°)
-        (0.92, 642.0), // -118°: Dioxazine Violet (282°)
-        (1.00, 706.0), // Top (-90°): wraps cleanly to 346° (346 + 360)
+    /// Clockwise artist color circle (from 12 o'clock) of transparent factory pigments. Between two
+    /// neighbors the field is a genuine two-pigment watercolor mixture (e.g. lemon + viridian = leaf).
+    public nonisolated static let spectrumRing: [(t: Double, slot: Int)] = [
+        (0.000, 6),  // PR177 Alizarin crimson
+        (0.105, 5),  // PR254 Pyrrol scarlet
+        (0.210, 1),  // PY110 Indian yellow
+        (0.310, 3),  // PY3 Lemon yellow
+        (0.500, 9),  // PG18 Viridian (lemon ↔ viridian midpoint = botanical leaf green)
+        (0.640, 8),  // PB15:3 Phthalo blue (turquoise)
+        (0.750, 7),  // PB28 Cobalt blue
+        (0.835, 0),  // PB29 Ultramarine
+        (0.920, 12), // PV23 Dioxazine violet
     ]
 
-    /// Smooth monotonic artist hue angle in `[0, 360)` for screen-space angle `theta` (`atan2(ny, nx)`).
-    public nonisolated static func artistWheelHueDegrees(forAngleRadians theta: Double) -> Double {
-        guard theta.isFinite else { return 232.0 }
-        // Map screen angle so `-π/2` (top, 12 o'clock) maps to `t = 0.0`, increasing clockwise.
-        var shifted = (theta + .pi * 0.5).truncatingRemainder(dividingBy: .pi * 2.0)
+    /// Screen angle (`atan2(ny, nx)`, radians) where `slot` sits on the Spectrum ring, if present.
+    public nonisolated static func spectrumAngle(forSlot slot: Int) -> Double? {
+        guard let entry = spectrumRing.first(where: { $0.slot == slot }) else { return nil }
+        return entry.t * (.pi * 2.0) - .pi * 0.5
+    }
+
+    /// Radius below which the disc is clean water (rinse) instead of pigment.
+    public nonisolated static let cleanWaterRadius = 0.055
+
+    // MARK: Recipe fields
+
+    private nonisolated static func normalizedAngle(_ angle: Double) -> Double {
+        var a = angle.truncatingRemainder(dividingBy: .pi * 2.0)
+        if a < 0 { a += .pi * 2.0 }
+        return a
+    }
+
+    private nonisolated static func ringT(nx: Double, ny: Double) -> Double {
+        var shifted = (atan2(ny, nx) + .pi * 0.5).truncatingRemainder(dividingBy: .pi * 2.0)
         if shifted < 0 { shifted += .pi * 2.0 }
-        let t = shifted / (.pi * 2.0)
+        return shifted / (.pi * 2.0)
+    }
 
-        for i in 0..<(artistHueKnots.count - 1) {
-            let a = artistHueKnots[i]
-            let b = artistHueKnots[i + 1]
-            if t <= b.t || i == artistHueKnots.count - 2 {
-                let span = max(b.t - a.t, 1e-6)
-                let u = min(max((t - a.t) / span, 0.0), 1.0)
-                // Gentle smoothstep weighting blended with linear to keep transitions silky without flat spots
-                let smoothU = u * 0.65 + (u * u * (3.0 - 2.0 * u)) * 0.35
-                let raw = a.hue + (b.hue - a.hue) * smoothU
-                var modHue = raw.truncatingRemainder(dividingBy: 360.0)
-                if modHue < 0 { modHue += 360.0 }
-                return modHue
+    /// Water/load for a radial value position `u` (`0` = airy wash next to the water core, `1` = masstone).
+    private nonisolated static func radialWaterLoad(u: Double) -> (water: Float, load: Float) {
+        let v = min(max(u, 0.0), 1.0)
+        let load = 0.10 + 0.88 * pow(v, 1.1)
+        let water = 0.92 - 0.56 * v
+        return (Float(water), Float(load))
+    }
+
+    private nonisolated static func normalizedTopSlots(_ slots: [Float], keep: Int, floor: Float) -> [Float] {
+        let top = slots.enumerated()
+            .filter { $0.element > floor }
+            .sorted { $0.element > $1.element }
+            .prefix(keep)
+        var clean = Array(repeating: Float(0.0), count: PigmentRecipeModel.slotCount)
+        let sum = max(top.reduce(Float(0)) { $0 + $1.element }, 1e-5)
+        for entry in top {
+            clean[entry.offset] = entry.element / sum
+        }
+        return clean
+    }
+
+    /// Spectrum: hue from neighbouring ring pigments, value from radius (wash → masstone).
+    public nonisolated static func spectrumRecipe(nx: Double, ny: Double, dilutionOffset: Double = 0.0) -> PigmentRecipeModel {
+        let r = min(hypot(nx, ny), 1.0)
+        let shift = min(max(dilutionOffset.isFinite ? dilutionOffset : 0.0, -0.35), 0.35)
+        if r < cleanWaterRadius && shift >= -0.05 {
+            return .cleanWater(water: 0.84)
+        }
+        let t = ringT(nx: nx, ny: ny)
+        var lower = spectrumRing[spectrumRing.count - 1]
+        var upper = (t: spectrumRing[0].t + 1.0, slot: spectrumRing[0].slot)
+        var tt = t
+        if t < spectrumRing[0].t {
+            tt = t + 1.0
+        } else {
+            for i in 0..<spectrumRing.count {
+                let a = spectrumRing[i]
+                let b = i + 1 < spectrumRing.count ? spectrumRing[i + 1] : (t: spectrumRing[0].t + 1.0, slot: spectrumRing[0].slot)
+                if t >= a.t && t < b.t {
+                    lower = a
+                    upper = b
+                    break
+                }
             }
         }
-        return 346.0
+        let span = max(upper.t - lower.t, 1e-6)
+        let frac = Float(min(max((tt - lower.t) / span, 0.0), 1.0))
+        var slots = Array(repeating: Float(0.0), count: PigmentRecipeModel.slotCount)
+        slots[lower.slot] += 1.0 - frac
+        slots[upper.slot] += frac
+        let clean = normalizedTopSlots(slots, keep: 2, floor: 0.0)
+
+        let rEff = min(max(r - shift * 0.50, cleanWaterRadius), 1.0)
+        let u = (rEff - cleanWaterRadius) / (1.0 - cleanWaterRadius)
+        let wl = radialWaterLoad(u: u)
+        return PigmentRecipeModel(slots: clean, water: wl.water, load: wl.load)
     }
 
-    /// Approximate inverse angle (radians, `atan2(ny, nx)`) on the artist wheel for a Display P3 color,
-    /// used to place subtle pigment reference dots on the Spectrum disc.
-    public nonisolated static func approximateSpectrumPosition(
-        forDisplayP3Red r: Float,
-        green g: Float,
-        blue b: Float
-    ) -> CGPoint {
-        let cr = Double(min(max(r.isFinite ? r : 0.5, 0.0), 1.0))
-        let cg = Double(min(max(g.isFinite ? g : 0.5, 0.0), 1.0))
-        let cb = Double(min(max(b.isFinite ? b : 0.5, 0.0), 1.0))
-        let maxC = max(cr, max(cg, cb))
-        let minC = min(cr, min(cg, cb))
-        let delta = maxC - minC
-
-        if delta < 0.04 {
-            let radius = min(max((1.0 - maxC) * 0.82, 0.05), 0.90)
-            return CGPoint(x: -radius * 0.4, y: radius * 0.55)
-        }
-
-        var hue: Double
-        if maxC == cr {
-            hue = 60.0 * (((cg - cb) / delta).truncatingRemainder(dividingBy: 6.0))
-        } else if maxC == cg {
-            hue = 60.0 * (((cb - cr) / delta) + 2.0)
-        } else {
-            hue = 60.0 * (((cr - cg) / delta) + 4.0)
-        }
-        if hue < 0 { hue += 360.0 }
-
-        var unwrapped = hue
-        if unwrapped < artistHueKnots[0].hue {
-            unwrapped += 360.0
-        }
-
-        var tNorm = 0.0
-        for i in 0..<(artistHueKnots.count - 1) {
-            let a = artistHueKnots[i]
-            let b = artistHueKnots[i + 1]
-            if unwrapped >= a.hue && unwrapped <= b.hue {
-                let u = (unwrapped - a.hue) / max(b.hue - a.hue, 1e-6)
-                tNorm = a.t + (b.t - a.t) * u
-                break
-            }
-        }
-
-        let angle = tNorm * (.pi * 2.0) - .pi * 0.5
-        let sat = delta / max(maxC, 1e-4)
-        let radius: Double = if maxC < 0.72 {
-            min(0.58 + (0.72 - maxC) * 0.62, 0.92)
-        } else {
-            min(max(0.18 + sat * 0.42, 0.16), 0.62)
-        }
-        return CGPoint(x: cos(angle) * radius, y: sin(angle) * radius)
-    }
-
-    /// Converts perceptual HSV (`hueDeg in [0, 360)`, `s`, `v in [0, 1]`) to gamma-encoded Display P3 RGB.
-    private nonisolated static func hsvToRGB(hueDeg: Double, s: Double, v: Double) -> (Double, Double, Double) {
-        let h = ((hueDeg.truncatingRemainder(dividingBy: 360.0)) + 360.0).truncatingRemainder(dividingBy: 360.0)
-        let c = v * s
-        let x = c * (1.0 - abs((h / 60.0).truncatingRemainder(dividingBy: 2.0) - 1.0))
-        let m = v - c
-        let (r1, g1, b1): (Double, Double, Double) = switch h {
-        case ..<60.0: (c, x, 0)
-        case ..<120.0: (x, c, 0)
-        case ..<180.0: (0, c, x)
-        case ..<240.0: (0, x, c)
-        case ..<300.0: (x, 0, c)
-        default: (c, 0, x)
-        }
-        return (r1 + m, g1 + m, b1 + m)
-    }
-
-    /// Evaluates the continuous 2D artist watercolor spectrum color at unit-disc coordinates `(nx, ny)`
-    /// (`hypot(nx, ny) <= 1.0`):
-    /// - Center (`r ≈ 0`): luminous cotton-paper wash tint
-    /// - Mid-ring (`r ≈ 0.56`): full vivid watercolor pigment chroma
-    /// - Outer rim (`r ≈ 1.0`): rich deep watercolor masstone & shadow
-    public nonisolated static func spectrumDisplayP3(
+    /// Harmony: angular blend of the active bank's perimeter well recipes, value from radius.
+    public nonisolated static func harmonyRecipe(
         nx: Double,
         ny: Double,
-        paperP3: (r: Double, g: Double, b: Double),
+        anchors: [KidneyHarmonyAnchor],
         dilutionOffset: Double = 0.0
-    ) -> (r: Float, g: Float, b: Float) {
-        let rawR = hypot(nx.isFinite ? nx : 0.0, ny.isFinite ? ny : 0.0)
-        let clampedR = min(max(rawR, 0.0), 1.0)
+    ) -> PigmentRecipeModel {
+        guard !anchors.isEmpty else {
+            return spectrumRecipe(nx: nx, ny: ny, dilutionOffset: dilutionOffset)
+        }
+        let r = min(hypot(nx, ny), 1.0)
         let shift = min(max(dilutionOffset.isFinite ? dilutionOffset : 0.0, -0.35), 0.35)
-        let rEff = min(max(clampedR - shift * 0.52, 0.0), 1.0)
+        if r < cleanWaterRadius && shift >= -0.05 {
+            return .cleanWater(water: 0.84)
+        }
+        let theta = atan2(ny, nx)
+        // Continuous field: interpolate between the two angularly adjacent wells (like the Spectrum
+        // ring). Never rank-truncate, which would make the recipe jump where pigments swap order.
+        let sorted = anchors.sorted { normalizedAngle($0.angleRadians) < normalizedAngle($1.angleRadians) }
+        let a = normalizedAngle(theta)
+        var lowerIdx = sorted.count - 1
+        for (i, anchor) in sorted.enumerated() where normalizedAngle(anchor.angleRadians) <= a {
+            lowerIdx = i
+        }
+        let upperIdx = (lowerIdx + 1) % sorted.count
+        let lowerAngle = normalizedAngle(sorted[lowerIdx].angleRadians)
+        var upperAngle = normalizedAngle(sorted[upperIdx].angleRadians)
+        var aa = a
+        if upperAngle <= lowerAngle { upperAngle += .pi * 2.0 }
+        if aa < lowerAngle { aa += .pi * 2.0 }
+        let frac = Float(min(max((aa - lowerAngle) / max(upperAngle - lowerAngle, 1e-6), 0.0), 1.0))
 
-        let theta = atan2(ny.isFinite ? ny : 0.0, nx.isFinite ? nx : 0.0)
-        let hue = artistWheelHueDegrees(forAngleRadians: theta)
+        var accum = Array(repeating: Float(0.0), count: PigmentRecipeModel.slotCount)
+        for (anchor, w) in [(sorted[lowerIdx], 1.0 - frac), (sorted[upperIdx], frac)] where w > 0 {
+            let recipeTotal = max(anchor.recipe.totalWeight, 1e-4)
+            for s in 0..<PigmentRecipeModel.slotCount where anchor.recipe.slots[s] > 1e-4 {
+                accum[s] += w * (anchor.recipe.slots[s] / recipeTotal)
+            }
+        }
+        let clean = normalizedTopSlots(accum, keep: PigmentRecipeModel.slotCount, floor: 0.0)
+        let rEff = min(max(r - shift * 0.50, cleanWaterRadius), 1.0)
+        let u = (rEff - cleanWaterRadius) / (1.0 - cleanWaterRadius)
+        let wl = radialWaterLoad(u: u)
+        return PigmentRecipeModel(slots: clean, water: wl.water, load: wl.load)
+    }
 
-        // Calibrated painter's chroma peak: natural pigment luminance (avoids harsh electric RGB neon)
-        let (hr, hg, hb) = hsvToRGB(hueDeg: hue, s: 0.90, v: 0.92)
-        let hueLin = (
-            ReferenceImageModel.displayP3ToLinear(hr),
-            ReferenceImageModel.displayP3ToLinear(hg),
-            ReferenceImageModel.displayP3ToLinear(hb)
-        )
-        let paperLin = (
-            ReferenceImageModel.displayP3ToLinear(paperP3.r),
-            ReferenceImageModel.displayP3ToLinear(paperP3.g),
-            ReferenceImageModel.displayP3ToLinear(paperP3.b)
-        )
+    /// Tone: temperature (left cool ↔ right warm) × value (up lighter ↔ down deeper) around `baseRecipe`.
+    public nonisolated static func toneRecipe(
+        nx: Double,
+        ny: Double,
+        baseRecipe: PigmentRecipeModel,
+        dilutionOffset: Double = 0.0
+    ) -> PigmentRecipeModel {
+        let shift = min(max(dilutionOffset.isFinite ? dilutionOffset : 0.0, -0.35), 0.35)
+        let base: PigmentRecipeModel = baseRecipe.isCleanWater ? .single(slot: 0, water: 0.65, load: 0.70) : baseRecipe
+        let baseTotal = max(base.totalWeight, 1e-4)
+        var slots = base.slots.map { $0 / baseTotal }
 
-        let peakRadius = 0.56
-        let outLin: (Double, Double, Double)
-        if rEff <= peakRadius {
-            let u = rEff / peakRadius
-            // Smooth optical wash ramp from translucent paper light to vivid pure hue
-            let mixT = pow(u, 1.15)
-            outLin = (
-                paperLin.0 * (1.0 - mixT) + hueLin.0 * mixT,
-                paperLin.1 * (1.0 - mixT) + hueLin.1 * mixT,
-                paperLin.2 * (1.0 - mixT) + hueLin.2 * mixT
-            )
-        } else {
-            let u = (rEff - peakRadius) / (1.0 - peakRadius)
-            // Deepening toward rich saturated masstone shadow (exponential Beer-Lambert optical thickening)
-            let depth = 1.0 + u * u * 3.1 + u * 0.85
-            let gain = exp(-u * 1.68)
-            outLin = (
-                pow(max(hueLin.0, 0.004), 1.0 + u * 0.55) * (0.28 + 0.72 * gain) / max(1.0, pow(depth, 0.12)),
-                pow(max(hueLin.1, 0.004), 1.0 + u * 0.55) * (0.28 + 0.72 * gain) / max(1.0, pow(depth, 0.12)),
-                pow(max(hueLin.2, 0.004), 1.0 + u * 0.55) * (0.28 + 0.72 * gain) / max(1.0, pow(depth, 0.12))
-            )
+        let tempStrength = min(abs(nx) * 0.44, 0.44)
+        if tempStrength > 0 {
+            let keep = Float(1.0 - tempStrength)
+            for i in 0..<slots.count { slots[i] *= keep }
+            if nx < 0 {
+                slots[7] += Float(tempStrength * 0.62) // Cobalt
+                slots[0] += Float(tempStrength * 0.38) // Ultramarine
+            } else {
+                slots[1] += Float(tempStrength * 0.56) // Indian yellow
+                slots[10] += Float(tempStrength * 0.44) // Burnt sienna
+            }
         }
 
-        return (
-            Float(min(max(ReferenceImageModel.linearToDisplayP3(outLin.0), 0.0), 1.0)),
-            Float(min(max(ReferenceImageModel.linearToDisplayP3(outLin.1), 0.0), 1.0)),
-            Float(min(max(ReferenceImageModel.linearToDisplayP3(outLin.2), 0.0), 1.0))
+        let valueAxis = min(max(ny - shift * 0.65, -1.0), 1.0)
+        if valueAxis > 0.12 {
+            let shadowMix = Float(min((valueAxis - 0.12) / 0.88 * 0.36, 0.36))
+            for i in 0..<slots.count { slots[i] *= 1.0 - shadowMix }
+            let warmFrac = Float(min(max((nx + 1.0) * 0.5, 0.0), 1.0))
+            slots[2] += shadowMix * warmFrac // Burnt umber
+            slots[11] += shadowMix * (1.0 - warmFrac) // Payne's grey
+        }
+        // Keep every contributing pigment: rank truncation would create visible seams in the disc.
+        let clean = normalizedTopSlots(slots, keep: PigmentRecipeModel.slotCount, floor: 0.0)
+
+        let baseWater = Double(base.water)
+        let baseLoad = Double(base.load)
+        let water: Double
+        let load: Double
+        if valueAxis < 0 {
+            let lift = -valueAxis
+            water = baseWater + (0.92 - baseWater) * lift
+            load = baseLoad + (0.10 - baseLoad) * lift
+        } else {
+            water = baseWater + (0.34 - baseWater) * valueAxis
+            load = baseLoad + (0.98 - baseLoad) * valueAxis
+        }
+        return PigmentRecipeModel(
+            slots: clean,
+            water: Float(min(max(water, 0.25), 0.94)),
+            load: Float(min(max(load, 0.08), 0.98))
         )
+    }
+
+    /// The exact recipe at a unit-disc point for `mode`.
+    public nonisolated static func recipe(
+        mode: KidneyGradientMode,
+        normalizedPoint: CGPoint,
+        anchors: [KidneyHarmonyAnchor],
+        baseRecipe: PigmentRecipeModel,
+        dilutionOffset: Double = 0.0
+    ) -> PigmentRecipeModel {
+        let p = clampedDiscPoint(normalizedPoint)
+        let nx = Double(p.x)
+        let ny = Double(p.y)
+        switch mode {
+        case .spectrum:
+            return spectrumRecipe(nx: nx, ny: ny, dilutionOffset: dilutionOffset)
+        case .harmony:
+            return harmonyRecipe(nx: nx, ny: ny, anchors: anchors, dilutionOffset: dilutionOffset)
+        case .tone:
+            return toneRecipe(nx: nx, ny: ny, baseRecipe: baseRecipe, dilutionOffset: dilutionOffset)
+        }
+    }
+
+    /// Samples the field: the returned recipe is what will be painted, and both `target` and
+    /// `achieved` colors are that recipe's evaluated color (`deltaE == 0` by construction).
+    public nonisolated static func sample(
+        mode: KidneyGradientMode,
+        normalizedPoint: CGPoint,
+        anchors: [KidneyHarmonyAnchor],
+        baseRecipe: PigmentRecipeModel,
+        dilutionOffset: Double = 0.0,
+        evaluate: KidneyRecipeColorEvaluator
+    ) -> KidneyGradientSample {
+        let clamped = clampedDiscPoint(normalizedPoint)
+        let recipe = recipe(
+            mode: mode,
+            normalizedPoint: clamped,
+            anchors: anchors,
+            baseRecipe: baseRecipe,
+            dilutionOffset: dilutionOffset
+        )
+        let c = evaluate([recipe]).first ?? (0.5, 0.5, 0.5)
+        return KidneyGradientSample(
+            normalizedPoint: clamped,
+            targetR: c.r,
+            targetG: c.g,
+            targetB: c.b,
+            achievedR: c.r,
+            achievedG: c.g,
+            achievedB: c.b,
+            recipe: recipe,
+            deltaE: 0.0,
+            isCleanWater: recipe.isCleanWater
+        )
+    }
+
+    /// RGB Beer-Lambert approximation used only when the engine is unavailable (unit tests, cold launch).
+    public nonisolated static func approximateEvaluator(
+        catalog: [PigmentMetadata],
+        customPigments: [Int: PigmentMetadata],
+        paperP3: (r: Double, g: Double, b: Double)
+    ) -> KidneyRecipeColorEvaluator {
+        { recipes in
+            recipes.map { recipe in
+                if recipe.isCleanWater {
+                    return (Float(paperP3.r), Float(paperP3.g), Float(paperP3.b))
+                }
+                return evaluateBeerLambertDisplayP3(
+                    recipe: recipe,
+                    catalog: catalog,
+                    customPigments: customPigments,
+                    paperP3: paperP3
+                )
+            }
+        }
     }
 
     /// Forward linearized Beer-Lambert optical preview of any 16-slot physical pigment recipe
@@ -689,362 +793,46 @@ public enum KidneyGradientSampler {
         return CGPoint(x: x / r, y: y / r)
     }
 
-    /// Samples the full Spectrum artist gradient and resolves it into an authentic 1–2 pigment physical recipe.
-    public nonisolated static func sampleSpectrum(
-        normalizedPoint: CGPoint,
-        catalog: [PigmentMetadata],
-        paperP3: (r: Double, g: Double, b: Double),
-        allowOpaqueWhite: Bool,
-        dilutionOffset: Double = 0.0
-    ) -> KidneyGradientSample {
-        let clamped = clampedDiscPoint(normalizedPoint)
-        let nx = Double(clamped.x)
-        let ny = Double(clamped.y)
-        let r = hypot(nx, ny)
-        let shift = min(max(dilutionOffset.isFinite ? dilutionOffset : 0.0, -0.35), 0.35)
-
-        let target = spectrumDisplayP3(nx: nx, ny: ny, paperP3: paperP3, dilutionOffset: shift)
-
-        if r < 0.055 && shift >= -0.05 {
-            let clean = PigmentRecipeModel.cleanWater(water: 0.84)
-            return KidneyGradientSample(
-                normalizedPoint: clamped,
-                targetR: Float(paperP3.r),
-                targetG: Float(paperP3.g),
-                targetB: Float(paperP3.b),
-                achievedR: 0.78,
-                achievedG: 0.90,
-                achievedB: 0.98,
-                recipe: clean,
-                deltaE: 0.0,
-                isCleanWater: true
-            )
-        }
-
-        let matched = ReferenceImageModel.matchPhysicalRecipeDetailed(
-            displayP3Red: target.r,
-            green: target.g,
-            blue: target.b,
-            paperP3: paperP3,
-            factoryPigments: catalog,
-            allowOpaqueWhite: allowOpaqueWhite
-        )
-        return KidneyGradientSample(
-            normalizedPoint: clamped,
-            targetR: target.r,
-            targetG: target.g,
-            targetB: target.b,
-            achievedR: matched.achievedP3.0,
-            achievedG: matched.achievedP3.1,
-            achievedB: matched.achievedP3.2,
-            recipe: matched.recipe,
-            deltaE: matched.deltaE,
-            isCleanWater: matched.recipe.isCleanWater
-        )
-    }
-
-    /// Samples the live Harmony subtractive blend field spanned by the active kidney bank's perimeter wells.
-    public nonisolated static func sampleHarmony(
-        normalizedPoint: CGPoint,
-        anchors: [KidneyHarmonyAnchor],
-        catalog: [PigmentMetadata],
-        customPigments: [Int: PigmentMetadata],
-        paperP3: (r: Double, g: Double, b: Double),
-        dilutionOffset: Double = 0.0
-    ) -> KidneyGradientSample {
-        let clamped = clampedDiscPoint(normalizedPoint)
-        let nx = Double(clamped.x)
-        let ny = Double(clamped.y)
-        let r = hypot(nx, ny)
-        let shift = min(max(dilutionOffset.isFinite ? dilutionOffset : 0.0, -0.35), 0.35)
-
-        guard !anchors.isEmpty else {
-            return sampleSpectrum(
-                normalizedPoint: clamped,
-                catalog: catalog,
-                paperP3: paperP3,
-                allowOpaqueWhite: false,
-                dilutionOffset: shift
-            )
-        }
-
-        if r < 0.055 && shift >= -0.05 {
-            let clean = PigmentRecipeModel.cleanWater(water: 0.84)
-            return KidneyGradientSample(
-                normalizedPoint: clamped,
-                targetR: Float(paperP3.r),
-                targetG: Float(paperP3.g),
-                targetB: Float(paperP3.b),
-                achievedR: 0.78,
-                achievedG: 0.90,
-                achievedB: 0.98,
-                recipe: clean,
-                deltaE: 0.0,
-                isCleanWater: true
-            )
-        }
-
-        let theta = atan2(ny, nx)
-        // Tighter angular focus near the perimeter, broader gentle mingling near the center
-        let sigma = 0.42 + (1.0 - r) * 0.72
-        let invTwoSigmaSq = 1.0 / (2.0 * sigma * sigma)
-
-        var accumSlots = Array(repeating: Float(0.0), count: PigmentRecipeModel.slotCount)
-        var totalAnchorWeight = 0.0
-
-        for anchor in anchors {
-            var dTheta = (theta - anchor.angleRadians).truncatingRemainder(dividingBy: .pi * 2.0)
-            if dTheta > .pi { dTheta -= .pi * 2.0 }
-            if dTheta < -.pi { dTheta += .pi * 2.0 }
-
-            let w = exp(-(dTheta * dTheta) * invTwoSigmaSq)
-            totalAnchorWeight += w
-            let recipeTotal = max(anchor.recipe.totalWeight, 1e-4)
-            for s in 0..<PigmentRecipeModel.slotCount where anchor.recipe.slots[s] > 1e-4 {
-                accumSlots[s] += Float(w) * (anchor.recipe.slots[s] / recipeTotal)
-            }
-        }
-
-        if totalAnchorWeight <= 1e-6 {
-            accumSlots[0] = 1.0
-        }
-
-        // Keep top 3 physical pigments cleanly normalized for crisp, authentic recipe readouts
-        let topThree = accumSlots.enumerated()
-            .filter { $0.element > 1e-5 }
-            .sorted { $0.element > $1.element }
-            .prefix(3)
-        var cleanSlots = Array(repeating: Float(0.0), count: PigmentRecipeModel.slotCount)
-        let topSum = max(topThree.reduce(Float(0)) { $0 + $1.element }, 1e-5)
-        for entry in topThree {
-            cleanSlots[entry.offset] = entry.element / topSum
-        }
-
-        let rEff = min(max(r - shift * 0.50, 0.06), 1.0)
-        let water = Float(min(max(0.88 - rEff * 0.46, 0.34), 0.92))
-        let load = Float(min(max(0.24 + rEff * 0.72, 0.18), 0.96))
-        let recipe = PigmentRecipeModel(slots: cleanSlots, water: water, load: load)
-
-        let p3 = evaluateBeerLambertDisplayP3(
-            recipe: recipe,
-            catalog: catalog,
-            customPigments: customPigments,
-            paperP3: paperP3
-        )
-        return KidneyGradientSample(
-            normalizedPoint: clamped,
-            targetR: p3.r,
-            targetG: p3.g,
-            targetB: p3.b,
-            achievedR: p3.r,
-            achievedG: p3.g,
-            achievedB: p3.b,
-            recipe: recipe,
-            deltaE: 0.0,
-            isCleanWater: recipe.isCleanWater
-        )
-    }
-
-    /// Samples the 2D Temperature (left=cool, right=warm) × Value (up=lighter wash, down=deeper shadow)
-    /// gradient centered on the artist's currently active pigment recipe.
-    public nonisolated static func sampleTone(
-        normalizedPoint: CGPoint,
-        baseRecipe: PigmentRecipeModel,
-        catalog: [PigmentMetadata],
-        customPigments: [Int: PigmentMetadata],
-        paperP3: (r: Double, g: Double, b: Double),
-        dilutionOffset: Double = 0.0
-    ) -> KidneyGradientSample {
-        let clamped = clampedDiscPoint(normalizedPoint)
-        let nx = Double(clamped.x)
-        let ny = Double(clamped.y)
-        let shift = min(max(dilutionOffset.isFinite ? dilutionOffset : 0.0, -0.35), 0.35)
-
-        let effectiveBase: PigmentRecipeModel = baseRecipe.isCleanWater
-            ? .single(slot: 0, water: 0.65, load: 0.70)
-            : baseRecipe
-
-        let baseTotal = max(effectiveBase.totalWeight, 1e-4)
-        var slots = Array(repeating: Float(0.0), count: PigmentRecipeModel.slotCount)
-        for i in 0..<PigmentRecipeModel.slotCount {
-            slots[i] = effectiveBase.slots[i] / baseTotal
-        }
-
-        // Horizontal temperature shift: Left (-nx) infuses cool cobalt/ultramarine; Right (+nx) infuses warm ochre/sienna
-        let tempStrength = min(abs(nx) * 0.44, 0.44)
-        if tempStrength > 0.015 {
-            let keep = Float(1.0 - tempStrength)
-            for i in 0..<slots.count { slots[i] *= keep }
-            if nx < 0 {
-                // Cool shift: Cobalt (7) + Ultramarine (0)
-                slots[7] += Float(tempStrength * 0.62)
-                slots[0] += Float(tempStrength * 0.38)
-            } else {
-                // Warm shift: Indian Yellow (1) + Burnt Sienna (10)
-                slots[1] += Float(tempStrength * 0.56)
-                slots[10] += Float(tempStrength * 0.44)
-            }
-        }
-
-        // Vertical value shift: Up (-ny) dilutes toward airy paper wash; Down (+ny) enriches & deepens shadow
-        let valueAxis = min(max(ny - shift * 0.65, -1.0), 1.0)
-        if valueAxis > 0.12 {
-            let shadowMix = Float(min((valueAxis - 0.12) / 0.88 * 0.36, 0.36))
-            let keep = 1.0 - shadowMix
-            for i in 0..<slots.count { slots[i] *= keep }
-            // Cool shadow uses Payne's Grey (11); warm shadow uses Burnt Umber (2)
-            let warmFrac = Float(min(max((nx + 1.0) * 0.5, 0.0), 1.0))
-            slots[2] += shadowMix * warmFrac
-            slots[11] += shadowMix * (1.0 - warmFrac)
-        }
-
-        // Normalize top 3 physical pigments so recipes remain legible and genuine
-        let topThree = slots.enumerated()
-            .filter { $0.element > 0.015 }
-            .sorted { $0.element > $1.element }
-            .prefix(3)
-        var cleanSlots = Array(repeating: Float(0.0), count: PigmentRecipeModel.slotCount)
-        let sumTop = max(topThree.reduce(Float(0)) { $0 + $1.element }, 1e-4)
-        for entry in topThree {
-            cleanSlots[entry.offset] = entry.element / sumTop
-        }
-
-        let baseWater = Double(effectiveBase.water)
-        let baseLoad = Double(effectiveBase.load)
-        let targetWater: Double
-        let targetLoad: Double
-        if valueAxis < 0 {
-            let lift = -valueAxis
-            targetWater = baseWater + (0.92 - baseWater) * lift
-            targetLoad = baseLoad + (0.16 - baseLoad) * lift
-        } else {
-            let deepen = valueAxis
-            targetWater = baseWater + (0.34 - baseWater) * deepen
-            targetLoad = baseLoad + (0.96 - baseLoad) * deepen
-        }
-
-        let recipe = PigmentRecipeModel(
-            slots: cleanSlots,
-            water: Float(min(max(targetWater, 0.25), 0.94)),
-            load: Float(min(max(targetLoad, 0.14), 0.98))
-        )
-        let p3 = evaluateBeerLambertDisplayP3(
-            recipe: recipe,
-            catalog: catalog,
-            customPigments: customPigments,
-            paperP3: paperP3
-        )
-        return KidneyGradientSample(
-            normalizedPoint: clamped,
-            targetR: p3.r,
-            targetG: p3.g,
-            targetB: p3.b,
-            achievedR: p3.r,
-            achievedG: p3.g,
-            achievedB: p3.b,
-            recipe: recipe,
-            deltaE: 0.0,
-            isCleanWater: false
-        )
-    }
-
-    /// Pre-renders a razor-sharp Display P3 circular gradient disc `CGImage` (`diameterPx × diameterPx`)
-    /// with silky anti-aliased edge for zero-lag 120 Hz dragging.
+    /// Renders the disc by evaluating the real recipe field on a `gridSize²` lattice (one batched
+    /// evaluator call) and bilinearly upsampling into a `diameterPx` anti-aliased Display P3 image.
     public nonisolated static func renderGradientDiscCGImage(
-        diameterPx: Int = 320,
+        diameterPx: Int = 300,
+        gridSize: Int = 96,
         mode: KidneyGradientMode,
         anchors: [KidneyHarmonyAnchor],
         baseRecipe: PigmentRecipeModel,
-        catalog: [PigmentMetadata],
-        customPigments: [Int: PigmentMetadata],
-        paperP3: (r: Double, g: Double, b: Double),
-        dilutionOffset: Double = 0.0
+        dilutionOffset: Double = 0.0,
+        evaluate: KidneyRecipeColorEvaluator
     ) -> CGImage? {
         let size = max(diameterPx, 64)
+        let grid = min(max(gridSize, 16), 256)
+
+        // 1. Recipe lattice spanning [-1, 1]² (points outside the disc clamp to the rim).
+        var recipes: [PigmentRecipeModel] = []
+        recipes.reserveCapacity(grid * grid)
+        for gy in 0..<grid {
+            let ny = -1.0 + 2.0 * Double(gy) / Double(grid - 1)
+            for gx in 0..<grid {
+                let nx = -1.0 + 2.0 * Double(gx) / Double(grid - 1)
+                recipes.append(recipe(
+                    mode: mode,
+                    normalizedPoint: CGPoint(x: nx, y: ny),
+                    anchors: anchors,
+                    baseRecipe: baseRecipe,
+                    dilutionOffset: dilutionOffset
+                ))
+            }
+        }
+        let colors = evaluate(recipes)
+        guard colors.count == recipes.count else { return nil }
+
+        // 2. Bilinear upsample + circular anti-aliased alpha.
         let bytesPerRow = size * 4
         var rgba = [UInt8](repeating: 0, count: bytesPerRow * size)
-
         let half = Double(size) * 0.5
         let invHalf = 1.0 / max(half - 1.5, 1.0)
         let aaWidth = 1.6 * invHalf
-
-        // Precompute anchor optical absorbances once for ultra-fast Harmony rendering
-        let paperLin = (
-            max(ReferenceImageModel.displayP3ToLinear(paperP3.r), 1e-4),
-            max(ReferenceImageModel.displayP3ToLinear(paperP3.g), 1e-4),
-            max(ReferenceImageModel.displayP3ToLinear(paperP3.b), 1e-4)
-        )
-
-        struct PrecomputedAnchor {
-            let angle: Double
-            let dR: Double
-            let dG: Double
-            let dB: Double
-            let whiteFrac: Double
-        }
-
-        func opticalAbsorbance(for recipe: PigmentRecipeModel) -> (dR: Double, dG: Double, dB: Double, whiteFrac: Double) {
-            let total = recipe.totalWeight
-            guard total > 1e-4 else { return (0, 0, 0, 0) }
-            var dR = 0.0
-            var dG = 0.0
-            var dB = 0.0
-            var whiteFrac = 0.0
-            for (slot, w) in recipe.slots.enumerated() where w > 1e-4 {
-                let frac = Double(w / total)
-                if slot == 13 {
-                    whiteFrac += frac
-                    continue
-                }
-                let meta: PigmentMetadata? = slot < catalog.count ? catalog[slot] : customPigments[slot]
-                guard let meta else { continue }
-                let pr = max(ReferenceImageModel.displayP3ToLinear(Double(meta.previewR)), 1e-4)
-                let pg = max(ReferenceImageModel.displayP3ToLinear(Double(meta.previewG)), 1e-4)
-                let pb = max(ReferenceImageModel.displayP3ToLinear(Double(meta.previewB)), 1e-4)
-                dR += frac * max(-log(pr / paperLin.0), 0.0)
-                dG += frac * max(-log(pg / paperLin.1), 0.0)
-                dB += frac * max(-log(pb / paperLin.2), 0.0)
-            }
-            return (dR, dG, dB, whiteFrac)
-        }
-
-        let precomputedAnchors: [PrecomputedAnchor] = mode == .harmony
-            ? anchors.map { anchor in
-                let opt = opticalAbsorbance(for: anchor.recipe)
-                return PrecomputedAnchor(
-                    angle: anchor.angleRadians,
-                    dR: opt.dR,
-                    dG: opt.dG,
-                    dB: opt.dB,
-                    whiteFrac: opt.whiteFrac
-                )
-            }
-            : []
-
-        // Precompute Tone basis absorbances once
-        let zeroOpt: (dR: Double, dG: Double, dB: Double, whiteFrac: Double) = (dR: 0.0, dG: 0.0, dB: 0.0, whiteFrac: 0.0)
-        let effectiveToneBase = baseRecipe.isCleanWater ? PigmentRecipeModel.single(slot: 0, water: 0.65, load: 0.70) : baseRecipe
-        let baseOpt = mode == .tone ? opticalAbsorbance(for: effectiveToneBase) : zeroOpt
-        let coolOpt = mode == .tone ? opticalAbsorbance(for: PigmentRecipeModel(
-            slots: {
-                var s = Array(repeating: Float(0), count: PigmentRecipeModel.slotCount)
-                s[7] = 0.62; s[0] = 0.38
-                return s
-            }(),
-            water: 0.65, load: 0.72
-        )) : zeroOpt
-        let warmOpt = mode == .tone ? opticalAbsorbance(for: PigmentRecipeModel(
-            slots: {
-                var s = Array(repeating: Float(0), count: PigmentRecipeModel.slotCount)
-                s[1] = 0.56; s[10] = 0.44
-                return s
-            }(),
-            water: 0.65, load: 0.72
-        )) : zeroOpt
-        let coolShadowOpt = mode == .tone ? opticalAbsorbance(for: .single(slot: 11, water: 0.55, load: 0.85)) : zeroOpt
-        let warmShadowOpt = mode == .tone ? opticalAbsorbance(for: .single(slot: 2, water: 0.55, load: 0.85)) : zeroOpt
-
-        let shift = min(max(dilutionOffset.isFinite ? dilutionOffset : 0.0, -0.35), 0.35)
+        let gridMax = Double(grid - 1)
 
         for py in 0..<size {
             let ny = (Double(py) + 0.5 - half) * invHalf
@@ -1052,139 +840,28 @@ public enum KidneyGradientSampler {
             for px in 0..<size {
                 let nx = (Double(px) + 0.5 - half) * invHalf
                 let r = hypot(nx, ny)
-                if r > 1.0 + aaWidth {
-                    continue
-                }
+                if r > 1.0 + aaWidth { continue }
+                let alpha: Double = r >= 1.0 - aaWidth
+                    ? min(max((1.0 + aaWidth - r) / (2.0 * aaWidth), 0.0), 1.0)
+                    : 1.0
 
-                let alpha: Double = if r >= 1.0 - aaWidth {
-                    min(max((1.0 + aaWidth - r) / (2.0 * aaWidth), 0.0), 1.0)
-                } else {
-                    1.0
-                }
-
-                let clampedR = min(r, 1.0)
-                let cnx = r > 1.0 ? nx / r : nx
-                let cny = r > 1.0 ? ny / r : ny
-
-                let rgb: (Float, Float, Float)
-                switch mode {
-                case .spectrum:
-                    rgb = spectrumDisplayP3(nx: cnx, ny: cny, paperP3: paperP3, dilutionOffset: shift)
-
-                case .harmony:
-                    if precomputedAnchors.isEmpty {
-                        rgb = spectrumDisplayP3(nx: cnx, ny: cny, paperP3: paperP3, dilutionOffset: shift)
-                    } else {
-                        let theta = atan2(cny, cnx)
-                        let sigma = 0.42 + (1.0 - clampedR) * 0.72
-                        let invTwoSigmaSq = 1.0 / (2.0 * sigma * sigma)
-                        var sumW = 0.0
-                        var dR = 0.0
-                        var dG = 0.0
-                        var dB = 0.0
-                        var whiteF = 0.0
-                        for a in precomputedAnchors {
-                            var dt = theta - a.angle
-                            if dt > .pi { dt -= .pi * 2.0 }
-                            if dt < -.pi { dt += .pi * 2.0 }
-                            let w = exp(-(dt * dt) * invTwoSigmaSq)
-                            sumW += w
-                            dR += w * a.dR
-                            dG += w * a.dG
-                            dB += w * a.dB
-                            whiteF += w * a.whiteFrac
-                        }
-                        let invW = 1.0 / max(sumW, 1e-6)
-                        dR *= invW; dG *= invW; dB *= invW; whiteF *= invW
-
-                        let rEff = min(max(clampedR - shift * 0.50, 0.02), 1.0)
-                        let water = min(max(0.88 - rEff * 0.46, 0.34), 0.92)
-                        let load = min(max(0.24 + rEff * 0.72, 0.18), 0.96)
-                        let conc = min(max(load * (1.58 - water * 0.58), 0.06), 2.15)
-                        // Extra paper luminosity near dead center for airy translucent wash feel
-                        let centerWaterLift = clampedR < 0.14 ? pow(1.0 - clampedR / 0.14, 1.8) * 0.72 : 0.0
-                        let effConc = conc * (1.0 - centerWaterLift)
-                        var rLin = paperLin.0 * exp(-dR * effConc)
-                        var gLin = paperLin.1 * exp(-dG * effConc)
-                        var bLin = paperLin.2 * exp(-dB * effConc)
-                        if whiteF > 1e-4 {
-                            let cover = min(whiteF * load * 0.90, 0.94)
-                            rLin = rLin * (1.0 - cover) + 0.955 * cover
-                            gLin = gLin * (1.0 - cover) + 0.952 * cover
-                            bLin = bLin * (1.0 - cover) + 0.938 * cover
-                        }
-                        rgb = (
-                            Float(ReferenceImageModel.linearToDisplayP3(rLin)),
-                            Float(ReferenceImageModel.linearToDisplayP3(gLin)),
-                            Float(ReferenceImageModel.linearToDisplayP3(bLin))
-                        )
-                    }
-
-                case .tone:
-                    var dR = baseOpt.dR
-                    var dG = baseOpt.dG
-                    var dB = baseOpt.dB
-                    var whiteF = baseOpt.whiteFrac
-
-                    let tempStrength = min(abs(cnx) * 0.44, 0.44)
-                    if tempStrength > 1e-4 {
-                        let keep = 1.0 - tempStrength
-                        let shiftOpt = cnx < 0 ? coolOpt : warmOpt
-                        dR = dR * keep + shiftOpt.dR * tempStrength
-                        dG = dG * keep + shiftOpt.dG * tempStrength
-                        dB = dB * keep + shiftOpt.dB * tempStrength
-                        whiteF *= keep
-                    }
-
-                    let valueAxis = min(max(cny - shift * 0.65, -1.0), 1.0)
-                    if valueAxis > 0.12 {
-                        let shadowMix = min((valueAxis - 0.12) / 0.88 * 0.36, 0.36)
-                        let keep = 1.0 - shadowMix
-                        let warmFrac = min(max((cnx + 1.0) * 0.5, 0.0), 1.0)
-                        let sR = warmShadowOpt.dR * warmFrac + coolShadowOpt.dR * (1.0 - warmFrac)
-                        let sG = warmShadowOpt.dG * warmFrac + coolShadowOpt.dG * (1.0 - warmFrac)
-                        let sB = warmShadowOpt.dB * warmFrac + coolShadowOpt.dB * (1.0 - warmFrac)
-                        dR = dR * keep + sR * shadowMix
-                        dG = dG * keep + sG * shadowMix
-                        dB = dB * keep + sB * shadowMix
-                        whiteF *= keep
-                    }
-
-                    let baseWater = Double(effectiveToneBase.water)
-                    let baseLoad = Double(effectiveToneBase.load)
-                    let water: Double
-                    let load: Double
-                    if valueAxis < 0 {
-                        let lift = -valueAxis
-                        water = baseWater + (0.92 - baseWater) * lift
-                        load = baseLoad + (0.16 - baseLoad) * lift
-                    } else {
-                        let deepen = valueAxis
-                        water = baseWater + (0.34 - baseWater) * deepen
-                        load = baseLoad + (0.96 - baseLoad) * deepen
-                    }
-                    let conc = min(max(load * (1.58 - water * 0.58), 0.14), 2.15)
-                    var rLin = paperLin.0 * exp(-dR * conc)
-                    var gLin = paperLin.1 * exp(-dG * conc)
-                    var bLin = paperLin.2 * exp(-dB * conc)
-                    if whiteF > 1e-4 {
-                        let cover = min(whiteF * load * 0.90, 0.94)
-                        rLin = rLin * (1.0 - cover) + 0.955 * cover
-                        gLin = gLin * (1.0 - cover) + 0.952 * cover
-                        bLin = bLin * (1.0 - cover) + 0.938 * cover
-                    }
-                    rgb = (
-                        Float(ReferenceImageModel.linearToDisplayP3(rLin)),
-                        Float(ReferenceImageModel.linearToDisplayP3(gLin)),
-                        Float(ReferenceImageModel.linearToDisplayP3(bLin))
-                    )
-                }
+                let fx = min(max((nx + 1.0) * 0.5 * gridMax, 0.0), gridMax)
+                let fy = min(max((ny + 1.0) * 0.5 * gridMax, 0.0), gridMax)
+                let x0 = Int(fx), y0 = Int(fy)
+                let x1 = min(x0 + 1, grid - 1), y1 = min(y0 + 1, grid - 1)
+                let tx = Float(fx - Double(x0)), ty = Float(fy - Double(y0))
+                let c00 = colors[y0 * grid + x0], c10 = colors[y0 * grid + x1]
+                let c01 = colors[y1 * grid + x0], c11 = colors[y1 * grid + x1]
+                func lerp(_ a: Float, _ b: Float, _ t: Float) -> Float { a + (b - a) * t }
+                let cr = lerp(lerp(c00.r, c10.r, tx), lerp(c01.r, c11.r, tx), ty)
+                let cg = lerp(lerp(c00.g, c10.g, tx), lerp(c01.g, c11.g, tx), ty)
+                let cb = lerp(lerp(c00.b, c10.b, tx), lerp(c01.b, c11.b, tx), ty)
 
                 let idx = rowOffset + px * 4
                 // Premultiplied RGBA8 in Display P3
-                rgba[idx] = UInt8(min(max((Double(rgb.0) * alpha * 255.0).rounded(), 0.0), 255.0))
-                rgba[idx + 1] = UInt8(min(max((Double(rgb.1) * alpha * 255.0).rounded(), 0.0), 255.0))
-                rgba[idx + 2] = UInt8(min(max((Double(rgb.2) * alpha * 255.0).rounded(), 0.0), 255.0))
+                rgba[idx] = UInt8(min(max((Double(cr) * alpha * 255.0).rounded(), 0.0), 255.0))
+                rgba[idx + 1] = UInt8(min(max((Double(cg) * alpha * 255.0).rounded(), 0.0), 255.0))
+                rgba[idx + 2] = UInt8(min(max((Double(cb) * alpha * 255.0).rounded(), 0.0), 255.0))
                 rgba[idx + 3] = UInt8(min(max((alpha * 255.0).rounded(), 0.0), 255.0))
             }
         }

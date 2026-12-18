@@ -1309,6 +1309,23 @@ public final class EngineBridge {
         return PigmentRecipeModel(cValue: engine_get_pigment_recipe(handle))
     }
 
+    /// Transfer-encoded Display P3 colors for `recipes`, evaluated with the engine's exact spectral
+    /// Kubelka-Munk preview (identical to what the brush paints and to telemetry). Returns `nil` when
+    /// the engine is unattached or leased so callers can fall back to an approximation.
+    public func previewRecipesDisplayP3(_ recipes: [PigmentRecipeModel]) -> [(r: Float, g: Float, b: Float)]? {
+        guard let handle = activeHandle else { return nil }
+        if recipes.isEmpty { return [] }
+        let cRecipes = recipes.map(\.ffiValue)
+        var out = [Float](repeating: 0, count: recipes.count * 3)
+        let ok = cRecipes.withUnsafeBufferPointer { input in
+            out.withUnsafeMutableBufferPointer { output in
+                engine_preview_recipes_p3(handle, input.baseAddress, UInt(input.count), output.baseAddress)
+            }
+        }
+        guard ok else { return nil }
+        return (0..<recipes.count).map { i in (out[i * 3], out[i * 3 + 1], out[i * 3 + 2]) }
+    }
+
     @discardableResult
     public func setCustomPigment(
         slot: UInt32,
