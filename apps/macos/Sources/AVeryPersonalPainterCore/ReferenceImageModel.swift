@@ -829,7 +829,7 @@ public final class ReferenceImageModel {
 
     /// Computes a physically grounded 1- or 2-pigment recipe plus achieved Display P3 color and ΔE
     /// using linearized Beer-Lambert optical absorbance over the provided cotton paper reflectance.
-    public static func matchPhysicalRecipeDetailed(
+    public nonisolated static func matchPhysicalRecipeDetailed(
         displayP3Red r: Float,
         green g: Float,
         blue b: Float,
@@ -983,13 +983,14 @@ public final class ReferenceImageModel {
             }
         }
 
-        let totalConc = max(bestCoeffA + bestCoeffB, 0.05)
+        let rawConcSum = max(bestCoeffA + bestCoeffB, 1e-6)
+        let totalConc = max(rawConcSum, 0.05)
         var slots = Array(repeating: Float(0.0), count: PigmentRecipeModel.slotCount)
         if bestSlotA >= 0 && bestSlotA < PigmentRecipeModel.slotCount {
-            slots[bestSlotA] = Float(bestCoeffA / totalConc)
+            slots[bestSlotA] = Float(bestCoeffA / rawConcSum)
         }
         if let slotB = bestSlotB, slotB >= 0 && slotB < PigmentRecipeModel.slotCount {
-            slots[slotB] = Float(bestCoeffB / totalConc)
+            slots[slotB] = Float(bestCoeffB / rawConcSum)
         }
 
         let resolvedWater = Float(min(max(0.88 - totalConc * 0.28, 0.22), 0.92))

@@ -57,27 +57,51 @@ struct AquaRightSidebarView: View {
         model.isToolModifiedFromDefault(model.selectedTool)
     }
 
+    private var kidneyMetrics: AquaKidneyPaletteLayout.Metrics {
+        AquaKidneyPaletteLayout.metrics(
+            onRight: onRight,
+            maxAvailableHeight: maxAvailableHeight,
+            isPaletteUnfolded: model.isPaletteUnfolded,
+            isBrushGalleryOpen: model.isBrushGalleryOpen
+        )
+    }
+
     private var topBasePadding: CGFloat {
-        if !onRight {
-            // Clear macOS top-left traffic lights cleanly when mirrored to LEFT in Left-Handed mode
-            return 36
-        }
-        return maxAvailableHeight < 800 ? 14 : 20
+        kidneyMetrics.topPadding
     }
 
     private var bottomBasePadding: CGFloat {
-        maxAvailableHeight < 800 ? 14 : 20
+        maxAvailableHeight < 800 ? 14 : 18
     }
 
     var body: some View {
-        ScrollView(.vertical, showsIndicators: false) {
-            sidebarContent(expandFlexibleAir: maxAvailableHeight >= 760)
-                .frame(minHeight: maxAvailableHeight, alignment: .top)
+        let km = kidneyMetrics
+        let reservedHeaderHeight = km.topPadding + km.reservedContentHeight + (maxAvailableHeight < 780 ? 12 : 16)
+        let lowerHeight = max(maxAvailableHeight - reservedHeaderHeight, 220)
+
+        VStack(alignment: .center, spacing: 0) {
+            // Top visual reservation beneath the cantilevered breakout `AquaKidneyPaletteView`
+            // (which renders in an unclipped layer above the sidebar glass seam in `StudioView`).
+            Color.clear
+                .frame(height: reservedHeaderHeight)
+                .allowsHitTesting(false)
+
+            // Lower Controls: 4 Water-Droplet Sliders + «FÍSICA DEL ESTUDIO» card
+            ScrollView(.vertical, showsIndicators: false) {
+                lowerSidebarContent(expandFlexibleAir: maxAvailableHeight >= 800)
+                    .frame(minHeight: lowerHeight, alignment: .top)
+            }
+            .scrollBounceBehavior(.basedOnSize)
         }
-        .scrollBounceBehavior(.basedOnSize)
-        .frame(width: 274)
-        .frame(maxHeight: .infinity)
-        .liquidGlassSidebarPanel(onRight: onRight)
+        .frame(width: AquaKidneyPaletteLayout.sidebarWidth)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .liquidGlassSidebarPanel(
+            onRight: onRight,
+            seamCutoutRange: km.isBreakout
+                ? (km.topPadding + 8)...(km.topPadding + km.plateHeight - 6)
+                : nil
+        )
+        .animation(reduceMotion ? nil : LiquidGlassMotion.morphSpring, value: km.reservedContentHeight)
         .onChange(of: model.isActivelyPainting) { _, painting in
             if painting {
                 if isGravityPopoverOpen {
@@ -90,47 +114,30 @@ struct AquaRightSidebarView: View {
         }
     }
 
-    // MARK: - Sidebar Vertical Composition
+    // MARK: - Sidebar Vertical Composition (Below Breakout Kidney Palette)
 
-    private func sidebarContent(expandFlexibleAir: Bool) -> some View {
+    private func lowerSidebarContent(expandFlexibleAir: Bool) -> some View {
         VStack(alignment: .center, spacing: 0) {
             if expandFlexibleAir {
-                Spacer(minLength: 6)
-                    .frame(maxHeight: 42)
-            }
-
-            // Top Section: Crystal-Clear Sculpted Liquid Glass Kidney Palette
-            AquaKidneyPaletteView(
-                model: model,
-                onRight: onRight,
-                paletteNamespace: paletteNamespace
-            )
-                .frame(maxWidth: .infinity)
-
-            if expandFlexibleAir {
-                Spacer(minLength: 16)
-                    .frame(maxHeight: 38)
-            } else {
-                Spacer()
-                    .frame(height: 16)
+                Spacer(minLength: 4)
+                    .frame(maxHeight: 24)
             }
 
             // Middle Section: 4 Unified Icy-Aqua Water-Droplet Sliders
             primaryWaterSlidersSection
 
             if expandFlexibleAir {
-                Spacer(minLength: 18)
-                    .frame(maxHeight: 54)
+                Spacer(minLength: 16)
+                    .frame(maxHeight: 46)
             } else {
                 Spacer()
-                    .frame(height: 16)
+                    .frame(height: 14)
             }
 
             // Bottom Section: Nested Elevated Frosted-Glass Card «FÍSICA DEL ESTUDIO»
             studioPhysicsCard
         }
         .padding(.horizontal, 14)
-        .padding(.top, topBasePadding)
         .padding(.bottom, bottomBasePadding)
     }
 

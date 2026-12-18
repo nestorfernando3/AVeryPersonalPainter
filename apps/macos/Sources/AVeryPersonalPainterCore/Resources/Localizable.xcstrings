@@ -18,6 +18,23 @@
         }
       }
     },
+    "%@ (%@) — %@ · ⌥+clic para mezclar toque": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ (%@) — %@ · ⌥+Click to blend a dash"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ (%@) — %@ · ⌥+clic para mezclar toque"
+          }
+        }
+      }
+    },
     "%@ · %lld%% agua": {
       "extractionState": "manual",
       "localizations": {
@@ -48,6 +65,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@ · Estudio"
+          }
+        }
+      }
+    },
+    "%@ — Clic para recuperar · ⌥+clic para mezclar toque": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ — Click to recall · ⌥+Click to blend a dash"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ — Clic para recuperar · ⌥+clic para mezclar toque"
+          }
+        }
+      }
+    },
+    "%@, %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@, %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@, %@"
           }
         }
       }
@@ -269,6 +320,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "5 tonos"
+          }
+        }
+      }
+    },
+    "9 mezclas clásicas de acuarela listas para pintar en un toque": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "9 classic watercolor mixes ready to paint in one tap"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "9 mezclas clásicas de acuarela listas para pintar en un toque"
+          }
+        }
+      }
+    },
+    "9 pigmentos puros fundamentales en arco cromático": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "9 core pure pigments arranged in a chromatic arc"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "9 pigmentos puros fundamentales en arco cromático"
           }
         }
       }
@@ -715,6 +800,23 @@
         }
       }
     },
+    "Acento oscuro sin negro plano": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deep rich dark accent without flat black"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Acento oscuro sin negro plano"
+          }
+        }
+      }
+    },
     "Acerca de AVeryPersonalPainter": {
       "extractionState": "manual",
       "localizations": {
@@ -1140,6 +1242,23 @@
         }
       }
     },
+    "Armonía de paleta": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Palette Harmony"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Armonía de paleta"
+          }
+        }
+      }
+    },
     "Armonía limitada: resalta la tríada armónica del estuche sin bloquear ningún pigmento": {
       "extractionState": "manual",
       "localizations": {
@@ -1344,6 +1463,23 @@
         }
       }
     },
+    "Azul atmosférico aireado": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Airy atmospheric sky blue"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Azul atmosférico aireado"
+          }
+        }
+      }
+    },
     "Añadir al estuche": {
       "extractionState": "manual",
       "localizations": {
@@ -1425,6 +1561,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Bajar capa"
+          }
+        }
+      }
+    },
+    "Banco de colores de la paleta": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Palette color bank"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Banco de colores de la paleta"
           }
         }
       }
@@ -1544,6 +1697,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Botánico"
+          }
+        }
+      }
+    },
+    "Brillo marino transparente": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transparent coastal teal"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Brillo marino transparente"
           }
         }
       }
@@ -1748,6 +1918,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Cambiar imagen…"
+          }
+        }
+      }
+    },
+    "Cambiar modo de degradado": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switch gradient mode"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cambiar modo de degradado"
           }
         }
       }
@@ -2279,6 +2466,23 @@
         }
       }
     },
+    "Cielo": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sky"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cielo"
+          }
+        }
+      }
+    },
     "Cincel angular · aristas nítidas y arquitectura": {
       "extractionState": "manual",
       "localizations": {
@@ -2292,6 +2496,57 @@
           "stringUnit": {
             "state": "translated",
             "value": "Cincel angular · aristas nítidas y arquitectura"
+          }
+        }
+      }
+    },
+    "Ciruela": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plum"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ciruela"
+          }
+        }
+      }
+    },
+    "Ciruela crepuscular": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dusk Plum"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ciruela crepuscular"
+          }
+        }
+      }
+    },
+    "Claro": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Light"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Claro"
           }
         }
       }
@@ -2585,6 +2840,40 @@
         }
       }
     },
+    "Coral": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Coral"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Coral"
+          }
+        }
+      }
+    },
+    "Coral cálido": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Warm Coral"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Coral cálido"
+          }
+        }
+      }
+    },
     "Crear nuevo pliego…": {
       "extractionState": "manual",
       "localizations": {
@@ -2840,6 +3129,23 @@
         }
       }
     },
+    "Cálido": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Warm"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cálido"
+          }
+        }
+      }
+    },
     "DINÁMICA DEL ÚTIL": {
       "extractionState": "manual",
       "localizations": {
@@ -2870,6 +3176,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Debe quedar al menos un útil favorito"
+          }
+        }
+      }
+    },
+    "Degradado sustractivo vivo entre los pigmentos visibles en la paleta": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Live subtractive gradient blended from the palette's visible pigments"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Degradado sustractivo vivo entre los pigmentos visibles en la paleta"
           }
         }
       }
@@ -3278,6 +3601,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Desplegar paleta (P)"
+          }
+        }
+      }
+    },
+    "Desplegar paleta completa y mesa de porcelana (P)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unfold full palette and porcelain mixing table (P)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desplegar paleta completa y mesa de porcelana (P)"
           }
         }
       }
@@ -4047,6 +4387,40 @@
         }
       }
     },
+    "Enjuagar pincel": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rinse brush"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enjuagar pincel"
+          }
+        }
+      }
+    },
+    "Enjuagar pincel en agua limpia (W)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rinse brush in clean water (W)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enjuagar pincel en agua limpia (W)"
+          }
+        }
+      }
+    },
     "Enjuagar pincel, secar capa, pausar secado, humedecer soporte o mapa de humedad": {
       "extractionState": "manual",
       "localizations": {
@@ -4353,6 +4727,23 @@
         }
       }
     },
+    "Esencial": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Core"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esencial"
+          }
+        }
+      }
+    },
     "Espaciado": {
       "extractionState": "manual",
       "localizations": {
@@ -4434,6 +4825,57 @@
           "stringUnit": {
             "state": "translated",
             "value": "Espacio del estuche"
+          }
+        }
+      }
+    },
+    "Espacio · Rueda": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Space · Scroll"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Espacio · Rueda"
+          }
+        }
+      }
+    },
+    "Espectro": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Spectrum"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Espectro"
+          }
+        }
+      }
+    },
+    "Espectro cromático": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chromatic Spectrum"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Espectro cromático"
           }
         }
       }
@@ -4591,6 +5033,23 @@
         }
       }
     },
+    "Estudio": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Studio"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Estudio"
+          }
+        }
+      }
+    },
     "Estudio pictórico nativo de acuarela física (8 bandas Kubelka-Munk) y grafito seco, bajo licencia Apache-2.0.": {
       "extractionState": "manual",
       "localizations": {
@@ -4604,6 +5063,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Estudio pictórico nativo de acuarela física (8 bandas Kubelka-Munk) y grafito seco, bajo licencia Apache-2.0."
+          }
+        }
+      }
+    },
+    "Estudio y tierras": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Studio & Earths"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Estudio y tierras"
           }
         }
       }
@@ -5033,6 +5509,23 @@
         }
       }
     },
+    "Follaje": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Foliage"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Follaje"
+          }
+        }
+      }
+    },
     "Formato %@, soporte %@, útil %@, pigmento %@, capa %@, estado %@, zoom %lld%%": {
       "extractionState": "manual",
       "localizations": {
@@ -5097,6 +5590,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Fricción pincel seco"
+          }
+        }
+      }
+    },
+    "Frío": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cool"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Frío"
           }
         }
       }
@@ -5628,6 +6138,23 @@
         }
       }
     },
+    "Granulación cálida de paisaje": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Warm granulating landscape olive"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Granulación cálida de paisaje"
+          }
+        }
+      }
+    },
     "Granulación extra": {
       "extractionState": "manual",
       "localizations": {
@@ -5645,6 +6172,23 @@
         }
       }
     },
+    "Gris": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Grey"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gris"
+          }
+        }
+      }
+    },
     "Gris Payne": {
       "extractionState": "manual",
       "localizations": {
@@ -5658,6 +6202,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Gris Payne"
+          }
+        }
+      }
+    },
+    "Gris cálido clásico": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Classic Warm Grey"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gris cálido clásico"
           }
         }
       }
@@ -5849,6 +6410,40 @@
         }
       }
     },
+    "Guardar la mezcla activa en el siguiente pocillo disponible": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save the active mixture into the next available well"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guardar la mezcla activa en el siguiente pocillo disponible"
+          }
+        }
+      }
+    },
+    "Guardar la mezcla activa en «Mías»": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save the active mixture to “Mine”"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guardar la mezcla activa en «Mías»"
+          }
+        }
+      }
+    },
     "Guardar la receta de pigmentos activa en un pocillo cerámico": {
       "extractionState": "manual",
       "localizations": {
@@ -5879,6 +6474,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Guardar mezcla"
+          }
+        }
+      }
+    },
+    "Guardar mezcla activa": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save active mixture"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guardar mezcla activa"
           }
         }
       }
@@ -6546,6 +7158,23 @@
         }
       }
     },
+    "Lavado de cielo": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sky Wash"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lavado de cielo"
+          }
+        }
+      }
+    },
     "Lavado fluido": {
       "extractionState": "manual",
       "localizations": {
@@ -6971,6 +7600,40 @@
         }
       }
     },
+    "Mantén pulsado y arrastra para elegir color en degradado, o pulsa para desplegar la paleta": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Press and drag to pick colors from a gradient, or click to unfold the palette"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mantén pulsado y arrastra para elegir color en degradado, o pulsa para desplegar la paleta"
+          }
+        }
+      }
+    },
+    "Mantén pulsado y arrastra para mezclar con degradado · Clic rápido para desplegar paleta (P)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Press and drag to mix with gradient · Quick click to unfold palette (P)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mantén pulsado y arrastra para mezclar con degradado · Clic rápido para desplegar paleta (P)"
+          }
+        }
+      }
+    },
     "Mapa de humedad": {
       "extractionState": "manual",
       "localizations": {
@@ -7124,6 +7787,23 @@
         }
       }
     },
+    "Mezcla guardada": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved mixture"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mezcla guardada"
+          }
+        }
+      }
+    },
     "Mezcla guardada · pocillo %lld": {
       "extractionState": "manual",
       "localizations": {
@@ -7141,6 +7821,23 @@
         }
       }
     },
+    "Mezcla viva": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Live mixture"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mezcla viva"
+          }
+        }
+      }
+    },
     "Mezcla · %@": {
       "extractionState": "manual",
       "localizations": {
@@ -7154,6 +7851,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Mezcla · %@"
+          }
+        }
+      }
+    },
+    "Mezclador central — %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Center mixer — %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mezclador central — %@"
           }
         }
       }
@@ -7192,6 +7906,40 @@
         }
       }
     },
+    "Mezclar toque (+35%)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Blend a dash (+35%)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mezclar toque (+35%)"
+          }
+        }
+      }
+    },
+    "Mezclas": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mixes"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mezclas"
+          }
+        }
+      }
+    },
     "Mezclas guardadas": {
       "extractionState": "manual",
       "localizations": {
@@ -7205,6 +7953,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Mezclas guardadas"
+          }
+        }
+      }
+    },
+    "Mezclas listas": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ready Mixes"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mezclas listas"
           }
         }
       }
@@ -7239,6 +8004,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Mina dura · encaje fino bajo veladuras de acuarela"
+          }
+        }
+      }
+    },
+    "Mis mezclas guardadas": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "My Saved Mixtures"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mis mezclas guardadas"
           }
         }
       }
@@ -7311,6 +8093,23 @@
         }
       }
     },
+    "Modo del degradado central: %@ — Clic para cambiar": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Center gradient mode: %@ — Click to cycle"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modo del degradado central: %@ — Clic para cambiar"
+          }
+        }
+      }
+    },
     "Modo enfoque": {
       "extractionState": "manual",
       "localizations": {
@@ -7375,6 +8174,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Modo óptico: %@ · clic para cambiar"
+          }
+        }
+      }
+    },
+    "Modula el tono activo: arriba más claro, abajo más profundo, izquierda frío, derecha cálido": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modulate the active tone: up lighter, down deeper, left cooler, right warmer"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modula el tono activo: arriba más claro, abajo más profundo, izquierda frío, derecha cálido"
           }
         }
       }
@@ -7800,6 +8616,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Multiplicar · Veladura"
+          }
+        }
+      }
+    },
+    "Mías": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mine"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mías"
           }
         }
       }
@@ -8467,6 +9300,23 @@
         }
       }
     },
+    "Oliva": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Olive"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Oliva"
+          }
+        }
+      }
+    },
     "Opacidad / Cuerpo": {
       "extractionState": "manual",
       "localizations": {
@@ -8531,6 +9381,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Operación completada"
+          }
+        }
+      }
+    },
+    "Oscuro": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deep"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Oscuro"
           }
         }
       }
@@ -8875,6 +9742,23 @@
         }
       }
     },
+    "Piel": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Blush"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Piel"
+          }
+        }
+      }
+    },
     "Pigmento": {
       "extractionState": "manual",
       "localizations": {
@@ -8905,6 +9789,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Pigmento personalizado añadido"
+          }
+        }
+      }
+    },
+    "Pigmentos esenciales": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Core Pigments"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pigmentos esenciales"
           }
         }
       }
@@ -9266,6 +10167,23 @@
         }
       }
     },
+    "Pocillo %lld vacío — Clic para guardar aquí la mezcla activa": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Empty well %lld — Click to save the active mixture here"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pocillo %lld vacío — Clic para guardar aquí la mezcla activa"
+          }
+        }
+      }
+    },
     "Pocillo %lld vacío — Clic para guardar la mezcla activa": {
       "extractionState": "manual",
       "localizations": {
@@ -9313,6 +10231,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Pocillo %lld: %@ — Clic para cargar · doble clic para renombrar"
+          }
+        }
+      }
+    },
+    "Pocillo %lld: %@ — Clic para cargar · ⌥+clic para mezclar toque": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Well %lld: %@ — Click to load · ⌥+Click to blend a dash"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pocillo %lld: %@ — Clic para cargar · ⌥+clic para mezclar toque"
           }
         }
       }
@@ -10541,6 +11476,23 @@
         }
       }
     },
+    "Rueda continua de acuarela: centro aguado, anillo puro y borde profundo": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Continuous watercolor wheel: watery center, vivid ring, deep rim"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rueda continua de acuarela: centro aguado, anillo puro y borde profundo"
+          }
+        }
+      }
+    },
     "S": {
       "extractionState": "manual",
       "localizations": {
@@ -11102,6 +12054,23 @@
         }
       }
     },
+    "Soltar para cancelar": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Release to cancel"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Soltar para cancelar"
+          }
+        }
+      }
+    },
     "Sombra T.": {
       "extractionState": "manual",
       "localizations": {
@@ -11115,6 +12084,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "Sombra T."
+          }
+        }
+      }
+    },
+    "Sombra violácea aterciopelada": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Velvety violet shadow wash"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sombra violácea aterciopelada"
+          }
+        }
+      }
+    },
+    "Sombra índigo profunda": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deep Indigo Shadow"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sombra índigo profunda"
           }
         }
       }
@@ -11425,6 +12428,23 @@
         }
       }
     },
+    "Temperatura y valor": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Temperature & Value"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Temperatura y valor"
+          }
+        }
+      }
+    },
     "Textura seca / grafito · alternar Lápiz 2B y Cerda Seca": {
       "extractionState": "manual",
       "localizations": {
@@ -11472,6 +12492,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Tienes %lld capas (%lld húmedas en pausa). Secar capas inactivas libera memoria de fluidos."
+          }
+        }
+      }
+    },
+    "Tierras, sombras, ftalo, blanco opaco y tonos personales": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Earths, shadows, phthalo, opaque white, and custom pigments"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tierras, sombras, ftalo, blanco opaco y tonos personales"
           }
         }
       }
@@ -11612,6 +12649,23 @@
         }
       }
     },
+    "Tono": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tone"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tono"
+          }
+        }
+      }
+    },
     "Tono +": {
       "extractionState": "manual",
       "localizations": {
@@ -11697,6 +12751,57 @@
         }
       }
     },
+    "Tono reciente: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recent tone: %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tono reciente: %@"
+          }
+        }
+      }
+    },
+    "Tono suave de retrato y luz": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Soft warm portrait and light wash"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tono suave de retrato y luz"
+          }
+        }
+      }
+    },
+    "Toque de %@ mezclado": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Blended a dash of %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toque de %@ mezclado"
+          }
+        }
+      }
+    },
     "Transparente": {
       "extractionState": "manual",
       "localizations": {
@@ -11714,6 +12819,57 @@
         }
       }
     },
+    "Turquesa": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Teal"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turquesa"
+          }
+        }
+      }
+    },
+    "Turquesa mineral": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mineral Teal"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turquesa mineral"
+          }
+        }
+      }
+    },
+    "Tus 8 pocillos de mezclas guardadas y guardado rápido": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your 8 saved mixture wells and quick save"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tus 8 pocillos de mezclas guardadas y guardado rápido"
+          }
+        }
+      }
+    },
     "Ultramar": {
       "extractionState": "manual",
       "localizations": {
@@ -11727,6 +12883,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Ultramar"
+          }
+        }
+      }
+    },
+    "Ultramar + Siena neutra viva": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lively Ultramarine + Burnt Sienna neutral"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultramar + Siena neutra viva"
           }
         }
       }
@@ -11952,6 +13125,23 @@
         }
       }
     },
+    "Veladura cálida": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Warm Blush Glaze"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Veladura cálida"
+          }
+        }
+      }
+    },
     "Velocidad de secado": {
       "extractionState": "manual",
       "localizations": {
@@ -11999,6 +13189,57 @@
           "stringUnit": {
             "state": "translated",
             "value": "Ver todos los atajos"
+          }
+        }
+      }
+    },
+    "Verde botánico luminoso": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Luminous botanical green"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verde botánico luminoso"
+          }
+        }
+      }
+    },
+    "Verde follaje": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Spring Foliage"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verde follaje"
+          }
+        }
+      }
+    },
+    "Verde oliva natural": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Natural Olive Green"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verde oliva natural"
           }
         }
       }
@@ -12343,6 +13584,40 @@
         }
       }
     },
+    "Ámbar rosado luminoso": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Luminous rosy amber"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ámbar rosado luminoso"
+          }
+        }
+      }
+    },
+    "Índigo": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Indigo"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Índigo"
+          }
+        }
+      }
+    },
     "Útil": {
       "extractionState": "manual",
       "localizations": {
@@ -12475,6 +13750,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "⌥ + Clic / Clic der."
+          }
+        }
+      }
+    },
+    "Sombra": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Umber"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sombra"
           }
         }
       }

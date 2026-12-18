@@ -17,12 +17,15 @@ public final class StudioModel {
     public static let autosaveIntervalSeconds: Int = DocumentController.autosaveIntervalSeconds
     public static let maxFavoriteTools: Int = BrushSettingsStore.maxFavoriteTools
     public static let savedMixtureSlotCount: Int = 8
+    public static let maxRecentPaletteColors: Int = 3
     public static let brushPreviewWidth: Int = 420
     public static let brushPreviewHeight: Int = 96
 
     static let toolMemoriesDefaultsKey = BrushSettingsStore.toolMemoriesDefaultsKey
     private static let savedMixturesDefaultsKey = "avpp.savedMixtures"
     private static let limitedHarmonyDefaultsKey = "avpp.limitedHarmony"
+    private static let kidneyBankDefaultsKey = "avpp.kidneyPaletteBank"
+    private static let kidneyGradientModeDefaultsKey = "avpp.kidneyGradientMode"
 
     // MARK: - Composed Sub-Models & Core Services
 
@@ -71,6 +74,21 @@ public final class StudioModel {
 
     public var customPigments: [Int: PigmentMetadata] = [:]
     public var selectedPigmentSet: PigmentSetChoice = .classic14
+    public var selectedKidneyBank: KidneyPaletteBank {
+        didSet {
+            if oldValue != selectedKidneyBank {
+                userDefaults.set(selectedKidneyBank.rawValue, forKey: Self.kidneyBankDefaultsKey)
+            }
+        }
+    }
+    public var selectedKidneyGradientMode: KidneyGradientMode {
+        didSet {
+            if oldValue != selectedKidneyGradientMode {
+                userDefaults.set(selectedKidneyGradientMode.rawValue, forKey: Self.kidneyGradientModeDefaultsKey)
+            }
+        }
+    }
+    public private(set) var recentPaletteColors: [RecentPaletteColor] = []
     public var activeRecipe: PigmentRecipeModel = .single(slot: 0, water: 0.65, load: 0.72)
     public var activeRecipeSwatchColor: Color = Color(.displayP3, red: 0.14, green: 0.24, blue: 0.65, opacity: 1.0)
     public var hasCustomSampledSwatch: Bool = false
@@ -215,6 +233,10 @@ public final class StudioModel {
         let catalog = PigmentMetadata.loadFactoryCatalog()
         self.factoryPigments = catalog
         self.isLimitedHarmonyEnabled = userDefaults.bool(forKey: Self.limitedHarmonyDefaultsKey)
+        self.selectedKidneyBank = userDefaults.string(forKey: Self.kidneyBankDefaultsKey)
+            .flatMap(KidneyPaletteBank.init(rawValue:)) ?? .essential
+        self.selectedKidneyGradientMode = userDefaults.string(forKey: Self.kidneyGradientModeDefaultsKey)
+            .flatMap(KidneyGradientMode.init(rawValue:)) ?? .spectrum
         self.savedMixtures = Self.loadSavedMixtures(from: userDefaults)
 
         self.activeRecipe.water = brushes.brushWater
@@ -222,6 +244,7 @@ public final class StudioModel {
         if let pb29 = catalog.first {
             self.activeRecipeSwatchColor = pb29.swatchColor
         }
+        self.recentPaletteColors = Self.starterRecentPaletteColors(catalog: catalog)
 
         wireSubModels()
     }
@@ -816,9 +839,16 @@ public final class StudioModel {
 
     public var activeSwatchColor: Color { activeDisplayRecipeColor }
 
+    /// Optional curated/saved artistic display name for the active mixture (e.g., «Lavado de cielo»
+    /// or a user-renamed saved well). Cleared automatically whenever a pure pigment or new raw blend is applied.
+    public private(set) var activeNamedRecipeTitle: String? = nil
+
     public var activeRecipeTitle: String {
         if activeRecipe.isCleanWater {
             return StudioL10n.string("Agua limpia")
+        }
+        if let named = activeNamedRecipeTitle, !named.isEmpty {
+            return named
         }
         let comps = activeRecipe.topComponents
         if comps.isEmpty {
@@ -1096,6 +1126,68 @@ public final class StudioModel {
         }
     }
 
+    private static func starterRecentPaletteColors(catalog: [PigmentMetadata]) -> [RecentPaletteColor] {
+        guard !catalog.isEmpty else { return [] }
+        let starterIDs = ["janes_grey", "sky_wash", "landscape_olive"]
+        let defaultPaper = (r: 0.960, g: 0.955, b: 0.935)
+        return starterIDs.compactMap { id in
+            guard let mix = CuratedSimpleMix.catalog.first(where: { $0.id == id }) else { return nil }
+            let p3 = mix.previewDisplayP3(catalog: catalog, paperP3: defaultPaper)
+            return RecentPaletteColor(
+                title: mix.fullName,
+                recipe: mix.recipe,
+                previewR: p3.r,
+                previewG: p3.g,
+                previewB: p3.b
+            )
+        }
+    }
+
+    public func resolveBeerLambertPreviewP3(for recipe: PigmentRecipeModel) -> (r: Float, g: Float, b: Float) {
+        KidneyGradientSampler.evaluateBeerLambertDisplayP3(
+            recipe: recipe,
+            catalog: factoryPigments,
+            customPigments: customPigments,
+            paperP3: activePaperDisplayP3()
+        )
+    }
+
+    public var activeRecipeDisplayP3Components: (r: Float, g: Float, b: Float) {
+        resolvedPreviewRGB(for: activeRecipe)
+    }
+
+    private func recordPreviousRecipeIfDistinct(
+        previousRecipe: PigmentRecipeModel,
+        previousTitle: String,
+        previousRGB: (Float, Float, Float),
+        nextRecipe: PigmentRecipeModel,
+        nextRGB: (Float, Float, Float)
+    ) {
+        guard !previousRecipe.isCleanWater else { return }
+        let candidate = RecentPaletteColor(
+            title: previousTitle,
+            recipe: previousRecipe,
+            previewR: previousRGB.0,
+            previewG: previousRGB.1,
+            previewB: previousRGB.2
+        )
+        let incoming = RecentPaletteColor(
+            title: activeRecipeTitle,
+            recipe: nextRecipe,
+            previewR: nextRGB.0,
+            previewG: nextRGB.1,
+            previewB: nextRGB.2
+        )
+        guard !candidate.isVisuallyEquivalent(to: incoming) else { return }
+
+        var updated = recentPaletteColors.filter { !$0.isVisuallyEquivalent(to: candidate) && !$0.isVisuallyEquivalent(to: incoming) }
+        updated.insert(candidate, at: 0)
+        if updated.count > Self.maxRecentPaletteColors {
+            updated = Array(updated.prefix(Self.maxRecentPaletteColors))
+        }
+        recentPaletteColors = updated
+    }
+
     public func selectPigmentWell(slot: Int) {
         if !selectedTool.usesPigmentLoad {
             selectTool(lastWatercolorPaintTool)
@@ -1109,8 +1201,121 @@ public final class StudioModel {
         }
     }
 
-    public func applyRecipe(_ recipe: PigmentRecipeModel, customSwatch: Color? = nil) {
+    public func selectCuratedMix(_ mix: CuratedSimpleMix) {
+        if !selectedTool.usesPigmentLoad {
+            selectTool(lastWatercolorPaintTool)
+        }
+        let p3 = mix.previewDisplayP3(catalog: factoryPigments, paperP3: activePaperDisplayP3())
+        let swatch = Color(
+            .displayP3,
+            red: Double(p3.r),
+            green: Double(p3.g),
+            blue: Double(p3.b),
+            opacity: 1.0
+        )
+        applyRecipe(mix.recipe, customSwatch: swatch, namedTitle: mix.fullName)
+    }
+
+    public func blendPigmentIntoActiveRecipe(slot: Int, ratio: Float = 0.35) {
+        guard slot >= 0 && slot < PigmentRecipeModel.slotCount else { return }
+        let added = PigmentRecipeModel.single(
+            slot: slot,
+            water: max(brushWater, 0.55),
+            load: max(brushLoad, 0.68)
+        )
+        let meta = pigmentMetadata(forSlot: slot)
+        blendRecipeIntoActiveRecipe(added, ratio: ratio, addedLabel: meta?.shortDisplayName ?? meta?.code)
+    }
+
+    public func blendRecipeIntoActiveRecipe(
+        _ added: PigmentRecipeModel,
+        ratio: Float = 0.35,
+        addedLabel: String? = nil
+    ) {
+        guard !added.isCleanWater else { return }
+        if !selectedTool.usesPigmentLoad {
+            selectTool(lastWatercolorPaintTool)
+        }
+        if activeRecipe.isCleanWater {
+            let p3 = resolveBeerLambertPreviewP3(for: added)
+            let color = Color(.displayP3, red: Double(p3.r), green: Double(p3.g), blue: Double(p3.b), opacity: 1.0)
+            applyRecipe(added, customSwatch: color)
+            return
+        }
+
+        let r = min(max(ratio.isFinite ? ratio : 0.35, 0.08), 0.75)
+        let keep = 1.0 - r
+        let curTotal = max(activeRecipe.totalWeight, 1e-4)
+        let addTotal = max(added.totalWeight, 1e-4)
+
+        var blendedSlots = Array(repeating: Float(0.0), count: PigmentRecipeModel.slotCount)
+        for i in 0..<PigmentRecipeModel.slotCount {
+            blendedSlots[i] = keep * (activeRecipe.slots[i] / curTotal) + r * (added.slots[i] / addTotal)
+        }
+
+        // Keep top 4 physical pigment slots cleanly normalized so mixtures stay crisp and non-muddy
+        let topSlots = blendedSlots.enumerated()
+            .filter { $0.element >= 0.03 }
+            .sorted { $0.element > $1.element }
+            .prefix(4)
+        var cleanSlots = Array(repeating: Float(0.0), count: PigmentRecipeModel.slotCount)
+        let topSum = max(topSlots.reduce(Float(0)) { $0 + $1.element }, 1e-4)
+        for entry in topSlots {
+            cleanSlots[entry.offset] = entry.element / topSum
+        }
+
+        let water = activeRecipe.water * keep + added.water * r
+        let load = max(activeRecipe.load * keep + added.load * r, 0.30)
+        let blended = PigmentRecipeModel(slots: cleanSlots, water: water, load: load)
+        let p3 = resolveBeerLambertPreviewP3(for: blended)
+        let color = Color(.displayP3, red: Double(p3.r), green: Double(p3.g), blue: Double(p3.b), opacity: 1.0)
+        applyRecipe(blended, customSwatch: color)
+
+        if let addedLabel, !addedLabel.isEmpty {
+            showToast(
+                message: StudioL10n.string("Toque de \(addedLabel) mezclado"),
+                detail: activeRecipeSubtitle,
+                swatch: (p3.r, p3.g, p3.b)
+            )
+        }
+    }
+
+    public func applyKidneyGradientSample(_ sample: KidneyGradientSample) {
+        if sample.isCleanWater {
+            rinseBrush()
+            return
+        }
+        if !selectedTool.usesPigmentLoad {
+            selectTool(lastWatercolorPaintTool)
+        }
+        applyRecipe(sample.recipe, customSwatch: sample.achievedColor)
+    }
+
+    public func selectRecentPaletteColor(_ item: RecentPaletteColor) {
+        if !selectedTool.usesPigmentLoad {
+            selectTool(lastWatercolorPaintTool)
+        }
+        let preservedName: String? = {
+            let trimmed = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty,
+                  !trimmed.hasPrefix("Mezcla · "),
+                  !trimmed.hasPrefix("Mix · ") else { return nil }
+            return trimmed
+        }()
+        applyRecipe(item.recipe, customSwatch: item.swatchColor, namedTitle: preservedName)
+    }
+
+    public func applyRecipe(
+        _ recipe: PigmentRecipeModel,
+        customSwatch: Color? = nil,
+        namedTitle: String? = nil
+    ) {
+        let previousRecipe = activeRecipe
+        let previousTitle = activeRecipeTitle
+        let previousRGB = resolvedPreviewRGB(for: previousRecipe)
+
         activeRecipe = recipe
+        activeNamedRecipeTitle = recipe.isCleanWater ? nil : namedTitle
         if let swatch = customSwatch {
             activeRecipeSwatchColor = swatch
             hasCustomSampledSwatch = true
@@ -1123,6 +1328,18 @@ public final class StudioModel {
         if let dom = recipe.dominantSlot, dom < 14 {
             engineBridge.setPigmentIndex(UInt32(dom))
         }
+
+        let nextRGB = resolvedPreviewRGB(for: recipe)
+        if !recipe.isCleanWater {
+            recordPreviousRecipeIfDistinct(
+                previousRecipe: previousRecipe,
+                previousTitle: previousTitle,
+                previousRGB: previousRGB,
+                nextRecipe: recipe,
+                nextRGB: nextRGB
+            )
+        }
+
         invalidateBrushPreviews()
     }
 
@@ -1250,7 +1467,7 @@ public final class StudioModel {
             selectTool(lastWatercolorPaintTool)
         }
         let resolved = saved.resolvedRecipe(catalog: factoryPigments, customPigments: customPigments)
-        applyRecipe(resolved, customSwatch: saved.swatchColor)
+        applyRecipe(resolved, customSwatch: saved.swatchColor, namedTitle: saved.name)
         showToast(
             message: StudioL10n.string("Mezcla cargada · pocillo \(index + 1)"),
             detail: saved.name,
@@ -1502,6 +1719,7 @@ public final class StudioModel {
     public func rinseBrush() {
         engineBridge.rinseBrush()
         activeRecipe = .cleanWater(water: 0.78)
+        activeNamedRecipeTitle = nil
         hasCustomSampledSwatch = false
         brushWater = 0.78
         brushLoad = 0.0
@@ -1538,6 +1756,7 @@ public final class StudioModel {
                 let updated = engineBridge.activePigmentRecipe()
                 if !updated.isCleanWater {
                     activeRecipe = updated
+                    activeNamedRecipeTitle = nil
                     hasCustomSampledSwatch = false
                     brushWater = updated.water
                     brushLoad = updated.load
@@ -1557,6 +1776,7 @@ public final class StudioModel {
             if engineBridge.isAttached {
                 let sampled = engineBridge.activePigmentRecipe()
                 activeRecipe = sampled
+                activeNamedRecipeTitle = nil
                 hasCustomSampledSwatch = false
                 brushWater = sampled.water
                 brushLoad = sampled.load
@@ -2046,6 +2266,7 @@ public final class StudioModel {
         refreshCustomPigmentsFromEngine()
         let recipe = engineBridge.activePigmentRecipe()
         activeRecipe = recipe
+        activeNamedRecipeTitle = nil
         brushWater = recipe.water
         brushLoad = recipe.load
         hasCustomSampledSwatch = false

@@ -1232,9 +1232,13 @@ extension View {
 
     /// Full-height luminous frosted Liquid Glass studio sidebar pinned to the right (or left)
     /// edge of the studio window, with an adaptive readability wash and a crisp 1pt vertical
-    /// specular glass seam on its inner edge.
-    func liquidGlassSidebarPanel(onRight: Bool) -> some View {
-        modifier(LiquidGlassSidebarPanelModifier(onRight: onRight))
+    /// specular glass seam on its inner edge. Pass `seamCutoutRange` to smoothly feather the
+    /// vertical seam where the cantilevered crystal kidney palette bridges out into the studio.
+    func liquidGlassSidebarPanel(
+        onRight: Bool,
+        seamCutoutRange: ClosedRange<CGFloat>? = nil
+    ) -> some View {
+        modifier(LiquidGlassSidebarPanelModifier(onRight: onRight, seamCutoutRange: seamCutoutRange))
     }
 
     /// Sculptural horizontal water-glass ribbon (`OrganicLiquidRibbonShape`) with native
@@ -1899,6 +1903,7 @@ private struct LiquidGlassOrganicRibbonModifier: ViewModifier {
 
 private struct LiquidGlassSidebarPanelModifier: ViewModifier {
     let onRight: Bool
+    let seamCutoutRange: ClosedRange<CGFloat>?
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -1909,9 +1914,11 @@ private struct LiquidGlassSidebarPanelModifier: ViewModifier {
     }
 
     /// Gleaming 1.5pt vertical white-crystal specular divider seam flanked by a delicate depth bevel.
+    /// When `seamCutoutRange` is active, smoothly feathers out across the cantilevered crystal kidney
+    /// bridge so no harsh razor line bisects the translucent palette glass.
     private var innerSeamView: some View {
         let highContrast = colorSchemeContrast == .increased
-        return HStack(spacing: 0) {
+        let rawSeam = HStack(spacing: 0) {
             if !onRight {
                 Rectangle()
                     .fill(Color.black.opacity(colorScheme == .dark ? 0.28 : 0.065))
@@ -1941,6 +1948,35 @@ private struct LiquidGlassSidebarPanelModifier: ViewModifier {
                 Rectangle()
                     .fill(Color.black.opacity(colorScheme == .dark ? 0.28 : 0.065))
                     .frame(width: 0.5)
+            }
+        }
+
+        return Group {
+            if let range = seamCutoutRange {
+                rawSeam.mask(
+                    GeometryReader { proxy in
+                        let h = max(proxy.size.height, 1)
+                        let feather: CGFloat = 14
+                        let fadeInStart = min(max((range.lowerBound - feather) / h, 0), 1)
+                        let cutStart = min(max(range.lowerBound / h, fadeInStart), 1)
+                        let cutEnd = min(max(range.upperBound / h, cutStart), 1)
+                        let fadeOutEnd = min(max((range.upperBound + feather) / h, cutEnd), 1)
+                        LinearGradient(
+                            stops: [
+                                .init(color: .white, location: 0),
+                                .init(color: .white, location: fadeInStart),
+                                .init(color: .clear, location: cutStart),
+                                .init(color: .clear, location: cutEnd),
+                                .init(color: .white, location: fadeOutEnd),
+                                .init(color: .white, location: 1),
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    }
+                )
+            } else {
+                rawSeam
             }
         }
         .allowsHitTesting(false)
