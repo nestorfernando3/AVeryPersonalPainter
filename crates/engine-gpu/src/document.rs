@@ -878,7 +878,8 @@ pub fn save_avpp_atomic(path: &Path, archive: &AvppArchiveData) -> Result<(), En
     )?;
     let tray_blob = encode_mixing_tray_blob(&archive.mixing_tray)?;
 
-    let mut channel_plans: Vec<(String, Vec<(u32, &[u8])>)> = Vec::new();
+    type ChannelPlan<'a> = (String, Vec<(u32, &'a [u8])>);
+    let mut channel_plans: Vec<ChannelPlan<'_>> = Vec::new();
     for layer in &archive.layer_archives {
         let mut by_channel: BTreeMap<SnapshotChannel, Vec<(u32, &[u8])>> = BTreeMap::new();
         for (&(tile_idx, channel), lz4_bytes) in &layer.tiles {
@@ -982,28 +983,27 @@ where
             .map_err(|e| EngineError::Io(format!("zip write mixing_tray.lz4 failed: {e}")))?;
 
         {
-            let mut write_channel =
-                |layer_id: u64,
-                 channel: SnapshotChannel,
-                 records: &[(u32, &[u8])]|
-                 -> Result<(), EngineError> {
-                    if records.is_empty() {
-                        return Ok(());
-                    }
-                    for &(tile_idx, _) in records {
-                        if tile_idx >= max_tiles {
-                            return Err(EngineError::Io(format!(
+            let mut write_channel = |layer_id: u64,
+                                     channel: SnapshotChannel,
+                                     records: &[(u32, &[u8])]|
+             -> Result<(), EngineError> {
+                if records.is_empty() {
+                    return Ok(());
+                }
+                for &(tile_idx, _) in records {
+                    if tile_idx >= max_tiles {
+                        return Err(EngineError::Io(format!(
                                 "cannot save out-of-range tile_idx {tile_idx} (canvas tile grid max {max_tiles}) in {channel:?}"
                             )));
-                        }
                     }
-                    let slug = channel_slug(channel)?;
-                    let entry_name = format!("layers/{layer_id}/tiles_{slug}.lz4");
-                    zip.start_file(entry_name.as_str(), stored).map_err(|e| {
-                        EngineError::Io(format!("zip start '{entry_name}' failed: {e}"))
-                    })?;
-                    write_tile_channel_blob(&mut zip, records)
-                };
+                }
+                let slug = channel_slug(channel)?;
+                let entry_name = format!("layers/{layer_id}/tiles_{slug}.lz4");
+                zip.start_file(entry_name.as_str(), stored).map_err(|e| {
+                    EngineError::Io(format!("zip start '{entry_name}' failed: {e}"))
+                })?;
+                write_tile_channel_blob(&mut zip, records)
+            };
             stream_layers(max_tiles, &mut write_channel)?;
         }
 

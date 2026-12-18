@@ -543,6 +543,7 @@ impl CeramicMixingTray {
             + (MIXING_TRAY_SIZE as u64) * (MIXING_TRAY_SIZE as u64) * 16
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn build_uniform(
         &self,
         pos: [f32; 2],

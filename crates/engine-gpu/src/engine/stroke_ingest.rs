@@ -310,11 +310,12 @@ impl WatercolorEngine {
                     );
                     // Coalesce pen-up `apply_dabs` + `cow_after_tile_capture` + `composite_dirty`
                     // + `ensure_mipmaps_fresh` into ONE CommandEncoder and ONE `queue.submit()`!
-                    let mut enc = self.gpu.device.create_command_encoder(
-                        &wgpu::CommandEncoderDescriptor {
-                            label: Some("stroke_pen_up_coalesced"),
-                        },
-                    );
+                    let mut enc =
+                        self.gpu
+                            .device
+                            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                                label: Some("stroke_pen_up_coalesced"),
+                            });
                     let mut encoded_any = false;
 
                     if !self.pending_dabs.is_empty() {

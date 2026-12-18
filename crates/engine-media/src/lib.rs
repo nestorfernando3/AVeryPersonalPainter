@@ -37,8 +37,8 @@ pub use tile_pool::{
 pub use watercolor::{
     compute_cfl_substeps, compute_dab_bbox_pixels, create_pigment_table_buffer,
     write_pigment_table_buffer, BrushReservoirState, SimPassTimestampQueries, SimUniformsGpu,
-    WatercolorMedium, WatercolorPipelines, COMMON_WGSL, MAX_SIM_SUBSTEP_DT,
-    SIM_TS_BIT_FLUID_FULL, SIM_TS_BIT_FLUID_HALF, SIM_TS_BIT_PIGMENT,
+    WatercolorMedium, WatercolorPipelines, COMMON_WGSL, MAX_SIM_SUBSTEP_DT, SIM_TS_BIT_FLUID_FULL,
+    SIM_TS_BIT_FLUID_HALF, SIM_TS_BIT_PIGMENT,
 };
 
 /// Coordinates of a `64x64` sparse tile on the canvas grid.

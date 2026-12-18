@@ -594,7 +594,10 @@ impl StrokeUndoRecorder {
             .iter()
             .map(|c| c.staging.size())
             .sum();
-        let after_staging_bytes = prepared.after_capture.as_ref().map_or(0, |c| c.staging.size());
+        let after_staging_bytes = prepared
+            .after_capture
+            .as_ref()
+            .map_or(0, |c| c.staging.size());
         let staging_bytes = before_staging_bytes.saturating_add(after_staging_bytes);
         // Realistic compressed estimate while in-flight (LZ4 typically achieves ~3-6x on sparse tiles).
         let estimated_bytes = (prepared.raw_payload_bytes / 4).max(64);
@@ -838,10 +841,14 @@ impl StrokeUndoRecorder {
                                     .iter()
                                     .map(|&(key, b_opt, a_opt)| {
                                         let b_val = b_opt
-                                            .map(|raw| Arc::new(CompressedTilePayload::from_raw(raw)))
+                                            .map(|raw| {
+                                                Arc::new(CompressedTilePayload::from_raw(raw))
+                                            })
                                             .unwrap_or_else(CompressedTilePayload::empty_arc);
                                         let a_val = a_opt
-                                            .map(|raw| Arc::new(CompressedTilePayload::from_raw(raw)))
+                                            .map(|raw| {
+                                                Arc::new(CompressedTilePayload::from_raw(raw))
+                                            })
                                             .unwrap_or_else(CompressedTilePayload::empty_arc);
                                         (key, b_val, a_val)
                                     })

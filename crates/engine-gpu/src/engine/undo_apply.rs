@@ -67,10 +67,8 @@ impl WatercolorEngine {
         let use_streaming = target_tiles.len() > STREAMING_UNDO_TILE_THRESHOLD;
         let mut pre_decoded_per_layer: BTreeMap<u64, Vec<engine_media::CapturedTileEntry>> =
             BTreeMap::new();
-        let mut streaming_per_layer: BTreeMap<
-            u64,
-            Vec<(TileChannelKey, &CompressedTilePayload)>,
-        > = BTreeMap::new();
+        let mut streaming_per_layer: BTreeMap<u64, Vec<(TileChannelKey, &CompressedTilePayload)>> =
+            BTreeMap::new();
 
         if use_streaming {
             // Phase 1 streaming validation: parallel LZ4 decompress into reusable 128 KiB/thread
@@ -160,10 +158,13 @@ impl WatercolorEngine {
                 },
             )?;
             for (key, decompressed) in decoded_all {
-                pre_decoded_per_layer.entry(key.layer_id).or_default().push((
-                    (key.tile_idx, from_snapshot_channel(key.channel)),
-                    decompressed,
-                ));
+                pre_decoded_per_layer
+                    .entry(key.layer_id)
+                    .or_default()
+                    .push((
+                        (key.tile_idx, from_snapshot_channel(key.channel)),
+                        decompressed,
+                    ));
             }
         } else {
             for (&key, payload) in target_tiles {
@@ -174,10 +175,13 @@ impl WatercolorEngine {
                     )));
                 }
                 let decompressed = decompress_tile_delta_checked(key.channel, payload)?;
-                pre_decoded_per_layer.entry(key.layer_id).or_default().push((
-                    (key.tile_idx, from_snapshot_channel(key.channel)),
-                    decompressed,
-                ));
+                pre_decoded_per_layer
+                    .entry(key.layer_id)
+                    .or_default()
+                    .push((
+                        (key.tile_idx, from_snapshot_channel(key.channel)),
+                        decompressed,
+                    ));
             }
         }
 
@@ -327,15 +331,16 @@ impl WatercolorEngine {
                         .min(8)
                         .min(chunk.len());
                     let sub_size = chunk.len().div_ceil(threads);
-                    let decoded_chunk: Vec<engine_media::CapturedTileEntry> = std::thread::scope(
-                        |scope| -> Result<Vec<_>, EngineError> {
+                    let decoded_chunk: Vec<engine_media::CapturedTileEntry> =
+                        std::thread::scope(|scope| -> Result<Vec<_>, EngineError> {
                             let handles: Vec<_> = chunk
                                 .chunks(sub_size)
                                 .map(|sub| {
                                     scope.spawn(move || -> Result<Vec<_>, EngineError> {
                                         let mut local = Vec::with_capacity(sub.len());
                                         for &(k, payload) in sub {
-                                            let raw = decompress_tile_delta_checked(k.channel, payload)?;
+                                            let raw =
+                                                decompress_tile_delta_checked(k.channel, payload)?;
                                             local.push((
                                                 (k.tile_idx, from_snapshot_channel(k.channel)),
                                                 raw,
@@ -355,8 +360,7 @@ impl WatercolorEngine {
                                 out.extend(part);
                             }
                             Ok(out)
-                        },
-                    )?;
+                        })?;
 
                     for &((ti, ch), ref payload) in &decoded_chunk {
                         if ch == TileChannelKind::DryRt {

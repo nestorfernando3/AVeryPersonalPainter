@@ -1208,7 +1208,11 @@ impl SparseTileManager {
             grid_w,
             grid_h,
             entries,
-            tile_table_dirty_range: if total > 0 { Some((0, total - 1)) } else { None },
+            tile_table_dirty_range: if total > 0 {
+                Some((0, total - 1))
+            } else {
+                None
+            },
             tile_table_buffer,
             fluid_half: None,
             fluid_full: None,
@@ -1237,22 +1241,22 @@ impl SparseTileManager {
 
     #[inline]
     fn cap_8k(&self) -> u32 {
-        self.total_tiles().min(MAX_TILES_PER_8K_SLAB).max(1)
+        self.total_tiles().clamp(1, MAX_TILES_PER_8K_SLAB)
     }
 
     #[inline]
     fn cap_16k(&self) -> u32 {
-        self.total_tiles().min(MAX_TILES_PER_16K_SLAB).max(1)
+        self.total_tiles().clamp(1, MAX_TILES_PER_16K_SLAB)
     }
 
     #[inline]
     fn cap_32k(&self) -> u32 {
-        self.total_tiles().min(MAX_TILES_PER_32K_SLAB).max(1)
+        self.total_tiles().clamp(1, MAX_TILES_PER_32K_SLAB)
     }
 
     #[inline]
     fn cap_mask(&self) -> u32 {
-        self.total_tiles().min(MAX_TILES_PER_MASK_SLAB).max(1)
+        self.total_tiles().clamp(1, MAX_TILES_PER_MASK_SLAB)
     }
 
     #[inline]
@@ -1801,9 +1805,7 @@ impl SparseTileManager {
                     }
                 }
             }
-            TileChannelFamily::Graphite
-                if self.entries[ti].graphite_slot == UNALLOCATED_SLOT =>
-            {
+            TileChannelFamily::Graphite if self.entries[ti].graphite_slot == UNALLOCATED_SLOT => {
                 if self.graphite.is_none() {
                     self.graphite = Some(SingleSlabPool::new(
                         device,
@@ -1821,9 +1823,7 @@ impl SparseTileManager {
                 realloc |= r;
                 entry_dirty = true;
             }
-            TileChannelFamily::Mask
-                if self.entries[ti].mask_slot == UNALLOCATED_SLOT =>
-            {
+            TileChannelFamily::Mask if self.entries[ti].mask_slot == UNALLOCATED_SLOT => {
                 if self.mask.is_none() {
                     self.mask = Some(SingleSlabPool::new(
                         device,
@@ -2206,7 +2206,9 @@ impl SparseTileManager {
         for b in 0..MAX_SLOT_BANKS {
             if let Some(pool) = self.settled_conc_banks[b].as_mut() {
                 let live = pool.live_tiles();
-                if pool.capacity < TRIGGER_CAP || live == 0 || live.saturating_mul(4) > pool.capacity
+                if pool.capacity < TRIGGER_CAP
+                    || live == 0
+                    || live.saturating_mul(4) > pool.capacity
                 {
                     continue;
                 }
@@ -3301,9 +3303,7 @@ impl SparseTileManager {
                     entry_dirty = true;
                 }
             }
-            TileChannelKind::Graphite
-                if self.entries[ti].graphite_slot == UNALLOCATED_SLOT =>
-            {
+            TileChannelKind::Graphite if self.entries[ti].graphite_slot == UNALLOCATED_SLOT => {
                 if self.graphite.is_none() {
                     self.graphite = Some(SingleSlabPool::new(
                         device,
@@ -3325,9 +3325,7 @@ impl SparseTileManager {
                 realloc |= r;
                 entry_dirty = true;
             }
-            TileChannelKind::Mask
-                if self.entries[ti].mask_slot == UNALLOCATED_SLOT =>
-            {
+            TileChannelKind::Mask if self.entries[ti].mask_slot == UNALLOCATED_SLOT => {
                 if self.mask.is_none() {
                     self.mask = Some(SingleSlabPool::new(
                         device,
@@ -3622,11 +3620,11 @@ impl SparseTileManager {
             touched_tiles.push(tile_idx);
             match payload_opt {
                 Some(raw) if raw.len() == ch.raw_byte_len() => {
-                    let was_unallocated_fluid = matches!(
-                        ch,
-                        TileChannelKind::FluidFull | TileChannelKind::FluidWaterF32
-                    ) && self.entries[tile_idx as usize].fluid_full_slot
-                        == UNALLOCATED_SLOT;
+                    let was_unallocated_fluid =
+                        matches!(
+                            ch,
+                            TileChannelKind::FluidFull | TileChannelKind::FluidWaterF32
+                        ) && self.entries[tile_idx as usize].fluid_full_slot == UNALLOCATED_SLOT;
                     if let Err(err) = self.ensure_channel_uninitialized_for_restore(
                         tile_idx,
                         ch,
@@ -5000,16 +4998,16 @@ mod tests {
         }
         assert!(mgr.needs_settled_pool_shrink());
         let vram_before_settled_shrink = mgr.stats().vram_bytes;
-        let mut settled_shrink_enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("test_settled_hysteretic_shrink"),
-        });
+        let mut settled_shrink_enc =
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("test_settled_hysteretic_shrink"),
+            });
         assert!(mgr.maybe_shrink_settled_pools(&device, &mut settled_shrink_enc));
         queue.submit(Some(settled_shrink_enc.finish()));
         mgr.sync_gpu_metadata(&queue);
         let vram_after_settled_shrink = mgr.stats().vram_bytes;
         assert!(
-            vram_before_settled_shrink.saturating_sub(vram_after_settled_shrink)
-                >= 7 * 1024 * 1024,
+            vram_before_settled_shrink.saturating_sub(vram_after_settled_shrink) >= 7 * 1024 * 1024,
             "hysteretic settled shrink must reclaim ~8 MiB (512 -> 256 slots of 32 KiB; {} vs {})",
             vram_after_settled_shrink,
             vram_before_settled_shrink

@@ -12,9 +12,7 @@ use engine_media::{
 };
 
 use crate::engine::{LayerState, PagedLayerArchive};
-use crate::snapshot::{
-    CompressedTilePayload, StructuralStateSnapshot, TileChannelKey, UndoDelta,
-};
+use crate::snapshot::{CompressedTilePayload, StructuralStateSnapshot, TileChannelKey, UndoDelta};
 use crate::stroke_undo::to_snapshot_channel;
 use crate::{EngineError, WatercolorEngine};
 

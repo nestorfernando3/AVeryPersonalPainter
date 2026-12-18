@@ -1201,7 +1201,9 @@ impl WatercolorMedium {
         }
         let aligned_len = (data.len() as u64 + 3) & !3;
         if self.upload_ring_cursor.saturating_add(aligned_len) > self.upload_ring_size {
-            let new_size = aligned_len.next_power_of_two().max(UPLOAD_RING_INITIAL_BYTES);
+            let new_size = aligned_len
+                .next_power_of_two()
+                .max(UPLOAD_RING_INITIAL_BYTES);
             self.upload_ring_buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("watercolor_upload_ring"),
                 size: new_size,
@@ -1384,10 +1386,7 @@ impl WatercolorMedium {
                 },
                 wgpu::BindGroupEntry {
                     binding: 5,
-                    resource: self
-                        .tiles
-                        .pigment_active_tiles_buffer()
-                        .as_entire_binding(),
+                    resource: self.tiles.pigment_active_tiles_buffer().as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 6,
@@ -1810,10 +1809,7 @@ impl WatercolorMedium {
                 },
                 wgpu::BindGroupEntry {
                     binding: 5,
-                    resource: self
-                        .tiles
-                        .pigment_active_tiles_buffer()
-                        .as_entire_binding(),
+                    resource: self.tiles.pigment_active_tiles_buffer().as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 6,
@@ -2018,10 +2014,18 @@ impl WatercolorMedium {
                 }
             }
         }
-        self.tiles
-            .reserve_channel_family(TileChannelFamily::FluidHalf, missing_half, device, encoder);
-        self.tiles
-            .reserve_channel_family(TileChannelFamily::FluidFull, missing_full, device, encoder);
+        self.tiles.reserve_channel_family(
+            TileChannelFamily::FluidHalf,
+            missing_half,
+            device,
+            encoder,
+        );
+        self.tiles.reserve_channel_family(
+            TileChannelFamily::FluidFull,
+            missing_full,
+            device,
+            encoder,
+        );
         if any_existing_pigment {
             for b in 0..MAX_SLOT_BANKS {
                 self.tiles.reserve_channel_family(
@@ -2153,12 +2157,7 @@ impl WatercolorMedium {
         let mut chunk_idx = 0usize;
 
         while remaining > 0 && !burst_tiles.is_empty() {
-            let chunk = remaining.min(
-                CHUNK_SCHEDULE
-                    .get(chunk_idx)
-                    .copied()
-                    .unwrap_or(12),
-            );
+            let chunk = remaining.min(CHUNK_SCHEDULE.get(chunk_idx).copied().unwrap_or(12));
             chunk_idx += 1;
             let burst_count = burst_tiles.len() as u32;
             let burst_pigment_count = burst_pigment_tiles.len() as u32;
@@ -2349,7 +2348,10 @@ impl WatercolorMedium {
             let mut shrink_enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("dry_instantly_shrink_settled_pools"),
             });
-            if self.tiles.maybe_shrink_settled_pools(device, &mut shrink_enc) {
+            if self
+                .tiles
+                .maybe_shrink_settled_pools(device, &mut shrink_enc)
+            {
                 queue.submit(Some(shrink_enc.finish()));
             }
         }
@@ -2422,7 +2424,8 @@ impl WatercolorMedium {
         for &idx in tile_indices {
             // `bake_dry_tiles` overwrites every pixel of a newly-allocated `DryRt` slot
             // (`TILE_FLAG_DRY_RT_NEEDS_INIT`), so skip the dead 128 KiB `clear_buffer` zero-fill!
-            self.tiles.ensure_dry_rt_uninitialized(idx, device, &mut enc);
+            self.tiles
+                .ensure_dry_rt_uninitialized(idx, device, &mut enc);
             if !consolidate_all {
                 if let Some((wet_slots, settled_slots)) = self
                     .tiles
@@ -2871,11 +2874,10 @@ impl WatercolorMedium {
             // Hysteretic wet-slab shrink when active wet count drops below 25% of capacity.
             let mut shrunk_wet = false;
             if self.tiles.needs_wet_pool_shrink() {
-                let mut shrink_enc = device.create_command_encoder(
-                    &wgpu::CommandEncoderDescriptor {
+                let mut shrink_enc =
+                    device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                         label: Some("shrink_wet_pools"),
-                    },
-                );
+                    });
                 if self.tiles.maybe_shrink_wet_pools(device, &mut shrink_enc) {
                     queue.submit(Some(shrink_enc.finish()));
                     shrunk_wet = true;
@@ -3092,10 +3094,10 @@ impl MediumModule for WatercolorMedium {
                 const WET_HALO_MARGIN_PX: u32 = 24;
                 let htx0 = (min_x.saturating_sub(WET_HALO_MARGIN_PX) / TILE_SIZE).min(gw - 1);
                 let hty0 = (min_y.saturating_sub(WET_HALO_MARGIN_PX) / TILE_SIZE).min(gh - 1);
-                let htx1 = (max_x.saturating_add(WET_HALO_MARGIN_PX).min(cw - 1) / TILE_SIZE)
-                    .min(gw - 1);
-                let hty1 = (max_y.saturating_add(WET_HALO_MARGIN_PX).min(ch - 1) / TILE_SIZE)
-                    .min(gh - 1);
+                let htx1 =
+                    (max_x.saturating_add(WET_HALO_MARGIN_PX).min(cw - 1) / TILE_SIZE).min(gw - 1);
+                let hty1 =
+                    (max_y.saturating_add(WET_HALO_MARGIN_PX).min(ch - 1) / TILE_SIZE).min(gh - 1);
                 let mut wet_banks_in_halo = 0u8;
                 let mut settled_banks_in_halo = 0u8;
                 let mut missing_half = 0u32;
@@ -3595,6 +3597,7 @@ impl WatercolorMedium {
     /// 2× 3-iteration shared-memory RBGS + Pass B full-res fluid + Pass C fused multi-bank
     /// pigment transport) into ONE SINGLE `ComputePass` (or 3 timestamped passes for step 0
     /// when `timestamps` is `Some` for `BL-001b` GPU pass profiling).
+    #[allow(clippy::too_many_arguments)]
     fn encode_sim_steps_coalesced(
         &mut self,
         device: &wgpu::Device,
@@ -4389,7 +4392,10 @@ mod tests {
                     timeout: None,
                 });
             }
-            let out = slice.get_mapped_range().expect("mapped ring readback range").to_vec();
+            let out = slice
+                .get_mapped_range()
+                .expect("mapped ring readback range")
+                .to_vec();
             buf.unmap();
             out
         };

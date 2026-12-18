@@ -318,8 +318,13 @@ impl WatercolorEngine {
                 continue;
             }
             if let Some(paged) = layer.paged_out.as_ref() {
-                layer_reads[layer_idx] =
-                    sample_paged_layer_pixel_cpu(paged, sample_tile_idx, lx, ly, &mut paged_scratch);
+                layer_reads[layer_idx] = sample_paged_layer_pixel_cpu(
+                    paged,
+                    sample_tile_idx,
+                    lx,
+                    ly,
+                    &mut paged_scratch,
+                );
                 continue;
             }
             let pool = layer.medium.tile_pool();
