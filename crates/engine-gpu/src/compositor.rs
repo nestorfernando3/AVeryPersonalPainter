@@ -1926,7 +1926,8 @@ impl SpectralCompositor {
             _pad2: 0.0,
             _pad3: 0.0,
         };
-        let dyn_offset = ((uniform_slot % MAX_LEVEL_BAKE_SLOTS) * LEVEL_CACHE_UNIFORM_STRIDE) as u64;
+        let dyn_offset =
+            ((uniform_slot % MAX_LEVEL_BAKE_SLOTS) * LEVEL_CACHE_UNIFORM_STRIDE) as u64;
         queue.write_buffer(
             &self.level_cache_uniform_buffer,
             dyn_offset,
@@ -1940,47 +1941,46 @@ impl SpectralCompositor {
         } else {
             None
         };
-        let (prev_rt_view, prev_aux_buf, dst_rt_view, dst_aux_buf) =
-            if let Some(sc) = scratch_opt {
-                if write_to_final {
-                    if pass_idx == 0 {
-                        (
-                            &self.dummy_cache.rt_view,
-                            &self.dummy_cache.aux_buffer,
-                            &final_target.rt_view,
-                            &final_target.aux_buffer,
-                        )
-                    } else {
-                        (
-                            &sc.rt_view,
-                            &sc.aux_buffer,
-                            &final_target.rt_view,
-                            &final_target.aux_buffer,
-                        )
-                    }
-                } else if pass_idx == 0 {
+        let (prev_rt_view, prev_aux_buf, dst_rt_view, dst_aux_buf) = if let Some(sc) = scratch_opt {
+            if write_to_final {
+                if pass_idx == 0 {
                     (
                         &self.dummy_cache.rt_view,
                         &self.dummy_cache.aux_buffer,
-                        &sc.rt_view,
-                        &sc.aux_buffer,
+                        &final_target.rt_view,
+                        &final_target.aux_buffer,
                     )
                 } else {
                     (
-                        &final_target.rt_view,
-                        &final_target.aux_buffer,
                         &sc.rt_view,
                         &sc.aux_buffer,
+                        &final_target.rt_view,
+                        &final_target.aux_buffer,
                     )
                 }
-            } else {
+            } else if pass_idx == 0 {
                 (
                     &self.dummy_cache.rt_view,
                     &self.dummy_cache.aux_buffer,
+                    &sc.rt_view,
+                    &sc.aux_buffer,
+                )
+            } else {
+                (
                     &final_target.rt_view,
                     &final_target.aux_buffer,
+                    &sc.rt_view,
+                    &sc.aux_buffer,
                 )
-            };
+            }
+        } else {
+            (
+                &self.dummy_cache.rt_view,
+                &self.dummy_cache.aux_buffer,
+                &final_target.rt_view,
+                &final_target.aux_buffer,
+            )
+        };
 
         let slabs = medium.dry_rt_slab_buffers();
         let tiles = medium.tile_pool();
@@ -2111,15 +2111,7 @@ impl SpectralCompositor {
             label: Some("bake_level_cache_sparse_pass"),
         });
         self.encode_bake_layer_into_session(
-            device,
-            queue,
-            &mut enc,
-            session,
-            pass_idx,
-            0,
-            medium,
-            opacity,
-            blend_mode,
+            device, queue, &mut enc, session, pass_idx, 0, medium, opacity, blend_mode,
         );
         queue.submit(Some(enc.finish()));
     }
@@ -2130,7 +2122,7 @@ impl SpectralCompositor {
         session: Option<LevelCacheBakeSession>,
     ) {
         let active = session.is_some();
-        drop(session);
+        let _ = session;
         if is_below {
             self.has_below = active;
         } else {
@@ -2943,14 +2935,13 @@ impl SpectralCompositor {
             12,
         );
 
-        let filter_ts =
-            filter_timestamp_query.map(|(qs, start_idx, end_idx)| {
-                wgpu::ComputePassTimestampWrites {
-                    query_set: qs,
-                    beginning_of_pass_write_index: Some(start_idx),
-                    end_of_pass_write_index: Some(end_idx),
-                }
-            });
+        let filter_ts = filter_timestamp_query.map(|(qs, start_idx, end_idx)| {
+            wgpu::ComputePassTimestampWrites {
+                query_set: qs,
+                beginning_of_pass_write_index: Some(start_idx),
+                end_of_pass_write_index: Some(end_idx),
+            }
+        });
         let filter_bg = &self.filter_cached_bgs[filter_bg_idx].1;
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {

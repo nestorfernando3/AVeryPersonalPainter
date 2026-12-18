@@ -62,9 +62,9 @@ fn upsample_hessian_cache() -> &'static UpsampleHessianCache {
         let lambda2 = 8.0e-5f64;
         let mut h = [[0.0f64; CANONICAL_BAND_COUNT]; CANONICAL_BAND_COUNT];
         for i in 0..CANONICAL_BAND_COUNT {
-            for ch in 0..3 {
+            for row in &m {
                 for j in 0..CANONICAL_BAND_COUNT {
-                    h[i][j] += m[ch][i] * m[ch][j];
+                    h[i][j] += row[i] * row[j];
                 }
             }
         }
@@ -378,8 +378,8 @@ pub fn nnls_match_pigments(
         atb_full[i] = ab;
         for j in i..n {
             let mut g = 0.0f64;
-            for row in 0..CANONICAL_BAND_COUNT {
-                g += a_mat[row][i] * a_mat[row][j];
+            for band in &a_mat {
+                g += band[i] * band[j];
             }
             gram[i][j] = g;
             gram[j][i] = g;
@@ -533,8 +533,7 @@ pub fn nnls_match_pigments(
                 &mut trimmed[..trimmed_len],
                 3,
             );
-            let trim_pred =
-                eval_mix_reflectance(candidates, &paper_pair, &trimmed[..trimmed_len]);
+            let trim_pred = eval_mix_reflectance(candidates, &paper_pair, &trimmed[..trimmed_len]);
             let trim_de = oklab_delta_e(target_p3, spectral_to_linear_p3(&trim_pred));
             if trim_de <= cur_de + 0.20 && trim_de < 0.50 {
                 selected = trimmed;

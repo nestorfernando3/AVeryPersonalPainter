@@ -587,7 +587,9 @@ impl CatmullRomArcResampler {
         let mut last_emitted_s: Option<f64> = None;
         while s <= seg_len + 1e-4 {
             let clamped_s = s.min(seg_len);
-            let u = bez.inv_arclen(clamped_s, INV_ARCLEN_ACCURACY).clamp(0.0, 1.0);
+            let u = bez
+                .inv_arclen(clamped_s, INV_ARCLEN_ACCURACY)
+                .clamp(0.0, 1.0);
             let u_f32 = u as f32;
 
             let pt = bez.eval(u);

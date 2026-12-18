@@ -302,18 +302,16 @@ mod tests {
             engine.clear_mixing_tray();
             let ([sx, sy], well_id) = snap_logical_point_into_nearest_well(x, y);
             engine.deposit_pigment_on_mixing_tray(PigmentId::PyrrolRed as u32, x, y, 0.76, 0.90);
-            let conc_snapped = engine.mixing_tray.as_ref().unwrap().sample_total_concentration_at(
-                &engine.gpu.device,
-                &engine.gpu.queue,
-                sx,
-                sy,
-            );
-            let conc_divider = engine.mixing_tray.as_ref().unwrap().sample_total_concentration_at(
-                &engine.gpu.device,
-                &engine.gpu.queue,
-                x,
-                y,
-            );
+            let conc_snapped = engine
+                .mixing_tray
+                .as_ref()
+                .unwrap()
+                .sample_total_concentration_at(&engine.gpu.device, &engine.gpu.queue, sx, sy);
+            let conc_divider = engine
+                .mixing_tray
+                .as_ref()
+                .unwrap()
+                .sample_total_concentration_at(&engine.gpu.device, &engine.gpu.queue, x, y);
             assert!(
                 conc_snapped > 0.05,
                 "case {i}: divider drop ({x}, {y}) -> snapped ({sx:.1}, {sy:.1}) well {well_id} must deposit pigment conc > 0.05, got {conc_snapped:.4}"
@@ -338,12 +336,11 @@ mod tests {
         engine.deposit_pigment_on_mixing_tray(PigmentId::PyrrolRed as u32, cx, cy, 0.78, 0.90);
         assert!(engine.can_undo());
         assert_eq!(engine.telemetry().undo_steps, 1);
-        let conc_after_deposit = engine.mixing_tray.as_ref().unwrap().sample_total_concentration_at(
-            &engine.gpu.device,
-            &engine.gpu.queue,
-            cx,
-            cy,
-        );
+        let conc_after_deposit = engine
+            .mixing_tray
+            .as_ref()
+            .unwrap()
+            .sample_total_concentration_at(&engine.gpu.device, &engine.gpu.queue, cx, cy);
         assert!(
             conc_after_deposit > 0.15,
             "expected positive pigment concentration after deposit, got {conc_after_deposit}"
@@ -397,12 +394,11 @@ mod tests {
             after_undo2_rgba, clean_rgba,
             "second undo must restore pristine clean white porcelain"
         );
-        let conc_clean = engine.mixing_tray.as_ref().unwrap().sample_total_concentration_at(
-            &engine.gpu.device,
-            &engine.gpu.queue,
-            cx,
-            cy,
-        );
+        let conc_clean = engine
+            .mixing_tray
+            .as_ref()
+            .unwrap()
+            .sample_total_concentration_at(&engine.gpu.device, &engine.gpu.queue, cx, cy);
         assert!(
             conc_clean < 1e-4,
             "undone porcelain must have 0 concentration"
@@ -450,12 +446,11 @@ mod tests {
             0.90,
         );
 
-        let before_rim_conc = engine.mixing_tray.as_ref().unwrap().sample_total_concentration_at(
-            &engine.gpu.device,
-            &engine.gpu.queue,
-            118.0,
-            128.0,
-        );
+        let before_rim_conc = engine
+            .mixing_tray
+            .as_ref()
+            .unwrap()
+            .sample_total_concentration_at(&engine.gpu.device, &engine.gpu.queue, 118.0, 128.0);
         assert!(
             before_rim_conc > 0.10,
             "Well 0 near-wall rim must start pigmented before CleanWipe, got {before_rim_conc}"
@@ -478,24 +473,21 @@ mod tests {
             engine.commit_mixing_tray_stroke();
         }
 
-        let after_rim_conc = engine.mixing_tray.as_ref().unwrap().sample_total_concentration_at(
-            &engine.gpu.device,
-            &engine.gpu.queue,
-            118.0,
-            128.0,
-        );
-        let after_wall_conc = engine.mixing_tray.as_ref().unwrap().sample_total_concentration_at(
-            &engine.gpu.device,
-            &engine.gpu.queue,
-            121.0,
-            128.0,
-        );
-        let neighbor_well1_conc = engine.mixing_tray.as_ref().unwrap().sample_total_concentration_at(
-            &engine.gpu.device,
-            &engine.gpu.queue,
-            168.0,
-            128.0,
-        );
+        let after_rim_conc = engine
+            .mixing_tray
+            .as_ref()
+            .unwrap()
+            .sample_total_concentration_at(&engine.gpu.device, &engine.gpu.queue, 118.0, 128.0);
+        let after_wall_conc = engine
+            .mixing_tray
+            .as_ref()
+            .unwrap()
+            .sample_total_concentration_at(&engine.gpu.device, &engine.gpu.queue, 121.0, 128.0);
+        let neighbor_well1_conc = engine
+            .mixing_tray
+            .as_ref()
+            .unwrap()
+            .sample_total_concentration_at(&engine.gpu.device, &engine.gpu.queue, 168.0, 128.0);
         assert!(
             after_rim_conc < 0.005 && after_wall_conc < 0.005,
             "CleanWipe must wipe cleanly up to Well 0 inner wall with zero ghost ring (rim={after_rim_conc:.4}, wall={after_wall_conc:.4})"

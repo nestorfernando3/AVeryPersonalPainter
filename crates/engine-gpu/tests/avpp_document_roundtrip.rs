@@ -241,10 +241,7 @@ fn build_rich_sample_archive() -> AvppArchiveData {
         );
         l2_tiles.insert(
             (tile_idx, SnapshotChannel::FluidWaterF32),
-            lz4_flex::compress_prepend_size(&synth_tile(
-                SnapshotChannel::FluidWaterF32,
-                seed + 45,
-            )),
+            lz4_flex::compress_prepend_size(&synth_tile(SnapshotChannel::FluidWaterF32, seed + 45)),
         );
         l2_tiles.insert(
             (tile_idx, SnapshotChannel::WetBank(0)),
@@ -1848,8 +1845,9 @@ fn legacy_32k_rgba16f_fluid_full_avpp_loads_and_migrates_seamlessly() {
     let dir = TempTestDir::new("legacy_32k_fluid_full");
 
     // 1. Build a live wet painting and save it as a modern `.avpp` (16 KiB FluidFull + 32 KiB FluidWaterF32).
-    let mut engine = engine_gpu::WatercolorEngine::new_headless(engine_gpu::EngineConfig::default())
-        .expect("headless engine");
+    let mut engine =
+        engine_gpu::WatercolorEngine::new_headless(engine_gpu::EngineConfig::default())
+            .expect("headless engine");
     engine.set_tool(engine_core::ToolKind::WatercolorRound);
     engine.set_pigment(PigmentId::UltramarineBlue);
     engine.set_brush_size(110.0);
@@ -1949,7 +1947,10 @@ fn legacy_32k_rgba16f_fluid_full_avpp_loads_and_migrates_seamlessly() {
             repacked_count += 1;
         }
     }
-    assert!(repacked_count > 0, "expected at least one wet FluidFull tile");
+    assert!(
+        repacked_count > 0,
+        "expected at least one wet FluidFull tile"
+    );
 
     let legacy_path = dir.join("legacy_32k_wet.avpp");
     save_avpp_atomic(&legacy_path, &legacy_archive).expect("write legacy 32 KiB .avpp");

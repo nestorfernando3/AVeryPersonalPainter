@@ -301,7 +301,10 @@ impl ViewportRenderer {
         let flip_sign = if viewport.flip_x { -1.0f32 } else { 1.0f32 };
         let sh_dx = flip_sign * (8.0 * px_scale);
         let sh_dy = 16.0 * px_scale;
-        let shadow_off_canvas = [sh_dx * cos_r + sh_dy * sin_r, -sh_dx * sin_r + sh_dy * cos_r];
+        let shadow_off_canvas = [
+            sh_dx * cos_r + sh_dy * sin_r,
+            -sh_dx * sin_r + sh_dy * cos_r,
+        ];
         // Bias -0.185 guarantees `lod == 0.0` strictly whenever `eff_scale >= 0.88`, pairing with lazy mipmaps.
         let lod = (inv_eff_scale.max(1.0).log2() - 0.185).max(0.0);
         // Fixed screen-space NW light = (-1/sqrt(2), -1/sqrt(2)); dot(v, nw_light) * sqrt(2) = -(v.x + v.y).

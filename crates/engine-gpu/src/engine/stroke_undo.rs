@@ -621,8 +621,8 @@ pub(crate) fn conc_bank_lz4_has_nonzero_pigment(lz4_bytes: &[u8], zero_bank_lz4:
         return false;
     }
     let expected = CONC_BANK_TILE_BYTES as usize;
-    let declared = u32::from_le_bytes([lz4_bytes[0], lz4_bytes[1], lz4_bytes[2], lz4_bytes[3]])
-        as usize;
+    let declared =
+        u32::from_le_bytes([lz4_bytes[0], lz4_bytes[1], lz4_bytes[2], lz4_bytes[3]]) as usize;
     if declared != expected {
         return false;
     }
@@ -632,7 +632,9 @@ pub(crate) fn conc_bank_lz4_has_nonzero_pigment(lz4_bytes: &[u8], zero_bank_lz4:
     BANK_SCRATCH.with(|cell| {
         let mut scratch = cell.borrow_mut();
         match lz4_flex::block::decompress_into(&lz4_bytes[4..], &mut scratch[..expected]) {
-            Ok(written) if written == expected => conc_bank_has_nonzero_pigment(&scratch[..expected]),
+            Ok(written) if written == expected => {
+                conc_bank_has_nonzero_pigment(&scratch[..expected])
+            }
             _ => false,
         }
     })
@@ -754,7 +756,7 @@ mod tests {
         };
 
         let zero_lz4 = zero_conc_bank_lz4();
-        assert!(!conc_bank_lz4_has_nonzero_pigment(&zero_lz4, &zero_lz4));
+        assert!(!conc_bank_lz4_has_nonzero_pigment(zero_lz4, zero_lz4));
 
         // All signed negative zero (-0.0 = 0x8000 in f16) must still report zero pigment.
         let mut neg_zero = vec![0u8; CONC_BANK_TILE_BYTES as usize];
@@ -763,13 +765,13 @@ mod tests {
         }
         assert!(!conc_bank_has_nonzero_pigment(&neg_zero));
         let neg_zero_lz4 = lz4_flex::compress_prepend_size(&neg_zero);
-        assert!(!conc_bank_lz4_has_nonzero_pigment(&neg_zero_lz4, &zero_lz4));
+        assert!(!conc_bank_lz4_has_nonzero_pigment(&neg_zero_lz4, zero_lz4));
 
         // A single non-zero f16 pixel (0.25 = 0x3400) must be detected.
         let mut with_pigment = vec![0u8; CONC_BANK_TILE_BYTES as usize];
         with_pigment[1024..1026].copy_from_slice(&0x3400u16.to_le_bytes());
         assert!(conc_bank_has_nonzero_pigment(&with_pigment));
         let pigment_lz4 = lz4_flex::compress_prepend_size(&with_pigment);
-        assert!(conc_bank_lz4_has_nonzero_pigment(&pigment_lz4, &zero_lz4));
+        assert!(conc_bank_lz4_has_nonzero_pigment(&pigment_lz4, zero_lz4));
     }
 }

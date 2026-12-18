@@ -258,7 +258,8 @@ impl WatercolorEngine {
     pub(crate) fn composite_active_dirty_internal(&mut self, force_mipmaps: bool) {
         let has_dirty = self.active_layer().medium.tile_pool().has_dirty_tiles();
         let eff_scale = self.current_effective_scale();
-        let wants_mips = (force_mipmaps || eff_scale < 0.88) && (has_dirty || self.compositor.is_mipmaps_dirty());
+        let wants_mips = (force_mipmaps || eff_scale < 0.88)
+            && (has_dirty || self.compositor.is_mipmaps_dirty());
         if !has_dirty && !wants_mips {
             return;
         }
@@ -414,11 +415,11 @@ impl WatercolorEngine {
                     };
                     if !active_to_capture.is_empty() {
                         let enc = encoder.get_or_insert_with(|| {
-                            self.gpu
-                                .device
-                                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            self.gpu.device.create_command_encoder(
+                                &wgpu::CommandEncoderDescriptor {
                                     label: Some("watercolor_frame_encoder"),
-                                })
+                                },
+                            )
                         });
                         self.encode_before_tiles_for_active_stroke(enc, &active_to_capture);
                     }
@@ -560,11 +561,9 @@ impl WatercolorEngine {
                     })
             });
             let mip_ts = self.gpu.timestamp_query_ref(2, 3);
-            mip_updated = self.compositor.ensure_mipmaps_fresh_with_timestamps(
-                &self.gpu.queue,
-                enc,
-                mip_ts,
-            );
+            mip_updated =
+                self.compositor
+                    .ensure_mipmaps_fresh_with_timestamps(&self.gpu.queue, enc, mip_ts);
             if mip_updated && profiling_active {
                 ts_mask |= TS_MASK_MIPMAP;
             }

@@ -582,10 +582,12 @@ impl ProceduralColdPressSupport {
                     let u_felt = u + profile.warp_felt * wu_s;
                     let v_felt = v + profile.warp_felt * wv_s;
 
-                    let hills = 0.44 * macro_grid.sample_unit_cached(u_hills, v_hills, &mut c_macro)
+                    let hills = 0.44
+                        * macro_grid.sample_unit_cached(u_hills, v_hills, &mut c_macro)
                         + 0.36 * tooth_grid.sample_unit_cached(u_hills, v_hills, &mut c_tooth)
                         + 0.20 * med_grid.sample_unit_cached(u_hills, v_hills, &mut c_med);
-                    let felt = 0.65 * felt_coarse.sample_dimple_cached(u_felt, v_felt, &mut c_felt_c)
+                    let felt = 0.65
+                        * felt_coarse.sample_dimple_cached(u_felt, v_felt, &mut c_felt_c)
                         + 0.35 * felt_fine.sample_dimple_cached(u_felt, v_felt, &mut c_felt_f);
                     let micro = 0.58 * fine_grid.sample_unit_cached(u, v, &mut c_fine)
                         + 0.42 * micro_grid.sample_unit_cached(u, v, &mut c_micro);
@@ -729,15 +731,24 @@ impl ProceduralColdPressSupport {
                                 let hills = 0.44
                                     * macro_ref.sample_unit_cached(u_hills, v_hills, &mut c_macro)
                                     + 0.36
-                                        * tooth_ref
-                                            .sample_unit_cached(u_hills, v_hills, &mut c_tooth)
+                                        * tooth_ref.sample_unit_cached(
+                                            u_hills,
+                                            v_hills,
+                                            &mut c_tooth,
+                                        )
                                     + 0.20
                                         * med_ref.sample_unit_cached(u_hills, v_hills, &mut c_med);
-                                let felt = 0.65
-                                    * felt_c_ref.sample_dimple_cached(u_felt, v_felt, &mut c_felt_c)
-                                    + 0.35
-                                        * felt_f_ref
-                                            .sample_dimple_cached(u_felt, v_felt, &mut c_felt_f);
+                                let felt =
+                                    0.65 * felt_c_ref.sample_dimple_cached(
+                                        u_felt,
+                                        v_felt,
+                                        &mut c_felt_c,
+                                    ) + 0.35
+                                        * felt_f_ref.sample_dimple_cached(
+                                            u_felt,
+                                            v_felt,
+                                            &mut c_felt_f,
+                                        );
                                 let micro = 0.58 * fine_ref.sample_unit_cached(u, v, &mut c_fine)
                                     + 0.42 * micro_ref.sample_unit_cached(u, v, &mut c_micro);
                                 micro_chunk[idx] = micro;

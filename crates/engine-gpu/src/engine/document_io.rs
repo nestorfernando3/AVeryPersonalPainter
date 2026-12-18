@@ -437,8 +437,8 @@ impl WatercolorEngine {
                 let chunk_size = work.len().div_ceil(threads);
                 let active_wet_ref = &active_wet_tiles;
                 let zero_ref = zero_bank_lz4;
-                let layer_pigment_tiles: HashSet<u32> =
-                    std::thread::scope(|scope| -> Result<HashSet<u32>, EngineError> {
+                let layer_pigment_tiles: HashSet<u32> = std::thread::scope(
+                    |scope| -> Result<HashSet<u32>, EngineError> {
                         let handles: Vec<_> = work
                             .chunks(chunk_size)
                             .map(|chunk| {
@@ -501,7 +501,8 @@ impl WatercolorEngine {
                             merged.extend(hits);
                         }
                         Ok(merged)
-                    })?;
+                    },
+                )?;
 
                 if !layer_pigment_tiles.is_empty() {
                     restored_wet_pigment_tiles.insert(la.info.id, layer_pigment_tiles);
@@ -824,7 +825,12 @@ impl WatercolorEngine {
         for i in 0..layer_count {
             let (name, id, opacity, blend_mode) = {
                 let layer = &self.layers[i];
-                (layer.name.clone(), layer.id, layer.opacity, layer.blend_mode)
+                (
+                    layer.name.clone(),
+                    layer.id,
+                    layer.opacity,
+                    layer.blend_mode,
+                )
             };
             let visible = original_visibility.get(i).copied().unwrap_or(true);
             let src = format!("data/layer_{i:03}_{id}.png");

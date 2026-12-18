@@ -1308,8 +1308,13 @@ pub fn export_rgba16f_p3_image(
     padded_bytes_per_row: u32,
     format: ExportFormat,
 ) -> Result<(), EngineError> {
-    let prepared =
-        prepare_rgba16f_p3_export(width, height, mapped_f16_bytes, padded_bytes_per_row, format)?;
+    let prepared = prepare_rgba16f_p3_export(
+        width,
+        height,
+        mapped_f16_bytes,
+        padded_bytes_per_row,
+        format,
+    )?;
     finish_rgba16f_p3_export(path, prepared)
 }
 

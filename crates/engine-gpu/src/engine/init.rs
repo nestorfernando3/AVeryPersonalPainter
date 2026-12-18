@@ -481,7 +481,8 @@ impl WatercolorEngine {
                 Some((prev_kind, at))
                     if prev_kind == kind
                         && now.duration_since(at) <= crate::engine::layers::LAYER_PROPS_COALESCE_WINDOW
-            ) && self.undo_history.peek_undo_label() == Some(SUPPORT_WARMTH_UNDO_LABEL)
+            ) && self.undo_history.peek_undo_label()
+                == Some(SUPPORT_WARMTH_UNDO_LABEL)
                 && self.undo_history.redo_is_empty();
             if !(coalesce && self.undo_history.amend_top_after_meta(after_meta.clone())) {
                 self.undo_history.push(UndoDelta {

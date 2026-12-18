@@ -590,16 +590,17 @@ impl GpuContext {
             .map(|p| (&p.query_set, start, end))
     }
 
-    pub(crate) fn sim_timestamp_queries(&self) -> Option<engine_media::SimPassTimestampQueries<'_>> {
-        self.profiler
-            .as_ref()
-            .filter(|p| p.enabled)
-            .map(|p| engine_media::SimPassTimestampQueries {
+    pub(crate) fn sim_timestamp_queries(
+        &self,
+    ) -> Option<engine_media::SimPassTimestampQueries<'_>> {
+        self.profiler.as_ref().filter(|p| p.enabled).map(|p| {
+            engine_media::SimPassTimestampQueries {
                 query_set: &p.query_set,
                 fluid_half: (8, 9),
                 fluid_full: (10, 11),
                 pigment: (12, 13),
-            })
+            }
+        })
     }
 
     pub(crate) fn encode_timestamp_resolve(
