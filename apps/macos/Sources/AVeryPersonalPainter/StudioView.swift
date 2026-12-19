@@ -168,7 +168,7 @@ struct StudioView: View {
 
                 if model.isWelcomeVisible && !model.isFocusMode {
                     WelcomeTipsView(model: model)
-                        .transition(.opacity.combined(with: .scale(scale: 0.98)))
+                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.98)))
                 }
 
                 LiquidGlassWindowBezel()

@@ -59,6 +59,22 @@ where
     }
 }
 
+pub(crate) fn parse_custom_canvas_dims(
+    fn_name: &str,
+    width: u32,
+    height: u32,
+) -> Option<(u32, u32)> {
+    match engine_core::validate_custom_canvas_dimensions(width, height) {
+        Ok(dims) => Some(dims),
+        Err(err) => {
+            let msg = format!("{fn_name}: invalid custom dimensions {width}x{height} ({err})");
+            log::warn!("{msg}");
+            set_last_error(AvppStatus::InvalidArgument, msg);
+            None
+        }
+    }
+}
+
 // ---- Checked TryFrom + exhaustive bidirectional enum conversions ----
 
 impl TryFrom<u8> for AvppStrokePhase {
@@ -381,6 +397,7 @@ impl From<CanvasSizePreset> for AvppCanvasPreset {
             CanvasSizePreset::Canvas3x2Landscape => Self::Canvas3x2Landscape,
             CanvasSizePreset::CanvasA4Portrait300 => Self::CanvasA4Portrait300,
             CanvasSizePreset::CanvasA4Landscape300 => Self::CanvasA4Landscape300,
+            CanvasSizePreset::Custom { .. } => Self::Canvas2K,
         }
     }
 }
@@ -806,7 +823,8 @@ impl From<LayerInfo> for AvppLayerInfoC {
             has_paint: info.has_paint,
             valid: true,
             blend_mode: info.blend_mode as u8,
-            _pad: [0; 2],
+            has_mask: info.has_mask,
+            _pad: [0; 1],
             name: write_utf8_fixed(&info.name),
         }
     }

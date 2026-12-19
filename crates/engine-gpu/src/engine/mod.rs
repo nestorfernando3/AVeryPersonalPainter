@@ -40,6 +40,7 @@ pub(crate) struct PagedLayerArchive {
     pub(crate) optical_descriptor: OpticalDescriptor,
     pub(crate) has_graphite: bool,
     pub(crate) has_paint: bool,
+    pub(crate) has_mask: bool,
     pub(crate) has_bank3_wet_or_settled: bool,
     pub(crate) compressed_bytes: u64,
 }
@@ -61,15 +62,22 @@ pub(crate) struct LayerState {
 
 impl LayerState {
     pub(crate) fn info(&self) -> LayerInfo {
-        let (wet_state, has_graphite, has_paint) = if let Some(paged) = self.paged_out.as_ref() {
-            (paged.wet_state, paged.has_graphite, paged.has_paint)
-        } else {
-            (
-                self.medium.wet_state(),
-                self.medium.tile_pool().has_any_graphite(),
-                self.medium.tile_pool().has_any_paint(),
-            )
-        };
+        let (wet_state, has_graphite, has_paint, has_mask) =
+            if let Some(paged) = self.paged_out.as_ref() {
+                (
+                    paged.wet_state,
+                    paged.has_graphite,
+                    paged.has_paint,
+                    paged.has_mask,
+                )
+            } else {
+                (
+                    self.medium.wet_state(),
+                    self.medium.tile_pool().has_any_graphite(),
+                    self.medium.tile_pool().has_any_paint(),
+                    self.medium.tile_pool().has_any_mask(),
+                )
+            };
         LayerInfo {
             id: self.id,
             name: self.name.clone(),
@@ -80,6 +88,7 @@ impl LayerState {
             wet_state,
             has_graphite,
             has_paint,
+            has_mask,
         }
     }
 

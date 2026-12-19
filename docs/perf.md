@@ -2,8 +2,8 @@
 
 Este documento establece la metodología reproducible y los resultados verificados del motor **Rust + `wgpu` (Metal)** mediante dos binarios versionados en `crates/engine-gpu/examples/` y la suite de memoria/rendimiento en `crates/engine-gpu/tests/vram_and_perf.rs`:
 
-- [`crates/engine-gpu/examples/perf_bench.rs`](../crates/engine-gpu/examples/perf_bench.rs): tubería central (*síntesis de papel*, arranque 2K en frío/caliente, ingesta de trazo + simulación 2K, 30 pasos de simulación + composición, pintura 4K alejada con *mipmaps* incrementales, secado instantáneo 4K 100 % húmedo, `.avpp` 4K guardar/abrir y exportaciones 4K PNG 8/16-bit Display P3 y JPEG sRGB).
-- [`crates/engine-gpu/examples/round2_bench.rs`](../crates/engine-gpu/examples/round2_bench.rs): interacciones y ergonomía (arranque 4K, calidez del papel 20× in-place, cambio de soporte en frío vs caché, redimensión headless 4K, ruta rápida CoW de medios secos 60 f + deshacer/rehacer verificado, 18 tarjetas Retina `420×96`, mesa de mezcla de porcelana `672×672` y línea base 2K `.avpp`/PNG).
+- [`crates/engine-gpu/examples/perf_bench.rs`](../crates/engine-gpu/examples/perf_bench.rs): tubería central (*síntesis de papel*, arranque 2K en frío/caliente, ingesta de trazo + simulación 2K, 30 pasos de simulación + composición, pintura 4K alejada con *mipmaps* incrementales, secado instantáneo 4K 100 % húmedo, `.avpp` 4K guardar/abrir, exportaciones 4K PNG 8/16-bit Display P3, JPEG sRGB, OpenRaster `.ora` de 3 capas y *time-lapse* de 12 fotogramas `1920×1920`).
+- [`crates/engine-gpu/examples/round2_bench.rs`](../crates/engine-gpu/examples/round2_bench.rs): interacciones y ergonomía (arranque 4K, calidez del papel 20× in-place, cambio de soporte en frío vs caché, redimensión headless 4K, ruta rápida CoW de medios secos 60 f + deshacer/rehacer verificado, **20** tarjetas Retina `420×96`, mesa de mezcla de porcelana `672×672` y línea base 2K `.avpp`/PNG).
 - [`crates/engine-gpu/tests/vram_and_perf.rs`](../crates/engine-gpu/tests/vram_and_perf.rs): verificación determinista de VRAM dispersa 4K (`below_cache` / `above_cache`), paginación LRU/LZ4 de capas inactivas, techo de capas consciente de memoria, filtro GPU de huellas de *tiles* sucios e *indirect dispatch*, anillo asíncrono de deshacer al levantar el lápiz y consultas opcionales `TIMESTAMP_QUERY`.
 
 Ambos binarios imprimen una tabla legible para humanos y un informe **JSON estructurado**, y aceptan `--json-out <RUTA>` y `--json-only` para seguimiento automatizado en CI (job no bloqueante `benchmarks` en [`.github/workflows/ci.yml`](../.github/workflows/ci.yml)).
@@ -16,7 +16,7 @@ Ambos binarios imprimen una tabla legible para humanos y un informe **JSON estru
 # Benchmark principal (2K + 4K: trazo, simulación, composición, dry_instantly, .avpp y exportación)
 RUSTUP_TOOLCHAIN=stable cargo run --release --locked -p engine-gpu --example perf_bench
 
-# Benchmark interactivo Ronda 2 (calidez, caché de soporte, medios secos, 18 vistas previas, porcelana)
+# Benchmark interactivo Ronda 2 (calidez, caché de soporte, medios secos, 20 vistas previas, porcelana)
 RUSTUP_TOOLCHAIN=stable cargo run --release --locked -p engine-gpu --example round2_bench
 
 # Verificación de presupuesto VRAM 4K disperso y paginación LRU/LZ4 con impresión de telemetría
@@ -143,4 +143,54 @@ Medición en reposo sobre el mismo Apple M4 Pro (24 GB, macOS `aarch64`, `rustc 
 | `export_4k_png16_display_p3` | `4096×4096` | 1 | 167.01 | **167.01** | `73.93 MiB` | PNG 16-bit Display P3 + ICC paralelo |
 | `export_4k_jpeg_srgb` | `4096×4096` | 1 | 123.19 | **123.19** | `2.13 MiB` | JPEG sRGB perceptual OKLCh (calidad 95) |
 
-> **Lectura directa para la siguiente fase (Nivel 4 · Rendimiento):** tras añadir el canal de máscara (`ADR-0009`) y el relieve calibrado (`BL-017`), `sim_and_composite_2k_30steps` se sitúa en **`12,12 ms`/paso** (`198` *tiles* activos) y `dry_instantly_4k_full_wet` en **`3.217,5 ms`**, lo que confirma la alta rentabilidad de los hallazgos abiertos `BL-001a` (eliminar ~284 KiB/tile/paso redundantes en `fluid_half.wgsl`, atajo `has_mask` cuando no hay reserva y guardia temprana multibanco), `BL-001b` (`TIMESTAMP_QUERY` por pase) y `BL-020` (capturas CoW paralelas in-place y carga `.avpp` directa a `PagedLayerArchive`).
+> **Lectura histórica (`12cb06a`, 2026-12-13):** estos tres frentes (`BL-001a`, `BL-001b`, `BL-020`) junto con `BL-021`, `BL-019` y la ronda de pulido ya fueron ejecutados y superados; consulta las mediciones actuales verificadas justo debajo.
+
+---
+
+## Medición actual verificada · Olas 1–2, `BL-019`, `BL-021` y ronda de pulido (`c6abbf1`, 2026-12-19)
+
+Medición limpia en reposo sobre **Apple M4 Pro** (24 GB, macOS `aarch64`, perfil `--release`) con `cargo run --release --locked -p engine-gpu --example perf_bench` y `round2_bench`:
+
+### Comparativa `perf_bench`: Ciclo 3 (`12cb06a`) → Estado actual (`c6abbf1`)
+
+| Benchmark | Lienzo | Iters | Antes (`12cb06a` · ms) | Actual (`c6abbf1` · ms) | Media / iter (ms) | Salida / Memoria (`c6abbf1`) | Variación |
+| --- | --- | ---: | ---: | ---: | ---: | --- | --- |
+| `cpu_paper_synthesis_1024` | `1024×1024` | 3 | 58,81 | **50,58** | **16,86** | — | −14,0 % |
+| `startup_2k_headless_cold` | `2048×2048` | 1 | 1.480,06 | **656,21** | **656,21** | `47,12 MiB` VRAM | −55,7 % · −48,7 % VRAM |
+| `startup_2k_headless_warm` | `2048×2048` | 1 | 71,43 | **43,88** | **43,88** | `47,12 MiB` VRAM | −38,6 % · −48,7 % VRAM |
+| `stroke_ingest_and_sim_2k_60f` | `2048×2048` | 60 | 227,91 | **51,37** | **0,86** | `335` tiles · `378,26 MiB` VRAM | **4,4× más rápido** |
+| `sim_and_composite_2k_30steps` | `2048×2048` | 30 | 363,52 | **140,56** | **4,69** | `219` tiles · `378,26 MiB` VRAM | **2,6× más rápido** (`< 8,3 ms`) |
+| `paint_4k_zoomed_out_30f` | `4096×4096` | 30 | 34,23 | **24,15** | **0,81** | `256` tiles · `322,81 MiB` VRAM | **−29,4 %** |
+| `sim_4k_full_wet_120f` | `4096×4096` | 120 | 3.621,39 | **1.260,43** | **10,50** | `4096` tiles · `829,74 MiB` VRAM | **2,9× más rápido** (`p50 20,58 / p95 21,86 ms`) |
+| `dry_instantly_4k_full_wet` | `4096×4096` | 1 | 3.217,50 | **958,75** | **958,75** | `4096 → 0` tiles · `381,74 MiB` VRAM | **3,4× más rápido** · −65,0 % VRAM |
+| `avpp_save_4k` | `4096×4096` | 1 | 122,21 | **30,46** | **30,46** | `19,06 MiB` | **4,0× más rápido** |
+| `avpp_load_4k` | `4096×4096` | 1 | 331,10 | **42,05** | **42,05** | `19,06 MiB` · `329,74 MiB` VRAM | **7,9× más rápido** · −66,0 % VRAM |
+| `export_4k_png8_display_p3` | `4096×4096` | 1 | 114,17 | **64,52** | **64,52** | `19,27 MiB` | **−43,5 %** |
+| `export_4k_png16_display_p3` | `4096×4096` | 1 | 167,01 | **123,76** | **123,76** | `73,93 MiB` | **−25,9 %** |
+| `export_4k_jpeg_srgb` | `4096×4096` | 1 | 123,19 | **112,07** | **112,07** | `2,14 MiB` | **−9,0 %** |
+| `export_4k_openraster_3layers` *(BL-021)* | `4096×4096` | 1 | — | **674,75** | **674,75** | `158,65 MiB` | 3 capas 4K en $O(N)$ (`0` px recortados) |
+| `export_timelapse_frames_12f` *(BL-021)* | `4096×4096` | 12 | — | **295,77** | **24,65** | `65,46 MiB` (12 PNG `1920²`) | Sin `fsync` por fotograma |
+
+### Desglose real de pases GPU (`GpuPassTimings` vía `TIMESTAMP_QUERY`, promedio de 6 muestras)
+
+| Escenario | `fluid_half` | `fluid_full` | `pigment` | `filter_dirty` | `composite` | `total_gpu_ms` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `sim_and_composite_2k_30steps` (`2048×2048`, `219` tiles) | `0,290 ms` | `0,393 ms` | `0,741 ms` | `0,092 ms` | `0,490 ms` | **`2,006 ms`** |
+| `sim_4k_full_wet_120f` (`4096×4096`, `4096` tiles, `30 Hz`) | `5,428 ms` | `8,413 ms` | `0,858 ms` | `0,760 ms` | `4,197 ms` | **`19,656 ms`** |
+
+### Medición `round2_bench` (`c6abbf1`, 2026-12-19)
+
+| Benchmark | Lienzo | Iters | Total (ms) | Media / iter (ms) | Salida / Memoria | Notas |
+| --- | --- | ---: | ---: | ---: | --- | --- |
+| `startup_4k_headless` | `4096×4096` | 1 | **64,02** | **64,02** | — | `WatercolorEngine::new_headless` (`Canvas4K`) |
+| `paper_warmth_slider_20x_4k` | `4096×4096` | 20 | **12,32** | **0,62** | — | Actualización in-place + render |
+| `support_swap_cold_3x_4k` | `4096×4096` | 3 | **72,62** | **24,21** | — | Primera síntesis + subida GPU |
+| `support_swap_cached_4x_4k` | `4096×4096` | 4 | **0,63** | **0,16** | — | Cambio de soporte en caché GPU |
+| `resize_surface_4x_4k` | `4096×4096` | 4 | **0,000** | **0,000** | — | `resize_surface` headless |
+| `dry_media_graphite_60f_2k` | `2048×2048` | 60 | **21,54** | **0,36** | `0,66 MiB` undo RAM | Ruta rápida CoW `Graphite` |
+| `dry_media_undo_redo_2k` | `2048×2048` | 8 | **8,32** | **1,04** | `0,49 MiB` undo RAM | 4× `undo()` + 4× `redo()` |
+| `brush_previews_20_retina` | `420×96` | 20 | **114,89** | **5,74** | `3,08 MiB` | Todos los **20** útiles `ToolKind::ALL` |
+| `mixing_tray_mix_and_render_20f` | `672×672` | 20 | **14,81** | **0,74** | `1,72 MiB` | Porcelana `672×672` (`2,1×` más rápido) |
+| `avpp_save_2k` | `2048×2048` | 1 | **17,50** | **17,50** | `4,48 MiB` | Guardado `.avpp` 2K atómico |
+| `avpp_load_2k` | `2048×2048` | 1 | **11,79** | **11,79** | `4,48 MiB` | Carga `.avpp` 2K paralela |
+| `export_2k_png8_display_p3` | `2048×2048` | 1 | **26,18** | **26,18** | `5,75 MiB` | PNG 8-bit Display P3 + ICC |

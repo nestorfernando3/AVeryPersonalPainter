@@ -285,6 +285,13 @@ struct LayersPopoverView: View {
                                 .foregroundStyle(rowSecondary)
                                 .help(StudioL10n.string("Contiene grafito seco"))
                         }
+
+                        if layer.hasMask {
+                            Image(systemName: "drop.halffull")
+                                .font(LiquidGlassTokens.Typography.nano)
+                                .foregroundStyle(LiquidGlassTokens.Palette.studioGold(for: colorScheme, contrast: colorSchemeContrast))
+                                .help(StudioL10n.string("Contiene reserva de enmascarado"))
+                        }
                     }
                 }
 
@@ -295,13 +302,12 @@ struct LayersPopoverView: View {
                     }
                     Text(verbatim: "\(opacityPct)%")
                         .font(LiquidGlassTokens.Typography.monoMicro)
+                        .monospacedDigit()
                         .foregroundStyle(rowSecondary)
                 }
             }
             .accessibilityElement(children: model.renamingLayerID == layer.id ? .contain : .combine)
-            .accessibilityLabel(
-                StudioL10n.string("Capa \(layer.name), \(layer.wetStatus.layerBadgeLabel), opacidad \(opacityPct)%")
-            )
+            .accessibilityLabel(layerRowAccessibilityLabel(layer, opacityPct: opacityPct))
             .accessibilityAddTraits(
                 model.renamingLayerID == layer.id
                     ? []
@@ -390,6 +396,19 @@ struct LayersPopoverView: View {
                 model.renamingLayerID = layer.id
             }
         }
+    }
+
+    private func layerRowAccessibilityLabel(_ layer: LayerItem, opacityPct: Int) -> String {
+        var parts = [
+            StudioL10n.string("Capa \(layer.name), \(layer.wetStatus.layerBadgeLabel), opacidad \(opacityPct)%")
+        ]
+        if layer.hasGraphite {
+            parts.append(StudioL10n.string("con grafito"))
+        }
+        if layer.hasMask {
+            parts.append(StudioL10n.string("con reserva"))
+        }
+        return parts.joined(separator: ", ")
     }
 
     private func blendModeRowBadge(_ layer: LayerItem) -> some View {
@@ -512,14 +531,14 @@ struct LayersPopoverView: View {
 
 // MARK: - Sculpted Liquid Glass Layer Row & Hover-Polished Controls
 
-private struct LayerRowGlassModifier: ViewModifier {
+fileprivate struct LayerRowGlassModifier: ViewModifier {
     let isActive: Bool
     let accent: Color
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var _isHovered = SwiftUI.State<Bool>(initialValue: false)
+    fileprivate var _isHovered = SwiftUI.State<Bool>(initialValue: false)
     private var isHovered: Bool {
         get { _isHovered.wrappedValue }
         nonmutating set { _isHovered.wrappedValue = newValue }
@@ -578,14 +597,14 @@ private struct LayerRowGlassModifier: ViewModifier {
     }
 }
 
-private struct LayerNewPillButton: View {
+fileprivate struct LayerNewPillButton: View {
     let accent: Color
     let action: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var _isHovered = SwiftUI.State<Bool>(initialValue: false)
+    fileprivate var _isHovered = SwiftUI.State<Bool>(initialValue: false)
     private var isHovered: Bool {
         get { _isHovered.wrappedValue }
         nonmutating set { _isHovered.wrappedValue = newValue }
@@ -642,7 +661,7 @@ private struct LayerNewPillButton: View {
     }
 }
 
-private struct LayerCompactIconButton: View {
+fileprivate struct LayerCompactIconButton: View {
     let systemImage: String
     let helpText: String
     let disabled: Bool
@@ -654,7 +673,7 @@ private struct LayerCompactIconButton: View {
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var _isHovered = SwiftUI.State<Bool>(initialValue: false)
+    fileprivate var _isHovered = SwiftUI.State<Bool>(initialValue: false)
     private var isHovered: Bool {
         get { _isHovered.wrappedValue }
         nonmutating set { _isHovered.wrappedValue = newValue }
@@ -708,7 +727,7 @@ private struct LayerCompactIconButton: View {
     }
 }
 
-private struct LayerPhysicalActionButton: View {
+fileprivate struct LayerPhysicalActionButton: View {
     let title: String
     let symbol: String
     let iconTint: Color?
@@ -718,7 +737,7 @@ private struct LayerPhysicalActionButton: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var _isHovered = SwiftUI.State<Bool>(initialValue: false)
+    fileprivate var _isHovered = SwiftUI.State<Bool>(initialValue: false)
     private var isHovered: Bool {
         get { _isHovered.wrappedValue }
         nonmutating set { _isHovered.wrappedValue = newValue }

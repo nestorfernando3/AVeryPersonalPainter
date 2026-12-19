@@ -341,13 +341,24 @@ impl GpuContext {
     ) -> Result<Self, EngineError> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
 
-        let surface = if let Some(layer_ptr) = metal_layer_ptr {
-            // SAFETY: Caller guarantees `layer_ptr` is a live `CAMetalLayer` pointer outliving `GpuContext`.
-            let s = unsafe {
-                instance
-                    .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::CoreAnimationLayer(layer_ptr))
-            }?;
-            Some(s)
+        let surface: Option<wgpu::Surface<'static>> = if let Some(layer_ptr) = metal_layer_ptr {
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            {
+                // SAFETY: Caller guarantees `layer_ptr` is a live `CAMetalLayer` pointer outliving `GpuContext`.
+                let s = unsafe {
+                    instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::CoreAnimationLayer(
+                        layer_ptr,
+                    ))
+                }?;
+                Some(s)
+            }
+            #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+            {
+                let _ = layer_ptr;
+                return Err(EngineError::Io(
+                    "CoreAnimationLayer surface is only supported on macOS/iOS".to_string(),
+                ));
+            }
         } else {
             None
         };
@@ -413,7 +424,10 @@ impl GpuContext {
                                 | wgpu::TextureFormat::Rgba8UnormSrgb
                         )
                     })
-                    .unwrap_or(caps.formats[0])
+                    .or_else(|| caps.formats.first().copied())
+                    .ok_or_else(|| {
+                        EngineError::Io("surface reported no supported texture formats".to_string())
+                    })?
             };
             let color_space = if caps
                 .color_spaces(format)
@@ -446,7 +460,10 @@ impl GpuContext {
             let present_mode = if caps.present_modes.contains(&wgpu::PresentMode::Fifo) {
                 wgpu::PresentMode::Fifo
             } else {
-                caps.present_modes[0]
+                caps.present_modes
+                    .first()
+                    .copied()
+                    .unwrap_or(wgpu::PresentMode::Fifo)
             };
             let surf_cfg = wgpu::SurfaceConfiguration {
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,

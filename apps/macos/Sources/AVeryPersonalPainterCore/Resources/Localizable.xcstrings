@@ -120,6 +120,23 @@
         }
       }
     },
+    "%lld / 4096 teselas": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld / 4096 tiles"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld / 4096 teselas"
+          }
+        }
+      }
+    },
     "%lld capas sobre soporte compartido": {
       "extractionState": "manual",
       "localizations": {
@@ -885,6 +902,23 @@
         }
       }
     },
+    "Activado": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "On"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Activado"
+          }
+        }
+      }
+    },
     "Acuarela": {
       "extractionState": "manual",
       "localizations": {
@@ -1055,6 +1089,23 @@
         }
       }
     },
+    "Ajuste 64 px: %lld × %lld px": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "64 px snap: %lld × %lld px"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ajuste 64 px: %lld × %lld px"
+          }
+        }
+      }
+    },
     "Alejar": {
       "extractionState": "manual",
       "localizations": {
@@ -1174,6 +1225,40 @@
         }
       }
     },
+    "Alto (px)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Height (px)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alto (px)"
+          }
+        }
+      }
+    },
+    "Alto personalizado en píxeles": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Custom height in pixels"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alto personalizado en píxeles"
+          }
+        }
+      }
+    },
     "Amarillo I.": {
       "extractionState": "manual",
       "localizations": {
@@ -1187,6 +1272,57 @@
           "stringUnit": {
             "state": "translated",
             "value": "Amarillo I."
+          }
+        }
+      }
+    },
+    "Ancho (px)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Width (px)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ancho (px)"
+          }
+        }
+      }
+    },
+    "Ancho personalizado en píxeles": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Custom width in pixels"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ancho personalizado en píxeles"
+          }
+        }
+      }
+    },
+    "Aplicar formato": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apply Format"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aplicar formato"
           }
         }
       }
@@ -2806,6 +2942,23 @@
         }
       }
     },
+    "Contiene reserva de enmascarado": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Contains masking fluid reserve"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Contiene reserva de enmascarado"
+          }
+        }
+      }
+    },
     "Contorno del útil": {
       "extractionState": "manual",
       "localizations": {
@@ -3316,6 +3469,23 @@
         }
       }
     },
+    "Desactivado": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Off"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desactivado"
+          }
+        }
+      }
+    },
     "Desactivado para el útil actual": {
       "extractionState": "manual",
       "localizations": {
@@ -3703,6 +3873,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Dilución de pigmento"
+          }
+        }
+      }
+    },
+    "Dimensiones de pliego personalizadas no válidas (%lld×%lld px · máximo 4096 teselas de 64 px).": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid custom canvas dimensions (%lld×%lld px · maximum 4096 64-px tiles)."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dimensiones de pliego personalizadas no válidas (%lld×%lld px · máximo 4096 teselas de 64 px)."
           }
         }
       }
@@ -7056,6 +7243,23 @@
         }
       }
     },
+    "Intercambiar ancho y alto": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Swap width and height"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Intercambiar ancho y alto"
+          }
+        }
+      }
+    },
     "Izquierda: color muestreado de la imagen · Derecha: mezcla física real de pigmentos": {
       "extractionState": "manual",
       "localizations": {
@@ -8059,6 +8263,23 @@
         }
       }
     },
+    "Modo de degradado: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gradient mode: %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modo de degradado: %@"
+          }
+        }
+      }
+    },
     "Modo de fusión óptica Kubelka-Munk para la capa activa": {
       "extractionState": "manual",
       "localizations": {
@@ -8667,6 +8888,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Mío 2"
+          }
+        }
+      }
+    },
+    "Múltiplo de 64 px (512–8192 px)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "64 px multiple (512–8192 px)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Múltiplo de 64 px (512–8192 px)"
           }
         }
       }
@@ -9742,6 +9980,57 @@
         }
       }
     },
+    "Personalizado": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Custom"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Personalizado"
+          }
+        }
+      }
+    },
+    "Personalizado, %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Custom, %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Personalizado, %@"
+          }
+        }
+      }
+    },
+    "Personalizado…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Custom…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Personalizado…"
+          }
+        }
+      }
+    },
     "Piel": {
       "extractionState": "manual",
       "localizations": {
@@ -10388,6 +10677,23 @@
         }
       }
     },
+    "Pulsa para cambiar el modo del degradado central": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Press to cycle the center gradient mode"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pulsa para cambiar el modo del degradado central"
+          }
+        }
+      }
+    },
     "Pulsa para cargar esta mezcla guardada": {
       "extractionState": "manual",
       "localizations": {
@@ -11013,6 +11319,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Reserva"
+          }
+        }
+      }
+    },
+    "Reserva · %lld": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Masking · %lld"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reserva · %lld"
           }
         }
       }
@@ -12071,6 +12394,23 @@
         }
       }
     },
+    "Sombra": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Umber"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sombra"
+          }
+        }
+      }
+    },
     "Sombra T.": {
       "extractionState": "manual",
       "localizations": {
@@ -12972,6 +13312,23 @@
         }
       }
     },
+    "Usa valores entre 512 y 8192 px sin superar 4096 teselas de 64 px.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use values between 512 and 8192 px without exceeding 4096 64-px tiles."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usa valores entre 512 y 8192 px sin superar 4096 teselas de 64 px."
+          }
+        }
+      }
+    },
     "Vaciar pocillo": {
       "extractionState": "manual",
       "localizations": {
@@ -13533,6 +13890,40 @@
         }
       }
     },
+    "con grafito": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "with graphite"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "con grafito"
+          }
+        }
+      }
+    },
+    "con reserva": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "with masking"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "con reserva"
+          }
+        }
+      }
+    },
     "¿Cambiar el formato del pliego?": {
       "extractionState": "manual",
       "localizations": {
@@ -13750,23 +14141,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "⌥ + Clic / Clic der."
-          }
-        }
-      }
-    },
-    "Sombra": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Umber"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sombra"
           }
         }
       }

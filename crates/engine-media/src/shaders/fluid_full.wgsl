@@ -638,17 +638,24 @@ fn fluid_full_step(
 
             // Smooth PDE harmonic vapor boundary layer (`evap_edge`), rate-independent in `dt`:
             // Exact 1.0 along dry-air perimeter, diffusing isotropically ~14 px inward with ZERO radial streaks!
+            // Unallocated tile boundaries reflect `.z` and `.w` (Neumann zero-flux); masking-fluid
+            // boundaries keep dry-air values (`flow_wall_*` only) so edges darken cleanly against reserve.
             let nb_l_z = select(l.z, c.z, wall_l);
             let nb_r_z = select(r.z, c.z, wall_r);
             let nb_u_z = select(u.z, c.z, wall_u);
             let nb_d_z = select(d.z, c.z, wall_d);
+            let nb_l_w = select(l.w, c.w, wall_l);
+            let nb_r_w = select(r.w, c.w, wall_r);
+            let nb_u_w = select(u.w, c.w, wall_u);
+            let nb_d_w = select(d.w, c.w, wall_d);
             let min_nb_wet = min(min(nb_l_z, nb_r_z), min(nb_u_z, nb_d_z));
             let on_perimeter = clamp((0.18 - min_nb_wet) * 6.0, 0.0, 1.0) * smoothstep(0.04, 0.25, wet_m);
-            let evap_decay = exp(-2.324 * dt);
-            let evap_diffused = 0.25 * (l.w + r.w + u.w + d.w) * evap_decay;
-            let evap_target = clamp(max(on_perimeter, evap_diffused), 0.0, 1.0) * smoothstep(0.01, 0.12, wet_m);
             let evap_relax = 1.0 - exp(-14.9 * dt);
-            let evap_e = mix(c.w, evap_target, evap_relax);
+            let evap_nbr_avg = 0.25 * (nb_l_w + nb_r_w + nb_u_w + nb_d_w);
+            // Steady-state `(evap_nbr_avg - c.w) = 0.038 * c.w` is invariant to `dt` (`evap_relax` cancels),
+            // matching the `dt = 1/60 s` baseline (`alpha = 0.220`, `decay = exp(-2.324/60)`).
+            let evap_pde = clamp(c.w + evap_relax * ((evap_nbr_avg - c.w) - 0.038 * c.w), 0.0, 1.0);
+            let evap_e = max(evap_pde, on_perimeter) * smoothstep(0.01, 0.12, wet_m);
 
             // Agile continuous evaporation in true f32 precision (~14–22 s for a medium wash at 60 Hz,
             // paused in Paused mode, ~18x accelerated physical burst in InstantBurst mode).

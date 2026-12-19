@@ -27,7 +27,7 @@ pub enum AvppPointerKind {
     Trackpad = 3,
 }
 
-/// Tool kind enum for C ABI (all 18 curated physical studio instruments).
+/// Tool kind enum for C ABI (all 20 curated physical studio instruments).
 #[repr(u32)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum AvppToolKind {
@@ -310,7 +310,8 @@ pub struct AvppLayerInfoC {
     pub has_paint: bool,
     pub valid: bool,
     pub blend_mode: u8,
-    pub _pad: [u8; 2],
+    pub has_mask: bool,
+    pub _pad: [u8; 1],
     pub name: [u8; 64],
 }
 
@@ -329,7 +330,8 @@ impl Default for AvppLayerInfoC {
             has_paint: false,
             valid: false,
             blend_mode: LayerBlendMode::Normal as u8,
-            _pad: [0; 2],
+            has_mask: false,
+            _pad: [0; 1],
             name: [0; 64],
         }
     }

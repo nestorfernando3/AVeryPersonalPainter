@@ -196,8 +196,11 @@ const fn canvas_preset_dims_const(preset: engine_core::CanvasSizePreset) -> (u32
         engine_core::CanvasSizePreset::Canvas3x2Landscape => (3072, 2048),
         engine_core::CanvasSizePreset::CanvasA4Portrait300 => (2496, 3520),
         engine_core::CanvasSizePreset::CanvasA4Landscape300 => (3520, 2496),
+        engine_core::CanvasSizePreset::Custom { width, height } => (width, height),
     }
 }
+
+const _: () = assert!(MAX_DRY_RT_CAPACITY_TILES == engine_core::CUSTOM_CANVAS_MAX_TILES);
 
 const fn canvas_preset_tile_count_const(preset: engine_core::CanvasSizePreset) -> u32 {
     let (w, h) = canvas_preset_dims_const(preset);
@@ -506,20 +509,20 @@ impl SingleSlabPool {
         &mut self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
-    ) -> (u32, bool) {
+    ) -> Result<(u32, bool), String> {
         if let Some(slot) = self.free_list.pop() {
-            return (slot, false);
+            return Ok((slot, false));
         }
 
         let mut reallocated = false;
         if self.next_fresh >= self.capacity {
             let new_cap = (self.capacity.saturating_mul(2)).min(self.max_tiles);
-            assert!(
-                self.next_fresh < new_cap,
-                "tile pool '{}' exceeded max capacity {}",
-                self.label,
-                self.max_tiles
-            );
+            if self.next_fresh >= new_cap {
+                return Err(format!(
+                    "tile pool '{}' exceeded max capacity {}",
+                    self.label, self.max_tiles
+                ));
+            }
             let new_buf = Self::create_buffer(device, self.label, new_cap as u64 * self.tile_bytes);
             let copy_bytes = self.next_fresh as u64 * self.tile_bytes;
             if copy_bytes > 0 {
@@ -532,7 +535,7 @@ impl SingleSlabPool {
 
         let slot = self.next_fresh;
         self.next_fresh += 1;
-        (slot, reallocated)
+        Ok((slot, reallocated))
     }
 
     /// Pre-grow capacity in one allocation so batch restores never double repeatedly.
@@ -572,19 +575,19 @@ impl SingleSlabPool {
     }
 
     /// Allocate a tile slot, growing the GPU buffer if needed.
-    /// Returns `(slot_index, buffer_reallocated)`.
+    /// Returns `(slot_index, buffer_reallocated)` or `Err` on pool exhaustion.
     pub fn allocate(
         &mut self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
-    ) -> (u32, bool) {
-        let (slot, reallocated) = self.allocate_uninitialized(device, encoder);
+    ) -> Result<(u32, bool), String> {
+        let (slot, reallocated) = self.allocate_uninitialized(device, encoder)?;
         encoder.clear_buffer(
             &self.buffer,
             slot as u64 * self.tile_bytes,
             Some(self.tile_bytes),
         );
-        (slot, reallocated)
+        Ok((slot, reallocated))
     }
 
     pub fn free(&mut self, slot: u32) {
@@ -699,20 +702,20 @@ impl PingPongSlabPool {
         &mut self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
-    ) -> (u32, bool) {
+    ) -> Result<(u32, bool), String> {
         if let Some(slot) = self.free_list.pop() {
-            return (slot, false);
+            return Ok((slot, false));
         }
 
         let mut reallocated = false;
         if self.next_fresh >= self.capacity {
             let new_cap = (self.capacity.saturating_mul(2)).min(self.max_tiles);
-            assert!(
-                self.next_fresh < new_cap,
-                "ping-pong pool '{}' exceeded max capacity {}",
-                self.label_a,
-                self.max_tiles
-            );
+            if self.next_fresh >= new_cap {
+                return Err(format!(
+                    "ping-pong pool '{}' exceeded max capacity {}",
+                    self.label_a, self.max_tiles
+                ));
+            }
             let size = new_cap as u64 * self.tile_bytes;
             let new_a = SingleSlabPool::create_buffer(device, self.label_a, size);
             let new_b = SingleSlabPool::create_buffer(device, self.label_b, size);
@@ -728,7 +731,7 @@ impl PingPongSlabPool {
 
         let slot = self.next_fresh;
         self.next_fresh += 1;
-        (slot, reallocated)
+        Ok((slot, reallocated))
     }
 
     pub fn reserve_additional(
@@ -774,12 +777,12 @@ impl PingPongSlabPool {
         &mut self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
-    ) -> (u32, bool) {
-        let (slot, reallocated) = self.allocate_uninitialized(device, encoder);
+    ) -> Result<(u32, bool), String> {
+        let (slot, reallocated) = self.allocate_uninitialized(device, encoder)?;
         let offset = slot as u64 * self.tile_bytes;
         encoder.clear_buffer(&self.buffers[0], offset, Some(self.tile_bytes));
         encoder.clear_buffer(&self.buffers[1], offset, Some(self.tile_bytes));
-        (slot, reallocated)
+        Ok((slot, reallocated))
     }
 
     pub fn free(&mut self, slot: u32) {
@@ -924,7 +927,7 @@ impl DryRtMultiSlabPool {
             let slab_max = self.slab_max_tiles(slab_idx);
             if let Some(pool) = self.slabs[slab_idx].as_mut() {
                 if !pool.free_list.is_empty() || pool.next_fresh < pool.max_tiles {
-                    let (local, realloc) = pool.allocate_uninitialized(device, encoder);
+                    let (local, realloc) = pool.allocate_uninitialized(device, encoder)?;
                     return Ok((encode_slab_slot(slab_idx as u32, local), realloc));
                 }
             } else if slab_max > 0 {
@@ -935,7 +938,7 @@ impl DryRtMultiSlabPool {
                     16u32.min(slab_max),
                     slab_max,
                 );
-                let (local, _) = pool.allocate_uninitialized(device, encoder);
+                let (local, _) = pool.allocate_uninitialized(device, encoder)?;
                 self.slabs[slab_idx] = Some(pool);
                 return Ok((encode_slab_slot(slab_idx as u32, local), true));
             }
@@ -1673,20 +1676,28 @@ impl SparseTileManager {
             TileChannelFamily::FluidHalf => {
                 if self.entries[ti].fluid_half_slot == UNALLOCATED_SLOT {
                     if self.fluid_half.is_none() {
-                        self.fluid_half = Some(PingPongSlabPool::new(
+                        realloc = true;
+                    }
+                    let pool = self.fluid_half.get_or_insert_with(|| {
+                        PingPongSlabPool::new(
                             device,
                             "fluid_half_a",
                             "fluid_half_b",
                             FLUID_HALF_TILE_BYTES,
                             32,
                             cap_8k,
-                        ));
-                        realloc = true;
+                        )
+                    });
+                    match pool.allocate(device, encoder) {
+                        Ok((slot, r)) => {
+                            self.entries[ti].fluid_half_slot = slot;
+                            realloc |= r;
+                            entry_dirty = true;
+                        }
+                        Err(err) => {
+                            log::error!("failed to allocate FluidHalf tile {tile_idx}: {err}");
+                        }
                     }
-                    let (slot, r) = self.fluid_half.as_mut().unwrap().allocate(device, encoder);
-                    self.entries[ti].fluid_half_slot = slot;
-                    realloc |= r;
-                    entry_dirty = true;
                 }
             }
             TileChannelFamily::FluidFull => {
@@ -1714,15 +1725,33 @@ impl SparseTileManager {
                             cap_32k,
                         )
                     });
-                    let (slot, r) = ff_pool.allocate(device, encoder);
-                    let (slot_f32, r_f32) = f32_pool.allocate(device, encoder);
-                    debug_assert_eq!(
-                        slot, slot_f32,
-                        "fluid_water_f32 slot must remain lockstep with fluid_full_slot"
-                    );
-                    self.entries[ti].fluid_full_slot = slot;
-                    realloc |= r | r_f32;
-                    entry_dirty = true;
+                    match (
+                        ff_pool.allocate(device, encoder),
+                        f32_pool.allocate(device, encoder),
+                    ) {
+                        (Ok((slot, r)), Ok((slot_f32, r_f32))) => {
+                            debug_assert_eq!(
+                                slot, slot_f32,
+                                "fluid_water_f32 slot must remain lockstep with fluid_full_slot"
+                            );
+                            self.entries[ti].fluid_full_slot = slot;
+                            realloc |= r | r_f32;
+                            entry_dirty = true;
+                        }
+                        (Ok((slot, r)), Err(err)) => {
+                            ff_pool.free(slot);
+                            realloc |= r;
+                            log::error!("failed to allocate FluidWaterF32 tile {tile_idx}: {err}");
+                        }
+                        (Err(err), Ok((slot_f32, r_f32))) => {
+                            f32_pool.free(slot_f32);
+                            realloc |= r_f32;
+                            log::error!("failed to allocate FluidFull tile {tile_idx}: {err}");
+                        }
+                        (Err(err), Err(_)) => {
+                            log::error!("failed to allocate FluidFull tile {tile_idx}: {err}");
+                        }
+                    }
                 }
             }
             TileChannelFamily::WetConcBank(bank) if (bank as usize) < MAX_SLOT_BANKS => {
@@ -1741,24 +1770,31 @@ impl SparseTileManager {
                 let b = bank as usize;
                 if self.entries[ti].wet_conc_slots[b] == UNALLOCATED_SLOT {
                     if self.wet_conc_banks[b].is_none() {
-                        self.wet_conc_banks[b] = Some(PingPongSlabPool::new(
+                        realloc = true;
+                    }
+                    let pool = self.wet_conc_banks[b].get_or_insert_with(|| {
+                        PingPongSlabPool::new(
                             device,
                             LABELS_A[b],
                             LABELS_B[b],
                             CONC_BANK_TILE_BYTES,
                             32,
                             cap_32k,
-                        ));
-                        realloc = true;
+                        )
+                    });
+                    match pool.allocate(device, encoder) {
+                        Ok((slot, r)) => {
+                            self.entries[ti].wet_conc_slots[b] = slot;
+                            realloc |= r;
+                            entry_dirty = true;
+                            self.active_tiles_dirty = true;
+                        }
+                        Err(err) => {
+                            log::error!(
+                                "failed to allocate WetConcBank({b}) tile {tile_idx}: {err}"
+                            );
+                        }
                     }
-                    let (slot, r) = self.wet_conc_banks[b]
-                        .as_mut()
-                        .unwrap()
-                        .allocate(device, encoder);
-                    self.entries[ti].wet_conc_slots[b] = slot;
-                    realloc |= r;
-                    entry_dirty = true;
-                    self.active_tiles_dirty = true;
                 }
             }
             TileChannelFamily::SettledConcBank(bank) if (bank as usize) < MAX_SLOT_BANKS => {
@@ -1771,22 +1807,23 @@ impl SparseTileManager {
                 let b = bank as usize;
                 if self.entries[ti].settled_slots[b] == UNALLOCATED_SLOT {
                     if self.settled_conc_banks[b].is_none() {
-                        self.settled_conc_banks[b] = Some(SingleSlabPool::new(
-                            device,
-                            LABELS[b],
-                            CONC_BANK_TILE_BYTES,
-                            32,
-                            cap_32k,
-                        ));
                         realloc = true;
                     }
-                    let (slot, r) = self.settled_conc_banks[b]
-                        .as_mut()
-                        .unwrap()
-                        .allocate(device, encoder);
-                    self.entries[ti].settled_slots[b] = slot;
-                    realloc |= r;
-                    entry_dirty = true;
+                    let pool = self.settled_conc_banks[b].get_or_insert_with(|| {
+                        SingleSlabPool::new(device, LABELS[b], CONC_BANK_TILE_BYTES, 32, cap_32k)
+                    });
+                    match pool.allocate(device, encoder) {
+                        Ok((slot, r)) => {
+                            self.entries[ti].settled_slots[b] = slot;
+                            realloc |= r;
+                            entry_dirty = true;
+                        }
+                        Err(err) => {
+                            log::error!(
+                                "failed to allocate SettledConcBank({b}) tile {tile_idx}: {err}"
+                            );
+                        }
+                    }
                 }
             }
             TileChannelFamily::DryRt => {
@@ -1807,39 +1844,43 @@ impl SparseTileManager {
             }
             TileChannelFamily::Graphite if self.entries[ti].graphite_slot == UNALLOCATED_SLOT => {
                 if self.graphite.is_none() {
-                    self.graphite = Some(SingleSlabPool::new(
-                        device,
-                        "graphite_rg16f",
-                        GRAPHITE_TILE_BYTES,
-                        32,
-                        cap_16k,
-                    ));
                     realloc = true;
                 }
-                let (slot, r) = self.graphite.as_mut().unwrap().allocate(device, encoder);
-                let entry = &mut self.entries[ti];
-                entry.graphite_slot = slot;
-                entry.flags |= TILE_FLAG_HAS_GRAPHITE | TILE_FLAG_DIRTY_COMPOSITE;
-                realloc |= r;
-                entry_dirty = true;
+                let pool = self.graphite.get_or_insert_with(|| {
+                    SingleSlabPool::new(device, "graphite_rg16f", GRAPHITE_TILE_BYTES, 32, cap_16k)
+                });
+                match pool.allocate(device, encoder) {
+                    Ok((slot, r)) => {
+                        let entry = &mut self.entries[ti];
+                        entry.graphite_slot = slot;
+                        entry.flags |= TILE_FLAG_HAS_GRAPHITE | TILE_FLAG_DIRTY_COMPOSITE;
+                        realloc |= r;
+                        entry_dirty = true;
+                    }
+                    Err(err) => {
+                        log::error!("failed to allocate Graphite tile {tile_idx}: {err}");
+                    }
+                }
             }
             TileChannelFamily::Mask if self.entries[ti].mask_slot == UNALLOCATED_SLOT => {
                 if self.mask.is_none() {
-                    self.mask = Some(SingleSlabPool::new(
-                        device,
-                        "masking_fluid_r8",
-                        MASK_TILE_BYTES,
-                        32,
-                        cap_mask,
-                    ));
                     realloc = true;
                 }
-                let (slot, r) = self.mask.as_mut().unwrap().allocate(device, encoder);
-                let entry = &mut self.entries[ti];
-                entry.mask_slot = slot;
-                entry.flags |= TILE_FLAG_HAS_MASK | TILE_FLAG_DIRTY_COMPOSITE;
-                realloc |= r;
-                entry_dirty = true;
+                let pool = self.mask.get_or_insert_with(|| {
+                    SingleSlabPool::new(device, "masking_fluid_r8", MASK_TILE_BYTES, 32, cap_mask)
+                });
+                match pool.allocate(device, encoder) {
+                    Ok((slot, r)) => {
+                        let entry = &mut self.entries[ti];
+                        entry.mask_slot = slot;
+                        entry.flags |= TILE_FLAG_HAS_MASK | TILE_FLAG_DIRTY_COMPOSITE;
+                        realloc |= r;
+                        entry_dirty = true;
+                    }
+                    Err(err) => {
+                        log::error!("failed to allocate Mask tile {tile_idx}: {err}");
+                    }
+                }
             }
             _ => {}
         }
@@ -3173,21 +3214,19 @@ impl SparseTileManager {
             TileChannelKind::FluidHalf => {
                 if self.entries[ti].fluid_half_slot == UNALLOCATED_SLOT {
                     if self.fluid_half.is_none() {
-                        self.fluid_half = Some(PingPongSlabPool::new(
+                        realloc = true;
+                    }
+                    let pool = self.fluid_half.get_or_insert_with(|| {
+                        PingPongSlabPool::new(
                             device,
                             "fluid_half_a",
                             "fluid_half_b",
                             FLUID_HALF_TILE_BYTES,
                             32,
                             cap_8k,
-                        ));
-                        realloc = true;
-                    }
-                    let (slot, r) = self
-                        .fluid_half
-                        .as_mut()
-                        .unwrap()
-                        .allocate_uninitialized(device, encoder);
+                        )
+                    });
+                    let (slot, r) = pool.allocate_uninitialized(device, encoder)?;
                     self.entries[ti].fluid_half_slot = slot;
                     realloc |= r;
                     entry_dirty = true;
@@ -3218,8 +3257,25 @@ impl SparseTileManager {
                             cap_32k,
                         )
                     });
-                    let (slot, r) = ff_pool.allocate_uninitialized(device, encoder);
-                    let (slot_f32, r_f32) = f32_pool.allocate_uninitialized(device, encoder);
+                    let (slot, r) = match ff_pool.allocate_uninitialized(device, encoder) {
+                        Ok(res) => res,
+                        Err(err) => {
+                            if realloc {
+                                self.pool_generation = self.pool_generation.wrapping_add(1);
+                            }
+                            return Err(err);
+                        }
+                    };
+                    let (slot_f32, r_f32) = match f32_pool.allocate_uninitialized(device, encoder) {
+                        Ok(res) => res,
+                        Err(err) => {
+                            ff_pool.free(slot);
+                            if realloc || r {
+                                self.pool_generation = self.pool_generation.wrapping_add(1);
+                            }
+                            return Err(err);
+                        }
+                    };
                     debug_assert_eq!(
                         slot, slot_f32,
                         "fluid_water_f32 restore slot must remain lockstep with fluid_full_slot"
@@ -3245,20 +3301,19 @@ impl SparseTileManager {
                 let b = bank as usize;
                 if self.entries[ti].wet_conc_slots[b] == UNALLOCATED_SLOT {
                     if self.wet_conc_banks[b].is_none() {
-                        self.wet_conc_banks[b] = Some(PingPongSlabPool::new(
+                        realloc = true;
+                    }
+                    let pool = self.wet_conc_banks[b].get_or_insert_with(|| {
+                        PingPongSlabPool::new(
                             device,
                             LABELS_A[b],
                             LABELS_B[b],
                             CONC_BANK_TILE_BYTES,
                             32,
                             cap_32k,
-                        ));
-                        realloc = true;
-                    }
-                    let (slot, r) = self.wet_conc_banks[b]
-                        .as_mut()
-                        .unwrap()
-                        .allocate_uninitialized(device, encoder);
+                        )
+                    });
+                    let (slot, r) = pool.allocate_uninitialized(device, encoder)?;
                     self.entries[ti].wet_conc_slots[b] = slot;
                     realloc |= r;
                     entry_dirty = true;
@@ -3275,19 +3330,12 @@ impl SparseTileManager {
                 let b = bank as usize;
                 if self.entries[ti].settled_slots[b] == UNALLOCATED_SLOT {
                     if self.settled_conc_banks[b].is_none() {
-                        self.settled_conc_banks[b] = Some(SingleSlabPool::new(
-                            device,
-                            LABELS[b],
-                            CONC_BANK_TILE_BYTES,
-                            32,
-                            cap_32k,
-                        ));
                         realloc = true;
                     }
-                    let (slot, r) = self.settled_conc_banks[b]
-                        .as_mut()
-                        .unwrap()
-                        .allocate_uninitialized(device, encoder);
+                    let pool = self.settled_conc_banks[b].get_or_insert_with(|| {
+                        SingleSlabPool::new(device, LABELS[b], CONC_BANK_TILE_BYTES, 32, cap_32k)
+                    });
+                    let (slot, r) = pool.allocate_uninitialized(device, encoder)?;
                     self.entries[ti].settled_slots[b] = slot;
                     realloc |= r;
                     entry_dirty = true;
@@ -3305,20 +3353,12 @@ impl SparseTileManager {
             }
             TileChannelKind::Graphite if self.entries[ti].graphite_slot == UNALLOCATED_SLOT => {
                 if self.graphite.is_none() {
-                    self.graphite = Some(SingleSlabPool::new(
-                        device,
-                        "graphite_rg16f",
-                        GRAPHITE_TILE_BYTES,
-                        32,
-                        cap_16k,
-                    ));
                     realloc = true;
                 }
-                let (slot, r) = self
-                    .graphite
-                    .as_mut()
-                    .unwrap()
-                    .allocate_uninitialized(device, encoder);
+                let pool = self.graphite.get_or_insert_with(|| {
+                    SingleSlabPool::new(device, "graphite_rg16f", GRAPHITE_TILE_BYTES, 32, cap_16k)
+                });
+                let (slot, r) = pool.allocate_uninitialized(device, encoder)?;
                 let entry = &mut self.entries[ti];
                 entry.graphite_slot = slot;
                 entry.flags |= TILE_FLAG_HAS_GRAPHITE | TILE_FLAG_DIRTY_COMPOSITE;
@@ -3327,20 +3367,12 @@ impl SparseTileManager {
             }
             TileChannelKind::Mask if self.entries[ti].mask_slot == UNALLOCATED_SLOT => {
                 if self.mask.is_none() {
-                    self.mask = Some(SingleSlabPool::new(
-                        device,
-                        "masking_fluid_r8",
-                        MASK_TILE_BYTES,
-                        32,
-                        cap_mask,
-                    ));
                     realloc = true;
                 }
-                let (slot, r) = self
-                    .mask
-                    .as_mut()
-                    .unwrap()
-                    .allocate_uninitialized(device, encoder);
+                let pool = self.mask.get_or_insert_with(|| {
+                    SingleSlabPool::new(device, "masking_fluid_r8", MASK_TILE_BYTES, 32, cap_mask)
+                });
+                let (slot, r) = pool.allocate_uninitialized(device, encoder)?;
                 let entry = &mut self.entries[ti];
                 entry.mask_slot = slot;
                 entry.flags |= TILE_FLAG_HAS_MASK | TILE_FLAG_DIRTY_COMPOSITE;
@@ -3684,14 +3716,16 @@ impl SparseTileManager {
                 usage: wgpu::BufferUsages::COPY_SRC,
                 mapped_at_creation: true,
             });
-            {
-                let mut mapped = staging
-                    .slice(..)
-                    .get_mapped_range_mut()
-                    .expect("mapped_at_creation");
-                for &(_, _, raw, off) in &upload_plan {
-                    let s = off as usize;
-                    mapped.slice(s..s + raw.len()).copy_from_slice(raw);
+            match staging.slice(..).get_mapped_range_mut() {
+                Ok(mut mapped) => {
+                    for &(_, _, raw, off) in &upload_plan {
+                        let s = off as usize;
+                        mapped.slice(s..s + raw.len()).copy_from_slice(raw);
+                    }
+                }
+                Err(err) => {
+                    log::error!("restore_tiles_bytes staging map_at_creation failed: {err}");
+                    return;
                 }
             }
             staging.unmap();
@@ -4707,9 +4741,9 @@ mod tests {
 
         // SingleSlabPool: growth, free-list LIFO reuse, clear_preserving_capacity, reset.
         let mut single = SingleSlabPool::new(&device, "test_single", 256, 2, 16);
-        let (s0, r0) = single.allocate(&device, &mut enc);
-        let (s1, r1) = single.allocate(&device, &mut enc);
-        let (s2, r2) = single.allocate(&device, &mut enc);
+        let (s0, r0) = single.allocate(&device, &mut enc).expect("s0");
+        let (s1, r1) = single.allocate(&device, &mut enc).expect("s1");
+        let (s2, r2) = single.allocate(&device, &mut enc).expect("s2");
         assert_eq!((s0, r0), (0, false));
         assert_eq!((s1, r1), (1, false));
         assert_eq!((s2, r2), (2, true));
@@ -4718,14 +4752,17 @@ mod tests {
 
         single.free(1);
         assert_eq!(single.live_tiles(), 2);
-        let (reused, r_reuse) = single.allocate(&device, &mut enc);
+        let (reused, r_reuse) = single.allocate(&device, &mut enc).expect("reuse");
         assert_eq!((reused, r_reuse), (1, false));
         assert_eq!(single.live_tiles(), 3);
 
         single.clear_preserving_capacity(&mut enc);
         assert_eq!(single.capacity, 4);
         assert_eq!(single.live_tiles(), 0);
-        assert_eq!(single.allocate(&device, &mut enc).0, 0);
+        assert_eq!(
+            single.allocate(&device, &mut enc).expect("after clear").0,
+            0
+        );
 
         single.reset(&device, &queue);
         assert_eq!(single.live_tiles(), 0);
@@ -4733,21 +4770,50 @@ mod tests {
         // PingPongSlabPool: swap parity, growth preserves read_idx, free/reuse, clear.
         let mut pp = PingPongSlabPool::new(&device, "pp_a", "pp_b", 256, 2, 16);
         assert_eq!(pp.read_idx(), 0);
-        let (p0, _) = pp.allocate(&device, &mut enc);
-        let (p1, _) = pp.allocate(&device, &mut enc);
+        let (p0, _) = pp.allocate(&device, &mut enc).expect("p0");
+        let (p1, _) = pp.allocate(&device, &mut enc).expect("p1");
         assert_eq!((p0, p1), (0, 1));
         pp.swap();
         assert_eq!(pp.read_idx(), 1);
-        let (p2, grew) = pp.allocate(&device, &mut enc);
+        let (p2, grew) = pp.allocate(&device, &mut enc).expect("p2");
         assert_eq!((p2, grew), (2, true));
         assert_eq!(pp.read_idx(), 1);
         pp.free(0);
-        assert_eq!(pp.allocate(&device, &mut enc), (0, false));
+        assert_eq!(
+            pp.allocate(&device, &mut enc).expect("pp reuse"),
+            (0, false)
+        );
         pp.clear_preserving_capacity(&mut enc);
         assert_eq!(pp.read_idx(), 0);
         assert_eq!(pp.live_tiles(), 0);
 
         queue.submit(Some(enc.finish()));
+    }
+
+    #[test]
+    fn single_and_ping_pong_slab_pool_exhaustion_returns_err_instead_of_panicking() {
+        let (device, _queue) = create_headless_device();
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("test_slab_exhaustion"),
+        });
+
+        let mut single = SingleSlabPool::new(&device, "exhaust_single", 256, 1, 2);
+        assert!(single.allocate(&device, &mut enc).is_ok());
+        assert!(single.allocate_uninitialized(&device, &mut enc).is_ok());
+        let err_single = single
+            .allocate(&device, &mut enc)
+            .expect_err("3rd allocation past max_tiles=2 must return Err");
+        assert!(err_single.contains("exceeded max capacity"));
+        assert!(single.allocate_uninitialized(&device, &mut enc).is_err());
+
+        let mut pp = PingPongSlabPool::new(&device, "exhaust_pp_a", "exhaust_pp_b", 256, 1, 2);
+        assert!(pp.allocate(&device, &mut enc).is_ok());
+        assert!(pp.allocate_uninitialized(&device, &mut enc).is_ok());
+        let err_pp = pp
+            .allocate(&device, &mut enc)
+            .expect_err("3rd ping-pong allocation past max_tiles=2 must return Err");
+        assert!(err_pp.contains("exceeded max capacity"));
+        assert!(pp.allocate_uninitialized(&device, &mut enc).is_err());
     }
 
     #[test]

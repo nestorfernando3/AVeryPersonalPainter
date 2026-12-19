@@ -28,8 +28,9 @@ use engine_core::{
 };
 use engine_gpu::{EngineConfig, WatercolorEngine};
 use engine_media::{
-    unpack_f16x2, DryingMode, MediumModule, TileChannelKind, WatercolorMedium, WatercolorSimParams,
-    FLUID_FULL_TILE_BYTES, FLUID_HALF_TILE_BYTES, UNALLOCATED_SLOT,
+    pack_f16x2, unpack_f16x2, DryingMode, MediumModule, RestoreTileEntry, TileChannelKind,
+    WatercolorMedium, WatercolorSimParams, FLUID_FULL_TILE_BYTES, FLUID_HALF_TILE_BYTES,
+    UNALLOCATED_SLOT,
 };
 use engine_stroke::{FootprintDab, PointerKind, StrokePhase, StrokeSample, DAB_FLAG_STROKE_START};
 
@@ -1038,4 +1039,441 @@ fn p2_rbgs_pressure_solver_produces_low_divergence_stable_velocity_field() {
         rel_div < 0.25,
         "RB-GS pressure projection must keep interior relative divergence low (rel_div={rel_div:.3})"
     );
+}
+
+fn encode_constant_conc_tile(c0: f32, c1: f32, c2: f32, c3: f32) -> Vec<u8> {
+    let w0 = pack_f16x2(c0, c1).to_le_bytes();
+    let w1 = pack_f16x2(c2, c3).to_le_bytes();
+    let mut out = Vec::with_capacity(4096 * 8);
+    for _ in 0..4096 {
+        out.extend_from_slice(&w0);
+        out.extend_from_slice(&w1);
+    }
+    out
+}
+
+/// **BL-019 Test 1:** Coalesced simulation substeps (`step_simulation_batch`) must advance
+/// `sim.step_index` sequentially across every substep (`orig, orig + 1, ..., orig + step_count - 1`)
+/// for both single-bank (`pigment_transport.wgsl`) and multi-bank (`pigment_transport_multi.wgsl`),
+/// matching `N` separate 1-step dispatches bit-for-bit and avoiding frozen stochastic rounding stalls.
+#[test]
+fn coalesced_step_index_advances_across_substeps() {
+    let (device, queue) = create_headless_device();
+
+    for &banks_mask in &[0b0001u8, 0b0011u8] {
+        let params = WatercolorSimParams {
+            drying_rate: 1.0,
+            gravity: [0.0, 0.0],
+            granulation_strength: 0.0,
+            edge_darkening_strength: 0.0,
+            backrun_strength: 0.0,
+            rewet_rate: 0.0,
+            ..WatercolorSimParams::default()
+        };
+
+        let setup_medium = || -> WatercolorMedium {
+            let mut m = new_test_medium(&device, &queue, 256, params);
+            m.set_drying_mode(DryingMode::Paused);
+            let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("alloc_coalesced_step_index"),
+            });
+            m.tiles_mut()
+                .ensure_wet_tile_with_banks(5, banks_mask, &device, &mut enc);
+            queue.submit(Some(enc.finish()));
+            m.tiles_mut().sync_gpu_metadata(&queue);
+
+            // Uniform saturated tile behind reflective walls so water stays steady while pigment
+            // settles by sub-ULP increments (`~0.00012` < 0.5 * f16_ULP at `settled = 1.0`).
+            let fluid = vec![[0.50f32, 0.65, 1.0, 0.0]; 4096];
+            m.tiles_mut().write_fluid_tile_f32(&queue, 5, &fluid);
+
+            let wet_tile = encode_constant_conc_tile(0.25, 0.0, 0.0, 0.0);
+            let settled_tile = encode_constant_conc_tile(1.0, 0.0, 0.0, 0.0);
+            let mut restore: Vec<RestoreTileEntry<'_>> = vec![
+                ((5, TileChannelKind::WetBank(0)), Some(wet_tile.as_slice())),
+                (
+                    (5, TileChannelKind::SettledBank(0)),
+                    Some(settled_tile.as_slice()),
+                ),
+            ];
+            if banks_mask & 0b0010 != 0 {
+                restore.push(((5, TileChannelKind::WetBank(1)), Some(wet_tile.as_slice())));
+                restore.push((
+                    (5, TileChannelKind::SettledBank(1)),
+                    Some(settled_tile.as_slice()),
+                ));
+            }
+            m.tiles_mut().restore_tiles_bytes(&device, &queue, &restore);
+            m
+        };
+
+        let mut m_single = setup_medium();
+        let mut m_coalesced = setup_medium();
+
+        const STEPS: u32 = 24;
+        for _ in 0..STEPS {
+            step_medium_batch(&mut m_single, &device, &queue, 1, 1.0 / 60.0);
+        }
+        step_medium_batch(&mut m_coalesced, &device, &queue, STEPS, 1.0 / 60.0);
+
+        let mut keys = vec![
+            (5, TileChannelKind::WetBank(0)),
+            (5, TileChannelKind::SettledBank(0)),
+        ];
+        if banks_mask & 0b0010 != 0 {
+            keys.push((5, TileChannelKind::WetBank(1)));
+            keys.push((5, TileChannelKind::SettledBank(1)));
+        }
+        let cap_single = m_single.tiles().capture_tiles_bytes(&device, &queue, &keys);
+        let cap_coalesced = m_coalesced
+            .tiles()
+            .capture_tiles_bytes(&device, &queue, &keys);
+        assert_eq!(cap_single.len(), cap_coalesced.len());
+
+        for ((k_s, b_s), (k_c, b_c)) in cap_single.iter().zip(cap_coalesced.iter()) {
+            assert_eq!(k_s, k_c);
+            let bs = b_s.as_ref().expect("single-step tile present");
+            let bc = b_c.as_ref().expect("coalesced tile present");
+            assert_eq!(
+                bs, bc,
+                "coalesced {STEPS}-step batch must match {STEPS}x 1-step dispatches bit-for-bit on {k_s:?} (banks_mask={banks_mask:#b})"
+            );
+        }
+
+        // With advancing `step_index`, most pixels cross the 1.0 f16 ULP over 24 substeps
+        // (whereas frozen `step_index` stalls >85% of pixels at 1.0 forever).
+        let settled_bytes = cap_coalesced
+            .iter()
+            .find(|(k, _)| *k == (5, TileChannelKind::SettledBank(0)))
+            .and_then(|(_, b)| b.as_ref())
+            .expect("settled bank 0 bytes");
+        let advanced_count = settled_bytes
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .filter(|chunk| {
+                let w0 = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                let [c0, _] = unpack_f16x2(w0);
+                c0 > 1.0
+            })
+            .count();
+        assert!(
+            advanced_count > (4096 * 70) / 100,
+            "advancing step_index must advance >70% of pixels past 1.0 ULP in 24 substeps (got {advanced_count}/4096, banks_mask={banks_mask:#b})"
+        );
+    }
+}
+
+/// **BL-019 Test 2:** `evap_edge` reaction-diffusion PDE must be `dt`-invariant (60 Hz vs 120 Hz
+/// radial profile agrees within 10% over equal physical time T = 0.5 s across a `64 px` tile seam)
+/// and reflect cleanly at unallocated tile boundaries (`wall_*`) with zero artificial seam halos.
+#[test]
+fn evap_edge_dt_invariant_and_tile_seam_free() {
+    let (device, queue) = create_headless_device();
+
+    // Part A: Circle crossing x=128 and y=128 (64 px tile boundaries) at 60 Hz vs 120 Hz.
+    let run_circle = |steps: u32, dt: f32| -> Vec<f32> {
+        let params = WatercolorSimParams {
+            drying_rate: 1.0,
+            gravity: [0.0, 0.0],
+            ..WatercolorSimParams::default()
+        };
+        let mut m = new_test_medium(&device, &queue, 256, params);
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("alloc_evap_circle"),
+        });
+        for &t in &[5u32, 6, 9, 10] {
+            m.tiles_mut()
+                .ensure_wet_tile_with_banks(t, 0b0001, &device, &mut enc);
+        }
+        queue.submit(Some(enc.finish()));
+        m.tiles_mut().sync_gpu_metadata(&queue);
+
+        let center = [128.0f32, 128.0f32];
+        let radius = 24.0f32;
+        for &tile_idx in &[5u32, 6, 9, 10] {
+            let tx = tile_idx % 4;
+            let ty = tile_idx / 4;
+            let mut px_buf = vec![[0.0f32; 4]; 4096];
+            for ly in 0..64u32 {
+                for lx in 0..64u32 {
+                    let gx = (tx * 64 + lx) as f32 + 0.5;
+                    let gy = (ty * 64 + ly) as f32 + 0.5;
+                    let d = ((gx - center[0]).powi(2) + (gy - center[1]).powi(2)).sqrt();
+                    if d <= radius {
+                        px_buf[(ly * 64 + lx) as usize] = [0.80, 0.25, 1.0, 0.0];
+                    }
+                }
+            }
+            m.tiles_mut()
+                .write_fluid_tile_f32(&queue, tile_idx, &px_buf);
+        }
+
+        step_medium_batch(&mut m, &device, &queue, steps, dt);
+
+        let keys: Vec<(u32, TileChannelKind)> = [5u32, 6, 9, 10]
+            .into_iter()
+            .map(|t| (t, TileChannelKind::FluidFull))
+            .collect();
+        let captured = m.tiles().capture_tiles_bytes(&device, &queue, &keys);
+        let mut evap_grid = vec![0.0f32; 256 * 256];
+        for ((tile_idx, _), bytes_opt) in captured {
+            let bytes = bytes_opt.expect("FluidFull tile present");
+            let tx = tile_idx % 4;
+            let ty = tile_idx / 4;
+            for ly in 0..64u32 {
+                for lx in 0..64u32 {
+                    let off = ((ly * 64 + lx) as usize) * 4;
+                    let w = u32::from_le_bytes([
+                        bytes[off],
+                        bytes[off + 1],
+                        bytes[off + 2],
+                        bytes[off + 3],
+                    ]);
+                    let [_wet_m, evap_e] = unpack_f16x2(w);
+                    let px = tx * 64 + lx;
+                    let py = ty * 64 + ly;
+                    evap_grid[(py * 256 + px) as usize] = evap_e;
+                }
+            }
+        }
+        evap_grid
+    };
+
+    let evap_60 = run_circle(30, 1.0 / 60.0);
+    let evap_120 = run_circle(60, 1.0 / 120.0);
+
+    let radial_profile = |grid: &[f32]| -> [f64; 24] {
+        let mut sum = [0.0f64; 24];
+        let mut cnt = [0usize; 24];
+        for py in 96..160usize {
+            for px in 96..160usize {
+                let dx = (px as f64 + 0.5) - 128.0;
+                let dy = (py as f64 + 0.5) - 128.0;
+                let r = (dx * dx + dy * dy).sqrt().floor() as usize;
+                if r < 24 {
+                    sum[r] += grid[py * 256 + px] as f64;
+                    cnt[r] += 1;
+                }
+            }
+        }
+        let mut avg = [0.0f64; 24];
+        for r in 0..24 {
+            avg[r] = if cnt[r] > 0 {
+                sum[r] / cnt[r] as f64
+            } else {
+                0.0
+            };
+        }
+        avg
+    };
+
+    let prof_60 = radial_profile(&evap_60);
+    let prof_120 = radial_profile(&evap_120);
+    let peak_60 = prof_60.iter().copied().fold(0.0f64, f64::max);
+    assert!(
+        peak_60 > 0.40 && prof_60[0] < 0.25,
+        "expected strong perimeter evap_edge and low interior (peak={peak_60:.3}, center={:.3})",
+        prof_60[0]
+    );
+    let max_rel_diff = prof_60
+        .iter()
+        .zip(prof_120.iter())
+        .map(|(a, b)| (a - b).abs() / peak_60.max(1e-6))
+        .fold(0.0f64, f64::max);
+    println!(
+        "BL-019 evap_edge 60Hz vs 120Hz: peak60={peak_60:.3}, peak120={:.3}, max_rel_diff={:.2}%",
+        prof_120.iter().copied().fold(0.0f64, f64::max),
+        max_rel_diff * 100.0
+    );
+    assert!(
+        max_rel_diff < 0.10,
+        "60 Hz vs 120 Hz evap_edge radial profile must agree within 10% (got {:.2}%)",
+        max_rel_diff * 100.0
+    );
+
+    // Check internal tile seam x=127/128 inside the wet core has zero artificial darkening spike.
+    for py in 122..134usize {
+        let seam_val = evap_60[py * 256 + 128];
+        let interior_val = evap_60[py * 256 + 124];
+        assert!(
+            (seam_val - interior_val).abs() < 0.05 && seam_val < 0.20,
+            "allocated tile seam at ({}, {py}) must not show artificial evap_edge spike (seam={seam_val:.4}, interior={interior_val:.4})",
+            128
+        );
+    }
+
+    // Part B: Unallocated neighbor tile wall reflection (`wall_r` at lx=63 of tile 5 while tile 6 is unallocated).
+    let params = WatercolorSimParams {
+        drying_rate: 1.0,
+        gravity: [0.0, 0.0],
+        ..WatercolorSimParams::default()
+    };
+    let mut m_wall = new_test_medium(&device, &queue, 256, params);
+    m_wall.set_drying_mode(DryingMode::Paused);
+    let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("alloc_evap_wall_tile"),
+    });
+    m_wall
+        .tiles_mut()
+        .ensure_wet_tile_with_banks(5, 0b0001, &device, &mut enc);
+    queue.submit(Some(enc.finish()));
+    m_wall.tiles_mut().sync_gpu_metadata(&queue);
+
+    // Wet strip `lx in 32..64, ly in 16..64` touching unallocated right tile `6` (`lx=63`) and
+    // dry air along `lx=32` and `ly=16`.
+    let mut tile5 = vec![[0.0f32; 4]; 4096];
+    for ly in 16..64usize {
+        for lx in 32..64usize {
+            tile5[ly * 64 + lx] = [0.80, 0.25, 1.0, 0.0];
+        }
+    }
+    m_wall.tiles_mut().write_fluid_tile_f32(&queue, 5, &tile5);
+    step_medium_batch(&mut m_wall, &device, &queue, 30, 1.0 / 60.0);
+
+    let cap =
+        m_wall
+            .tiles()
+            .capture_tiles_bytes(&device, &queue, &[(5, TileChannelKind::FluidFull)]);
+    let bytes = cap[0].1.as_ref().expect("tile 5 FluidFull");
+    let read_evap = |lx: usize, ly: usize| -> f32 {
+        let off = (ly * 64 + lx) * 4;
+        let w = u32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]]);
+        unpack_f16x2(w)[1]
+    };
+    let evap_dry_edge = read_evap(32, 40);
+    let evap_wall_interior = read_evap(63, 40);
+    let evap_wall_corner = read_evap(63, 18);
+    let evap_near_wall_corner = read_evap(62, 18);
+    println!(
+        "BL-019 unallocated tile wall reflection: dry_edge={evap_dry_edge:.4}, wall_mid={evap_wall_interior:.4}, wall_near_top={evap_wall_corner:.4}, adj_near_top={evap_near_wall_corner:.4}"
+    );
+    assert!(
+        evap_dry_edge > 0.50,
+        "true dry-air boundary must have high evap_edge (got {evap_dry_edge:.4})"
+    );
+    assert!(
+        evap_wall_interior < 0.02,
+        "unallocated tile seam must reflect wet_m & evap_edge cleanly with zero fake perimeter halo (got {evap_wall_interior:.4})"
+    );
+    assert!(
+        evap_wall_corner >= evap_near_wall_corner * 0.90,
+        "unallocated tile seam must reflect evap_edge (Neumann) instead of acting as a 0-sink (wall={evap_wall_corner:.4}, adj={evap_near_wall_corner:.4})"
+    );
+}
+
+/// **BL-019 Test 3:** When `has_settled == true` and `delta_settle == delta_rewet` (equilibrium,
+/// `net_to_settled == 0.0`), both `pigment_transport.wgsl` and `pigment_transport_multi.wgsl` must
+/// strictly conserve total pigment mass (`wet + settled`) instead of dropping `delta_settle`.
+#[test]
+fn pigment_mass_conserved_under_settlement_rewet_equilibrium() {
+    let (device, queue) = create_headless_device();
+    let catalog = PigmentCatalog::v1_full();
+    let slots = catalog.to_gpu_slot_table();
+    let dt = 1.0 / 60.0;
+
+    // UltramarineBlue (slot 0, bank 0): solve `rewet_rate` so `settle_frac_0 == rewet_frac_0`
+    // exactly in f32 when `free_w >= 0.55`, `granulation = 0`, `edge_darkening = 0`, `Paused`.
+    let density0 = slots[0].phys_a[3];
+    let stain0 = slots[0].phys_a[1];
+    let eq_rewet_rate = (density0 * 0.045 * 0.65) / ((1.0 - stain0) * 0.34);
+
+    // Bank 1 slot 4: compute matching equilibrium ratio `settled_1 / conc_1 = settle_frac_1 / rewet_frac_1`
+    // so both banks in `pigment_transport_multi` start right at equilibrium.
+    let density1 = slots[4].phys_a[3];
+    let stain1 = slots[4].phys_a[1];
+    let settle_frac_1 = (density1 * 0.045 * dt * 0.65).clamp(0.0, 0.85);
+    let rewet_frac_1 = ((1.0 - stain1) * eq_rewet_rate * 0.34 * dt).clamp(0.0, 0.28);
+    let settled1_eq = (0.50f32 * settle_frac_1 / rewet_frac_1.max(1e-6)).clamp(0.01, 4.0);
+
+    for &banks_mask in &[0b0001u8, 0b0011u8] {
+        let params = WatercolorSimParams {
+            drying_rate: 1.0,
+            gravity: [0.0, 0.0],
+            granulation_strength: 0.0,
+            edge_darkening_strength: 0.0,
+            backrun_strength: 0.0,
+            rewet_rate: eq_rewet_rate,
+            ..WatercolorSimParams::default()
+        };
+        let mut medium = new_test_medium(&device, &queue, 256, params);
+        medium.set_drying_mode(DryingMode::Paused);
+
+        // Allocate ONLY tile 5: all 4 tile borders are reflective walls, keeping `free_w = 0.60`
+        // and `cap_w = 0.65` constant across all 4096 pixels of tile 5.
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("alloc_eq_tile"),
+        });
+        medium
+            .tiles_mut()
+            .ensure_wet_tile_with_banks(5, banks_mask, &device, &mut enc);
+        queue.submit(Some(enc.finish()));
+        medium.tiles_mut().sync_gpu_metadata(&queue);
+
+        let fluid = vec![[0.60f32, 0.65, 1.0, 0.0]; 4096];
+        medium.tiles_mut().write_fluid_tile_f32(&queue, 5, &fluid);
+
+        let wet0 = encode_constant_conc_tile(0.50, 0.0, 0.0, 0.0);
+        let settled0 = encode_constant_conc_tile(0.50, 0.0, 0.0, 0.0);
+        let wet1 = encode_constant_conc_tile(0.50, 0.0, 0.0, 0.0);
+        let settled1 = encode_constant_conc_tile(settled1_eq, 0.0, 0.0, 0.0);
+        let mut restore: Vec<RestoreTileEntry<'_>> = vec![
+            ((5, TileChannelKind::WetBank(0)), Some(wet0.as_slice())),
+            (
+                (5, TileChannelKind::SettledBank(0)),
+                Some(settled0.as_slice()),
+            ),
+        ];
+        if banks_mask & 0b0010 != 0 {
+            restore.push(((5, TileChannelKind::WetBank(1)), Some(wet1.as_slice())));
+            restore.push((
+                (5, TileChannelKind::SettledBank(1)),
+                Some(settled1.as_slice()),
+            ));
+        }
+        medium
+            .tiles_mut()
+            .restore_tiles_bytes(&device, &queue, &restore);
+
+        let before_b0 = measure_field_summary(&medium, &device, &queue, [96.0, 96.0], 0);
+        let before_b1 = if banks_mask & 0b0010 != 0 {
+            Some(measure_field_summary(
+                &medium,
+                &device,
+                &queue,
+                [96.0, 96.0],
+                1,
+            ))
+        } else {
+            None
+        };
+
+        step_medium_batch(&mut medium, &device, &queue, 120, dt);
+
+        let after_b0 = measure_field_summary(&medium, &device, &queue, [96.0, 96.0], 0);
+        let tot0_before = before_b0.wet_pigment + before_b0.settled_pigment;
+        let tot0_after = after_b0.wet_pigment + after_b0.settled_pigment;
+        let rel_err_b0 = (tot0_after - tot0_before).abs() / tot0_before.max(1e-6);
+        println!(
+            "BL-019 pigment equilibrium (banks_mask={banks_mask:#b}) bank0: {tot0_before:.2} -> {tot0_after:.2} (rel_err={rel_err_b0:.6})"
+        );
+        assert!(
+            rel_err_b0 < 1e-3,
+            "bank 0 pigment mass must be conserved at delta_settle == delta_rewet equilibrium (before={tot0_before:.2}, after={tot0_after:.2}, rel_err={rel_err_b0:.6})"
+        );
+
+        if let Some(b1_before) = before_b1 {
+            let b1_after = measure_field_summary(&medium, &device, &queue, [96.0, 96.0], 1);
+            let tot1_before = b1_before.wet_pigment + b1_before.settled_pigment;
+            let tot1_after = b1_after.wet_pigment + b1_after.settled_pigment;
+            let rel_err_b1 = (tot1_after - tot1_before).abs() / tot1_before.max(1e-6);
+            println!(
+                "BL-019 pigment equilibrium (banks_mask={banks_mask:#b}) bank1: {tot1_before:.2} -> {tot1_after:.2} (rel_err={rel_err_b1:.6})"
+            );
+            assert!(
+                rel_err_b1 < 1e-3,
+                "bank 1 pigment mass must be conserved under pigment_transport_multi equilibrium (before={tot1_before:.2}, after={tot1_after:.2}, rel_err={rel_err_b1:.6})"
+            );
+        }
+    }
 }

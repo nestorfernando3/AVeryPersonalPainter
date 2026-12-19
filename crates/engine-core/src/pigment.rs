@@ -578,9 +578,28 @@ impl PigmentCatalog {
 
     /// Original 3-pigment slice accessor (preserves backward compatibility).
     pub fn pigments(&self) -> &[PigmentProfile; 3] {
-        self.pigments[..3]
-            .try_into()
-            .expect("catalog always has at least 3 pigments")
+        const FALLBACK_PROFILE: PigmentProfile = PigmentProfile {
+            id: PigmentId::UltramarineBlue,
+            name: "Fallback",
+            code: "FB",
+            k: Spectral8::ZERO,
+            s: Spectral8::ZERO,
+            granulation: 0.0,
+            staining: 0.0,
+            transparency: 1.0,
+            density_weight: 0.5,
+            diffusion_rate: 0.5,
+            preview_p3: ColorP3 {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+            },
+        };
+        const FALLBACK_TRIAD: [PigmentProfile; 3] = [FALLBACK_PROFILE; 3];
+        self.pigments
+            .get(..3)
+            .and_then(|s| s.try_into().ok())
+            .unwrap_or(&FALLBACK_TRIAD)
     }
 
     /// Full 14-pigment v1 studio collection.
@@ -1193,5 +1212,14 @@ mod tests {
             pr177.k.bands[3] > pr177.k.bands[0] * 2.5 && pr177.k.bands[3] > pr177.k.bands[6] * 40.0,
             "PR177 must absorb green strongly while preserving cool violet undertone & deep red"
         );
+    }
+
+    #[test]
+    fn legacy_triad_accessor_matches_first_three_catalog_pigments() {
+        let catalog = PigmentCatalog::v1_full();
+        let triad = catalog.pigments();
+        assert_eq!(triad[0].id, PigmentId::UltramarineBlue);
+        assert_eq!(triad[1].id, PigmentId::IndianYellow);
+        assert_eq!(triad[2].id, PigmentId::BurntUmber);
     }
 }

@@ -567,7 +567,12 @@ pub fn nnls_match_pigments(
     let matched_p3 = spectral_to_linear_p3(&matched_refl);
     let delta_e_approx = oklab_delta_e(target_p3, matched_p3);
 
-    let used_custom_fallback = delta_e_approx > fallback_threshold;
+    let threshold = if fallback_threshold.is_finite() {
+        fallback_threshold.max(0.0)
+    } else {
+        2.0
+    };
+    let used_custom_fallback = delta_e_approx > threshold;
     let fallback_ks = if used_custom_fallback {
         Some(upsample_p3_to_pigment_ks(
             target_p3,
@@ -605,12 +610,13 @@ pub fn recipe_preview_p3(
     custom_slots: &[crate::pigment::PigmentGpuData],
     paper: &Spectral8,
 ) -> ColorP3 {
+    let paper_clean = sanitize_reflectance(paper);
     let all_pigments = catalog.all_pigments();
     let mut k_sum = [0.0f32; CANONICAL_BAND_COUNT];
     let mut s_sum = [0.0f32; CANONICAL_BAND_COUNT];
     let mut w_sum = 0.0f32;
     for (i, &w) in recipe.slots.iter().enumerate() {
-        if w > 1e-5 {
+        if w.is_finite() && w > 1e-5 {
             w_sum += w;
             if i < all_pigments.len() {
                 let p = &all_pigments[i];
@@ -622,29 +628,49 @@ pub fn recipe_preview_p3(
                 let custom_idx = i - CUSTOM_PIGMENT_SLOT_START;
                 if let Some(custom) = custom_slots.get(custom_idx) {
                     for b in 0..CANONICAL_BAND_COUNT {
-                        k_sum[b] += w * custom.k[b];
-                        s_sum[b] += w * custom.s[b];
+                        let kb = if custom.k[b].is_finite() && custom.k[b] > 0.0 {
+                            custom.k[b]
+                        } else {
+                            0.0
+                        };
+                        let sb = if custom.s[b].is_finite() && custom.s[b] > 0.0 {
+                            custom.s[b]
+                        } else {
+                            0.0
+                        };
+                        k_sum[b] += w * kb;
+                        s_sum[b] += w * sb;
                     }
                 }
             }
         }
     }
-    if w_sum <= 1e-5 {
-        return spectral_to_linear_p3(paper);
+    if !w_sum.is_finite() || w_sum <= 1e-5 {
+        return spectral_to_linear_p3(&paper_clean);
     }
     for b in 0..CANONICAL_BAND_COUNT {
         k_sum[b] /= w_sum;
         s_sum[b] /= w_sum;
     }
-    let thickness = (0.35 + 1.15 * recipe.load) * (1.15 - 0.55 * recipe.water);
+    let clean_load = if recipe.load.is_finite() {
+        recipe.load.clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    let clean_water = if recipe.water.is_finite() {
+        recipe.water.clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    let thickness = (0.35 + 1.15 * clean_load) * (1.15 - 0.55 * clean_water);
     let layer = kubelka_munk_layer(&Spectral8::new(k_sum), &Spectral8::new(s_sum), thickness);
     let k2_dry = saunderson_k2_for_water(0.0);
-    let paper_internal = saunderson_inverse(paper, DRY_SAUNDERSON_K1, k2_dry);
+    let paper_internal = saunderson_inverse(&paper_clean, DRY_SAUNDERSON_K1, k2_dry);
     let over_paper = kubelka_compose_layers(&SpectralPair::opaque(paper_internal), &layer);
     spectral_to_linear_p3(&saunderson_apply(
         &over_paper.r,
         DRY_SAUNDERSON_K1,
-        saunderson_k2_for_water(recipe.water * 0.5),
+        saunderson_k2_for_water(clean_water * 0.5),
     ))
 }
 
@@ -996,6 +1022,9 @@ fn solve_spd_cholesky(
             sum -= l[i][k] * y[k];
         }
         y[i] = sum / l[i][i];
+        if !y[i].is_finite() {
+            return false;
+        }
     }
 
     // Backward substitution L^T x = y
@@ -1351,5 +1380,53 @@ mod tests {
             avg_ms < budget_ms,
             "nnls_match_pigments average latency {avg_ms:.4} ms exceeded {budget_ms} ms budget"
         );
+    }
+
+    #[test]
+    fn nnls_and_recipe_preview_sanitize_nan_and_inf_inputs() {
+        let catalog = PigmentCatalog::v1_full();
+        let all = catalog.all_pigments();
+        let bad_target = Spectral8::new([
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            0.5,
+            -0.2,
+            2.5,
+            0.1,
+            f32::NAN,
+        ]);
+        let bad_paper = Spectral8::new([
+            f32::NAN,
+            0.0,
+            f32::INFINITY,
+            -1.0,
+            0.9,
+            0.95,
+            1.5,
+            f32::NEG_INFINITY,
+        ]);
+
+        let res = nnls_match_pigments(&bad_target, &bad_paper, all, f32::NAN);
+        assert!(res.preview_p3.r.is_finite());
+        assert!(res.preview_p3.g.is_finite());
+        assert!(res.preview_p3.b.is_finite());
+        assert!(res.perceptual_delta.is_finite());
+        assert!(res.recipe.slots.iter().all(|s| s.is_finite()));
+
+        let mut bad_recipe = PigmentRecipe::default();
+        bad_recipe.slots[0] = f32::INFINITY;
+        bad_recipe.slots[1] = f32::NAN;
+        bad_recipe.slots[14] = 1.0;
+        bad_recipe.water = f32::NAN;
+        bad_recipe.load = f32::INFINITY;
+        let bad_custom = [crate::pigment::PigmentGpuData {
+            k: [f32::NAN; 8],
+            s: [f32::INFINITY; 8],
+            phys_a: [0.0; 4],
+            phys_b: [0.0; 4],
+        }];
+        let preview = recipe_preview_p3(&bad_recipe, &catalog, &bad_custom, &bad_paper);
+        assert!(preview.r.is_finite() && preview.g.is_finite() && preview.b.is_finite());
     }
 }

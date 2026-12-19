@@ -358,7 +358,7 @@ struct AquaToolDockView: View {
 
 /// Isolated dock button leaf holding its own hover `@State` so moving the pointer across the 11
 /// tools only updates the hovered item instead of re-evaluating all sibling `AquaDockIcon` canvases.
-private struct AquaDockItemButton<Icon: View>: View {
+fileprivate struct AquaDockItemButton<Icon: View>: View {
     let isActive: Bool
     let shouldShowMatchedLens: Bool
     let shouldShowIndependentLens: Bool
@@ -369,7 +369,7 @@ private struct AquaDockItemButton<Icon: View>: View {
     let action: () -> Void
     @ViewBuilder let icon: (Bool) -> Icon
 
-    private var _isHovered = SwiftUI.State<Bool>(initialValue: false)
+    fileprivate var _isHovered = SwiftUI.State<Bool>(initialValue: false)
     private var isHovered: Bool {
         get { _isHovered.wrappedValue }
         nonmutating set { _isHovered.wrappedValue = newValue }

@@ -53,6 +53,15 @@ fn sanitize_dt(time_sec: f64, prev_time_sec: f64) -> f32 {
     }
 }
 
+#[inline]
+fn sanitize_param_min(v: f32, fallback: f32, min_val: f32) -> f32 {
+    if v.is_finite() {
+        v.max(min_val)
+    } else {
+        fallback
+    }
+}
+
 /// Scalar adaptive 1€ Filter (Casiez et al. 2012).
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct OneEuroFilter {
@@ -68,9 +77,9 @@ pub struct OneEuroFilter {
 impl OneEuroFilter {
     pub fn new(min_cutoff: f32, beta: f32, d_cutoff: f32) -> Self {
         Self {
-            min_cutoff: min_cutoff.max(0.01),
-            beta: beta.max(0.0),
-            d_cutoff: d_cutoff.max(0.01),
+            min_cutoff: sanitize_param_min(min_cutoff, 1.0, 0.01),
+            beta: sanitize_param_min(beta, 0.0, 0.0),
+            d_cutoff: sanitize_param_min(d_cutoff, 1.0, 0.01),
             initialized: false,
             x_prev: 0.0,
             dx_prev: 0.0,
@@ -87,26 +96,36 @@ impl OneEuroFilter {
 
     pub fn filter(&mut self, value: f32, time_sec: f64) -> f32 {
         let x = if value.is_finite() { value } else { 0.0 };
+        let t = if time_sec.is_finite() {
+            time_sec
+        } else {
+            self.t_prev
+        };
         if !self.initialized {
             self.initialized = true;
             self.x_prev = x;
             self.dx_prev = 0.0;
-            self.t_prev = time_sec;
+            self.t_prev = t;
             return x;
         }
 
-        let dt = sanitize_dt(time_sec, self.t_prev);
-        let dx = (x - self.x_prev) / dt;
+        let dt = sanitize_dt(t, self.t_prev);
+        let raw_dx = (x - self.x_prev) / dt;
+        let dx = if raw_dx.is_finite() { raw_dx } else { 0.0 };
         let alpha_d = smoothing_factor(self.d_cutoff, dt);
-        let edx = self.dx_prev + alpha_d * (dx - self.dx_prev);
+        let edx_raw = self.dx_prev + alpha_d * (dx - self.dx_prev);
+        let edx = if edx_raw.is_finite() { edx_raw } else { 0.0 };
 
-        let cutoff = self.min_cutoff + self.beta * edx.abs();
+        let min_cutoff = sanitize_param_min(self.min_cutoff, 1.0, 0.01);
+        let beta = sanitize_param_min(self.beta, 0.0, 0.0);
+        let cutoff = min_cutoff + beta * edx.abs();
         let alpha = smoothing_factor(cutoff, dt);
-        let x_hat = self.x_prev + alpha * (x - self.x_prev);
+        let x_hat_raw = self.x_prev + alpha * (x - self.x_prev);
+        let x_hat = if x_hat_raw.is_finite() { x_hat_raw } else { x };
 
         self.x_prev = x_hat;
         self.dx_prev = edx;
-        self.t_prev = time_sec;
+        self.t_prev = t;
         x_hat
     }
 }
@@ -127,9 +146,9 @@ pub struct OneEuroFilter2D {
 impl OneEuroFilter2D {
     pub fn new(min_cutoff: f32, beta: f32, d_cutoff: f32) -> Self {
         Self {
-            min_cutoff: min_cutoff.max(0.01),
-            beta: beta.max(0.0),
-            d_cutoff: d_cutoff.max(0.01),
+            min_cutoff: sanitize_param_min(min_cutoff, 1.0, 0.01),
+            beta: sanitize_param_min(beta, 0.0, 0.0),
+            d_cutoff: sanitize_param_min(d_cutoff, 1.0, 0.01),
             initialized: false,
             pos_prev: Vec2::ZERO,
             vel_prev: Vec2::ZERO,
@@ -149,26 +168,49 @@ impl OneEuroFilter2D {
             if pos.x.is_finite() { pos.x } else { 0.0 },
             if pos.y.is_finite() { pos.y } else { 0.0 },
         );
+        let t = if time_sec.is_finite() {
+            time_sec
+        } else {
+            self.t_prev
+        };
         if !self.initialized {
             self.initialized = true;
             self.pos_prev = p;
             self.vel_prev = Vec2::ZERO;
-            self.t_prev = time_sec;
+            self.t_prev = t;
             return p;
         }
 
-        let dt = sanitize_dt(time_sec, self.t_prev);
-        let vel = (p - self.pos_prev) / dt;
+        let dt = sanitize_dt(t, self.t_prev);
+        let raw_vel = (p - self.pos_prev) / dt;
+        let vel = if raw_vel.is_finite() {
+            let len = raw_vel.length();
+            if len.is_finite() {
+                raw_vel
+            } else {
+                raw_vel.clamp_length_max(1e12)
+            }
+        } else {
+            Vec2::ZERO
+        };
         let alpha_d = smoothing_factor(self.d_cutoff, dt);
-        let e_vel = self.vel_prev.lerp(vel, alpha_d);
+        let e_vel_raw = self.vel_prev.lerp(vel, alpha_d);
+        let e_vel = if e_vel_raw.is_finite() && e_vel_raw.length().is_finite() {
+            e_vel_raw
+        } else {
+            Vec2::ZERO
+        };
 
-        let cutoff = self.min_cutoff + self.beta * e_vel.length();
+        let min_cutoff = sanitize_param_min(self.min_cutoff, 1.0, 0.01);
+        let beta = sanitize_param_min(self.beta, 0.0, 0.0);
+        let cutoff = min_cutoff + beta * e_vel.length();
         let alpha = smoothing_factor(cutoff, dt);
-        let p_hat = self.pos_prev.lerp(p, alpha);
+        let p_hat_raw = self.pos_prev.lerp(p, alpha);
+        let p_hat = if p_hat_raw.is_finite() { p_hat_raw } else { p };
 
         self.pos_prev = p_hat;
         self.vel_prev = e_vel;
-        self.t_prev = time_sec;
+        self.t_prev = t;
         p_hat
     }
 }
@@ -315,5 +357,17 @@ mod tests {
         let p1 = f.filter(Vec2::new(15.0, 25.0), 1.0); // dt == 0
         let p2 = f.filter(Vec2::new(20.0, 30.0), 0.5); // backwards timestamp
         assert!(p0.is_finite() && p1.is_finite() && p2.is_finite());
+
+        let mut f1 = OneEuroFilter::new(f32::NAN, f32::INFINITY, f32::NEG_INFINITY);
+        let a = f1.filter(1e37, f64::NAN);
+        let b = f1.filter(0.0, 0.0001);
+        let c = f1.filter(f32::NAN, 0.001);
+        assert!(a.is_finite() && b.is_finite() && c.is_finite());
+
+        let mut f2 = OneEuroFilter2D::new(f32::NAN, f32::INFINITY, 1.0);
+        let q0 = f2.filter(Vec2::new(1e37, -1e37), f64::INFINITY);
+        let q1 = f2.filter(Vec2::new(0.0, 0.0), 0.0001);
+        let q2 = f2.filter(Vec2::new(f32::NAN, f32::INFINITY), 0.001);
+        assert!(q0.is_finite() && q1.is_finite() && q2.is_finite());
     }
 }

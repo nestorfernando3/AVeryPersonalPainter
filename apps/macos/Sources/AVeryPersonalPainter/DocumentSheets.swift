@@ -377,7 +377,7 @@ enum StudioFilePanels {
 
 // MARK: - Shared Editorial Sheet Header & Proportional Sheet Silhouette
 
-private struct SheetHeaderMedallion: View {
+fileprivate struct SheetHeaderMedallion: View {
     let symbol: String
     let title: String
     let subtitle: String
@@ -412,7 +412,7 @@ private struct SheetHeaderMedallion: View {
     }
 }
 
-private struct SheetProportionSilhouette: View {
+fileprivate struct SheetProportionSilhouette: View {
     let preset: CanvasPresetChoice
     let isSelected: Bool
     let accent: Color
@@ -423,7 +423,8 @@ private struct SheetProportionSilhouette: View {
         let px = preset.pixelSize
         let maxW: CGFloat = 28
         let maxH: CGFloat = 21
-        let aspect = max(px.width, 1) / max(px.height, 1)
+        let rawAspect = max(px.width, 1) / max(px.height, 1)
+        let aspect = min(max(rawAspect, 0.35), 2.8)
         let baseScale: CGFloat = preset == .preset2K ? 0.82 : 1.0
         let fittedW: CGFloat
         let fittedH: CGFloat
@@ -483,8 +484,58 @@ struct NewDocumentSheet: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
+    private var _isCustomSelected = SwiftUI.State<Bool>(initialValue: false)
+    private var _customWidthText = SwiftUI.State<String>(initialValue: "2048")
+    private var _customHeightText = SwiftUI.State<String>(initialValue: "2048")
+
+    private var isCustomSelected: Bool {
+        get { _isCustomSelected.wrappedValue }
+        nonmutating set { _isCustomSelected.wrappedValue = newValue }
+    }
+
+    private var customWidthText: String {
+        get { _customWidthText.wrappedValue }
+        nonmutating set { _customWidthText.wrappedValue = newValue }
+    }
+
+    private var customHeightText: String {
+        get { _customHeightText.wrappedValue }
+        nonmutating set { _customHeightText.wrappedValue = newValue }
+    }
+
+    init(model: StudioModel, isPresented: Binding<Bool>) {
+        self.model = model
+        self._isPresented = isPresented
+    }
+
     private var accentForeground: Color {
         LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast)
+    }
+
+    private var parsedCustomWidth: Int? {
+        Int(customWidthText.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    private var parsedCustomHeight: Int? {
+        Int(customHeightText.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    private var validatedCustomDimensions: (width: Int, height: Int)? {
+        guard let w = parsedCustomWidth, let h = parsedCustomHeight else { return nil }
+        return EngineBridge.validateCustomCanvasDimensions(width: w, height: h)
+    }
+
+    private var customPreviewPreset: CanvasPresetChoice {
+        if let v = validatedCustomDimensions {
+            return .custom(width: v.width, height: v.height)
+        }
+        let fallbackW = min(max(parsedCustomWidth ?? 2048, 512), 8192)
+        let fallbackH = min(max(parsedCustomHeight ?? 2048, 512), 8192)
+        return .custom(width: fallbackW, height: fallbackH)
+    }
+
+    private var canCreateDocument: Bool {
+        !isCustomSelected || validatedCustomDimensions != nil
     }
 
     var body: some View {
@@ -512,9 +563,10 @@ struct NewDocumentSheet: View {
                     spacing: 8
                 ) {
                     ForEach(CanvasPresetChoice.allCases) { preset in
-                        let selected = model.newDocPresetDraft == preset
+                        let selected = !isCustomSelected && model.newDocPresetDraft == preset
                         Button {
                             NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+                            isCustomSelected = false
                             model.newDocPresetDraft = preset
                         } label: {
                             VStack(spacing: 5) {
@@ -541,7 +593,49 @@ struct NewDocumentSheet: View {
                             .liquidGlassCard(cornerRadius: 11, isSelected: selected, accent: accentForeground)
                         }
                         .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.96))
+                        .accessibilityLabel("\(preset.label), \(preset.detailLabel)")
+                        .accessibilityAddTraits(selected ? .isSelected : [])
                     }
+
+                    // 8th Card: Custom Canvas Dimensions (BL-004)
+                    Button {
+                        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+                        isCustomSelected = true
+                        if let valid = validatedCustomDimensions {
+                            model.newDocPresetDraft = .custom(width: valid.width, height: valid.height)
+                        }
+                    } label: {
+                        let preview = customPreviewPreset
+                        VStack(spacing: 5) {
+                            SheetProportionSilhouette(
+                                preset: preview,
+                                isSelected: isCustomSelected,
+                                accent: accentForeground
+                            )
+
+                            VStack(spacing: 2) {
+                                Text(StudioL10n.string("Personalizado"))
+                                    .font(LiquidGlassTokens.Typography.labelSemibold)
+                                    .foregroundStyle(isCustomSelected ? accentForeground : .primary)
+                                    .lineLimit(1)
+                                Text(preview.detailLabel)
+                                    .font(LiquidGlassTokens.Typography.monoCaption)
+                                    .monospacedDigit()
+                                    .foregroundStyle((isCustomSelected && colorScheme == .dark) ? Color.primary.opacity(0.82) : Color.secondary)
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 9)
+                        .padding(.horizontal, 6)
+                        .liquidGlassCard(cornerRadius: 11, isSelected: isCustomSelected, accent: accentForeground)
+                    }
+                    .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.96))
+                    .accessibilityLabel(StudioL10n.string("Personalizado, \(customPreviewPreset.detailLabel)"))
+                    .accessibilityAddTraits(isCustomSelected ? .isSelected : [])
+                }
+
+                if isCustomSelected {
+                    customDimensionsEditor
                 }
             }
 
@@ -589,6 +683,8 @@ struct NewDocumentSheet: View {
                             .liquidGlassCard(cornerRadius: 11, isSelected: selected, accent: accentForeground)
                         }
                         .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.97))
+                        .accessibilityLabel("\(kind.label), \(kind.caption)")
+                        .accessibilityAddTraits(selected ? .isSelected : [])
                     }
                 }
             }
@@ -643,20 +739,27 @@ struct NewDocumentSheet: View {
                 .keyboardShortcut(.cancelAction)
 
                 Button(StudioL10n.string("Crear pliego")) {
-                    let preset = model.newDocPresetDraft
+                    let resolvedPreset: CanvasPresetChoice
+                    if isCustomSelected {
+                        guard let valid = validatedCustomDimensions else { return }
+                        resolvedPreset = .custom(width: valid.width, height: valid.height)
+                    } else {
+                        resolvedPreset = model.newDocPresetDraft
+                    }
                     let support = model.newDocSupportDraft
                     let warmth = model.newDocWarmthDraft
                     isPresented = false
                     DispatchQueue.main.async {
                         StudioFilePanels.createNewDocument(
                             model: model,
-                            preset: preset,
+                            preset: resolvedPreset,
                             support: support,
                             warmth: warmth
                         )
                     }
                 }
                 .liquidGlassNativeButton(prominent: true)
+                .disabled(!canCreateDocument)
                 .keyboardShortcut(.defaultAction)
             }
         }
@@ -667,8 +770,98 @@ struct NewDocumentSheet: View {
             model.newDocPresetDraft = model.canvasPreset
             model.newDocSupportDraft = model.supportKind
             model.newDocWarmthDraft = model.supportWarmth
+            if case .custom(let width, let height) = model.canvasPreset {
+                isCustomSelected = true
+                customWidthText = String(width)
+                customHeightText = String(height)
+            } else {
+                isCustomSelected = false
+                let px = model.canvasPreset.pixelSize
+                customWidthText = String(Int(px.width))
+                customHeightText = String(Int(px.height))
+            }
             model.refreshRecentDocuments()
         }
+    }
+
+    private var customDimensionsEditor: some View {
+        let valid = validatedCustomDimensions
+        let tiles = valid.map { ($0.width / 64) * ($0.height / 64) }
+        let needsSnap = valid.map { $0.width != parsedCustomWidth || $0.height != parsedCustomHeight } ?? false
+        let warningColor = LiquidGlassTokens.Palette.destructive(for: colorScheme, contrast: colorSchemeContrast)
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(StudioL10n.string("Ancho (px)"))
+                        .font(LiquidGlassTokens.Typography.microMedium)
+                        .foregroundStyle(.secondary)
+                    TextField(StudioL10n.string("Ancho (px)"), text: _customWidthText.projectedValue)
+                        .textFieldStyle(.roundedBorder)
+                        .controlSize(.small)
+                        .monospacedDigit()
+                        .accessibilityLabel(StudioL10n.string("Ancho personalizado en píxeles"))
+                }
+
+                Button {
+                    let prevW = customWidthText
+                    customWidthText = customHeightText
+                    customHeightText = prevW
+                } label: {
+                    Image(systemName: "arrow.left.and.right")
+                        .font(LiquidGlassTokens.Typography.iconSmall)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24)
+                }
+                .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.92))
+                .padding(.top, 14)
+                .help(StudioL10n.string("Intercambiar ancho y alto"))
+                .accessibilityLabel(StudioL10n.string("Intercambiar ancho y alto"))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(StudioL10n.string("Alto (px)"))
+                        .font(LiquidGlassTokens.Typography.microMedium)
+                        .foregroundStyle(.secondary)
+                    TextField(StudioL10n.string("Alto (px)"), text: _customHeightText.projectedValue)
+                        .textFieldStyle(.roundedBorder)
+                        .controlSize(.small)
+                        .monospacedDigit()
+                        .accessibilityLabel(StudioL10n.string("Alto personalizado en píxeles"))
+                }
+            }
+
+            HStack(spacing: 6) {
+                if let valid, let tiles {
+                    if needsSnap {
+                        Text(StudioL10n.string("Ajuste 64 px: \(valid.width) × \(valid.height) px"))
+                            .font(LiquidGlassTokens.Typography.microMedium)
+                            .monospacedDigit()
+                            .foregroundStyle(accentForeground)
+                    } else {
+                        Text(StudioL10n.string("Múltiplo de 64 px (512–8192 px)"))
+                            .font(LiquidGlassTokens.Typography.micro)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer()
+
+                    Text(StudioL10n.string("\(tiles) / 4096 teselas"))
+                        .font(LiquidGlassTokens.Typography.monoMicro)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                } else {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(LiquidGlassTokens.Typography.micro)
+                        .foregroundStyle(warningColor)
+                    Text(StudioL10n.string("Usa valores entre 512 y 8192 px sin superar 4096 teselas de 64 px."))
+                        .font(LiquidGlassTokens.Typography.micro)
+                        .foregroundStyle(warningColor)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .padding(9.5)
+        .liquidGlassCard(cornerRadius: 10, isSelected: true, accent: accentForeground)
     }
 
     private func recentDocumentRow(_ url: URL) -> some View {
@@ -792,21 +985,26 @@ struct ExportImageSheet: View {
                         .liquidGlassCard(cornerRadius: 11, isSelected: selected, accent: accentForeground)
                     }
                     .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.98))
+                    .accessibilityLabel("\(format.label), \(format.caption), .\(format.fileExtension)")
+                    .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
 
             LiquidGlassDivider(.horizontal)
 
             HStack(spacing: 8) {
+                let exportFormat = model.exportFormatDraft
+                let exportSize = exportFormat.effectiveExportSize(for: model.activeCanvasSize)
+
                 HStack(spacing: 5) {
                     Image(systemName: "viewfinder")
                         .font(LiquidGlassTokens.Typography.iconMicro)
                         .foregroundStyle(accentForeground)
-                    Text(verbatim: "\(Int(model.activeCanvasSize.width)) × \(Int(model.activeCanvasSize.height)) px")
+                    Text(verbatim: "\(Int(exportSize.width)) × \(Int(exportSize.height)) px")
                         .font(LiquidGlassTokens.Typography.monoBadge)
                         .monospacedDigit()
                         .foregroundStyle(.primary)
-                    Text(verbatim: "· Display P3")
+                    Text(verbatim: "· \(exportFormat.colorProfileLabel)")
                         .font(LiquidGlassTokens.Typography.microMedium)
                         .foregroundStyle(.secondary)
                 }

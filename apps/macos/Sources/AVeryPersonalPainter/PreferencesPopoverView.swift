@@ -85,6 +85,7 @@ struct PreferencesPopoverView: View {
                     Spacer()
                     Text(StudioL10n.string("Zona muerta \(deadzonePercent)%"))
                         .font(LiquidGlassTokens.Typography.monoCaption)
+                        .monospacedDigit()
                         .foregroundStyle(.secondary)
                 }
 

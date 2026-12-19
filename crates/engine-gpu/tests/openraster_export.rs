@@ -7,7 +7,8 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use engine_core::{CanvasSizePreset, ExportFormat, LayerBlendMode, PigmentId, ToolKind};
+use engine_core::{CanvasSizePreset, ColorP3, ExportFormat, LayerBlendMode, PigmentId, ToolKind};
+use engine_gpu::export::linear_p3_to_linear_srgb;
 use engine_gpu::{EngineConfig, WatercolorEngine};
 use engine_stroke::{PointerKind, StrokePhase, StrokeSample};
 
@@ -97,7 +98,9 @@ struct OraLayer {
 struct Image {
     w: usize,
     h: usize,
-    /// Straight-alpha unit RGBA in the file's encoded (sRGB) domain.
+    bit_depth: png::BitDepth,
+    has_icc_profile: bool,
+    /// Straight-alpha unit RGBA in the file's encoded domain (sRGB or Display P3).
     px: Vec<[f32; 4]>,
 }
 
@@ -176,6 +179,7 @@ fn decode_png(bytes: &[u8]) -> Image {
     let mut buf = vec![0u8; reader.output_buffer_size().expect("png size")];
     let info = reader.next_frame(&mut buf).expect("png frame");
     assert_eq!(info.color_type, png::ColorType::Rgba);
+    let has_icc_profile = reader.info().icc_profile.is_some();
     let (w, h) = (info.width as usize, info.height as usize);
     let px = match info.bit_depth {
         png::BitDepth::Sixteen => buf[..w * h * 8]
@@ -195,7 +199,13 @@ fn decode_png(bytes: &[u8]) -> Image {
             .collect(),
         other => panic!("unexpected bit depth {other:?}"),
     };
-    Image { w, h, px }
+    Image {
+        w,
+        h,
+        bit_depth: info.bit_depth,
+        has_icc_profile,
+        px,
+    }
 }
 
 /// Composite the stack exactly as a W3C-compliant OpenRaster reader does (encoded domain,
@@ -230,16 +240,7 @@ fn recompose(ora: &Ora) -> Vec<[f32; 3]> {
 // CIEDE2000 on encoded sRGB
 // ---------------------------------------------------------------------------------------------
 
-fn srgb_to_lab(c: [f32; 3]) -> [f64; 3] {
-    let lin = |v: f32| {
-        let v = v as f64;
-        if v <= 0.04045 {
-            v / 12.92
-        } else {
-            ((v + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    let (r, g, b) = (lin(c[0]), lin(c[1]), lin(c[2]));
+fn linear_srgb_to_lab(r: f64, g: f64, b: f64) -> [f64; 3] {
     let x = (0.4124564 * r + 0.3575761 * g + 0.1804375 * b) / 0.95047;
     let y = 0.2126729 * r + 0.7151522 * g + 0.0721750 * b;
     let z = (0.0193339 * r + 0.1191920 * g + 0.9503041 * b) / 1.08883;
@@ -252,6 +253,45 @@ fn srgb_to_lab(c: [f32; 3]) -> [f64; 3] {
     };
     let (fx, fy, fz) = (f(x), f(y), f(z));
     [116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz)]
+}
+
+fn oetf_to_linear(v: f32) -> f64 {
+    let v = v as f64;
+    if v <= 0.04045 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn srgb_to_lab(c: [f32; 3]) -> [f64; 3] {
+    linear_srgb_to_lab(
+        oetf_to_linear(c[0]),
+        oetf_to_linear(c[1]),
+        oetf_to_linear(c[2]),
+    )
+}
+
+/// Convert an encoded Display P3 triplet to CIE Lab via exact D65 primary transform -> CIE XYZ.
+/// Returns `None` if the Display P3 color lies outside the unit sRGB gamut.
+fn display_p3_in_srgb_to_lab(c: [f32; 3]) -> Option<[f64; 3]> {
+    let srgb_lin = linear_p3_to_linear_srgb(ColorP3 {
+        r: oetf_to_linear(c[0]) as f32,
+        g: oetf_to_linear(c[1]) as f32,
+        b: oetf_to_linear(c[2]) as f32,
+    });
+    if srgb_lin
+        .iter()
+        .all(|&v| v.is_finite() && (0.0..=1.0).contains(&v))
+    {
+        Some(linear_srgb_to_lab(
+            srgb_lin[0] as f64,
+            srgb_lin[1] as f64,
+            srgb_lin[2] as f64,
+        ))
+    } else {
+        None
+    }
 }
 
 fn ciede2000(l1: [f64; 3], l2: [f64; 3]) -> f64 {
@@ -546,4 +586,152 @@ fn export_leaves_open_document_untouched() {
     // The undo stack holds the same steps: undoing the opacity change still works first.
     assert!(e.undo());
     assert!((e.layer_info(2).expect("layer").opacity - 1.0).abs() < 1e-4);
+}
+
+#[test]
+fn multilayer_blend_modes_and_display_p3_roundtrip_accuracy() {
+    let tmp = TempDir::new("p3_roundtrip");
+    let mut e = engine();
+    let mut t = 0.0;
+
+    // Layer 0 (Normal wide dark wash -> svg:multiply)
+    e.set_tool(ToolKind::WatercolorRound);
+    e.set_pigment(PigmentId::UltramarineBlue);
+    e.set_brush_size(220.0);
+    e.set_brush_water(0.70);
+    e.set_brush_load(0.92);
+    stroke(&mut e, [260.0, 520.0], [1740.0, 520.0], &mut t);
+    stroke(&mut e, [260.0, 600.0], [1740.0, 600.0], &mut t);
+    e.step_simulation_headless(8, 1.0 / 60.0);
+    e.dry_instantly();
+
+    // Layer 1 (blank layer -> fast transparent RGBA16 path)
+    let _blank = e.add_layer("Vacia");
+
+    // Layer 2 (MultiplyGlaze dark wash on lower region -> svg:multiply)
+    let glaze = e.add_layer("Veladura Azul");
+    wash(&mut e, PigmentId::UltramarineBlue, 1180.0, &mut t);
+    assert!(e.set_layer_blend_mode(glaze, LayerBlendMode::MultiplyGlaze));
+
+    // Layer 3 (hidden layer -> exercises dirty_from_prev_hidden across incremental below_cache)
+    let hidden = e.add_layer("Oculta");
+    wash(&mut e, PigmentId::BurntUmber, 1520.0, &mut t);
+    e.set_layer_visibility(hidden, false);
+
+    // Layer 4 (ScreenLight TitaniumWhite strictly inside Layer 0's dark wash -> svg:screen)
+    let light = e.add_layer("Luz Blanca");
+    e.set_tool(ToolKind::WatercolorRound);
+    e.set_pigment(PigmentId::TitaniumWhite);
+    e.set_brush_size(72.0);
+    e.set_brush_water(0.65);
+    e.set_brush_load(0.85);
+    stroke(&mut e, [420.0, 560.0], [1580.0, 560.0], &mut t);
+    e.step_simulation_headless(6, 1.0 / 60.0);
+    e.dry_instantly();
+    assert!(e.set_layer_blend_mode(light, LayerBlendMode::ScreenLight));
+
+    // Layer 5 (Normal opaque TitaniumWhite crossing dark wash & paper -> svg:src-over)
+    e.add_layer("Blanco Opaco");
+    wash(&mut e, PigmentId::TitaniumWhite, 1220.0, &mut t);
+
+    let p3_path = tmp.join("ref_p3_16.png");
+    e.export_image(&p3_path, ExportFormat::Png16DisplayP3)
+        .expect("export 16-bit Display P3 PNG");
+    let p3_bytes = std::fs::read(&p3_path).expect("read P3 PNG");
+    let p3_img = decode_png(&p3_bytes);
+    assert_eq!(p3_img.bit_depth, png::BitDepth::Sixteen);
+    assert!(p3_img.has_icc_profile, "Display P3 PNG must embed ICC");
+
+    let ora = export(&mut e, &tmp.join("multilayer.ora"));
+    assert_eq!(ora.layers_top_to_bottom.len(), 7); // 6 paint layers + Paper
+
+    // Verify every exported layer PNG is 16-bit with embedded sRGB ICC profile and expected op.
+    let ops_by_name: HashMap<&str, &str> = ora
+        .layers_top_to_bottom
+        .iter()
+        .map(|l| (l.name.as_str(), l.op.as_str()))
+        .collect();
+    assert_eq!(ops_by_name["Capa 1"], "svg:multiply");
+    assert_eq!(ops_by_name["Veladura Azul"], "svg:multiply");
+    assert_eq!(ops_by_name["Luz Blanca"], "svg:screen");
+    assert_eq!(ops_by_name["Blanco Opaco"], "svg:src-over");
+    assert_eq!(ops_by_name["Paper"], "svg:src-over");
+
+    let merged = decode_png(&ora.entries["mergedimage.png"]);
+    assert_eq!(merged.bit_depth, png::BitDepth::Sixteen);
+    assert!(
+        merged.has_icc_profile,
+        "mergedimage.png must embed sRGB ICC"
+    );
+    for layer in &ora.layers_top_to_bottom {
+        let decoded = decode_png(&ora.entries[&layer.src]);
+        assert_eq!(
+            decoded.bit_depth,
+            png::BitDepth::Sixteen,
+            "layer {} must be 16-bit PNG",
+            layer.name
+        );
+        assert!(
+            decoded.has_icc_profile,
+            "layer {} must embed sRGB ICC profile",
+            layer.name
+        );
+    }
+
+    // 1. Recomposition vs mergedimage.png (tests streaming add_filter_layer_png + oetf_u16 LUT)
+    let fid = measure(&ora);
+    eprintln!(
+        "multilayer ora vs merged: n={} mean={:.4} p95={:.4} max={:.4}",
+        fid.painted_pixels, fid.mean, fid.p95, fid.max
+    );
+    assert!(
+        fid.mean <= 0.5,
+        "multilayer ORA recomposition mean ΔE00 {:.4} > 0.5",
+        fid.mean
+    );
+    assert!(
+        fid.p95 <= 1.0,
+        "multilayer ORA recomposition p95 ΔE00 {:.4} > 1.0",
+        fid.p95
+    );
+
+    // 2. Display P3 16-bit roundtrip vs recomposed ORA stack on painted in-gamut pixels.
+    let paper = decode_png(&ora.entries["data/paper.png"]);
+    let recomposed = recompose(&ora);
+    let mut p3_des = Vec::new();
+    for i in 0..p3_img.px.len() {
+        let m = [merged.px[i][0], merged.px[i][1], merged.px[i][2]];
+        let p = [paper.px[i][0], paper.px[i][1], paper.px[i][2]];
+        if ciede2000(srgb_to_lab(m), srgb_to_lab(p)) < 1.0 {
+            continue;
+        }
+        if let Some(p3_lab) =
+            display_p3_in_srgb_to_lab([p3_img.px[i][0], p3_img.px[i][1], p3_img.px[i][2]])
+        {
+            p3_des.push(ciede2000(p3_lab, srgb_to_lab(recomposed[i])));
+        }
+    }
+    assert!(
+        !p3_des.is_empty(),
+        "expected painted in-gamut pixels for Display P3 roundtrip check"
+    );
+    p3_des.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let p3_mean = p3_des.iter().sum::<f64>() / p3_des.len() as f64;
+    let p3_p95 = p3_des[(p3_des.len() * 95 / 100).min(p3_des.len() - 1)];
+    eprintln!(
+        "multilayer P3->ORA roundtrip: n={} mean={:.4} p95={:.4}",
+        p3_des.len(),
+        p3_mean,
+        p3_p95
+    );
+    assert!(
+        p3_mean <= 0.5,
+        "Display P3 roundtrip mean ΔE00 {:.4} > 0.5",
+        p3_mean
+    );
+    assert!(
+        p3_p95 <= 0.5,
+        "Display P3 roundtrip p95 ΔE00 {:.4} > 0.5",
+        p3_p95
+    );
 }

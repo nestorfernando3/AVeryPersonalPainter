@@ -7,6 +7,7 @@
 "%@ — Clic para recuperar · ⌥+clic para mezclar toque" = "%@ — Clic para recuperar · ⌥+clic para mezclar toque";
 "%@, %@" = "%@, %@";
 "%@, código %@" = "%@, código %@";
+"%lld / 4096 teselas" = "%lld / 4096 teselas";
 "%lld capas sobre soporte compartido" = "%lld capas sobre soporte compartido";
 "%lld grados, contraído" = "%lld grados, contraído";
 "%lld grados, expandido" = "%lld grados, expandido";
@@ -52,6 +53,7 @@
 "Acercar" = "Acercar";
 "Acercar el pliego" = "Acercar el pliego";
 "Acero fino · trazo nítido con mordida capilar sutil" = "Acero fino · trazo nítido con mordida capilar sutil";
+"Activado" = "Activado";
 "Acuarela" = "Acuarela";
 "Acuarela · %lld" = "Acuarela · %lld";
 "Agua" = "Agua";
@@ -62,6 +64,7 @@
 "Ajustar a ventana (⌘0)" = "Ajustar a ventana (⌘0)";
 "Ajustar pliego a la ventana" = "Ajustar pliego a la ventana";
 "Ajustar tamaño y agua / humedad en vivo" = "Ajustar tamaño y agua / humedad en vivo";
+"Ajuste 64 px: %lld × %lld px" = "Ajuste 64 px: %lld × %lld px";
 "Alejar" = "Alejar";
 "Alejar el pliego" = "Alejar el pliego";
 "Algodón marfil cálido de archivo" = "Algodón marfil cálido de archivo";
@@ -69,7 +72,12 @@
 "Alternar Pincel de Agua" = "Alternar Pincel de Agua";
 "Alternar entre útil activo y Pincel de Agua" = "Alternar entre útil activo y Pincel de Agua";
 "Alternar modo enfoque (ocultar paneles)" = "Alternar modo enfoque (ocultar paneles)";
+"Alto (px)" = "Alto (px)";
+"Alto personalizado en píxeles" = "Alto personalizado en píxeles";
 "Amarillo I." = "Amarillo I.";
+"Ancho (px)" = "Ancho (px)";
+"Ancho personalizado en píxeles" = "Ancho personalizado en píxeles";
+"Aplicar formato" = "Aplicar formato";
 "Archivo" = "Archivo";
 "Archivo: Nuevo, Abrir, Guardar, Volver o Exportar" = "Archivo: Nuevo, Abrir, Guardar, Volver o Exportar";
 "Armonía" = "Armonía";
@@ -165,6 +173,7 @@
 "Confirmar nuevo nombre de capa %@" = "Confirmar nuevo nombre de capa %@";
 "Congela la evaporación del agua en el soporte" = "Congela la evaporación del agua en el soporte";
 "Contiene grafito seco" = "Contiene grafito seco";
+"Contiene reserva de enmascarado" = "Contiene reserva de enmascarado";
 "Contorno del útil" = "Contorno del útil";
 "Conversión perceptual OKLCh → sRGB fiel para web" = "Conversión perceptual OKLCh → sRGB fiel para web";
 "Coral" = "Coral";
@@ -195,6 +204,7 @@
 "Depositar en pocillo" = "Depositar en pocillo";
 "Depositar pigmento" = "Depositar pigmento";
 "Depositar pigmento en la mesa de porcelana" = "Depositar pigmento en la mesa de porcelana";
+"Desactivado" = "Desactivado";
 "Desactivado para el útil actual" = "Desactivado para el útil actual";
 "Desbloquear capa" = "Desbloquear capa";
 "Desbloquear capa %@" = "Desbloquear capa %@";
@@ -218,6 +228,7 @@
 "Diestro" = "Diestro";
 "Diestro (útiles izq. · estudio der.)" = "Diestro (útiles izq. · estudio der.)";
 "Dilución de pigmento" = "Dilución de pigmento";
+"Dimensiones de pliego personalizadas no válidas (%lld×%lld px · máximo 4096 teselas de 64 px)." = "Dimensiones de pliego personalizadas no válidas (%lld×%lld px · máximo 4096 teselas de 64 px).";
 "Dinámica" = "Dinámica";
 "Dinámica avanzada y curva de presión del útil" = "Dinámica avanzada y curva de presión del útil";
 "Dinámica del útil" = "Dinámica del útil";
@@ -415,6 +426,7 @@
 "Incompatibilidad de versión del motor gráfico" = "Incompatibilidad de versión del motor gráfico";
 "Intensidad óptica (veladura)" = "Intensidad óptica (veladura)";
 "Intenta de nuevo o guarda una copia en otra ubicación." = "Intenta de nuevo o guarda una copia en otra ubicación.";
+"Intercambiar ancho y alto" = "Intercambiar ancho y alto";
 "Izquierda: color muestreado de la imagen · Derecha: mezcla física real de pigmentos" = "Izquierda: color muestreado de la imagen · Derecha: mezcla física real de pigmentos";
 "JPEG · Display P3" = "JPEG · Display P3";
 "JPEG · sRGB perceptual" = "JPEG · sRGB perceptual";
@@ -474,6 +486,7 @@
 "Mis mezclas guardadas" = "Mis mezclas guardadas";
 "Modo %@. Receta activa: %@" = "Modo %@. Receta activa: %@";
 "Modo de capa" = "Modo de capa";
+"Modo de degradado: %@" = "Modo de degradado: %@";
 "Modo de fusión óptica Kubelka-Munk para la capa activa" = "Modo de fusión óptica Kubelka-Munk para la capa activa";
 "Modo de mesa de mezcla" = "Modo de mesa de mezcla";
 "Modo del degradado central: %@ — Clic para cambiar" = "Modo del degradado central: %@ — Clic para cambiar";
@@ -510,6 +523,7 @@
 "Mías" = "Mías";
 "Mío 1" = "Mío 1";
 "Mío 2" = "Mío 2";
+"Múltiplo de 64 px (512–8192 px)" = "Múltiplo de 64 px (512–8192 px)";
 "N" = "N";
 "NAVEGACIÓN Y LIENZO" = "NAVEGACIÓN Y LIENZO";
 "Nivel de gravedad 360°" = "Nivel de gravedad 360°";
@@ -573,6 +587,9 @@
 "Pausar secado" = "Pausar secado";
 "Pelo de ardilla · gran carga para cielos y lavados" = "Pelo de ardilla · gran carga para cielos y lavados";
 "Personalizada" = "Personalizada";
+"Personalizado" = "Personalizado";
+"Personalizado, %@" = "Personalizado, %@";
+"Personalizado…" = "Personalizado…";
 "Piel" = "Piel";
 "Pigmento" = "Pigmento";
 "Pigmento personalizado añadido" = "Pigmento personalizado añadido";
@@ -611,6 +628,7 @@
 "Presión" = "Presión";
 "Pulsa I sobre el lienzo para recuperar los pigmentos de una mezcla." = "Pulsa I sobre el lienzo para recuperar los pigmentos de una mezcla.";
 "Pulsa W para lavar el útil en el vaso de agua antes de cambiar de color." = "Pulsa W para lavar el útil en el vaso de agua antes de cambiar de color.";
+"Pulsa para cambiar el modo del degradado central" = "Pulsa para cambiar el modo del degradado central";
 "Pulsa para cargar esta mezcla guardada" = "Pulsa para cargar esta mezcla guardada";
 "Pulsa para guardar la mezcla activa en este pocillo" = "Pulsa para guardar la mezcla activa en este pocillo";
 "Punta almendrada · pétalos y veladuras suaves" = "Punta almendrada · pétalos y veladuras suaves";
@@ -648,6 +666,7 @@
 "Renombrar mezcla" = "Renombrar mezcla";
 "Renombrar…" = "Renombrar…";
 "Reserva" = "Reserva";
+"Reserva · %lld" = "Reserva · %lld";
 "Restablece tamaño, agua, carga y dinámica de %@ a sus valores de taller" = "Restablece tamaño, agua, carga y dinámica de %@ a sus valores de taller";
 "Restablecer a 0° plano" = "Restablecer a 0° plano";
 "Restablecer inclinación 0°" = "Restablecer inclinación 0°";
@@ -764,6 +783,7 @@
 "Usa las flechas para inclinar el soporte en 360 grados o Inicio para nivelar a 0 grados" = "Usa las flechas para inclinar el soporte en 360 grados o Inicio para nivelar a 0 grados";
 "Usa las flechas para inclinar o pulsa Intro para abrir el nivel de gravedad 360 grados" = "Usa las flechas para inclinar o pulsa Intro para abrir el nivel de gravedad 360 grados";
 "Usa las flechas para mover el punto en entrada y salida, o ajusta la salida con VoiceOver" = "Usa las flechas para mover el punto en entrada y salida, o ajusta la salida con VoiceOver";
+"Usa valores entre 512 y 8192 px sin superar 4096 teselas de 64 px." = "Usa valores entre 512 y 8192 px sin superar 4096 teselas de 64 px.";
 "Vaciar pocillo" = "Vaciar pocillo";
 "Valles profundos · granulación marcada" = "Valles profundos · granulación marcada";
 "Vaso" = "Vaso";
@@ -797,6 +817,8 @@
 "Zurdo" = "Zurdo";
 "Zurdo (estudio izq. · útiles der.)" = "Zurdo (estudio izq. · útiles der.)";
 "bloques" = "bloques";
+"con grafito" = "con grafito";
+"con reserva" = "con reserva";
 "¿Cambiar el formato del pliego?" = "¿Cambiar el formato del pliego?";
 "¿Quieres guardar los cambios en «%@»?" = "¿Quieres guardar los cambios en «%@»?";
 "¿Quieres volver a la última versión guardada de «%@»?" = "¿Quieres volver a la última versión guardada de «%@»?";
