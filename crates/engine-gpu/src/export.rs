@@ -91,9 +91,39 @@ fn deflate_push(
     out: &mut Vec<u8>,
     flush: FlushCompress,
 ) -> Result<(), EngineError> {
+    if matches!(flush, FlushCompress::Sync) {
+        // Drain any remaining input and any already-buffered output (`flush_remaining > 0` in
+        // miniz_oxide) before requesting `Sync`. Otherwise `compress_vec(&[], out, Sync)` only
+        // copies `flush_remaining` and returns `Status::Ok` without flushing lookahead or
+        // emitting the byte-aligned `00 00 FF FF` sync block.
+        if !input.is_empty() {
+            deflate_push(deflater, input, out, FlushCompress::None)?;
+            input = &[];
+        }
+        loop {
+            if out.capacity() - out.len() < 4096 {
+                out.reserve(out.len().max(16 * 1024));
+            }
+            let status = deflater
+                .compress_vec(&[], out, FlushCompress::None)
+                .map_err(|e| EngineError::Io(format!("parallel PNG deflate error: {e}")))?;
+            if status == Status::BufError || out.len() < out.capacity() {
+                break;
+            }
+            out.reserve(16 * 1024);
+        }
+    }
+
     loop {
-        if out.capacity() - out.len() < 4096 {
-            out.reserve(out.len().max(16 * 1024));
+        // Reserve > miniz_oxide's `OUT_BUF_SIZE` (85196) on `Sync` so `flush_block` writes
+        // directly to `out` without hitting `local_buf` overflow, and >= 4096 otherwise.
+        let min_spare = if matches!(flush, FlushCompress::Sync) {
+            128 * 1024
+        } else {
+            4096
+        };
+        if out.capacity() - out.len() < min_spare {
+            out.reserve(out.len().max(min_spare));
         }
         let before_in = deflater.total_in();
         let before_out = deflater.total_out();
@@ -106,10 +136,10 @@ fn deflate_push(
 
         match flush {
             FlushCompress::None => {
-                if input.is_empty() {
+                if input.is_empty() && (status == Status::BufError || out.len() < out.capacity()) {
                     return Ok(());
                 }
-                if consumed == 0 && produced == 0 {
+                if out.len() == out.capacity() || (consumed == 0 && produced == 0) {
                     out.reserve(16 * 1024);
                 }
             }
@@ -124,7 +154,7 @@ fn deflate_push(
                 if status == Status::StreamEnd {
                     return Ok(());
                 }
-                if consumed == 0 && produced == 0 {
+                if out.len() == out.capacity() || (consumed == 0 && produced == 0) {
                     out.reserve(16 * 1024);
                 }
             }
@@ -195,17 +225,31 @@ fn encode_png_parallel_strips<F>(
 where
     F: Fn(usize, &mut [u8]) + Sync,
 {
-    let bpp = if bit_depth == 16 { 8usize } else { 4usize };
-    let row_bytes = (width as usize) * bpp;
-    let filtered_row_len = row_bytes + 1;
     let hu = height as usize;
-
     let threads = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(4)
         .min(10)
         .min(hu.max(1));
     let strip_count = if hu >= 256 { threads } else { 1 };
+    encode_png_parallel_strips_with_count(width, height, bit_depth, strip_count, fill_row)
+}
+
+fn encode_png_parallel_strips_with_count<F>(
+    width: u32,
+    height: u32,
+    bit_depth: u8,
+    strip_count: usize,
+    fill_row: F,
+) -> Result<Vec<ParallelIdatStrip>, EngineError>
+where
+    F: Fn(usize, &mut [u8]) + Sync,
+{
+    let bpp = if bit_depth == 16 { 8usize } else { 4usize };
+    let row_bytes = (width as usize) * bpp;
+    let filtered_row_len = row_bytes + 1;
+    let hu = height as usize;
+    let strip_count = strip_count.max(1).min(hu.max(1));
     let rows_per_strip = hu.div_ceil(strip_count);
     let fill_ref = &fill_row;
 
@@ -2143,5 +2187,81 @@ mod tests {
         mapped_f16_p3_to_srgb_rgb16_into(w, h, &raw, bpr, &mut reused).expect("into convert 2");
         assert_eq!(reused, expected);
         assert_eq!(reused.as_ptr(), ptr_before);
+    }
+
+    #[test]
+    fn parallel_png_strips_decode_cleanly_for_all_strip_counts_1_through_12() {
+        let w = 256u32;
+        let h = 256u32;
+        let row_bytes = (w as usize) * 4;
+        // Both solid paper-like and patterned buffers matching 256x256 OpenRaster thumbnail
+        let solid = vec![240u8; (w as usize) * (h as usize) * 4];
+        let mut pattern = vec![0u8; (w as usize) * (h as usize) * 4];
+        let mut noisy = vec![0u8; (w as usize) * (h as usize) * 4];
+        let mut mixed = vec![0u8; (w as usize) * (h as usize) * 4];
+        let mut rng_state = 0x9E37_79B9_7F4A_7C15u64;
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                let i = (y * (w as usize) + x) * 4;
+                pattern[i] = ((x * 3 + y) & 0xFF) as u8;
+                pattern[i + 1] = ((y * 5) & 0xFF) as u8;
+                pattern[i + 2] = ((x ^ y) & 0xFF) as u8;
+                pattern[i + 3] = 255;
+
+                // SplitMix64 high-entropy incompressible RGBA8 pixels (forces deflate buffer growth & stored blocks).
+                rng_state = rng_state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+                let mut z = rng_state;
+                z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+                z ^= z >> 31;
+                let bytes = z.to_le_bytes();
+                noisy[i..i + 4].copy_from_slice(&bytes[..4]);
+
+                // Alternating solid rows and noisy rows across strip boundaries.
+                if y % 3 == 0 {
+                    mixed[i..i + 4].copy_from_slice(&[235, 232, 224, 255]);
+                } else {
+                    mixed[i..i + 4].copy_from_slice(&bytes[4..8]);
+                }
+            }
+        }
+        for (name, buf) in [
+            ("solid", &solid),
+            ("pattern", &pattern),
+            ("noisy", &noisy),
+            ("mixed", &mixed),
+        ] {
+            for strip_count in 1..=12usize {
+                let strips =
+                    encode_png_parallel_strips_with_count(w, h, 8, strip_count, |y, dst| {
+                        dst.copy_from_slice(&buf[y * row_bytes..(y + 1) * row_bytes]);
+                    })
+                    .expect("encode strips");
+                let mut png_bytes = Vec::new();
+                write_png_from_strips(
+                    &mut png_bytes,
+                    w,
+                    h,
+                    8,
+                    PngColorProfile::SrgbPerceptual,
+                    &strips,
+                )
+                .expect("write png");
+
+                let decoder = png::Decoder::new(Cursor::new(&png_bytes));
+                let mut reader = decoder
+                    .read_info()
+                    .unwrap_or_else(|e| panic!("{name} strip_count={strip_count} read_info: {e}"));
+                let mut decoded = vec![0u8; reader.output_buffer_size().unwrap()];
+                let info = reader.next_frame(&mut decoded).unwrap_or_else(|e| {
+                    panic!("{name} strip_count={strip_count} next_frame: {e:?}")
+                });
+                assert_eq!(
+                    &decoded[..info.buffer_size()],
+                    buf.as_slice(),
+                    "{name} strip_count={strip_count} pixel mismatch"
+                );
+            }
+        }
     }
 }
