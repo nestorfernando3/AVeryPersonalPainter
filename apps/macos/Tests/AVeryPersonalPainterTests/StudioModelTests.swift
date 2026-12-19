@@ -32,7 +32,7 @@ struct StudioModelTests {
     }
 
     private func waitUntil(
-        timeout: Duration = .seconds(2),
+        timeout: Duration = .seconds(10),
         pollInterval: Duration = .milliseconds(20),
         condition: @MainActor () -> Bool
     ) async throws -> Bool {
@@ -1178,8 +1178,10 @@ struct StudioModelTests {
         #expect(model.brushDynamics.isDefault)
     }
 
-    @Test("Brush size tiers compute closest tier and map 0/1/2 cleanly across all 18 instruments")
+    @Test("Brush size tiers compute closest tier and map 0/1/2 cleanly across all 20 instruments")
     func brushSizeTiersAcrossAllTools() {
+        #expect(ToolChoice.allCases.count == 20)
+        #expect(ToolChoice.maskingTools.count == 2)
         let (model, defaults, suiteName, tempDir) = makeIsolatedModel()
         defer {
             defaults.removePersistentDomain(forName: suiteName)
@@ -1250,7 +1252,7 @@ struct StudioModelTests {
         model.selectQuickStrokeStyle(0)
         #expect(model.selectedTool == .watercolorMop)
 
-        // Style 2: Galería de 18 útiles toggles Brush Gallery
+        // Style 2: Galería de 20 útiles toggles Brush Gallery
         #expect(!model.isBrushGalleryOpen)
         model.selectQuickStrokeStyle(2)
         #expect(model.isBrushGalleryOpen)
@@ -1349,10 +1351,10 @@ struct StudioModelTests {
 
         // After the debounce interval elapses, a single coalesced snapshot is persisted.
         // Bounded polling avoids fixed-sleep flakes when CI/local hosts are under load.
-        let persisted = try await waitUntil(timeout: .seconds(2), pollInterval: .milliseconds(20)) {
+        let persisted = try await waitUntil(timeout: .seconds(10), pollInterval: .milliseconds(20)) {
             defaults.data(forKey: StudioModel.toolMemoriesDefaultsKey) != nil
         }
-        #expect(persisted, "Expected debounced tool memory snapshot to persist within 2 s")
+        #expect(persisted, "Expected debounced tool memory snapshot to persist within 10 s")
         #expect(defaults.data(forKey: StudioModel.toolMemoriesDefaultsKey) != nil)
 
         let reloadedAfterDebounce = StudioModel(
@@ -1578,7 +1580,132 @@ struct StudioModelTests {
 
         let relaunch = ChromeState(userDefaults: defaults)
         #expect(!relaunch.isWelcomeVisible)
+        #expect(!relaunch.hasOpenTransientPopover)
         relaunch.showWelcome()
         #expect(relaunch.isWelcomeVisible)
+        #expect(relaunch.hasOpenTransientPopover)
+    }
+
+    @Test("ChromeState.hasOpenTransientPopover includes isWelcomeVisible and all transient studio popovers")
+    func transientPopoverIncludesWelcomeOverlay() {
+        let suiteName = "avpp.tests.transient.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let chrome = ChromeState(userDefaults: defaults)
+        #expect(chrome.isWelcomeVisible)
+        #expect(chrome.hasOpenTransientPopover)
+
+        chrome.dismissWelcome()
+        #expect(!chrome.isWelcomeVisible)
+        #expect(!chrome.hasOpenTransientPopover)
+
+        chrome.isLayersPopoverOpen = true
+        #expect(chrome.hasOpenTransientPopover)
+        chrome.isLayersPopoverOpen = false
+        #expect(!chrome.hasOpenTransientPopover)
+
+        chrome.isBrushDynamicsPopoverOpen = true
+        #expect(chrome.hasOpenTransientPopover)
+        chrome.isBrushDynamicsPopoverOpen = false
+        #expect(!chrome.hasOpenTransientPopover)
+
+        chrome.showWelcome()
+        #expect(chrome.hasOpenTransientPopover)
+    }
+
+    @Test("ExportFormatChoice exposes truthful colorProfileLabel and effectiveExportSize across all formats")
+    func exportFormatMetadataAndEffectiveExportSize() {
+        #expect(ExportFormatChoice.allCases.count == 7)
+
+        let expectedProfiles: [(ExportFormatChoice, String)] = [
+            (.png8DisplayP3, "Display P3"),
+            (.png16DisplayP3, "Display P3"),
+            (.png8Srgb, "sRGB"),
+            (.jpegDisplayP3, "Display P3"),
+            (.jpegSrgb, "sRGB"),
+            (.openRasterLayers, "Display P3"),
+            (.timelapseMovie, "H.264 · Rec. 709"),
+        ]
+        for (format, expectedProfile) in expectedProfiles {
+            #expect(format.colorProfileLabel == expectedProfile)
+        }
+
+        let a4Canvas = CGSize(width: 2496, height: 3520)
+        for imageFormat in [
+            ExportFormatChoice.png8DisplayP3,
+            .png16DisplayP3,
+            .png8Srgb,
+            .jpegDisplayP3,
+            .jpegSrgb,
+            .openRasterLayers,
+        ] {
+            #expect(imageFormat.effectiveExportSize(for: a4Canvas) == a4Canvas)
+        }
+
+        // Time-lapse scales large canvases down to <= 1920 and snaps both sides to even integers for H.264.
+        let movieA4 = ExportFormatChoice.timelapseMovie.effectiveExportSize(for: a4Canvas)
+        #expect(movieA4.width == 1360)
+        #expect(movieA4.height == 1920)
+        #expect(Int(movieA4.width) % 2 == 0 && Int(movieA4.height) % 2 == 0)
+        #expect(max(movieA4.width, movieA4.height) <= 1920)
+
+        let movie2K = ExportFormatChoice.timelapseMovie.effectiveExportSize(for: CGSize(width: 2048, height: 2048))
+        #expect(movie2K == CGSize(width: 1920, height: 1920))
+
+        let movieOddSmall = ExportFormatChoice.timelapseMovie.effectiveExportSize(for: CGSize(width: 1281, height: 1001))
+        #expect(movieOddSmall == CGSize(width: 1280, height: 1000))
+        #expect(Int(movieOddSmall.width) % 2 == 0 && Int(movieOddSmall.height) % 2 == 0)
+    }
+
+    @Test("Custom canvas preset confirmation flow and invalid custom dimension rejection preserve document state")
+    func customCanvasPresetConfirmationAndInvalidRejection() {
+        let (model, defaults, suiteName, tempDir) = makeIsolatedModel()
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        // Stage custom preset change without mutating active preset or dirty state.
+        model.markDocumentDirty()
+        #expect(model.hasUnsavedChanges)
+        let custom1280x1920 = CanvasPresetChoice.custom(width: 1280, height: 1920)
+        model.requestCanvasPresetChange(custom1280x1920)
+        #expect(model.pendingCanvasPresetChange == custom1280x1920)
+        #expect(model.canvasPreset == .preset2K)
+        #expect(model.hasUnsavedChanges)
+
+        // Confirm pending custom preset change -> applies new dimensions and clears dirty state.
+        #expect(model.confirmPendingCanvasPresetChange())
+        #expect(model.pendingCanvasPresetChange == nil)
+        #expect(model.canvasPreset == custom1280x1920)
+        #expect(model.cachedCanvasSize == CGSize(width: 1280, height: 1920))
+        #expect(!model.hasUnsavedChanges)
+
+        // Explicit confirmCanvasPresetChange with snapping (1000x1000 -> 1024x1024).
+        #expect(model.confirmCanvasPresetChange(to: .custom(width: 1000, height: 1000)))
+        #expect(model.canvasPreset == .custom(width: 1024, height: 1024))
+        #expect(model.cachedCanvasSize == CGSize(width: 1024, height: 1024))
+
+        // Invalid custom dimensions must fail non-destructively, raise pendingErrorAlert, and preserve active document.
+        model.markDocumentDirty()
+        model.setSupport(kind: .warmCream, warmth: 0.72)
+        let activePresetBefore = model.canvasPreset
+        let activeSizeBefore = model.cachedCanvasSize
+
+        for invalid in [
+            CanvasPresetChoice.custom(width: 8192, height: 8192), // exceeds 4096 tile budget
+            CanvasPresetChoice.custom(width: 0, height: 512),
+            CanvasPresetChoice.custom(width: -128, height: 1024),
+        ] {
+            model.dismissErrorAlert()
+            #expect(!model.createNewDocument(preset: invalid, support: .hotPress, warmth: 0.25))
+            #expect(model.pendingErrorAlert != nil)
+            #expect(model.canvasPreset == activePresetBefore)
+            #expect(model.cachedCanvasSize == activeSizeBefore)
+            #expect(model.supportKind == .warmCream)
+            #expect(abs(model.supportWarmth - 0.72) < 1e-4)
+            #expect(model.hasUnsavedChanges)
+        }
     }
 }

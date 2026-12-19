@@ -47,6 +47,7 @@ fn tray_shell() -> &'static TrayFuzzShell {
                 wet_state: LayerWetState::Dry,
                 has_graphite: false,
                 has_paint: false,
+                has_mask: false,
                 blend_mode: LayerBlendMode::Normal,
             }],
         };

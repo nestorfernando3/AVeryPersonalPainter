@@ -4,6 +4,8 @@
 //! true 3-level sparse spectral Display P3 compositor, CoW LZ4 undo/redo, physical sampling,
 //! `.avpp` persistence, Display P3 / sRGB export, and 60–120 fps viewport presenter.
 
+#![cfg_attr(not(test), deny(clippy::unwrap_used))]
+
 mod compositor;
 pub mod document;
 mod engine;

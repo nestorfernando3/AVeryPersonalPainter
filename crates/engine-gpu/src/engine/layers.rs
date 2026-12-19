@@ -152,6 +152,7 @@ impl WatercolorEngine {
         let optical_descriptor = self.layers[idx].medium.optical_descriptor();
         let has_graphite = self.layers[idx].medium.tile_pool().has_any_graphite();
         let has_paint = self.layers[idx].medium.tile_pool().has_any_paint();
+        let has_mask = self.layers[idx].medium.tile_pool().has_any_mask();
         let has_bank3_wet_or_settled = self.layers[idx].has_bank3_wet_or_settled();
         let tiles_lz4 = self.layers[idx]
             .medium
@@ -171,6 +172,7 @@ impl WatercolorEngine {
             optical_descriptor,
             has_graphite,
             has_paint,
+            has_mask,
             has_bank3_wet_or_settled,
             compressed_bytes,
         });

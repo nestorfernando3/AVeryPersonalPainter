@@ -114,6 +114,54 @@ fn sanitize_spacing(step: f32) -> f64 {
     }
 }
 
+#[inline]
+fn sanitize_dt_f32(t1: f64, t0: f64) -> f32 {
+    let raw = t1 - t0;
+    if raw.is_finite() && raw > 0.0 {
+        (raw as f32).clamp(1e-4, 0.25)
+    } else {
+        1.0 / 240.0
+    }
+}
+
+const MAX_STROKE_COORD: f32 = 1_000_000.0;
+
+#[inline]
+fn sanitize_control_point(point: FilteredControlPoint) -> FilteredControlPoint {
+    FilteredControlPoint {
+        pos: Vec2::new(
+            if point.pos.x.is_finite() {
+                point.pos.x.clamp(-MAX_STROKE_COORD, MAX_STROKE_COORD)
+            } else {
+                0.0
+            },
+            if point.pos.y.is_finite() {
+                point.pos.y.clamp(-MAX_STROKE_COORD, MAX_STROKE_COORD)
+            } else {
+                0.0
+            },
+        ),
+        pressure: if point.pressure.is_finite() {
+            point.pressure.clamp(0.0, 1.0)
+        } else {
+            0.0
+        },
+        altitude: if point.altitude.is_finite() {
+            point.altitude.clamp(0.0, FRAC_PI_2)
+        } else {
+            FRAC_PI_2
+        },
+        azimuth: wrap_angle_tau(point.azimuth),
+        barrel_rotation: wrap_angle_tau(point.barrel_rotation),
+        time_sec: if point.time_sec.is_finite() {
+            point.time_sec
+        } else {
+            0.0
+        },
+        pointer_kind: point.pointer_kind,
+    }
+}
+
 /// Cached circular trig values stored per pushed sample to avoid recomputing
 /// `sin`/`cos` across every window element on each 240 Hz push.
 #[derive(Copy, Clone, Debug)]
@@ -173,6 +221,7 @@ impl CircularWindowSmoother {
         point: FilteredControlPoint,
         phase: StrokePhase,
     ) -> FilteredControlPoint {
+        let point = sanitize_control_point(point);
         let entry = CircularWindowEntry::from_point(point);
         if phase == StrokePhase::Down {
             self.window.clear();
@@ -253,10 +302,24 @@ impl CircularWindowSmoother {
 /// Centripetal (`α = 0.5`) guarantees zero cusps and zero self-intersections even across
 /// abrupt speed changes or uneven stylus sample spacing.
 pub fn centripetal_catmull_rom_segment(p0: Vec2, p1: Vec2, p2: Vec2, p3: Vec2) -> CubicBez {
+    let clamp_pt = |v: Vec2, fb: Vec2| {
+        if v.is_finite() {
+            Vec2::new(
+                v.x.clamp(-MAX_STROKE_COORD, MAX_STROKE_COORD),
+                v.y.clamp(-MAX_STROKE_COORD, MAX_STROKE_COORD),
+            )
+        } else {
+            fb
+        }
+    };
+    let p1 = clamp_pt(p1, Vec2::ZERO);
+    let p2 = clamp_pt(p2, p1);
+    let p0 = clamp_pt(p0, p1);
+    let p3 = clamp_pt(p3, p2);
     let to_pt = |v: Vec2| Point::new(v.x as f64, v.y as f64);
 
     let dist12 = p1.distance(p2) as f64;
-    if dist12 < 1e-5 {
+    if !dist12.is_finite() || dist12 < 1e-5 {
         let a = to_pt(p1);
         let b = to_pt(p2);
         return CubicBez::new(a, a, b, b);
@@ -278,6 +341,11 @@ pub fn centripetal_catmull_rom_segment(p0: Vec2, p1: Vec2, p2: Vec2, p3: Vec2) -
     let d01 = (eff_p0.distance(p1) as f64).sqrt().max(1e-4);
     let d12 = dist12.sqrt().max(1e-4);
     let d23 = (p2.distance(eff_p3) as f64).sqrt().max(1e-4);
+    if !d01.is_finite() || !d12.is_finite() || !d23.is_finite() {
+        let a = to_pt(p1);
+        let b = to_pt(p2);
+        return CubicBez::new(a, a, b, b);
+    }
 
     let v0 = [eff_p0.x as f64, eff_p0.y as f64];
     let v1 = [p1.x as f64, p1.y as f64];
@@ -294,8 +362,10 @@ pub fn centripetal_catmull_rom_segment(p0: Vec2, p1: Vec2, p2: Vec2, p3: Vec2) -
         let m2 = d12
             * ((v2[axis] - v1[axis]) / d12 - (v3[axis] - v1[axis]) / (d12 + d23)
                 + (v3[axis] - v2[axis]) / d23);
-        c1[axis] = v1[axis] + m1 / 3.0;
-        c2[axis] = v2[axis] - m2 / 3.0;
+        let cand1 = v1[axis] + m1 / 3.0;
+        let cand2 = v2[axis] - m2 / 3.0;
+        c1[axis] = if cand1.is_finite() { cand1 } else { v1[axis] };
+        c2[axis] = if cand2.is_finite() { cand2 } else { v2[axis] };
     }
 
     CubicBez::new(
@@ -386,6 +456,7 @@ impl CatmullRomArcResampler {
     ) where
         F: Fn(f32, PointerKind) -> f32,
     {
+        let point = sanitize_control_point(point);
         if phase == StrokePhase::Down || !self.active {
             self.reset();
             self.active = true;
@@ -455,7 +526,7 @@ impl CatmullRomArcResampler {
             } else {
                 self.last_tangent
             };
-            let dt = ((point.time_sec - p0.time_sec) as f32).clamp(1e-4, 0.25);
+            let dt = sanitize_dt_f32(point.time_sec, p0.time_sec);
             let speed = (dist / dt).min(MAX_VELOCITY_PX_PER_SEC);
             self.last_tangent = chord_dir;
             self.start_emitted = true;
@@ -580,7 +651,7 @@ impl CatmullRomArcResampler {
             return None;
         }
 
-        let dt = ((p2.time_sec - p1.time_sec) as f32).clamp(1e-4, 0.25);
+        let dt = sanitize_dt_f32(p2.time_sec, p1.time_sec);
         let speed = ((seg_len as f32) / dt).min(MAX_VELOCITY_PX_PER_SEC);
         let chord_dir = (p2.pos - p1.pos).normalize_or_zero();
 
@@ -623,8 +694,13 @@ impl CatmullRomArcResampler {
             });
 
             last_emitted_s = Some(clamped_s);
-            let next_step = sanitize_spacing(spacing_for_pressure(pressure, p2.pointer_kind));
-            s = clamped_s + next_step;
+            let next_step = sanitize_spacing(spacing_for_pressure(pressure, p2.pointer_kind))
+                .max(seg_len / 8192.0);
+            let next_s = clamped_s + next_step;
+            if next_s <= s {
+                break;
+            }
+            s = next_s;
         }
 
         match last_emitted_s {
@@ -664,7 +740,7 @@ impl CatmullRomArcResampler {
 
         let delta = end.pos - prev.pos;
         let dist = delta.length();
-        let dt = ((end.time_sec - prev.time_sec) as f32).clamp(1e-4, 0.25);
+        let dt = sanitize_dt_f32(end.time_sec, prev.time_sec);
         let tangent = if dist > 1e-4 {
             delta / dist
         } else {
@@ -918,5 +994,66 @@ mod tests {
         let want_dir = Vec2::new(30.0, 40.0).normalize();
         assert!((pts[0].tangent - want_dir).length() < 1e-5);
         assert!(pts[0].vel.length() > 100.0);
+    }
+
+    #[test]
+    fn smoothing_and_resampler_handle_nan_inf_and_zero_dt_without_hanging() {
+        let bez = centripetal_catmull_rom_segment(
+            Vec2::new(f32::NAN, 0.0),
+            Vec2::new(10.0, 20.0),
+            Vec2::new(f32::INFINITY, 30.0),
+            Vec2::new(40.0, f32::NEG_INFINITY),
+        );
+        assert!(bez.p0.x.is_finite() && bez.p3.y.is_finite());
+
+        let mut smoother = CircularWindowSmoother::new(4);
+        let mut resampler = CatmullRomArcResampler::new();
+        let mut pts = Vec::new();
+        let bad_pts = [
+            FilteredControlPoint {
+                pos: Vec2::new(f32::NAN, 10.0),
+                pressure: f32::NAN,
+                altitude: f32::INFINITY,
+                azimuth: f32::NAN,
+                barrel_rotation: f32::NEG_INFINITY,
+                time_sec: f64::NAN,
+                pointer_kind: PointerKind::Pen,
+            },
+            FilteredControlPoint {
+                pos: Vec2::new(1e20, 20.0),
+                pressure: 0.5,
+                altitude: 0.8,
+                azimuth: 0.1,
+                barrel_rotation: 0.2,
+                time_sec: f64::NAN,
+                pointer_kind: PointerKind::Pen,
+            },
+            FilteredControlPoint {
+                pos: Vec2::new(1e20 + 50.0, 40.0),
+                pressure: 0.5,
+                altitude: 0.8,
+                azimuth: 0.2,
+                barrel_rotation: 0.3,
+                time_sec: 0.0,
+                pointer_kind: PointerKind::Pen,
+            },
+        ];
+        for (i, pt) in bad_pts.into_iter().enumerate() {
+            let phase = match i {
+                0 => StrokePhase::Down,
+                2 => StrokePhase::Up,
+                _ => StrokePhase::Move,
+            };
+            let smoothed = smoother.push(pt, phase);
+            assert!(smoothed.pos.is_finite());
+            assert!(smoothed.pressure.is_finite());
+            assert!(smoothed.azimuth.is_finite());
+            resampler.push_point(smoothed, phase, |_, _| 4.0, &mut pts);
+        }
+        assert!(!pts.is_empty());
+        for p in &pts {
+            assert!(p.pos.is_finite() && p.vel.is_finite() && p.tangent.is_finite());
+            assert!(p.pressure.is_finite() && p.azimuth.is_finite());
+        }
     }
 }

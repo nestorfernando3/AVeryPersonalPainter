@@ -69,7 +69,11 @@ pub type ProceduralCottonSupport = ProceduralColdPressSupport;
 
 /// Compute bare 8-band cotton paper reflectance modulated smoothly by `warmth` (`0.0..1.0`).
 pub fn paper_reflectance_for_warmth(warmth: f32) -> Spectral8 {
-    let w = warmth.clamp(0.0, 1.0);
+    let w = if warmth.is_finite() {
+        warmth.clamp(0.0, 1.0)
+    } else {
+        0.35
+    };
     // Cool bright cotton (~0.0) <-> warm archival cream cotton (~1.0)
     const COOL: [f32; 8] = [0.942, 0.952, 0.958, 0.962, 0.964, 0.964, 0.962, 0.958];
     const WARM: [f32; 8] = [0.805, 0.855, 0.895, 0.928, 0.948, 0.958, 0.958, 0.952];
@@ -106,7 +110,11 @@ impl SupportDescriptor {
     }
 
     pub fn for_kind(kind: SupportKind, px_per_mm: f32, warmth: f32, seed: u64) -> Self {
-        let w = warmth.clamp(0.0, 1.0);
+        let w = if warmth.is_finite() {
+            warmth.clamp(0.0, 1.0)
+        } else {
+            0.35
+        };
         let (tile_physical_mm, absorbency, sizing) = match kind {
             SupportKind::ColdPressCotton => (52.0, 0.62, 0.58),
             SupportKind::RoughCotton => (64.0, 0.68, 0.52),
@@ -162,13 +170,37 @@ pub trait SupportMap: Send + Sync {
     }
 
     fn sample(&self, x: u32, y: u32) -> SupportSample {
+        const NEUTRAL_COTTON: SupportSample = SupportSample {
+            height: 0.5,
+            absorbency: 0.62,
+            micro_roughness: 0.14,
+        };
         let w = self.width();
         let h = self.height();
-        let idx = ((y % h) * w + (x % w)) as usize;
-        let height = self.height_r16_unorm()[idx] as f32 / 65535.0;
-        let [abs_u8, rough_u8] = self.aux_rg8_unorm()[idx];
+        if w == 0 || h == 0 {
+            return NEUTRAL_COTTON;
+        }
+        let Some(total_texels) = (w as usize).checked_mul(h as usize) else {
+            return NEUTRAL_COTTON;
+        };
+        let heights = self.height_r16_unorm();
+        let aux = self.aux_rg8_unorm();
+        if heights.len() < total_texels || aux.len() < total_texels {
+            return NEUTRAL_COTTON;
+        }
+        let tx = (x % w) as usize;
+        let ty = (y % h) as usize;
+        let Some(idx) = ty
+            .checked_mul(w as usize)
+            .and_then(|row| row.checked_add(tx))
+        else {
+            return NEUTRAL_COTTON;
+        };
+        let (Some(&raw_h), Some(&[abs_u8, rough_u8])) = (heights.get(idx), aux.get(idx)) else {
+            return NEUTRAL_COTTON;
+        };
         SupportSample {
-            height,
+            height: raw_h as f32 / 65535.0,
             absorbency: abs_u8 as f32 / 255.0,
             micro_roughness: rough_u8 as f32 / 255.0,
         }
@@ -701,6 +733,13 @@ impl ProceduralColdPressSupport {
                     let y_start = chunk_idx * chunk_rows;
                     let rows_here = raw_chunk.len() / wu;
                     scope.spawn(move || {
+                        if rows_here == 0 {
+                            barrier_ref.wait();
+                            barrier_ref.wait();
+                            barrier_ref.wait();
+                            barrier_ref.wait();
+                            return;
+                        }
                         // Stage 1: Domain-warped Perlin + Worley dimples + folded fiber tanh.
                         let mut l_min = f32::INFINITY;
                         let mut l_max = f32::NEG_INFINITY;
@@ -815,7 +854,10 @@ impl ProceduralColdPressSupport {
                         barrier_ref.wait();
 
                         // Stage 2c: In-place height normalization + R16Unorm quantization.
-                        let &(low_ref, high_ref) = percentiles_ref.get().unwrap();
+                        let Some(&(low_ref, high_ref)) = percentiles_ref.get() else {
+                            barrier_ref.wait();
+                            return;
+                        };
                         let inv_span = 1.0 / (high_ref - low_ref).max(1e-5);
                         if profile.height_contrast_k > 0.0 {
                             for i in 0..raw_chunk.len() {
@@ -856,8 +898,20 @@ impl ProceduralColdPressSupport {
                         } else {
                             chunk_idx + 1
                         };
-                        let prev_border = border_ref[prev_chunk].get().unwrap().1.as_slice();
-                        let next_border = border_ref[next_chunk].get().unwrap().0.as_slice();
+                        let fallback_first = &raw_chunk[..wu];
+                        let fallback_last = &raw_chunk[(rows_here - 1) * wu..rows_here * wu];
+                        let prev_border = border_ref
+                            .get(prev_chunk)
+                            .and_then(|slot| slot.get())
+                            .map(|b| b.1.as_slice())
+                            .filter(|s| s.len() == wu)
+                            .unwrap_or(fallback_first);
+                        let next_border = border_ref
+                            .get(next_chunk)
+                            .and_then(|slot| slot.get())
+                            .map(|b| b.0.as_slice())
+                            .filter(|s| s.len() == wu)
+                            .unwrap_or(fallback_last);
 
                         for ly in 0..rows_here {
                             let row = ly * wu;
@@ -1653,5 +1707,85 @@ mod tests {
         let r_mid = paper_reflectance_for_warmth(0.5);
         let r_warm = paper_reflectance_for_warmth(1.0);
         assert!(r_cool.bands[0] > r_mid.bands[0] && r_mid.bands[0] > r_warm.bands[0]);
+    }
+
+    #[test]
+    fn support_map_sample_guards_zero_truncated_and_overflow_inputs_and_nan_warmth() {
+        struct BadSupport {
+            w: u32,
+            h: u32,
+            heights: Vec<u16>,
+            aux: Vec<[u8; 2]>,
+            desc: SupportDescriptor,
+        }
+        impl SupportMap for BadSupport {
+            fn width(&self) -> u32 {
+                self.w
+            }
+            fn height(&self) -> u32 {
+                self.h
+            }
+            fn height_r16_unorm(&self) -> &[u16] {
+                &self.heights
+            }
+            fn aux_rg8_unorm(&self) -> &[[u8; 2]] {
+                &self.aux
+            }
+            fn descriptor(&self) -> &SupportDescriptor {
+                &self.desc
+            }
+        }
+
+        let desc = SupportDescriptor::for_kind(SupportKind::ColdPressCotton, 8.0, f32::NAN, 1);
+        assert!((desc.warmth - 0.35).abs() < 1e-6);
+        assert!(desc.paper_reflectance.bands.iter().all(|b| b.is_finite()));
+        assert_eq!(
+            paper_reflectance_for_warmth(f32::NAN),
+            paper_reflectance_for_warmth(0.35)
+        );
+        assert_eq!(
+            paper_reflectance_for_warmth(f32::INFINITY),
+            paper_reflectance_for_warmth(0.35)
+        );
+        assert_eq!(
+            paper_reflectance_for_warmth(f32::NEG_INFINITY),
+            paper_reflectance_for_warmth(0.35)
+        );
+        assert_eq!(
+            paper_reflectance_for_warmth(2.0),
+            paper_reflectance_for_warmth(1.0)
+        );
+        assert_eq!(
+            paper_reflectance_for_warmth(-1.0),
+            paper_reflectance_for_warmth(0.0)
+        );
+
+        let zero_map = BadSupport {
+            w: 0,
+            h: 0,
+            heights: vec![],
+            aux: vec![],
+            desc: desc.clone(),
+        };
+        let s0 = zero_map.sample(5, 7);
+        assert_eq!(s0.height, 0.5);
+
+        let trunc_height = BadSupport {
+            w: 4,
+            h: 4,
+            heights: vec![65535; 4],
+            aux: vec![[100, 50]; 16],
+            desc: desc.clone(),
+        };
+        assert_eq!(trunc_height.sample(0, 0).height, 0.5);
+
+        let trunc_aux = BadSupport {
+            w: 4,
+            h: 4,
+            heights: vec![65535; 16],
+            aux: vec![[100, 50]; 2],
+            desc,
+        };
+        assert_eq!(trunc_aux.sample(0, 0).height, 0.5);
     }
 }

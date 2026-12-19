@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use engine_core::{
-    recipe_preview_p3, BrushConfig, BrushDynamics, CanvasSizePreset, EngineTelemetry, PigmentId,
-    PigmentRecipe, ToolKind,
+    recipe_preview_p3, BrushConfig, BrushDynamics, EngineTelemetry, PigmentId, PigmentRecipe,
+    ToolKind,
 };
 use engine_media::{
     MediumModule, TileChannelKind, WatercolorMedium, WatercolorSimParams, SIM_TS_BIT_FLUID_FULL,
@@ -330,8 +330,9 @@ impl WatercolorEngine {
     }
 
     pub(crate) fn target_sim_hz(&self) -> f32 {
-        if self.config.canvas_preset == CanvasSizePreset::Canvas4K
-            && self.active_layer().medium.active_tile_fraction() > 0.65
+        let active_medium = &self.active_layer().medium;
+        if active_medium.tile_pool().total_tiles() >= 3072
+            && active_medium.active_tile_fraction() > 0.65
         {
             30.0
         } else {
@@ -499,11 +500,14 @@ impl WatercolorEngine {
         }
 
         let readback_slot = if stepped {
-            let enc = encoder.as_mut().expect("encoder initialized when stepped");
-            self.layers
-                .active_mut()
-                .medium
-                .encode_stats_readback_if_due(enc, false)
+            if let Some(enc) = encoder.as_mut() {
+                self.layers
+                    .active_mut()
+                    .medium
+                    .encode_stats_readback_if_due(enc, false)
+            } else {
+                None
+            }
         } else {
             None
         };
@@ -885,12 +889,17 @@ impl WatercolorEngine {
             .ensure_mipmaps_fresh(&self.gpu.queue, &mut encoder);
 
         let unpadded_bpr = w * 4;
-        let needs_alloc = self
+        if self
             .offscreen_rgba8_scratch
             .as_ref()
-            .is_none_or(|s| s.width != w || s.height != h);
-        if needs_alloc {
-            let target_tex = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
+            .is_none_or(|s| s.width != w || s.height != h)
+        {
+            self.offscreen_rgba8_scratch = None;
+        }
+        let (cw, ch) = self.active_layer().medium.tile_pool().canvas_dims();
+        let device = &self.gpu.device;
+        let scratch = self.offscreen_rgba8_scratch.get_or_insert_with(|| {
+            let target_tex = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("offscreen_export_rgba8_srgb"),
                 size: wgpu::Extent3d {
                     width: w,
@@ -909,28 +918,23 @@ impl WatercolorEngine {
             let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
             let padded_bpr = unpadded_bpr.div_ceil(align) * align;
             let buf_size = (padded_bpr as u64) * (h as u64);
-            let staging = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            let staging = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("offscreen_export_readback"),
                 size: buf_size,
                 usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
                 mapped_at_creation: false,
             });
-            self.offscreen_rgba8_scratch = Some(OffscreenRgba8Scratch {
+            OffscreenRgba8Scratch {
                 width: w,
                 height: h,
                 padded_bpr,
                 target_tex,
                 target_view,
                 staging,
-            });
-        }
-        let scratch = self
-            .offscreen_rgba8_scratch
-            .as_ref()
-            .expect("offscreen_rgba8_scratch initialized above");
+            }
+        });
         let padded_bpr = scratch.padded_bpr;
 
-        let (cw, ch) = self.active_layer().medium.tile_pool().canvas_dims();
         self.viewport_renderer.render_to_view_configured(
             &self.gpu.queue,
             &mut encoder,
@@ -1002,7 +1006,7 @@ impl WatercolorEngine {
     }
 
     /// Render a real-media GPU stroke preview strip (`width * height * 4` Display P3 RGBA8 bytes)
-    /// for any of the 18 studio instruments on the active cotton paper support without mutating document state.
+    /// for any of the 20 studio instruments on the active cotton paper support without mutating document state.
     pub fn render_brush_preview_rgba8(
         &self,
         tool: ToolKind,
@@ -1041,40 +1045,39 @@ impl WatercolorEngine {
 
         let support_ptr = Arc::as_ptr(&self.support_gpu) as usize;
         let mut scratch = self.preview_scratch.borrow_mut().take();
-        let needs_new = scratch
-            .as_ref()
-            .is_none_or(|s| s.width != preview_w || s.height != preview_h);
         let mut enc = self
             .gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("brush_preview_fused"),
             });
-        let mut medium = if needs_new {
-            let sim_params = WatercolorSimParams {
-                drying_rate: 1.0,
-                gravity: [0.0, 0.0],
-                paper_px_per_mm: self.support_gpu.descriptor().px_per_mm,
-                paper_seed: self.config.paper_seed as u32,
-                ..WatercolorSimParams::default()
-            };
-            WatercolorMedium::new_shared(
-                &self.gpu.device,
-                &self.gpu.queue,
-                preview_w,
-                preview_h,
-                Arc::clone(&self.support_gpu),
-                Arc::clone(&self.pigment_uniform_buffer),
-                Arc::clone(&self.pipelines),
-                sim_params,
-            )
-        } else {
-            let mut s = scratch.take().unwrap();
-            s.medium.clear_preserving_pools(&mut enc, &self.gpu.queue);
-            if s.support_ptr != support_ptr {
-                s.medium.set_support_gpu(Arc::clone(&self.support_gpu));
+        let mut medium = match scratch.take() {
+            Some(mut s) if s.width == preview_w && s.height == preview_h => {
+                s.medium.clear_preserving_pools(&mut enc, &self.gpu.queue);
+                if s.support_ptr != support_ptr {
+                    s.medium.set_support_gpu(Arc::clone(&self.support_gpu));
+                }
+                s.medium
             }
-            s.medium
+            _ => {
+                let sim_params = WatercolorSimParams {
+                    drying_rate: 1.0,
+                    gravity: [0.0, 0.0],
+                    paper_px_per_mm: self.support_gpu.descriptor().px_per_mm,
+                    paper_seed: self.config.paper_seed as u32,
+                    ..WatercolorSimParams::default()
+                };
+                WatercolorMedium::new_shared(
+                    &self.gpu.device,
+                    &self.gpu.queue,
+                    preview_w,
+                    preview_h,
+                    Arc::clone(&self.support_gpu),
+                    Arc::clone(&self.pigment_uniform_buffer),
+                    Arc::clone(&self.pipelines),
+                    sim_params,
+                )
+            }
         };
 
         let mut stroke_pipe = StrokePipeline::new(StrokePipelineConfig {
@@ -2252,5 +2255,29 @@ mod tests {
             err.contains("below") || err.contains("truncated") || err.contains("paged"),
             "unexpected recorded GPU error message: {err}"
         );
+    }
+
+    #[test]
+    fn target_sim_hz_adapts_by_total_tile_budget_including_large_custom_canvases() {
+        let mut custom_large = WatercolorEngine::new_headless(EngineConfig {
+            canvas_preset: engine_core::CanvasSizePreset::Custom {
+                width: 4096,
+                height: 3072,
+            },
+            ..EngineConfig::default()
+        })
+        .expect("headless custom 4096x3072 init");
+        assert_eq!(
+            custom_large.active_layer().medium.tile_pool().total_tiles(),
+            3072
+        );
+        assert_eq!(custom_large.target_sim_hz(), 60.0);
+        custom_large.wet_entire_support(0.6);
+        assert_eq!(custom_large.target_sim_hz(), 30.0);
+
+        let mut standard_2k =
+            WatercolorEngine::new_headless(EngineConfig::default()).expect("headless 2K init");
+        standard_2k.wet_entire_support(0.6);
+        assert_eq!(standard_2k.target_sim_hz(), 60.0);
     }
 }

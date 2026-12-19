@@ -2,6 +2,8 @@
 //! sparse multi-slab `64x64` storage pools, hybrid 3-layer 16-slot GPU watercolor solver,
 //! observational dry graphite + kneaded eraser, and `672x672` GPU ceramic mixing tray.
 
+#![cfg_attr(not(test), deny(clippy::unwrap_used))]
+
 pub mod mixing_tray;
 pub mod support_gpu;
 pub mod tile_pool;

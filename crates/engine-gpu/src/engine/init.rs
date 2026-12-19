@@ -6,9 +6,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use engine_core::{
-    recipe_preview_p3, BrushConfig, CanvasSizePreset, EngineTelemetry, LayerBlendMode,
-    LayerWetState, PigmentCatalog, PigmentSetKind, ProceduralColdPressSupport, StudioTheme,
-    SupportDescriptor, SupportKind, SUPPORT_TEXTURE_SIZE,
+    recipe_preview_p3, validate_custom_canvas_dimensions, BrushConfig, CanvasSizePreset,
+    EngineTelemetry, LayerBlendMode, LayerWetState, PigmentCatalog, PigmentSetKind,
+    ProceduralColdPressSupport, StudioTheme, SupportDescriptor, SupportKind, SUPPORT_TEXTURE_SIZE,
 };
 use engine_media::{
     create_pigment_table_buffer, tile_grid_dims, DryingMode, LayerMedium, MediumModule,
@@ -35,6 +35,18 @@ const SUPPORT_UNDO_LABEL: &str = "Cambiar soporte";
 const SUPPORT_WARMTH_UNDO_LABEL: &str = "Calidez del papel";
 const MAX_SUPPORT_CACHE_ENTRIES: usize = 4;
 
+fn validate_preset_bounds(preset: CanvasSizePreset) -> Result<(u32, u32), EngineError> {
+    if let CanvasSizePreset::Custom { width, height } = preset {
+        validate_custom_canvas_dimensions(width, height).map_err(|e| {
+            EngineError::Io(format!(
+                "invalid custom canvas dimensions {width}x{height}: {e}"
+            ))
+        })
+    } else {
+        Ok(preset.dimensions())
+    }
+}
+
 impl WatercolorEngine {
     /// Initialize a headless GPU watercolor engine (used for testing, validation, and offline export).
     pub fn new_headless(config: EngineConfig) -> Result<Self, EngineError> {
@@ -59,13 +71,13 @@ impl WatercolorEngine {
         metal_layer_ptr: Option<*mut c_void>,
         mut config: EngineConfig,
     ) -> Result<Self, EngineError> {
+        let (cw, ch) = validate_preset_bounds(config.canvas_preset)?;
         config.surface_width = config.surface_width.max(1);
         config.surface_height = config.surface_height.max(1);
         config.scale_factor = config.scale_factor.max(1.0);
 
         // Kick off CPU procedural paper generation immediately on a background thread so its
         // ~21 ms synthesis overlaps 100% with wgpu/Metal adapter, device, and pipeline compilation!
-        let (cw, ch) = config.canvas_preset.dimensions();
         let px_per_mm = config.canvas_preset.px_per_mm();
         let support_kind = SupportKind::ColdPressCotton;
         let support_warmth = support_kind.default_warmth();
@@ -375,16 +387,17 @@ impl WatercolorEngine {
         self.surface_dirty = true;
     }
 
-    pub fn set_canvas_preset(&mut self, preset: CanvasSizePreset) {
+    pub fn set_canvas_preset(&mut self, preset: CanvasSizePreset) -> Result<(), EngineError> {
+        validate_preset_bounds(preset)?;
         if self.config.canvas_preset == preset {
-            return;
+            return Ok(());
         }
         self.reset_document_internal(
             preset,
             self.support_kind,
             self.support_warmth,
             self.config.paper_seed,
-        );
+        )
     }
 
     pub(crate) fn reset_document_internal(
@@ -393,7 +406,8 @@ impl WatercolorEngine {
         support: SupportKind,
         warmth: f32,
         seed: u64,
-    ) {
+    ) -> Result<(), EngineError> {
+        let (cw, ch) = validate_preset_bounds(preset)?;
         self.flush_pending_async_undo_blocking();
         self.config.canvas_preset = preset;
         self.config.paper_seed = seed;
@@ -401,7 +415,6 @@ impl WatercolorEngine {
         self.support_warmth = warmth.clamp(0.0, 1.0);
         self.support_state_gen = self.support_state_gen.wrapping_add(1);
 
-        let (cw, ch) = preset.dimensions();
         let px_per_mm = preset.px_per_mm();
         let support_desc =
             SupportDescriptor::for_kind(self.support_kind, px_per_mm, self.support_warmth, seed);
@@ -434,9 +447,16 @@ impl WatercolorEngine {
 
         self.rebuild_caches_and_recomposite();
         self.refresh_telemetry(60.0);
+        Ok(())
     }
 
-    pub fn new_document(&mut self, preset: CanvasSizePreset, support: SupportKind, warmth: f32) {
+    pub fn new_document(
+        &mut self,
+        preset: CanvasSizePreset,
+        support: SupportKind,
+        warmth: f32,
+    ) -> Result<(), EngineError> {
+        validate_preset_bounds(preset)?;
         self.flush_pending_async_undo_blocking();
         // Drop the ceramic mixing tray completely so a fresh document reclaims ~44.8 MiB VRAM
         // until the user opens/interacts with the mixing tray again.
@@ -450,7 +470,7 @@ impl WatercolorEngine {
         self.custom_pigments = [None, None];
         self.custom_pigment_gen = self.custom_pigment_gen.wrapping_add(1);
         self.upload_pigment_table();
-        self.reset_document_internal(preset, support, warmth, self.config.paper_seed);
+        self.reset_document_internal(preset, support, warmth, self.config.paper_seed)
     }
 
     pub fn set_studio_theme(&mut self, theme: StudioTheme) {
@@ -605,7 +625,9 @@ mod tests {
         assert_eq!(engine.telemetry().canvas_width, 2048);
         assert_eq!(engine.telemetry().total_tiles, 1024);
 
-        engine.set_canvas_preset(CanvasSizePreset::Canvas4K);
+        engine
+            .set_canvas_preset(CanvasSizePreset::Canvas4K)
+            .expect("switch to 4K preset");
         assert_eq!(engine.telemetry().canvas_width, 4096);
         assert_eq!(engine.telemetry().total_tiles, 4096);
         assert!(engine.telemetry().vram_bytes > 100 * 1024 * 1024);
@@ -618,5 +640,69 @@ mod tests {
         engine.clear_canvas();
         assert_eq!(engine.telemetry().active_tiles, 0);
         assert_eq!(engine.telemetry().wet_state, LayerWetState::Dry);
+    }
+
+    #[test]
+    fn custom_canvas_dimensions_validate_before_gpu_alloc_and_switch_cleanly() {
+        for bad in [(100, 100), (513, 512), (8192, 8192), (0, 2048)] {
+            let err = WatercolorEngine::new_headless(EngineConfig {
+                canvas_preset: CanvasSizePreset::Custom {
+                    width: bad.0,
+                    height: bad.1,
+                },
+                ..EngineConfig::default()
+            });
+            assert!(
+                err.is_err(),
+                "invalid custom dims {:?} must return Err before GPU allocation",
+                bad
+            );
+        }
+
+        let mut engine = WatercolorEngine::new_headless(EngineConfig {
+            canvas_preset: CanvasSizePreset::Custom {
+                width: 2560,
+                height: 1920,
+            },
+            ..EngineConfig::default()
+        })
+        .expect("valid custom 2560x1920 headless init");
+        assert_eq!(engine.telemetry().canvas_width, 2560);
+        assert_eq!(engine.telemetry().canvas_height, 1920);
+        assert_eq!(engine.telemetry().total_tiles, (2560 / 64) * (1920 / 64));
+
+        // Invalid preset switch or new_document must fail cleanly and leave active document intact.
+        assert!(engine
+            .set_canvas_preset(CanvasSizePreset::Custom {
+                width: 8192,
+                height: 4096,
+            })
+            .is_err());
+        assert!(engine
+            .new_document(
+                CanvasSizePreset::Custom {
+                    width: 600,
+                    height: 600,
+                },
+                engine_core::SupportKind::RoughCotton,
+                0.5,
+            )
+            .is_err());
+        assert_eq!(engine.telemetry().canvas_width, 2560);
+        assert_eq!(engine.telemetry().canvas_height, 1920);
+
+        engine
+            .new_document(
+                CanvasSizePreset::Custom {
+                    width: 512,
+                    height: 512,
+                },
+                engine_core::SupportKind::HotPressCotton,
+                0.4,
+            )
+            .expect("valid 512x512 custom new_document");
+        assert_eq!(engine.telemetry().canvas_width, 512);
+        assert_eq!(engine.telemetry().canvas_height, 512);
+        assert_eq!(engine.telemetry().total_tiles, 64);
     }
 }

@@ -792,6 +792,19 @@ fn validate_manifest_with_limit(
             manifest.width, manifest.height, manifest.canvas_preset, preset_w, preset_h
         )));
     }
+    if matches!(
+        manifest.canvas_preset,
+        engine_core::CanvasSizePreset::Custom { .. }
+    ) {
+        engine_core::validate_custom_canvas_dimensions(manifest.width, manifest.height).map_err(
+            |e| {
+                EngineError::Io(format!(
+                    "invalid .avpp custom canvas dimensions {}x{}: {e}",
+                    manifest.width, manifest.height
+                ))
+            },
+        )?;
+    }
     if manifest.layers.is_empty() {
         return Err(EngineError::Io(
             ".avpp manifest must contain at least one layer".to_string(),
@@ -1244,10 +1257,9 @@ fn migrate_legacy_fluid_full_tiles(
         }
 
         for ti in legacy_tiles {
-            let lz4 = layer
-                .tiles
-                .get(&(ti, SnapshotChannel::FluidFull))
-                .expect("collected from layer.tiles");
+            let Some(lz4) = layer.tiles.get(&(ti, SnapshotChannel::FluidFull)) else {
+                continue;
+            };
             let written = lz4_flex::block::decompress_into(&lz4[4..], &mut legacy_scratch)
                 .map_err(|e| {
                     EngineError::Io(format!(
@@ -1397,6 +1409,7 @@ mod tests {
                 wet_state: LayerWetState::Dry,
                 has_graphite: false,
                 has_paint: false,
+                has_mask: false,
                 blend_mode: LayerBlendMode::Normal,
             }],
         };

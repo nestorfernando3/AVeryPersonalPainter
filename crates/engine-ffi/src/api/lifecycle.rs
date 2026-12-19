@@ -5,7 +5,7 @@ use core::ffi::{c_char, c_void};
 use engine_core::CanvasSizePreset;
 use engine_gpu::{EngineConfig, WatercolorEngine};
 
-use crate::convert::{parse_enum, sanitize_f32};
+use crate::convert::{parse_custom_canvas_dims, parse_enum, sanitize_f32};
 #[cfg(target_os = "macos")]
 use crate::guard::RetainedMetalLayer;
 use crate::guard::{
@@ -97,6 +97,147 @@ pub unsafe extern "C" fn engine_last_gpu_error(
     unsafe { copy_engine_last_gpu_error(engine, buf, buf_len) }
 }
 
+/// Validate and snap custom canvas dimensions (`[512, 8192]`, `64 px` multiple, `<= 4096` tiles).
+/// Writes snapped dimensions into `out_snapped_w` and `out_snapped_h` (when non-null) and returns
+/// `true` if valid, or `false` (recording `AvppStatus::InvalidArgument`) if invalid.
+///
+/// # Safety
+/// If non-null, `out_snapped_w` and `out_snapped_h` must be properly aligned writable `uint32_t` pointers.
+#[no_mangle]
+pub unsafe extern "C" fn engine_validate_custom_canvas_dims(
+    width: u32,
+    height: u32,
+    out_snapped_w: *mut u32,
+    out_snapped_h: *mut u32,
+) -> bool {
+    ffi_guard("engine_validate_custom_canvas_dims", false, || {
+        if (!out_snapped_w.is_null() && !out_snapped_w.is_aligned())
+            || (!out_snapped_h.is_null() && !out_snapped_h.is_aligned())
+        {
+            set_last_error(
+                AvppStatus::InvalidArgument,
+                "engine_validate_custom_canvas_dims: misaligned output pointer",
+            );
+            return false;
+        }
+        if width == 0 || height == 0 {
+            set_last_error(
+                AvppStatus::InvalidArgument,
+                format!(
+                    "engine_validate_custom_canvas_dims: dimensions must be non-zero, got {width}x{height}"
+                ),
+            );
+            return false;
+        }
+        match engine_core::snap_custom_canvas_dimensions(width, height) {
+            Ok((sw, sh)) => {
+                if !out_snapped_w.is_null() {
+                    // SAFETY: Caller contract guarantees `out_snapped_w` is writable and aligned.
+                    unsafe { *out_snapped_w = sw };
+                }
+                if !out_snapped_h.is_null() {
+                    // SAFETY: Caller contract guarantees `out_snapped_h` is writable and aligned.
+                    unsafe { *out_snapped_h = sh };
+                }
+                true
+            }
+            Err(err) => {
+                set_last_error(
+                    AvppStatus::InvalidArgument,
+                    format!("engine_validate_custom_canvas_dims: {width}x{height} invalid ({err})"),
+                );
+                false
+            }
+        }
+    })
+}
+
+unsafe fn create_metal_with_preset(
+    fn_name: &str,
+    metal_layer: *mut c_void,
+    surface_width: u32,
+    surface_height: u32,
+    scale_factor: f32,
+    preset: CanvasSizePreset,
+) -> *mut AvppEngine {
+    if metal_layer.is_null() {
+        let msg = format!("{fn_name}: null CAMetalLayer pointer");
+        log::error!("{msg}");
+        set_last_error(AvppStatus::NullHandle, msg);
+        return core::ptr::null_mut();
+    }
+    let cfg = EngineConfig {
+        canvas_preset: preset,
+        surface_width: surface_width.max(1),
+        surface_height: surface_height.max(1),
+        scale_factor: sanitize_f32(scale_factor, 1.0).max(1.0),
+        paper_seed: 0x51A7_E90D,
+    };
+
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: Caller guarantees `metal_layer` is a valid non-null `CAMetalLayer` pointer.
+        // Retaining before `new_with_metal_layer` guarantees the layer stays alive during
+        // surface creation and is automatically released on error or unwind.
+        let Some(retained) = (unsafe { RetainedMetalLayer::retain(metal_layer) }) else {
+            let msg = format!("{fn_name}: failed to retain CAMetalLayer");
+            log::error!("{msg}");
+            set_last_error(AvppStatus::InvalidHandle, msg);
+            return core::ptr::null_mut();
+        };
+        // SAFETY: `retained` keeps `CAMetalLayer` alive strictly longer than `WatercolorEngine`
+        // because `AvppEngine` drops `inner` before `_retained_metal_layer`.
+        match unsafe { WatercolorEngine::new_with_metal_layer(retained.as_ptr(), cfg) } {
+            Ok(inner) => Box::into_raw(Box::new(AvppEngine::new_with_retained_layer(
+                inner,
+                Some(retained),
+            ))),
+            Err(err) => {
+                let msg = format!("{fn_name} failed: {err}");
+                log::error!("{msg}");
+                set_last_error(status_from_engine_error(&err, false), msg);
+                core::ptr::null_mut()
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        // SAFETY: Caller guarantees `metal_layer` is valid and outlives the returned engine.
+        match unsafe { WatercolorEngine::new_with_metal_layer(metal_layer, cfg) } {
+            Ok(inner) => Box::into_raw(Box::new(AvppEngine::new(inner))),
+            Err(err) => {
+                let msg = format!("{fn_name} failed: {err}");
+                log::error!("{msg}");
+                set_last_error(status_from_engine_error(&err, false), msg);
+                core::ptr::null_mut()
+            }
+        }
+    }
+}
+
+fn create_headless_with_preset(fn_name: &str, preset: CanvasSizePreset) -> *mut AvppEngine {
+    let cfg = EngineConfig {
+        canvas_preset: preset,
+        ..EngineConfig::default()
+    };
+    match WatercolorEngine::new_headless(cfg) {
+        Ok(inner) => {
+            #[cfg(target_os = "macos")]
+            let eng = AvppEngine::new_with_retained_layer(inner, None);
+            #[cfg(not(target_os = "macos"))]
+            let eng = AvppEngine::new(inner);
+            Box::into_raw(Box::new(eng))
+        }
+        Err(err) => {
+            let msg = format!("{fn_name} failed: {err}");
+            log::error!("{msg}");
+            set_last_error(status_from_engine_error(&err, false), msg);
+            core::ptr::null_mut()
+        }
+    }
+}
+
 /// Create a new engine attached to a `CAMetalLayer` pointer (`*mut c_void`).
 /// On macOS, the engine retains a strong Objective-C reference to `metal_layer` until destroyed.
 /// Returns null on failure and records the cause in `engine_last_status` / `engine_last_error_message`.
@@ -126,53 +267,59 @@ pub unsafe extern "C" fn engine_create_metal(
         ) else {
             return core::ptr::null_mut();
         };
-        let cfg = EngineConfig {
-            canvas_preset: preset,
-            surface_width: surface_width.max(1),
-            surface_height: surface_height.max(1),
-            scale_factor: sanitize_f32(scale_factor, 1.0).max(1.0),
-            paper_seed: 0x51A7_E90D,
-        };
-
-        #[cfg(target_os = "macos")]
-        {
-            // SAFETY: Caller guarantees `metal_layer` is a valid non-null `CAMetalLayer` pointer.
-            // Retaining before `new_with_metal_layer` guarantees the layer stays alive during
-            // surface creation and is automatically released on error or unwind.
-            let Some(retained) = (unsafe { RetainedMetalLayer::retain(metal_layer) }) else {
-                let msg = "engine_create_metal: failed to retain CAMetalLayer";
-                log::error!("{msg}");
-                set_last_error(AvppStatus::InvalidHandle, msg);
-                return core::ptr::null_mut();
-            };
-            // SAFETY: `retained` keeps `CAMetalLayer` alive strictly longer than `WatercolorEngine`
-            // because `AvppEngine` drops `inner` before `_retained_metal_layer`.
-            match unsafe { WatercolorEngine::new_with_metal_layer(retained.as_ptr(), cfg) } {
-                Ok(inner) => Box::into_raw(Box::new(AvppEngine::new_with_retained_layer(
-                    inner,
-                    Some(retained),
-                ))),
-                Err(err) => {
-                    let msg = format!("engine_create_metal failed: {err}");
-                    log::error!("{msg}");
-                    set_last_error(status_from_engine_error(&err, false), msg);
-                    core::ptr::null_mut()
-                }
-            }
+        // SAFETY: `metal_layer` contract forwarded from `engine_create_metal`.
+        unsafe {
+            create_metal_with_preset(
+                "engine_create_metal",
+                metal_layer,
+                surface_width,
+                surface_height,
+                scale_factor,
+                preset,
+            )
         }
+    })
+}
 
-        #[cfg(not(target_os = "macos"))]
-        {
-            // SAFETY: Caller guarantees `metal_layer` is valid and outlives the returned engine.
-            match unsafe { WatercolorEngine::new_with_metal_layer(metal_layer, cfg) } {
-                Ok(inner) => Box::into_raw(Box::new(AvppEngine::new(inner))),
-                Err(err) => {
-                    let msg = format!("engine_create_metal failed: {err}");
-                    log::error!("{msg}");
-                    set_last_error(status_from_engine_error(&err, false), msg);
-                    core::ptr::null_mut()
-                }
-            }
+/// Create a new engine attached to a `CAMetalLayer` pointer with validated custom canvas dimensions
+/// (`width`, `height` in `[512, 8192]`, multiples of `64`, and `<= 4096` tiles).
+///
+/// # Safety
+/// `metal_layer` must be a valid `CAMetalLayer` pointer (or null, which returns null safely).
+#[no_mangle]
+pub unsafe extern "C" fn engine_create_metal_custom(
+    metal_layer: *mut c_void,
+    surface_width: u32,
+    surface_height: u32,
+    scale_factor: f32,
+    width: u32,
+    height: u32,
+) -> *mut AvppEngine {
+    ffi_guard("engine_create_metal_custom", core::ptr::null_mut(), || {
+        init_logging_once();
+        if metal_layer.is_null() {
+            let msg = "engine_create_metal_custom: null CAMetalLayer pointer";
+            log::error!("{msg}");
+            set_last_error(AvppStatus::NullHandle, msg);
+            return core::ptr::null_mut();
+        }
+        let Some((cw, ch)) = parse_custom_canvas_dims("engine_create_metal_custom", width, height)
+        else {
+            return core::ptr::null_mut();
+        };
+        // SAFETY: `metal_layer` contract forwarded from `engine_create_metal_custom`.
+        unsafe {
+            create_metal_with_preset(
+                "engine_create_metal_custom",
+                metal_layer,
+                surface_width,
+                surface_height,
+                scale_factor,
+                CanvasSizePreset::Custom {
+                    width: cw,
+                    height: ch,
+                },
+            )
         }
     })
 }
@@ -191,26 +338,34 @@ pub extern "C" fn engine_create_headless(canvas_preset: u32) -> *mut AvppEngine 
         ) else {
             return core::ptr::null_mut();
         };
-        let cfg = EngineConfig {
-            canvas_preset: preset,
-            ..EngineConfig::default()
-        };
-        match WatercolorEngine::new_headless(cfg) {
-            Ok(inner) => {
-                #[cfg(target_os = "macos")]
-                let eng = AvppEngine::new_with_retained_layer(inner, None);
-                #[cfg(not(target_os = "macos"))]
-                let eng = AvppEngine::new(inner);
-                Box::into_raw(Box::new(eng))
-            }
-            Err(err) => {
-                let msg = format!("engine_create_headless failed: {err}");
-                log::error!("{msg}");
-                set_last_error(status_from_engine_error(&err, false), msg);
-                core::ptr::null_mut()
-            }
-        }
+        create_headless_with_preset("engine_create_headless", preset)
     })
+}
+
+/// Create a new headless GPU engine with validated custom canvas dimensions
+/// (`width`, `height` in `[512, 8192]`, multiples of `64`, and `<= 4096` tiles).
+/// Returns null on failure and records `AvppStatus::InvalidArgument` or GPU diagnostics.
+#[no_mangle]
+pub extern "C" fn engine_create_headless_custom(width: u32, height: u32) -> *mut AvppEngine {
+    ffi_guard(
+        "engine_create_headless_custom",
+        core::ptr::null_mut(),
+        || {
+            init_logging_once();
+            let Some((cw, ch)) =
+                parse_custom_canvas_dims("engine_create_headless_custom", width, height)
+            else {
+                return core::ptr::null_mut();
+            };
+            create_headless_with_preset(
+                "engine_create_headless_custom",
+                CanvasSizePreset::Custom {
+                    width: cw,
+                    height: ch,
+                },
+            )
+        },
+    )
 }
 
 /// Destroy an engine instance previously created by `engine_create_metal` or `engine_create_headless`.

@@ -416,6 +416,11 @@ private struct EngineFileIOOutcome: Sendable {
     let gpuDiagnostic: String?
 }
 
+private enum HeadlessCanvasSpec: Sendable {
+    case preset(UInt32)
+    case custom(width: UInt32, height: UInt32)
+}
+
 private struct EngineHeadlessCreateOutcome: Sendable {
     let result: Result<UInt, EngineError>
 }
@@ -424,16 +429,24 @@ private struct EngineHeadlessCreateOutcome: Sendable {
 /// atomic promotion + `fsync`, and PNG/JPEG export I/O off the main thread while `EngineBridge`
 /// temporarily holds an exclusive handle lease so zero main-actor FFI calls race with Rust.
 private actor EngineFileIOActor {
-    func createHeadless(presetFFI: UInt32) -> EngineHeadlessCreateOutcome {
-        guard let raw = engine_create_headless(presetFFI) else {
+    func createHeadless(spec: HeadlessCanvasSpec) -> EngineHeadlessCreateOutcome {
+        let raw: OpaquePointer?
+        let fallbackDesc: String
+        switch spec {
+        case .preset(let presetFFI):
+            raw = engine_create_headless(presetFFI)
+            fallbackDesc = "engine_create_headless returned null for preset \(presetFFI)"
+        case .custom(let width, let height):
+            raw = engine_create_headless_custom(width, height)
+            fallbackDesc = "engine_create_headless_custom returned null for \(width)x\(height)"
+        }
+        guard let raw else {
             let status = EngineStatusCode(ffiRawValue: engine_last_status())
             let message = EngineBridge.readLastErrorMessage()
             let resolvedStatus: EngineStatusCode = (status != .ok) ? status : .gpuError
             let error = EngineError(
                 status: resolvedStatus,
-                diagnosticMessage: message.isEmpty
-                    ? "engine_create_headless returned null for preset \(presetFFI)"
-                    : message
+                diagnosticMessage: message.isEmpty ? fallbackDesc : message
             )
             return EngineHeadlessCreateOutcome(result: .failure(error))
         }
@@ -830,6 +843,32 @@ public final class EngineBridge {
         Int(max(engine_mixing_tray_size(), 64))
     }
 
+    /// Validates and snaps custom canvas dimensions (`[512, 8192]`, `64 px` multiple, `<= 4096` tiles).
+    /// Returns `nil` when `width` or `height` cannot satisfy the engine tile budget.
+    public nonisolated static func validateCustomCanvasDimensions(
+        width: Int,
+        height: Int
+    ) -> (width: Int, height: Int)? {
+        guard width > 0, height > 0,
+              let w = UInt32(exactly: width),
+              let h = UInt32(exactly: height) else {
+            return nil
+        }
+        var snappedW: UInt32 = 0
+        var snappedH: UInt32 = 0
+        guard engine_validate_custom_canvas_dims(w, h, &snappedW, &snappedH) else {
+            return nil
+        }
+        return (Int(snappedW), Int(snappedH))
+    }
+
+    public func validateCustomCanvasDimensions(
+        width: Int,
+        height: Int
+    ) -> (width: Int, height: Int)? {
+        Self.validateCustomCanvasDimensions(width: width, height: height)
+    }
+
     public static func mixingTrayBrushRadiusNorm(
         pressure: Float,
         mode: MixingTrayModeChoice
@@ -1049,13 +1088,37 @@ public final class EngineBridge {
 
         shutdown()
         let layerPtr = Unmanaged.passUnretained(metalLayer).toOpaque()
-        guard let raw = engine_create_metal(
-            layerPtr,
-            lastSurfaceWidth,
-            lastSurfaceHeight,
-            lastScaleFactor,
-            canvasPreset.ffiValue
-        ) else {
+        let raw: OpaquePointer?
+        if case .custom(let width, let height) = canvasPreset {
+            guard let cw = UInt32(exactly: width),
+                  let ch = UInt32(exactly: height),
+                  cw > 0, ch > 0 else {
+                let error = EngineError(
+                    status: .invalidArgument,
+                    diagnosticMessage: "Invalid custom canvas dimensions \(width)x\(height)"
+                )
+                lastError = error
+                reportHealthFailureOnce(error)
+                return .failure(error)
+            }
+            raw = engine_create_metal_custom(
+                layerPtr,
+                lastSurfaceWidth,
+                lastSurfaceHeight,
+                lastScaleFactor,
+                cw,
+                ch
+            )
+        } else {
+            raw = engine_create_metal(
+                layerPtr,
+                lastSurfaceWidth,
+                lastSurfaceHeight,
+                lastScaleFactor,
+                canvasPreset.ffiValue
+            )
+        }
+        guard let raw else {
             let error = captureLastError(
                 fallbackStatus: .gpuError,
                 fallbackMessage: "engine_create_metal returned null for \(lastSurfaceWidth)x\(lastSurfaceHeight)"
@@ -1107,10 +1170,27 @@ public final class EngineBridge {
         isHeadlessSession = true
 
         shutdown()
-        guard let raw = engine_create_headless(canvasPreset.ffiValue) else {
+        let raw: OpaquePointer?
+        if case .custom(let width, let height) = canvasPreset {
+            guard let cw = UInt32(exactly: width),
+                  let ch = UInt32(exactly: height),
+                  cw > 0, ch > 0 else {
+                let error = EngineError(
+                    status: .invalidArgument,
+                    diagnosticMessage: "Invalid custom canvas dimensions \(width)x\(height)"
+                )
+                lastError = error
+                reportHealthFailureOnce(error)
+                return .failure(error)
+            }
+            raw = engine_create_headless_custom(cw, ch)
+        } else {
+            raw = engine_create_headless(canvasPreset.ffiValue)
+        }
+        guard let raw else {
             let error = captureLastError(
                 fallbackStatus: .gpuError,
-                fallbackMessage: "engine_create_headless returned null for preset \(canvasPreset.rawValue)"
+                fallbackMessage: "engine_create_headless returned null for preset \(canvasPreset.detailLabel)"
             )
             engineLogger.error("engine_create_headless failed: \(error.userFacingDiagnosticDetail, privacy: .public)")
             reportHealthFailureOnce(error)
@@ -1148,11 +1228,28 @@ public final class EngineBridge {
         lastAttachedMetalLayer = nil
         isHeadlessSession = true
 
+        let spec: HeadlessCanvasSpec
+        if case .custom(let width, let height) = canvasPreset {
+            guard let cw = UInt32(exactly: width),
+                  let ch = UInt32(exactly: height),
+                  cw > 0, ch > 0 else {
+                let error = EngineError(
+                    status: .invalidArgument,
+                    diagnosticMessage: "Invalid custom canvas dimensions \(width)x\(height)"
+                )
+                lastError = error
+                reportHealthFailureOnce(error)
+                return .failure(error)
+            }
+            spec = .custom(width: cw, height: ch)
+        } else {
+            spec = .preset(canvasPreset.ffiValue)
+        }
+
         shutdown()
         isPerformingBackgroundIO = true
-        let presetFFI = canvasPreset.ffiValue
         let actor = fileIOActor
-        let outcome = await actor.createHeadless(presetFFI: presetFFI)
+        let outcome = await actor.createHeadless(spec: spec)
         isPerformingBackgroundIO = false
 
         switch outcome.result {
@@ -1232,11 +1329,35 @@ public final class EngineBridge {
         onCanvasNeedsRedraw?()
     }
 
-    public func setCanvasPreset(_ preset: CanvasPresetChoice) {
-        guard let handle = activeHandle else { return }
+    @discardableResult
+    public func setCanvasPreset(_ preset: CanvasPresetChoice) -> Bool {
+        guard let handle = activeHandle else {
+            lastError = .engineNotAttached(operation: StudioL10n.string("Formato del pliego"))
+            return false
+        }
+        if case .custom(let width, let height) = preset {
+            guard let cw = UInt32(exactly: width),
+                  let ch = UInt32(exactly: height),
+                  cw > 0, ch > 0 else {
+                lastError = EngineError(
+                    status: .invalidArgument,
+                    diagnosticMessage: "Invalid custom canvas dimensions \(width)x\(height)"
+                )
+                return false
+            }
+            let ok = engine_set_canvas_preset_custom(handle, cw, ch)
+            if ok {
+                sampleRing.clear()
+                onCanvasNeedsRedraw?()
+            } else {
+                _ = captureLastError(fallbackStatus: .invalidArgument)
+            }
+            return ok
+        }
         sampleRing.clear()
         engine_set_canvas_preset(handle, preset.ffiValue)
         onCanvasNeedsRedraw?()
+        return true
     }
 
     public func setViewport(_ camera: ViewportCamera) {
@@ -1882,11 +2003,40 @@ public final class EngineBridge {
         return ok
     }
 
-    public func newDocument(preset: CanvasPresetChoice, support: SupportKindChoice, warmth: Float) {
-        guard let handle = activeHandle else { return }
+    @discardableResult
+    public func newDocument(preset: CanvasPresetChoice, support: SupportKindChoice, warmth: Float) -> Bool {
+        guard let handle = activeHandle else {
+            lastError = .engineNotAttached(operation: StudioL10n.string("Nuevo pliego"))
+            return false
+        }
+        if case .custom(let width, let height) = preset {
+            guard let cw = UInt32(exactly: width),
+                  let ch = UInt32(exactly: height),
+                  cw > 0, ch > 0 else {
+                lastError = EngineError(
+                    status: .invalidArgument,
+                    diagnosticMessage: "Invalid custom canvas dimensions \(width)x\(height)"
+                )
+                return false
+            }
+            let ok = engine_new_document_custom(handle, cw, ch, support.ffiValue, warmth)
+            if ok {
+                sampleRing.clear()
+                onCanvasNeedsRedraw?()
+            } else {
+                _ = captureLastError(fallbackStatus: .invalidArgument)
+            }
+            return ok
+        }
         sampleRing.clear()
         engine_new_document(handle, preset.ffiValue, support.ffiValue, warmth)
+        let status = Self.readLastStatus()
+        if status != .ok {
+            _ = captureLastError(fallbackStatus: status)
+            return false
+        }
         onCanvasNeedsRedraw?()
+        return true
     }
 
     @discardableResult

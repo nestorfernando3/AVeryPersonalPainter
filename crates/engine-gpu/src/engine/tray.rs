@@ -31,21 +31,17 @@ impl WatercolorEngine {
     }
 
     pub(crate) fn capture_tray_lz4_cached(&mut self) -> Arc<[u8]> {
-        if self.mixing_tray.is_none() {
+        let Some(tray) = self.mixing_tray.as_ref() else {
             // Untouched clean porcelain tray: empty LZ4 slice represents a pristine tray
             // with 0 GPU readbacks and 0 VRAM allocation.
             return Arc::from(&[][..]);
-        }
+        };
         if !self.tray_snapshot_dirty {
             if let Some(cached) = self.cached_tray_lz4.as_ref() {
                 return Arc::clone(cached);
             }
         }
-        let lz4_vec = self
-            .mixing_tray
-            .as_ref()
-            .expect("checked is_some above")
-            .capture_lz4_snapshot(&self.gpu.device, &self.gpu.queue);
+        let lz4_vec = tray.capture_lz4_snapshot(&self.gpu.device, &self.gpu.queue);
         let shared: Arc<[u8]> = Arc::from(lz4_vec);
         self.tray_snapshot_readback_count = self.tray_snapshot_readback_count.saturating_add(1);
         self.cached_tray_lz4 = Some(Arc::clone(&shared));
@@ -268,10 +264,12 @@ impl WatercolorEngine {
             self.tray_render_readback_count = self.tray_render_readback_count.saturating_add(1);
             self.tray_render_dirty = false;
         }
-        Ok(self
-            .cached_tray_rgba8
-            .as_deref()
-            .expect("cached_tray_rgba8 populated above"))
+        match self.cached_tray_rgba8.as_deref() {
+            Some(slice) => Ok(slice),
+            None => Err(EngineError::Readback(
+                "mixing tray RGBA8 cache unexpectedly empty".to_string(),
+            )),
+        }
     }
 
     pub fn render_mixing_tray_rgba8(&mut self) -> Result<Vec<u8>, EngineError> {

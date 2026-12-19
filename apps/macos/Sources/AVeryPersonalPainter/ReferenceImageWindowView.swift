@@ -433,6 +433,8 @@ struct ReferenceImageWindowView: View {
         }
         .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.92))
         .help(help)
+        .accessibilityLabel(help)
+        .accessibilityAddTraits(isActive ? .isSelected : [])
     }
 
     // MARK: - Reference Canvas Viewport (100 % Untouched Display P3 Color Fidelity)

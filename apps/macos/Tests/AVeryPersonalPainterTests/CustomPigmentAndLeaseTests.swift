@@ -218,24 +218,26 @@ struct CustomPigmentAndLeaseTests {
         leasedModel.applyRecipe(expectedRecipe)
         leasedModel.toast = nil
 
-        let leaseTask = Task { @MainActor in
-            await bridge.dryInstantlyAsync()
-        }
-        for _ in 0..<200 where !bridge.isPerformingBackgroundIO {
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        try #require(bridge.isPerformingBackgroundIO, "Expected background dry lease to hold the handle")
-
         // `applyRecipe` stores the engine's exact painted color; a failed sample must leave it untouched.
         let swatchFlagBeforeLeasedSample = leasedModel.hasCustomSampledSwatch
         let swatchBeforeLeasedSample = leasedModel.activeRecipeSwatchColor
-        leasedModel.sampleCanvasPhysical(canvasPoint: CGPoint(x: 512, y: 512))
-        #expect(leasedModel.activeRecipe == expectedRecipe)
-        #expect(leasedModel.hasCustomSampledSwatch == swatchFlagBeforeLeasedSample)
-        #expect(leasedModel.activeRecipeSwatchColor == swatchBeforeLeasedSample)
-        #expect(leasedModel.toast?.message.contains("Muestreo físico seco") != true)
+        let prevOnBackgroundIOChanged = bridge.onBackgroundIOChanged
+        var didEnterLease = false
+        bridge.onBackgroundIOChanged = { isActive in
+            prevOnBackgroundIOChanged?(isActive)
+            guard isActive else { return }
+            didEnterLease = true
+            #expect(bridge.isPerformingBackgroundIO)
+            leasedModel.sampleCanvasPhysical(canvasPoint: CGPoint(x: 512, y: 512))
+            #expect(leasedModel.activeRecipe == expectedRecipe)
+            #expect(leasedModel.hasCustomSampledSwatch == swatchFlagBeforeLeasedSample)
+            #expect(leasedModel.activeRecipeSwatchColor == swatchBeforeLeasedSample)
+            #expect(leasedModel.toast?.message.contains("Muestreo físico seco") != true)
+        }
+        defer { bridge.onBackgroundIOChanged = prevOnBackgroundIOChanged }
 
-        _ = await leaseTask.value
+        _ = await bridge.dryInstantlyAsync()
+        #expect(didEnterLease, "Expected background dry lease to enter onBackgroundIOChanged(true)")
     }
 
     @Test("dryInstantly during active background I/O (with wetTiles <= 48) preserves paperHumidity and avoids fake success toast")
@@ -278,19 +280,22 @@ struct CustomPigmentAndLeaseTests {
         model.hasUnsavedChanges = false
         model.toast = nil
         let avppURL = tempDir.appendingPathComponent("lease-check.avpp")
-        let saveTask = Task { @MainActor in
-            await bridge.saveAvppAsync(path: avppURL.path)
-        }
-        for _ in 0..<200 where !bridge.isPerformingBackgroundIO {
-            try await Task.sleep(for: .milliseconds(2))
-        }
-        if bridge.isPerformingBackgroundIO {
+        let prevOnBackgroundIOChanged = bridge.onBackgroundIOChanged
+        var didEnterSaveLease = false
+        bridge.onBackgroundIOChanged = { isActive in
+            prevOnBackgroundIOChanged?(isActive)
+            guard isActive else { return }
+            didEnterSaveLease = true
+            #expect(bridge.isPerformingBackgroundIO)
             model.dryInstantly()
             #expect(abs(model.paperHumidity - 0.64) < 1e-5)
             #expect(!model.hasUnsavedChanges)
             #expect(model.toast?.message != StudioL10n.string("Secado físico completado"))
         }
-        _ = await saveTask.value
+        defer { bridge.onBackgroundIOChanged = prevOnBackgroundIOChanged }
+
+        _ = await bridge.saveAvppAsync(path: avppURL.path)
+        #expect(didEnterSaveLease, "Expected background save lease to enter onBackgroundIOChanged(true)")
     }
 
     @Test("ReferenceImageModel renders Display P3 sampling bitmap cleanly without force-unwrapped CGColor")

@@ -2271,8 +2271,7 @@ public final class StudioModel {
     public func confirmCanvasPresetChange(to requested: CanvasPresetChoice) -> Bool {
         documentController.cancelPendingCanvasPresetChange()
         guard requested != canvasPreset else { return false }
-        createNewDocument(preset: requested, support: supportKind, warmth: supportWarmth)
-        return true
+        return createNewDocument(preset: requested, support: supportKind, warmth: supportWarmth)
     }
 
     @discardableResult
@@ -2319,13 +2318,39 @@ public final class StudioModel {
         onBrushVisualChanged?()
     }
 
-    public func createNewDocument(preset: CanvasPresetChoice, support: SupportKindChoice, warmth: Float) {
-        engineBridge.newDocument(preset: preset, support: support, warmth: warmth)
+    @discardableResult
+    public func createNewDocument(preset: CanvasPresetChoice, support: SupportKindChoice, warmth: Float) -> Bool {
+        let resolvedPreset: CanvasPresetChoice
+        if case .custom(let width, let height) = preset {
+            guard let snapped = EngineBridge.validateCustomCanvasDimensions(width: width, height: height) else {
+                let error = EngineError(
+                    status: .invalidArgument,
+                    diagnosticMessage: StudioL10n.string(
+                        "Dimensiones de pliego personalizadas no válidas (\(width)×\(height) px · máximo 4096 teselas de 64 px)."
+                    )
+                )
+                documentController.reportError(error, context: .engineHealth)
+                return false
+            }
+            resolvedPreset = .custom(width: snapped.width, height: snapped.height)
+        } else {
+            resolvedPreset = preset
+        }
+
+        if engineBridge.isAttached {
+            guard engineBridge.newDocument(preset: resolvedPreset, support: support, warmth: warmth) else {
+                let error = engineBridge.lastError
+                    ?? engineBridge.captureLastError(fallbackStatus: .invalidArgument)
+                documentController.reportError(error, context: .engineHealth)
+                return false
+            }
+        }
+
         customPigments.removeAll()
         supportKind = support
         supportWarmth = warmth
-        documentController.completeNewDocumentCreation(preset: preset)
-        cachedCanvasSize = preset.pixelSize
+        documentController.completeNewDocumentCreation(preset: resolvedPreset)
+        cachedCanvasSize = resolvedPreset.pixelSize
         resetCamera()
         refreshLayersFromEngine()
         markMixingTrayDirty()
@@ -2334,8 +2359,9 @@ public final class StudioModel {
         onBrushVisualChanged?()
         showToast(
             message: StudioL10n.string("Nuevo pliego listo"),
-            detail: "\(preset.label) · \(support.label)"
+            detail: "\(resolvedPreset.label) · \(support.label)"
         )
+        return true
     }
 
     // MARK: - Telemetry & Engine Configuration Sync

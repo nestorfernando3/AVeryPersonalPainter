@@ -422,6 +422,9 @@ pub fn linear_p3_to_oklab(c: ColorP3) -> [f32; 3] {
 #[inline]
 #[allow(clippy::excessive_precision)]
 pub fn oklab_to_linear_p3(l_in: f32, oka: f32, okb: f32) -> ColorP3 {
+    let l_in = if l_in.is_finite() { l_in } else { 0.0 };
+    let oka = if oka.is_finite() { oka } else { 0.0 };
+    let okb = if okb.is_finite() { okb } else { 0.0 };
     let l_ = l_in + 0.3963377922 * oka + 0.2158037581 * okb;
     let m_ = l_in - 0.1055613423 * oka - 0.0638541748 * okb;
     let s_ = l_in - 0.0894841821 * oka - 1.2914855379 * okb;
