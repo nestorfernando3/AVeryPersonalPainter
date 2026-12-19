@@ -716,10 +716,7 @@ struct AVeryPersonalPainterApp: App {
 
                 Menu(StudioL10n.string("Tema del estudio")) {
                     ForEach(StudioThemeChoice.allCases) { theme in
-                        Toggle(theme.label, isOn: Binding(
-                            get: { model.studioTheme == theme },
-                            set: { if $0 { model.studioTheme = theme } }
-                        ))
+                        ThemeMenuToggle(theme: theme, model: model)
                     }
                 }
 
@@ -899,10 +896,7 @@ struct AVeryPersonalPainterApp: App {
 
                 Menu(StudioL10n.string("Estuche de pigmentos")) {
                     ForEach(PigmentSetChoice.allCases) { set in
-                        Toggle(set.shortLabel, isOn: Binding(
-                            get: { model.selectedPigmentSet == set },
-                            set: { if $0 { model.selectedPigmentSet = set } }
-                        ))
+                        PigmentSetMenuToggle(pigmentSet: set, model: model)
                     }
                 }
 
@@ -916,10 +910,7 @@ struct AVeryPersonalPainterApp: App {
 
                 Menu(StudioL10n.string("Modo de mesa de mezcla")) {
                     ForEach(MixingTrayModeChoice.allCases) { mode in
-                        Toggle(mode.menuLabel, isOn: Binding(
-                            get: { model.mixingTrayMode == mode },
-                            set: { if $0 { model.mixingTrayMode = mode } }
-                        ))
+                        MixingTrayModeMenuToggle(mode: mode, model: model)
                     }
                 }
 
@@ -932,10 +923,7 @@ struct AVeryPersonalPainterApp: App {
             CommandMenu(StudioL10n.string("Soporte")) {
                 Menu(StudioL10n.string("Papel de algodón")) {
                     ForEach(SupportKindChoice.allCases) { kind in
-                        Toggle(kind.label, isOn: Binding(
-                            get: { model.supportKind == kind },
-                            set: { if $0 { model.setSupport(kind: kind) } }
-                        ))
+                        SupportMenuToggle(kind: kind, model: model)
                     }
                 }
 
@@ -974,6 +962,54 @@ fileprivate struct ToolMenuToggle: View {
         Toggle(tool.name, isOn: Binding(
             get: { model.selectedTool == tool },
             set: { if $0 { model.selectTool(tool) } }
+        ))
+    }
+}
+
+fileprivate struct ThemeMenuToggle: View {
+    let theme: StudioThemeChoice
+    let model: StudioModel
+
+    var body: some View {
+        Toggle(theme.label, isOn: Binding(
+            get: { model.studioTheme == theme },
+            set: { if $0 { model.studioTheme = theme } }
+        ))
+    }
+}
+
+fileprivate struct PigmentSetMenuToggle: View {
+    let pigmentSet: PigmentSetChoice
+    let model: StudioModel
+
+    var body: some View {
+        Toggle(pigmentSet.shortLabel, isOn: Binding(
+            get: { model.selectedPigmentSet == pigmentSet },
+            set: { if $0 { model.selectedPigmentSet = pigmentSet } }
+        ))
+    }
+}
+
+fileprivate struct MixingTrayModeMenuToggle: View {
+    let mode: MixingTrayModeChoice
+    let model: StudioModel
+
+    var body: some View {
+        Toggle(mode.menuLabel, isOn: Binding(
+            get: { model.mixingTrayMode == mode },
+            set: { if $0 { model.mixingTrayMode = mode } }
+        ))
+    }
+}
+
+fileprivate struct SupportMenuToggle: View {
+    let kind: SupportKindChoice
+    let model: StudioModel
+
+    var body: some View {
+        Toggle(kind.label, isOn: Binding(
+            get: { model.supportKind == kind },
+            set: { if $0 { model.setSupport(kind: kind) } }
         ))
     }
 }
