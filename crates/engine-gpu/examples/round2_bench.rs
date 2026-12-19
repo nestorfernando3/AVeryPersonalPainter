@@ -3,7 +3,7 @@
 //! Measures targeted interactive optimizations from Round 2: in-place paper warmth updates,
 //! cached `(SupportKind, seed)` GPU texture hot-swaps, 4K viewport surface resize, dry-media
 //! single-channel CoW LZ4 undo fast path, wet watercolor undo/redo, fused single-encoder Retina
-//! brush gallery previews (all 18 instruments), 672x672 porcelain mixing table strokes/render,
+//! brush gallery previews (all 20 instruments), 672x672 porcelain mixing table strokes/render,
 //! and 2K `.avpp` / PNG baselines.
 //!
 //! Usage:
@@ -278,7 +278,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     drop(engine_4k);
 
-    // Create 2K engine for dry-media CoW fast-path, undo/redo, 18 Retina brush previews, and tray
+    // Create 2K engine for dry-media CoW fast-path, undo/redo, 20 Retina brush previews, and tray
     let mut engine_2k = WatercolorEngine::new_headless(EngineConfig {
         canvas_preset: CanvasSizePreset::Canvas2K,
         surface_width: 1024,
