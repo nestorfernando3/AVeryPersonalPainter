@@ -158,7 +158,7 @@ private struct ProceduralBrushStrokeFallback: View {
     }
 }
 
-// MARK: - Visual 18-Brush Liquid Glass Atelier Gallery
+// MARK: - Visual 20-Brush Liquid Glass Atelier Gallery
 
 /// Museum-grade 484 pt floating Liquid Glass Brush Gallery organizing all 20 curated real-media
 /// instruments into 4 traveling-lens tabs (*Acuarela · 10*, *Gouache y Tinta · 3*,

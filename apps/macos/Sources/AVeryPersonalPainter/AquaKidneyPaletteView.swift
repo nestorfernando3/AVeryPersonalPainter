@@ -2826,7 +2826,7 @@ struct AquaKidneyPaletteView: View {
 
 // MARK: - Hit Shape Helper (Restricts Transparent Corner Hit-Testing so Canvas Receives Clicks Outside Kidney)
 
-private struct KidneyPlateHitShape: Shape {
+fileprivate struct KidneyPlateHitShape: Shape {
     let mirrored: Bool
     let plateWidth: CGFloat
     let plateHeight: CGFloat
@@ -2869,7 +2869,7 @@ private extension View {
 /// - Scroll wheel while dragging -> adjusts water dilution / luminosity smoothly
 /// - Spacebar or right-click while dragging -> cycles gradient mode (`Espectro` -> `Armonía` -> `Tono`)
 /// - `Esc` while dragging -> cancels cleanly without altering active color
-private struct CenterGradientPressCaptureView: NSViewRepresentable {
+fileprivate struct CenterGradientPressCaptureView: NSViewRepresentable {
     let onHoverChanged: @MainActor (Bool) -> Void
     let onPressChanged: @MainActor (Bool) -> Void
     let onQuickTap: @MainActor () -> Void
@@ -3089,12 +3089,12 @@ private struct CenterGradientPressCaptureView: NSViewRepresentable {
 
 // MARK: - Protruding Waist Crystal Water Drop & Recent Color Pearls
 
-private struct AquaWaistWaterDropletButton: View {
+fileprivate struct AquaWaistWaterDropletButton: View {
     let isCleanWaterActive: Bool
     let diameter: CGFloat
     let action: () -> Void
 
-    private var _isHovered = SwiftUI.State<Bool>(initialValue: false)
+    fileprivate var _isHovered = SwiftUI.State<Bool>(initialValue: false)
     private var isHovered: Bool {
         get { _isHovered.wrappedValue }
         nonmutating set { _isHovered.wrappedValue = newValue }
@@ -3167,7 +3167,7 @@ private struct AquaWaistWaterDropletButton: View {
     }
 }
 
-private struct AquaRecentColorPearlButton: View {
+fileprivate struct AquaRecentColorPearlButton: View {
     let recent: RecentPaletteColor
     /// Engine-evaluated color of `recent.recipe` (what the brush will paint).
     let swatch: Color
@@ -3175,7 +3175,7 @@ private struct AquaRecentColorPearlButton: View {
     let onSelect: () -> Void
     let onBlendDash: () -> Void
 
-    private var _isHovered = SwiftUI.State<Bool>(initialValue: false)
+    fileprivate var _isHovered = SwiftUI.State<Bool>(initialValue: false)
     private var isHovered: Bool {
         get { _isHovered.wrappedValue }
         nonmutating set { _isHovered.wrappedValue = newValue }
@@ -3237,7 +3237,7 @@ private struct AquaRecentColorPearlButton: View {
 
 // MARK: - Concave Carved Clear-Glass Well (Supports Pure Pigment, Swirled Curated Mix & Saved Slots)
 
-private struct AquaConcaveWellButton: View {
+fileprivate struct AquaConcaveWellButton: View {
     let well: AquaKidneyPaletteView.PositionedWell
     let recipe: AquaKidneyPaletteView.OrganicWashRecipe
     let wellSize: CGFloat
@@ -3250,7 +3250,7 @@ private struct AquaConcaveWellButton: View {
     let onOverwriteSaved: (Int) -> Void
     let onClearSaved: (Int) -> Void
 
-    private var _isHovered = SwiftUI.State<Bool>(initialValue: false)
+    fileprivate var _isHovered = SwiftUI.State<Bool>(initialValue: false)
     private var isHovered: Bool {
         get { _isHovered.wrappedValue }
         nonmutating set { _isHovered.wrappedValue = newValue }
@@ -3666,7 +3666,7 @@ private struct AquaConcaveWellButton: View {
 
 // MARK: - Live Inward Translucent Watercolor Selection Shimmer Ripple
 
-private struct InwardPigmentShimmerRipple: View, Animatable {
+fileprivate struct InwardPigmentShimmerRipple: View, Animatable {
     var progress: CGFloat
     let origin: CGPoint
     let terraceCenter: CGPoint

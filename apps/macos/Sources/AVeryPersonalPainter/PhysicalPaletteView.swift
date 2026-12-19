@@ -639,7 +639,7 @@ struct PhysicalPaletteView: View {
 
 // MARK: - Hover-Polished Ceramic Mini-Well
 
-private struct SavedMixtureMiniWellView: View {
+fileprivate struct SavedMixtureMiniWellView: View {
     let index: Int
     let saved: SavedMixtureSlot?
     let isRenaming: Bool
@@ -655,111 +655,111 @@ private struct SavedMixtureMiniWellView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var _isHovered = SwiftUI.State<Bool>(initialValue: false)
+    fileprivate var _isHovered = SwiftUI.State<Bool>(initialValue: false)
     private var isHovered: Bool {
         get { _isHovered.wrappedValue }
         nonmutating set { _isHovered.wrappedValue = newValue }
+    }
+
+    private var ceramicBezel: some View {
+        let dark = colorScheme == .dark
+        let topWhite = saved != nil ? (isHovered ? 0.34 : 0.24) : (isHovered ? 0.38 : 0.30)
+        let botWhite = saved != nil ? (isHovered ? 0.14 : 0.08) : (isHovered ? 0.18 : 0.12)
+        let darkRim = saved != nil ? (isHovered ? 0.42 : 0.24) : (isHovered ? 0.46 : 0.28)
+        let gradColors: [Color] = dark
+            ? [Color.white.opacity(topWhite), Color.white.opacity(botWhite)]
+            : [Color.white, isHovered ? LiquidGlassTokens.Ramp.stone885 : LiquidGlassTokens.Ramp.stone835]
+        let rimColor: Color = dark
+            ? Color.white.opacity(darkRim)
+            : Color.black.opacity(isHovered ? 0.18 : 0.12)
+
+        return Circle()
+            .fill(LinearGradient(colors: gradColors, startPoint: .topLeading, endPoint: .bottomTrailing))
+            .overlay(
+                Circle().strokeBorder(rimColor, lineWidth: dark ? 0.9 : 0.75)
+            )
+    }
+
+    private func savedSwatchCircle(_ saved: SavedMixtureSlot) -> some View {
+        Circle()
+            .fill(saved.swatchColor)
+            .padding(3.5)
+            .overlay(
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            colors: [Color.white.opacity(0.36), Color.clear],
+                            center: UnitPoint(x: 0.30, y: 0.25),
+                            startRadius: 0.5,
+                            endRadius: 11
+                        )
+                    )
+                    .padding(3.5)
+            )
+            .overlay(
+                Circle()
+                    .strokeBorder(Color.black.opacity(0.14), lineWidth: 0.5)
+                    .padding(3.5)
+            )
+    }
+
+    private var emptyBasinCircle: some View {
+        let dark = colorScheme == .dark
+        let fillColors: [Color] = dark
+            ? [Color.black.opacity(0.54), Color.white.opacity(isHovered ? 0.18 : 0.12)]
+            : [LiquidGlassTokens.Ramp.stone885, Color.white.opacity(0.85)]
+        let dashColor: Color = dark
+            ? Color.white.opacity(isHovered ? 0.52 : 0.32)
+            : Color.primary.opacity(isHovered ? 0.28 : 0.14)
+        let plusColor: Color = isHovered
+            ? accentForeground
+            : (dark ? Color.white.opacity(0.36) : Color.primary.opacity(0.22))
+
+        return Circle()
+            .fill(
+                RadialGradient(
+                    colors: fillColors,
+                    center: UnitPoint(x: 0.36, y: 0.34),
+                    startRadius: 1,
+                    endRadius: 13.5
+                )
+            )
+            .padding(3.5)
+            .overlay(
+                Circle()
+                    .strokeBorder(dashColor, style: StrokeStyle(lineWidth: 0.85, dash: [2.2, 2.2]))
+                    .padding(4.5)
+            )
+            .overlay(
+                Image(systemName: "plus")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(plusColor)
+            )
+    }
+
+    @ViewBuilder
+    private var outerHighlightRing: some View {
+        let dark = colorScheme == .dark
+        if isRenaming {
+            Circle()
+                .strokeBorder(accentForeground, lineWidth: 1.8)
+        } else if isHovered {
+            Circle()
+                .strokeBorder(accentForeground.opacity(dark ? 0.82 : 0.72), lineWidth: 1.25)
+        }
     }
 
     var body: some View {
         let dark = colorScheme == .dark
 
         ZStack {
-            // Glazed ceramic circular rim (high-contrast porcelain bezel in Dark & Light Mode)
-            Circle()
-                .fill(
-                    LinearGradient(
-                        colors: dark
-                            ? [
-                                Color.white.opacity(saved != nil ? (isHovered ? 0.34 : 0.24) : (isHovered ? 0.38 : 0.30)),
-                                Color.white.opacity(saved != nil ? (isHovered ? 0.14 : 0.08) : (isHovered ? 0.18 : 0.12)),
-                            ]
-                            : [
-                                Color.white,
-                                isHovered ? LiquidGlassTokens.Ramp.stone885 : LiquidGlassTokens.Ramp.stone835,
-                            ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
-                .overlay(
-                    Circle()
-                        .strokeBorder(
-                            dark
-                                ? Color.white.opacity(saved != nil ? (isHovered ? 0.42 : 0.24) : (isHovered ? 0.46 : 0.28))
-                                : Color.black.opacity(isHovered ? 0.18 : 0.12),
-                            lineWidth: dark ? 0.9 : 0.75
-                        )
-                )
-
+            ceramicBezel
             if let saved {
-                // 100 % pure Display P3 swatch circle — NEVER tinted or blurred by Liquid Glass
-                Circle()
-                    .fill(saved.swatchColor)
-                    .padding(3.5)
-                    .overlay(
-                        Circle()
-                            .fill(
-                                RadialGradient(
-                                    colors: [Color.white.opacity(0.36), Color.clear],
-                                    center: UnitPoint(x: 0.30, y: 0.25),
-                                    startRadius: 0.5,
-                                    endRadius: 11
-                                )
-                            )
-                            .padding(3.5)
-                    )
-                    .overlay(
-                        Circle()
-                            .strokeBorder(Color.black.opacity(0.14), lineWidth: 0.5)
-                            .padding(3.5)
-                    )
+                savedSwatchCircle(saved)
             } else {
-                // Soft recessed empty ceramic basin with crisp rim legibility in Dark Mode
-                Circle()
-                    .fill(
-                        RadialGradient(
-                            colors: dark
-                                ? [Color.black.opacity(0.54), Color.white.opacity(isHovered ? 0.18 : 0.12)]
-                                : [LiquidGlassTokens.Ramp.stone885, Color.white.opacity(0.85)],
-                            center: UnitPoint(x: 0.36, y: 0.34),
-                            startRadius: 1,
-                            endRadius: 13.5
-                        )
-                    )
-                    .padding(3.5)
-                    .overlay(
-                        Circle()
-                            .strokeBorder(
-                                dark
-                                    ? Color.white.opacity(isHovered ? 0.52 : 0.32)
-                                    : Color.primary.opacity(isHovered ? 0.28 : 0.14),
-                                style: StrokeStyle(lineWidth: 0.85, dash: [2.2, 2.2])
-                            )
-                            .padding(4.5)
-                    )
-                    .overlay(
-                        Image(systemName: "plus")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(
-                                isHovered
-                                    ? accentForeground
-                                    : (dark ? Color.white.opacity(0.36) : Color.primary.opacity(0.22))
-                            )
-                    )
+                emptyBasinCircle
             }
-
-            // Crisp outer-rim hover highlight ring (strictly around exterior ceramic bezel)
-            if isRenaming {
-                Circle()
-                    .strokeBorder(accentForeground, lineWidth: 1.8)
-            } else if isHovered {
-                Circle()
-                    .strokeBorder(
-                        accentForeground.opacity(dark ? 0.82 : 0.72),
-                        lineWidth: 1.25
-                    )
-            }
+            outerHighlightRing
         }
         .frame(width: 31, height: 31)
         .scaleEffect(isHovered && !reduceMotion ? 1.06 : 1.0)
@@ -841,7 +841,7 @@ private struct SavedMixtureMiniWellView: View {
 
 // MARK: - Discreet `+` Custom Pigment Creator Popover
 
-private struct CustomPigmentSlotChoice: Identifiable, Hashable {
+fileprivate struct CustomPigmentSlotChoice: Identifiable, Hashable {
     let id: Int
     let label: String
 
@@ -853,7 +853,7 @@ private struct CustomPigmentSlotChoice: Identifiable, Hashable {
     }
 }
 
-private struct CustomPigmentCreatorView: View {
+fileprivate struct CustomPigmentCreatorView: View {
     @Bindable var model: StudioModel
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast

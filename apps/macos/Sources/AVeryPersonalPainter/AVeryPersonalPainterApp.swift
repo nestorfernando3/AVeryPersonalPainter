@@ -357,7 +357,7 @@ final class StudioAppDelegate: NSObject, NSApplicationDelegate {
 }
 
 /// Captures the exact AppKit `NSWindow` hosting the main studio view without touching auxiliary windows.
-private struct MainStudioWindowRegistrar: NSViewRepresentable {
+fileprivate struct MainStudioWindowRegistrar: NSViewRepresentable {
     let onWindowAttached: @MainActor (NSWindow) -> Void
 
     final class RegistrarNSView: NSView {
@@ -835,37 +835,25 @@ struct AVeryPersonalPainterApp: App {
 
                 Menu(StudioL10n.string("Acuarela · \(ToolChoice.watercolorTools.count)")) {
                     ForEach(ToolChoice.watercolorTools) { tool in
-                        Toggle(tool.name, isOn: Binding(
-                            get: { model.selectedTool == tool },
-                            set: { if $0 { model.selectTool(tool) } }
-                        ))
+                        ToolMenuToggle(tool: tool, model: model)
                     }
                 }
 
                 Menu(StudioL10n.string("Gouache y Tinta · \(ToolChoice.gouacheInkTools.count)")) {
                     ForEach(ToolChoice.gouacheInkTools) { tool in
-                        Toggle(tool.name, isOn: Binding(
-                            get: { model.selectedTool == tool },
-                            set: { if $0 { model.selectTool(tool) } }
-                        ))
+                        ToolMenuToggle(tool: tool, model: model)
                     }
                 }
 
                 Menu(StudioL10n.string("Grafito y Secos · \(ToolChoice.dryMediaTools.count)")) {
                     ForEach(ToolChoice.dryMediaTools) { tool in
-                        Toggle(tool.name, isOn: Binding(
-                            get: { model.selectedTool == tool },
-                            set: { if $0 { model.selectTool(tool) } }
-                        ))
+                        ToolMenuToggle(tool: tool, model: model)
                     }
                 }
 
                 Menu(StudioL10n.string("Reserva · \(ToolChoice.maskingTools.count)")) {
                     ForEach(ToolChoice.maskingTools) { tool in
-                        Toggle(tool.name, isOn: Binding(
-                            get: { model.selectedTool == tool },
-                            set: { if $0 { model.selectTool(tool) } }
-                        ))
+                        ToolMenuToggle(tool: tool, model: model)
                     }
                 }
 
@@ -975,5 +963,17 @@ struct AVeryPersonalPainterApp: App {
                 }
             }
         }
+    }
+}
+
+fileprivate struct ToolMenuToggle: View {
+    let tool: ToolChoice
+    let model: StudioModel
+
+    var body: some View {
+        Toggle(tool.name, isOn: Binding(
+            get: { model.selectedTool == tool },
+            set: { if $0 { model.selectTool(tool) } }
+        ))
     }
 }

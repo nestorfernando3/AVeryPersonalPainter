@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use engine_core::{
-    recipe_preview_p3, BrushConfig, BrushDynamics, CanvasSizePreset, EngineTelemetry, PigmentId,
-    PigmentRecipe, ToolKind,
+    recipe_preview_p3, BrushConfig, BrushDynamics, EngineTelemetry, PigmentId, PigmentRecipe,
+    ToolKind,
 };
 use engine_media::{
     MediumModule, TileChannelKind, WatercolorMedium, WatercolorSimParams, SIM_TS_BIT_FLUID_FULL,
@@ -330,8 +330,9 @@ impl WatercolorEngine {
     }
 
     pub(crate) fn target_sim_hz(&self) -> f32 {
-        if self.config.canvas_preset == CanvasSizePreset::Canvas4K
-            && self.active_layer().medium.active_tile_fraction() > 0.65
+        let active_medium = &self.active_layer().medium;
+        if active_medium.tile_pool().total_tiles() >= 3072
+            && active_medium.active_tile_fraction() > 0.65
         {
             30.0
         } else {
@@ -1005,7 +1006,7 @@ impl WatercolorEngine {
     }
 
     /// Render a real-media GPU stroke preview strip (`width * height * 4` Display P3 RGBA8 bytes)
-    /// for any of the 18 studio instruments on the active cotton paper support without mutating document state.
+    /// for any of the 20 studio instruments on the active cotton paper support without mutating document state.
     pub fn render_brush_preview_rgba8(
         &self,
         tool: ToolKind,
@@ -2254,5 +2255,29 @@ mod tests {
             err.contains("below") || err.contains("truncated") || err.contains("paged"),
             "unexpected recorded GPU error message: {err}"
         );
+    }
+
+    #[test]
+    fn target_sim_hz_adapts_by_total_tile_budget_including_large_custom_canvases() {
+        let mut custom_large = WatercolorEngine::new_headless(EngineConfig {
+            canvas_preset: engine_core::CanvasSizePreset::Custom {
+                width: 4096,
+                height: 3072,
+            },
+            ..EngineConfig::default()
+        })
+        .expect("headless custom 4096x3072 init");
+        assert_eq!(
+            custom_large.active_layer().medium.tile_pool().total_tiles(),
+            3072
+        );
+        assert_eq!(custom_large.target_sim_hz(), 60.0);
+        custom_large.wet_entire_support(0.6);
+        assert_eq!(custom_large.target_sim_hz(), 30.0);
+
+        let mut standard_2k =
+            WatercolorEngine::new_headless(EngineConfig::default()).expect("headless 2K init");
+        standard_2k.wet_entire_support(0.6);
+        assert_eq!(standard_2k.target_sim_hz(), 60.0);
     }
 }
