@@ -21,7 +21,7 @@ use crate::engine::stroke_undo::{
 };
 use crate::engine::{LayerState, PagedLayerArchive};
 use crate::export::{
-    choose_ora_composite_op, encode_png_rgba8_srgb_bytes, mapped_f16_p3_to_srgb_rgb16,
+    choose_ora_composite_op, encode_png_rgba8_srgb_bytes, mapped_f16_p3_to_srgb_rgb16_into,
     ora_stack_xml, thumbnail_rgba8_from_rgb16, OraCompositeOp, OraExportReport, OraLayerEntry,
     OraZipWriter, ORA_THUMBNAIL_MAX_SIDE,
 };
@@ -719,17 +719,21 @@ impl WatercolorEngine {
         Ok(report)
     }
 
-    fn read_composite_srgb_rgb16_with_staging(
+    fn read_composite_srgb_rgb16_with_staging_into(
         &self,
         staging: &wgpu::Buffer,
         padded_bpr: u32,
-    ) -> Result<(u32, u32, Vec<u16>), EngineError> {
+        out: &mut Vec<u16>,
+    ) -> Result<(u32, u32), EngineError> {
         self.compositor.with_composite_f16_mapped_using(
             &self.gpu.device,
             &self.gpu.queue,
             staging,
             padded_bpr,
-            |cw, ch, bpr, bytes| Ok((cw, ch, mapped_f16_p3_to_srgb_rgb16(cw, ch, bytes, bpr)?)),
+            |cw, ch, bpr, bytes| {
+                mapped_f16_p3_to_srgb_rgb16_into(cw, ch, bytes, bpr, out)?;
+                Ok((cw, ch))
+            },
         )
     }
 
@@ -743,15 +747,17 @@ impl WatercolorEngine {
             .compositor
             .create_composite_readback_staging(&self.gpu.device);
 
-        // 1. True physical composite (document state as the user sees it).
-        let (w, h, merged) = self.read_composite_srgb_rgb16_with_staging(&staging, padded_bpr)?;
-        ora.add_opaque_rgb16_png("mergedimage.png", w, h, &merged)?;
-        let (tw, th, thumb) = thumbnail_rgba8_from_rgb16(w, h, &merged, ORA_THUMBNAIL_MAX_SIDE);
+        // 1. True physical composite (document state as the user sees it), reusing its buffer
+        //    immediately afterward for `backdrop` so bare-paper readback costs 0 extra allocations.
+        let mut backdrop = Vec::new();
+        let (w, h) =
+            self.read_composite_srgb_rgb16_with_staging_into(&staging, padded_bpr, &mut backdrop)?;
+        ora.add_opaque_rgb16_png("mergedimage.png", w, h, &backdrop)?;
+        let (tw, th, thumb) = thumbnail_rgba8_from_rgb16(w, h, &backdrop, ORA_THUMBNAIL_MAX_SIDE);
         ora.add(
             "Thumbnails/thumbnail.png",
             &encode_png_rgba8_srgb_bytes(tw, th, &thumb)?,
         )?;
-        drop(merged);
 
         let layer_count = self.layers.len();
         let layer_non_empty_tiles: Vec<Vec<u32>> = (0..layer_count)
@@ -813,9 +819,9 @@ impl WatercolorEngine {
                 self.gpu.queue.submit(Some(enc.finish()));
             }
         }
-        let (_, _, mut backdrop) =
-            self.read_composite_srgb_rgb16_with_staging(&staging, padded_bpr)?;
+        self.read_composite_srgb_rgb16_with_staging_into(&staging, padded_bpr, &mut backdrop)?;
         ora.add_opaque_rgb16_png("data/paper.png", w, h, &backdrop)?;
+        let mut target = Vec::new();
 
         // 3. Each layer bottom-to-top in O(N) total GPU bakes:
         //    - Empty / zero-opacity layers emit a transparent PNG directly (0 GPU work).
@@ -938,8 +944,7 @@ impl WatercolorEngine {
                     .clear_all(&self.gpu.device, &self.gpu.queue);
             }
 
-            let (_, _, target) =
-                self.read_composite_srgb_rgb16_with_staging(&staging, padded_bpr)?;
+            self.read_composite_srgb_rgb16_with_staging_into(&staging, padded_bpr, &mut target)?;
             let op = choose_ora_composite_op(&backdrop, &target);
             let clipped = ora.add_filter_layer_png(&src, w, h, &backdrop, &target, op)?;
             report.clipped_pixels += clipped;
@@ -952,7 +957,7 @@ impl WatercolorEngine {
                 locked: false,
             });
             if visible {
-                backdrop = target;
+                std::mem::swap(&mut backdrop, &mut target);
                 dirty_from_prev_hidden.clear();
             } else {
                 dirty_from_prev_hidden.clear();

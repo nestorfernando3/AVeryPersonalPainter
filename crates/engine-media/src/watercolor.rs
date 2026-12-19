@@ -3756,9 +3756,9 @@ impl WatercolorMedium {
         }
 
         let unique_parities = step_count.min(2) as usize;
-        let mut plans: Vec<StepPlan> = Vec::with_capacity(unique_parities);
+        let mut plans: [Option<StepPlan>; 2] = [None, None];
 
-        for _ in 0..unique_parities {
+        for slot in plans.iter_mut().take(unique_parities) {
             // Pass A starts at (fh, ff): advect(fh)->swap, div(fh^1)->swap,
             // jacobi_3x(fh)->swap, jacobi_3x(fh^1)->swap, project(fh)->swap => ends at fh^1!
             let fh_a = self.ensure_fluid_half_bg_cached(device);
@@ -3778,15 +3778,15 @@ impl WatercolorMedium {
                 (idx, [None; MAX_SLOT_BANKS])
             } else {
                 let mut single = [None; MAX_SLOT_BANKS];
-                for (bank, slot) in single.iter_mut().enumerate() {
+                for (bank, single_slot) in single.iter_mut().enumerate() {
                     if (active_banks & (1u8 << bank)) != 0 {
-                        *slot = Some(self.ensure_pigment_bg_cached(device, bank));
+                        *single_slot = Some(self.ensure_pigment_bg_cached(device, bank));
                         self.tiles.swap_wet_conc_bank(bank);
                     }
                 }
                 (None, single)
             };
-            plans.push(StepPlan {
+            *slot = Some(StepPlan {
                 fh_a,
                 fh_b,
                 ff,
@@ -3818,8 +3818,11 @@ impl WatercolorMedium {
             pigment_single: [Option<&'a wgpu::BindGroup>; MAX_SLOT_BANKS],
         }
 
-        let mut resolved_plans: Vec<ResolvedStepPlan<'_>> = Vec::with_capacity(plans.len());
-        for p in &plans {
+        let mut resolved_plans: [Option<ResolvedStepPlan<'_>>; 2] = [None, None];
+        for (i, plan_opt) in plans.iter().take(unique_parities).enumerate() {
+            let Some(p) = plan_opt.as_ref() else {
+                return 0;
+            };
             let (Some(fh_a), Some(fh_b), Some(ff)) = (
                 self.bg_cache.fluid_half[p.fh_a].as_ref(),
                 self.bg_cache.fluid_half[p.fh_b].as_ref(),
@@ -3842,7 +3845,7 @@ impl WatercolorMedium {
                     pigment_single[bank] = Some(bg);
                 }
             }
-            resolved_plans.push(ResolvedStepPlan {
+            resolved_plans[i] = Some(ResolvedStepPlan {
                 fh_a,
                 fh_b,
                 ff,
@@ -3851,7 +3854,7 @@ impl WatercolorMedium {
             });
         }
 
-        let Some(first_plan) = resolved_plans.first() else {
+        let Some(first_plan) = resolved_plans[0].as_ref() else {
             return 0;
         };
 
@@ -3950,7 +3953,9 @@ impl WatercolorMedium {
                 timestamp_writes: None,
             });
             for step in start_coalesced_step..steps_usize {
-                let p = &resolved_plans[step % unique_parities];
+                let Some(p) = resolved_plans[step % unique_parities].as_ref() else {
+                    return written_mask;
+                };
                 let dyn_offset = ((ring_base + step) * stride) as u32;
 
                 // Pass A: advect -> div -> 2x rbgs_3x (6 Red-Black Gauss-Seidel SOR sweeps!) -> project

@@ -1561,7 +1561,7 @@ fn headless_engine_ffi_commands_and_v1_endpoints() {
         assert_eq!(engine_last_status(), AvppStatus::Ok as u32);
         engine_clear_mixing_tray(eng);
 
-        // Live brush preview RGBA8 across all 18 instruments + buffer bounds guards
+        // Live brush preview RGBA8 across all 20 instruments + buffer bounds guards
         let preview_w = 160u32;
         let preview_h = 48u32;
         let preview_bytes = (preview_w as usize) * (preview_h as usize) * 4;

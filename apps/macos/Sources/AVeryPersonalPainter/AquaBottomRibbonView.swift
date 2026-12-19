@@ -390,7 +390,7 @@ struct AquaBottomRibbonView: View {
 
 // MARK: - Isolated Per-Item Hover Leaves (Zero Sibling Canvas Re-Evaluations)
 
-private struct AquaSizeSphereCell: View {
+fileprivate struct AquaSizeSphereCell: View {
     let diameter: CGFloat
     let targetWidth: CGFloat
     let isActive: Bool
@@ -398,7 +398,7 @@ private struct AquaSizeSphereCell: View {
     let label: String
     let selectAction: () -> Void
 
-    private var _isHovered = SwiftUI.State<Bool>(initialValue: false)
+    fileprivate var _isHovered = SwiftUI.State<Bool>(initialValue: false)
     private var isHovered: Bool {
         get { _isHovered.wrappedValue }
         nonmutating set { _isHovered.wrappedValue = newValue }
@@ -438,7 +438,7 @@ private struct AquaSizeSphereCell: View {
     }
 }
 
-private struct AquaRibbonIconButton<Icon: View>: View {
+fileprivate struct AquaRibbonIconButton<Icon: View>: View {
     let width: CGFloat
     let isActive: Bool
     let usesMatchedStrokeCushion: Bool
@@ -448,7 +448,7 @@ private struct AquaRibbonIconButton<Icon: View>: View {
     let action: () -> Void
     @ViewBuilder let icon: (Bool) -> Icon
 
-    private var _isHovered = SwiftUI.State<Bool>(initialValue: false)
+    fileprivate var _isHovered = SwiftUI.State<Bool>(initialValue: false)
     private var isHovered: Bool {
         get { _isHovered.wrappedValue }
         nonmutating set { _isHovered.wrappedValue = newValue }

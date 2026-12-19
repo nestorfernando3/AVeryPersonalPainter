@@ -223,7 +223,7 @@ pub unsafe extern "C" fn engine_get_brush_dynamics(
 }
 
 /// Render an authentic GPU real-media stroke preview strip (`width * height * 4` RGBA8 bytes)
-/// for any of the 18 studio brushes on natural cotton paper.
+/// for any of the 20 studio brushes on natural cotton paper.
 ///
 /// # Safety
 /// `engine` must be a valid pointer to `AvppEngine`, and `out_buf` must point to at least

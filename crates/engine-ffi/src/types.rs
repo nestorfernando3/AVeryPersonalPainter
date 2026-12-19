@@ -27,7 +27,7 @@ pub enum AvppPointerKind {
     Trackpad = 3,
 }
 
-/// Tool kind enum for C ABI (all 18 curated physical studio instruments).
+/// Tool kind enum for C ABI (all 20 curated physical studio instruments).
 #[repr(u32)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum AvppToolKind {

@@ -416,6 +416,18 @@ struct AdaptiveVerticalScrollContainer<Content: View>: View {
         nonmutating set { _measuredHeight.wrappedValue = newValue }
     }
 
+    init(
+        maxHeight: CGFloat,
+        showsIndicators: Bool = false,
+        showOverflowEdgeMask: Bool = false,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.maxHeight = maxHeight
+        self.showsIndicators = showsIndicators
+        self.showOverflowEdgeMask = showOverflowEdgeMask
+        self.content = content
+    }
+
     var body: some View {
         let needsScroll = (measuredHeight ?? 0) > maxHeight + 0.5
         let scroll = ScrollView(.vertical, showsIndicators: showsIndicators && needsScroll) {
@@ -603,7 +615,7 @@ struct LiquidGlassContainer<Content: View>: View {
 
 // MARK: - Native Glass Surface Modifiers (macOS 26+ `.glassEffect` + macOS 14–15 Fallback)
 
-private struct LiquidGlassShapeModifier<S: InsettableShape>: ViewModifier {
+fileprivate struct LiquidGlassShapeModifier<S: InsettableShape>: ViewModifier {
     let shape: S
     let tone: LiquidGlassTone
     let tint: Color?
@@ -760,7 +772,7 @@ private struct LiquidGlassShapeModifier<S: InsettableShape>: ViewModifier {
 
 /// High-clarity crystal optical lens modifier used for floating magnifying thumbs (`AtelierSlider`)
 /// and traveling segmented control lenses (`LiquidGlassSegmentedControl`).
-private struct LiquidGlassLensModifier<S: InsettableShape>: ViewModifier {
+fileprivate struct LiquidGlassLensModifier<S: InsettableShape>: ViewModifier {
     let shape: S
     let tint: Color?
     let interactive: Bool
@@ -852,7 +864,7 @@ private struct LiquidGlassLensModifier<S: InsettableShape>: ViewModifier {
 
 /// Specular inner glass card/chip surface designed to live cleanly inside floating Liquid Glass panels,
 /// native popovers, and modal sheets without muddy double-blur.
-private struct LiquidGlassInnerCardModifier: ViewModifier {
+fileprivate struct LiquidGlassInnerCardModifier: ViewModifier {
     let cornerRadius: CGFloat
     let isSelected: Bool
     let accent: Color
@@ -920,7 +932,7 @@ private struct LiquidGlassInnerCardModifier: ViewModifier {
 }
 
 /// Recessed translucent glass well/basin for grouped trays, shortcut sections, and interactive plot frames.
-private struct LiquidGlassWellModifier: ViewModifier {
+fileprivate struct LiquidGlassWellModifier: ViewModifier {
     let cornerRadius: CGFloat
 
     @Environment(\.colorScheme) private var colorScheme
@@ -1205,7 +1217,7 @@ extension View {
     }
 }
 
-private struct LiquidGlassPopoverSurfaceModifier: ViewModifier {
+fileprivate struct LiquidGlassPopoverSurfaceModifier: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
@@ -1767,7 +1779,7 @@ private struct OrganicRibbonMeniscusHighlight: View {
     }
 }
 
-private struct LiquidGlassOrganicRibbonModifier: ViewModifier {
+fileprivate struct LiquidGlassOrganicRibbonModifier: ViewModifier {
     let interactive: Bool
 
     @Environment(\.colorScheme) private var colorScheme
@@ -1868,7 +1880,7 @@ private struct LiquidGlassOrganicRibbonModifier: ViewModifier {
     }
 }
 
-private struct LiquidGlassSidebarPanelModifier: ViewModifier {
+fileprivate struct LiquidGlassSidebarPanelModifier: ViewModifier {
     let onRight: Bool
     let seamCutoutRange: ClosedRange<CGFloat>?
 

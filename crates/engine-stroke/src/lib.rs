@@ -1042,7 +1042,7 @@ mod tests {
             assert_eq!(d.pigment_load, 0.0);
         }
 
-        // 3. Every one of the 18 curated tools emits clean finite dabs through StrokePipeline.
+        // 3. Every one of the 20 curated tools emits clean finite dabs through StrokePipeline.
         for tool in ToolKind::ALL {
             let prof = tool.profile();
             let b = BrushConfig {
@@ -1387,7 +1387,7 @@ mod tests {
             assert_eq!(d.pigment_load, 0.0);
         }
 
-        // 6. Full StrokePipeline NaN/Infinity safety across both stabilization modes & all 18 tools.
+        // 6. Full StrokePipeline NaN/Infinity safety across both stabilization modes & all 20 tools.
         let poisoned_samples = [
             StrokeSample {
                 x: f32::NAN,
@@ -1779,7 +1779,7 @@ mod tests {
             assert_eq!(dab.pigment_load, 0.0);
         }
 
-        // Verify ALL 18 tools emit clean stationary single-tap dabs with START & END and zero NaNs.
+        // Verify ALL 20 tools emit clean stationary single-tap dabs with START & END and zero NaNs.
         for mode in [
             StabilizationMode::DirectOneEuro,
             StabilizationMode::SmoothCircular,

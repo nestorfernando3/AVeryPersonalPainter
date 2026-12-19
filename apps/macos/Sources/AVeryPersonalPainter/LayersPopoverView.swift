@@ -302,6 +302,7 @@ struct LayersPopoverView: View {
                     }
                     Text(verbatim: "\(opacityPct)%")
                         .font(LiquidGlassTokens.Typography.monoMicro)
+                        .monospacedDigit()
                         .foregroundStyle(rowSecondary)
                 }
             }
@@ -530,14 +531,14 @@ struct LayersPopoverView: View {
 
 // MARK: - Sculpted Liquid Glass Layer Row & Hover-Polished Controls
 
-private struct LayerRowGlassModifier: ViewModifier {
+fileprivate struct LayerRowGlassModifier: ViewModifier {
     let isActive: Bool
     let accent: Color
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var _isHovered = SwiftUI.State<Bool>(initialValue: false)
+    fileprivate var _isHovered = SwiftUI.State<Bool>(initialValue: false)
     private var isHovered: Bool {
         get { _isHovered.wrappedValue }
         nonmutating set { _isHovered.wrappedValue = newValue }
@@ -596,14 +597,14 @@ private struct LayerRowGlassModifier: ViewModifier {
     }
 }
 
-private struct LayerNewPillButton: View {
+fileprivate struct LayerNewPillButton: View {
     let accent: Color
     let action: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var _isHovered = SwiftUI.State<Bool>(initialValue: false)
+    fileprivate var _isHovered = SwiftUI.State<Bool>(initialValue: false)
     private var isHovered: Bool {
         get { _isHovered.wrappedValue }
         nonmutating set { _isHovered.wrappedValue = newValue }
@@ -660,7 +661,7 @@ private struct LayerNewPillButton: View {
     }
 }
 
-private struct LayerCompactIconButton: View {
+fileprivate struct LayerCompactIconButton: View {
     let systemImage: String
     let helpText: String
     let disabled: Bool
@@ -672,7 +673,7 @@ private struct LayerCompactIconButton: View {
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var _isHovered = SwiftUI.State<Bool>(initialValue: false)
+    fileprivate var _isHovered = SwiftUI.State<Bool>(initialValue: false)
     private var isHovered: Bool {
         get { _isHovered.wrappedValue }
         nonmutating set { _isHovered.wrappedValue = newValue }
@@ -726,7 +727,7 @@ private struct LayerCompactIconButton: View {
     }
 }
 
-private struct LayerPhysicalActionButton: View {
+fileprivate struct LayerPhysicalActionButton: View {
     let title: String
     let symbol: String
     let iconTint: Color?
@@ -736,7 +737,7 @@ private struct LayerPhysicalActionButton: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var _isHovered = SwiftUI.State<Bool>(initialValue: false)
+    fileprivate var _isHovered = SwiftUI.State<Bool>(initialValue: false)
     private var isHovered: Bool {
         get { _isHovered.wrappedValue }
         nonmutating set { _isHovered.wrappedValue = newValue }

@@ -377,7 +377,7 @@ enum StudioFilePanels {
 
 // MARK: - Shared Editorial Sheet Header & Proportional Sheet Silhouette
 
-private struct SheetHeaderMedallion: View {
+fileprivate struct SheetHeaderMedallion: View {
     let symbol: String
     let title: String
     let subtitle: String
@@ -412,7 +412,7 @@ private struct SheetHeaderMedallion: View {
     }
 }
 
-private struct SheetProportionSilhouette: View {
+fileprivate struct SheetProportionSilhouette: View {
     let preset: CanvasPresetChoice
     let isSelected: Bool
     let accent: Color
@@ -501,6 +501,11 @@ struct NewDocumentSheet: View {
     private var customHeightText: String {
         get { _customHeightText.wrappedValue }
         nonmutating set { _customHeightText.wrappedValue = newValue }
+    }
+
+    init(model: StudioModel, isPresented: Binding<Bool>) {
+        self.model = model
+        self._isPresented = isPresented
     }
 
     private var accentForeground: Color {

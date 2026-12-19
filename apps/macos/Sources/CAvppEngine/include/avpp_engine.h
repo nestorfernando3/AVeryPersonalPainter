@@ -78,7 +78,7 @@ typedef uint32_t AvppStatus;
 #endif // __cplusplus
 
 /**
- * Tool kind enum for C ABI (all 18 curated physical studio instruments).
+ * Tool kind enum for C ABI (all 20 curated physical studio instruments).
  */
 enum AvppToolKind
 #if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
@@ -713,7 +713,7 @@ struct AvppBrushDynamicsC engine_get_brush_dynamics(const struct AvppEngine *eng
 
 /**
  * Render an authentic GPU real-media stroke preview strip (`width * height * 4` RGBA8 bytes)
- * for any of the 18 studio brushes on natural cotton paper.
+ * for any of the 20 studio brushes on natural cotton paper.
  *
  * # Safety
  * `engine` must be a valid pointer to `AvppEngine`, and `out_buf` must point to at least

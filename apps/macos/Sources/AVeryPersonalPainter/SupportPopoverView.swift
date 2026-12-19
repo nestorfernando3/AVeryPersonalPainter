@@ -35,6 +35,10 @@ struct SupportPopoverView: View {
         nonmutating set { _customHeightText.wrappedValue = newValue }
     }
 
+    init(model: StudioModel) {
+        self.model = model
+    }
+
     private var accentForeground: Color {
         LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast)
     }

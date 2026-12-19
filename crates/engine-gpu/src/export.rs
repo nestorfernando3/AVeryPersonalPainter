@@ -275,18 +275,22 @@ where
         Ok::<Vec<ParallelIdatStrip>, EngineError>(out)
     })?;
 
-    if strips.is_empty() {
+    let Some(first) = strips.first() else {
         return Err(EngineError::Io(
             "parallel PNG produced zero strips".to_string(),
         ));
-    }
+    };
 
-    let mut combined_adler = strips[0].adler;
+    let mut combined_adler = first.adler;
     for s in &strips[1..] {
         combined_adler = adler32_combine(combined_adler, s.adler, s.raw_len);
     }
     let adler_be = combined_adler.to_be_bytes();
-    let last = strips.last_mut().expect("non-empty strips");
+    let Some(last) = strips.last_mut() else {
+        return Err(EngineError::Io(
+            "parallel PNG produced zero strips".to_string(),
+        ));
+    };
     last.payload.extend_from_slice(&adler_be);
     last.crc.update(&adler_be);
 
@@ -1393,13 +1397,15 @@ where
 }
 
 /// Convert a mapped `Rgba16Float` Linear Display P3 composite into perceptually gamut-mapped,
-/// transfer-encoded sRGB `[r, g, b]` triplets normalized to `u16` (the domain OpenRaster readers blend in).
-pub(crate) fn mapped_f16_p3_to_srgb_rgb16(
+/// transfer-encoded sRGB `[r, g, b]` triplets normalized to `u16` (the domain OpenRaster readers blend in),
+/// reusing caller-supplied `out` storage to avoid repeated multi-megabyte allocations across layers.
+pub(crate) fn mapped_f16_p3_to_srgb_rgb16_into(
     width: u32,
     height: u32,
     mapped_f16_bytes: &[u8],
     padded_bytes_per_row: u32,
-) -> Result<Vec<u16>, EngineError> {
+    out: &mut Vec<u16>,
+) -> Result<(), EngineError> {
     let wu = width as usize;
     let hu = height as usize;
     let unpadded_bpr = checked_rgba_len(width, 1, 8)?;
@@ -1411,8 +1417,14 @@ pub(crate) fn mapped_f16_p3_to_srgb_rgb16(
     }
     let f16_f32 = f16_to_f32_lut();
     let oetf_u16 = oetf_u16_f32_lut();
-    let mut out = vec![0u16; wu * hu * 3];
-    parallel_row_chunks(&mut out, wu * 3, hu, |y0, chunk| {
+    let needed = wu
+        .checked_mul(hu)
+        .and_then(|px| px.checked_mul(3))
+        .ok_or_else(|| EngineError::Io("ORA rgb16 buffer size overflow".to_string()))?;
+    if out.len() != needed {
+        out.resize(needed, 0);
+    }
+    parallel_row_chunks(out, wu * 3, hu, |y0, chunk| {
         for (row_off, dst_row) in chunk.chunks_mut(wu * 3).enumerate() {
             let y = y0 + row_off;
             let row_bytes = &mapped_f16_bytes[y * padded_bpr..y * padded_bpr + unpadded_bpr];
@@ -1431,6 +1443,26 @@ pub(crate) fn mapped_f16_p3_to_srgb_rgb16(
             }
         }
     });
+    Ok(())
+}
+
+/// Convert a mapped `Rgba16Float` Linear Display P3 composite into perceptually gamut-mapped,
+/// transfer-encoded sRGB `[r, g, b]` triplets normalized to `u16` (the domain OpenRaster readers blend in).
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn mapped_f16_p3_to_srgb_rgb16(
+    width: u32,
+    height: u32,
+    mapped_f16_bytes: &[u8],
+    padded_bytes_per_row: u32,
+) -> Result<Vec<u16>, EngineError> {
+    let mut out = Vec::new();
+    mapped_f16_p3_to_srgb_rgb16_into(
+        width,
+        height,
+        mapped_f16_bytes,
+        padded_bytes_per_row,
+        &mut out,
+    )?;
     Ok(out)
 }
 
@@ -2083,5 +2115,33 @@ mod tests {
         assert_eq!(linear_to_oetf_u16_fast(f32::NAN, lut), 0);
         assert_eq!(linear_to_oetf_u16_fast(-0.1, lut), 0);
         assert_eq!(linear_to_oetf_u16_fast(1.5, lut), 65535);
+    }
+
+    #[test]
+    fn mapped_f16_p3_to_srgb_rgb16_into_matches_allocating_and_reuses_buffer() {
+        let w = 4u32;
+        let h = 2u32;
+        let bpr = 256u32;
+        let mut raw = vec![0u8; (bpr * h) as usize];
+        let one_f16 = half::f16::from_f32(1.0).to_le_bytes();
+        let half_f16 = half::f16::from_f32(0.5).to_le_bytes();
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                let off = y * bpr as usize + x * 8;
+                raw[off..off + 2].copy_from_slice(&half_f16);
+                raw[off + 2..off + 4].copy_from_slice(&one_f16);
+                raw[off + 4..off + 6].copy_from_slice(&half_f16);
+                raw[off + 6..off + 8].copy_from_slice(&one_f16);
+            }
+        }
+        let expected = mapped_f16_p3_to_srgb_rgb16(w, h, &raw, bpr).expect("allocating convert");
+        let mut reused = Vec::with_capacity(64);
+        let ptr_before = reused.as_ptr();
+        mapped_f16_p3_to_srgb_rgb16_into(w, h, &raw, bpr, &mut reused).expect("into convert 1");
+        assert_eq!(reused, expected);
+        assert_eq!(reused.as_ptr(), ptr_before);
+        mapped_f16_p3_to_srgb_rgb16_into(w, h, &raw, bpr, &mut reused).expect("into convert 2");
+        assert_eq!(reused, expected);
+        assert_eq!(reused.as_ptr(), ptr_before);
     }
 }

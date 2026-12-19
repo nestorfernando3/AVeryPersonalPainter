@@ -103,27 +103,11 @@ struct AtelierTopBarView: View {
                 Toggle(StudioL10n.string("Mapa de humedad"), isOn: $model.renderMoistureMap)
             }
 
-            capasButton
+            // Isolated leaf so wetStatus / telemetryLayerCount changes never invalidate the top bar.
+            AtelierCapasButton(model: model)
             soporteButton
             preferenciasButton
             ayudaButton
-        }
-    }
-
-    private var capasButton: some View {
-        let layerCount = Int(model.telemetryLayerCount)
-        let wetLabel = model.wetStatus.label
-
-        return AtelierEditorialActionItem(
-            title: StudioL10n.string("Capas"),
-            isActive: model.isLayersPopoverOpen,
-            help: StudioL10n.string("Capas del soporte (\(layerCount) · \(wetLabel))")
-        ) {
-            model.isLayersPopoverOpen.toggle()
-        }
-        .accessibilityValue("\(layerCount), \(wetLabel)")
-        .popover(isPresented: $model.isLayersPopoverOpen, arrowEdge: .bottom) {
-            LayersPopoverView(model: model)
         }
     }
 
@@ -221,7 +205,7 @@ struct AtelierTopBarView: View {
 
 // MARK: - Isolated Per-Item Hover & Camera Leaves
 
-private struct AtelierDocumentMenuItems: View {
+fileprivate struct AtelierDocumentMenuItems: View {
     let model: StudioModel
 
     var body: some View {
@@ -249,9 +233,9 @@ private struct AtelierDocumentMenuItems: View {
     }
 }
 
-private struct AtelierDocumentTitleMenu: View {
+fileprivate struct AtelierDocumentTitleMenu: View {
     let model: StudioModel
-    private var _isHovered = SwiftUI.State<Bool>(initialValue: false)
+    fileprivate var _isHovered = SwiftUI.State<Bool>(initialValue: false)
     private var isHovered: Bool {
         get { _isHovered.wrappedValue }
         nonmutating set { _isHovered.wrappedValue = newValue }
@@ -315,7 +299,28 @@ private struct AtelierDocumentTitleMenu: View {
     }
 }
 
-private struct AtelierLienzoMenuItem: View {
+fileprivate struct AtelierCapasButton: View {
+    @Bindable var model: StudioModel
+
+    var body: some View {
+        let layerCount = Int(model.telemetryLayerCount)
+        let wetLabel = model.wetStatus.label
+
+        AtelierEditorialActionItem(
+            title: StudioL10n.string("Capas"),
+            isActive: model.isLayersPopoverOpen,
+            help: StudioL10n.string("Capas del soporte (\(layerCount) · \(wetLabel))")
+        ) {
+            model.isLayersPopoverOpen.toggle()
+        }
+        .accessibilityValue("\(layerCount), \(wetLabel)")
+        .popover(isPresented: $model.isLayersPopoverOpen, arrowEdge: .bottom) {
+            LayersPopoverView(model: model)
+        }
+    }
+}
+
+fileprivate struct AtelierLienzoMenuItem: View {
     @Bindable var model: StudioModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -408,7 +413,7 @@ private struct AtelierLienzoMenuItem: View {
     }
 }
 
-private struct AtelierTopBarRotationDroplet: View {
+fileprivate struct AtelierTopBarRotationDroplet: View {
     let model: StudioModel
     let namespace: Namespace.ID
     @Environment(\.colorScheme) private var colorScheme
@@ -461,13 +466,13 @@ private struct AtelierTopBarRotationDroplet: View {
     }
 }
 
-private struct AtelierEditorialActionItem: View {
+fileprivate struct AtelierEditorialActionItem: View {
     let title: String
     let isActive: Bool
     let help: String
     let action: () -> Void
 
-    private var _isHovered = SwiftUI.State<Bool>(initialValue: false)
+    fileprivate var _isHovered = SwiftUI.State<Bool>(initialValue: false)
     private var isHovered: Bool {
         get { _isHovered.wrappedValue }
         nonmutating set { _isHovered.wrappedValue = newValue }
@@ -504,12 +509,12 @@ private struct AtelierEditorialActionItem: View {
     }
 }
 
-private struct AtelierEditorialMenuItem<MenuContent: View>: View {
+fileprivate struct AtelierEditorialMenuItem<MenuContent: View>: View {
     let title: String
     let help: String
     @ViewBuilder let content: () -> MenuContent
 
-    private var _isHovered = SwiftUI.State<Bool>(initialValue: false)
+    fileprivate var _isHovered = SwiftUI.State<Bool>(initialValue: false)
     private var isHovered: Bool {
         get { _isHovered.wrappedValue }
         nonmutating set { _isHovered.wrappedValue = newValue }
@@ -547,7 +552,7 @@ private struct AtelierEditorialMenuItem<MenuContent: View>: View {
     }
 }
 
-private struct AtelierEditorialItemBackground: View {
+fileprivate struct AtelierEditorialItemBackground: View {
     let isActive: Bool
     let isHovered: Bool
     @Environment(\.colorScheme) private var colorScheme

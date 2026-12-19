@@ -1,6 +1,6 @@
 //! Core domain types, 8-band Kubelka-Munk spectral math, 14-pigment catalog,
 //! Display P3 / OKLCh colorimetry, NNLS physical sampling, Display P3 ICC profile,
-//! declarative tool profiles (18 curated instruments), and 4 cotton support contracts.
+//! declarative tool profiles (20 curated instruments), and 4 cotton support contracts.
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used))]
 
