@@ -1257,10 +1257,9 @@ fn migrate_legacy_fluid_full_tiles(
         }
 
         for ti in legacy_tiles {
-            let lz4 = layer
-                .tiles
-                .get(&(ti, SnapshotChannel::FluidFull))
-                .expect("collected from layer.tiles");
+            let Some(lz4) = layer.tiles.get(&(ti, SnapshotChannel::FluidFull)) else {
+                continue;
+            };
             let written = lz4_flex::block::decompress_into(&lz4[4..], &mut legacy_scratch)
                 .map_err(|e| {
                     EngineError::Io(format!(

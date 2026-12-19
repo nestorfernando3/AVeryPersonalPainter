@@ -513,24 +513,33 @@ final class AboutWindowController: NSObject, NSWindowDelegate {
 @main
 struct AVeryPersonalPainterApp: App {
     @NSApplicationDelegateAdaptor(StudioAppDelegate.self) private var appDelegate
-    private let model = StudioModel()
+    private let model: StudioModel
 
     init() {
-        appDelegate.studioModel = model
-        model.onThemeChanged = { [weak appDelegate] theme in
+        let studioModel = StudioModel(
+            userDefaults: .standard,
+            recentDocumentsStore: nil,
+            autosaveManager: nil,
+            toolMemoryDebounceInterval: .milliseconds(275),
+            systemRecentDocumentRecorder: nil,
+            engineBridge: EngineBridge()
+        )
+        self.model = studioModel
+        appDelegate.studioModel = studioModel
+        studioModel.onThemeChanged = { [weak appDelegate] theme in
             appDelegate?.configureMainWindow(theme: theme)
         }
-        model.onWindowMetadataChanged = { [weak appDelegate, weak model] title, isEdited in
+        studioModel.onWindowMetadataChanged = { [weak appDelegate, weak studioModel] title, isEdited in
             appDelegate?.updateMainWindowMetadata(
                 title: title,
                 isEdited: isEdited,
-                representedURL: model?.currentDocumentURL
+                representedURL: studioModel?.currentDocumentURL
             )
         }
-        model.onOpenReferencePanelRequested = { [weak appDelegate] in
+        studioModel.onOpenReferencePanelRequested = { [weak appDelegate] in
             appDelegate?.openReferencePanel()
         }
-        model.onOpenAboutWindow = { [weak appDelegate] in
+        studioModel.onOpenAboutWindow = { [weak appDelegate] in
             appDelegate?.openAboutWindow()
         }
     }
