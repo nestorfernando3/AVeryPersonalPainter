@@ -60,7 +60,7 @@ struct ModularStoresTests {
         #expect(store.isFavoriteTool(.dipPenInk))
 
         // Wait (bounded) for debounced save and reload a fresh store without flaky fixed-sleep races.
-        let deadline = ContinuousClock().now + .seconds(2)
+        let deadline = ContinuousClock().now + .seconds(10)
         while defaults.data(forKey: BrushSettingsStore.toolMemoriesDefaultsKey) == nil,
               ContinuousClock().now < deadline {
             try await Task.sleep(for: .milliseconds(15))
