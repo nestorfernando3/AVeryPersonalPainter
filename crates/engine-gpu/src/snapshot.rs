@@ -33,10 +33,13 @@ pub(crate) fn compress_prepend_size_fast(raw: &[u8]) -> Vec<u8> {
             buf.resize(needed, 0);
         }
         buf[..4].copy_from_slice(&(raw.len() as u32).to_le_bytes());
-        let written =
+        if let Ok(written) =
             lz4_flex::block::compress_into_with_table(raw, &mut buf[4..needed], table.as_mut())
-                .expect("lz4 scratch buffer sized to get_maximum_output_size");
-        buf[..4 + written].to_vec()
+        {
+            buf[..4 + written].to_vec()
+        } else {
+            lz4_flex::block::compress_prepend_size(raw)
+        }
     })
 }
 

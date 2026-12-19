@@ -25,6 +25,7 @@ struct AquaRightSidebarView: View {
     private var _isGravityPopoverOpen = SwiftUI.State<Bool>(initialValue: false)
     private var _isDynamicsPopoverOpen = SwiftUI.State<Bool>(initialValue: false)
     private var _isHoveringCard = SwiftUI.State<Bool>(initialValue: false)
+    @FocusState private var isDynamicsTriggerFocused: Bool
 
     private var isGravityPopoverOpen: Bool {
         get { _isGravityPopoverOpen.wrappedValue }
@@ -319,7 +320,7 @@ struct AquaRightSidebarView: View {
     }
 
     private var studioPhysicsHeader: some View {
-        let showGhostTrigger = isHoveringCard || isDynamicsPopoverOpen
+        let showGhostTrigger = isHoveringCard || isDynamicsPopoverOpen || isDynamicsTriggerFocused
 
         return HStack(alignment: .center, spacing: 6) {
             VStack(alignment: .leading, spacing: 1.5) {
@@ -339,7 +340,7 @@ struct AquaRightSidebarView: View {
 
             // Ultra-discreet neutral ghost trigger for local Brush Dynamics popover:
             // 100% hidden at rest so the resting FÍSICA DEL ESTUDIO card stays pristine;
-            // reveals cleanly (with its modified dot if applicable) on card hover or while open.
+            // reveals cleanly (with its modified dot if applicable) on card hover, keyboard focus, or while open.
             Button {
                 NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
                 if !isDynamicsPopoverOpen {
@@ -371,11 +372,12 @@ struct AquaRightSidebarView: View {
                             .offset(x: 7.5, y: -7.5)
                     }
                 }
-                .opacity(showGhostTrigger ? 1.0 : 0.0)
+                .opacity(showGhostTrigger ? 1.0 : 0.001)
                 .frame(width: 22, height: 22)
                 .atelierHitTarget()
             }
             .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.92))
+            .focused($isDynamicsTriggerFocused)
             .animation(reduceMotion ? .none : LiquidGlassMotion.hoverEase, value: showGhostTrigger)
             .popover(isPresented: _isDynamicsPopoverOpen.projectedValue, arrowEdge: onRight ? .leading : .trailing) {
                 BrushDynamicsPopoverView(model: model)

@@ -285,6 +285,13 @@ struct LayersPopoverView: View {
                                 .foregroundStyle(rowSecondary)
                                 .help(StudioL10n.string("Contiene grafito seco"))
                         }
+
+                        if layer.hasMask {
+                            Image(systemName: "drop.halffull")
+                                .font(LiquidGlassTokens.Typography.nano)
+                                .foregroundStyle(LiquidGlassTokens.Palette.studioGold(for: colorScheme, contrast: colorSchemeContrast))
+                                .help(StudioL10n.string("Contiene reserva de enmascarado"))
+                        }
                     }
                 }
 
@@ -299,9 +306,7 @@ struct LayersPopoverView: View {
                 }
             }
             .accessibilityElement(children: model.renamingLayerID == layer.id ? .contain : .combine)
-            .accessibilityLabel(
-                StudioL10n.string("Capa \(layer.name), \(layer.wetStatus.layerBadgeLabel), opacidad \(opacityPct)%")
-            )
+            .accessibilityLabel(layerRowAccessibilityLabel(layer, opacityPct: opacityPct))
             .accessibilityAddTraits(
                 model.renamingLayerID == layer.id
                     ? []
@@ -390,6 +395,19 @@ struct LayersPopoverView: View {
                 model.renamingLayerID = layer.id
             }
         }
+    }
+
+    private func layerRowAccessibilityLabel(_ layer: LayerItem, opacityPct: Int) -> String {
+        var parts = [
+            StudioL10n.string("Capa \(layer.name), \(layer.wetStatus.layerBadgeLabel), opacidad \(opacityPct)%")
+        ]
+        if layer.hasGraphite {
+            parts.append(StudioL10n.string("con grafito"))
+        }
+        if layer.hasMask {
+            parts.append(StudioL10n.string("con reserva"))
+        }
+        return parts.joined(separator: ", ")
     }
 
     private func blendModeRowBadge(_ layer: LayerItem) -> some View {

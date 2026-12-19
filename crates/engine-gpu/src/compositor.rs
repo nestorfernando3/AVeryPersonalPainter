@@ -3363,10 +3363,13 @@ impl SpectralCompositor {
         };
 
         let mut scratch_guard = self.preview_scratch.borrow_mut();
-        let needs_alloc = scratch_guard
+        if scratch_guard
             .as_ref()
-            .is_none_or(|s| s.width != cw || s.height != ch);
-        if needs_alloc {
+            .is_none_or(|s| s.width != cw || s.height != ch)
+        {
+            *scratch_guard = None;
+        }
+        let scratch = scratch_guard.get_or_insert_with(|| {
             let uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("preview_compositor_uniform"),
                 size: std::mem::size_of::<CompositorUniformsGpu>() as u64,
@@ -3384,7 +3387,7 @@ impl SpectralCompositor {
                 usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
                 mapped_at_creation: false,
             });
-            *scratch_guard = Some(StandalonePreviewScratch {
+            StandalonePreviewScratch {
                 width: cw,
                 height: ch,
                 padded_bpr,
@@ -3393,9 +3396,8 @@ impl SpectralCompositor {
                 out_view,
                 staging,
                 cached_bgs: Vec::with_capacity(8),
-            });
-        }
-        let scratch = scratch_guard.as_mut().unwrap();
+            }
+        });
         queue.write_buffer(&scratch.uniform_buf, 0, bytemuck::bytes_of(&u));
 
         let support = medium.support_gpu();

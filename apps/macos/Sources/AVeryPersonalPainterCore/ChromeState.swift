@@ -383,13 +383,14 @@ public final class ChromeState {
         }
     }
 
-    /// True while any transient popover or floating parameter panel is open over the studio.
+    /// True while any transient popover, floating parameter panel, or welcome overlay is open over the studio.
     public var hasOpenTransientPopover: Bool {
         isLayersPopoverOpen
             || isSupportPopoverOpen
             || isPreferencesPopoverOpen
             || isCustomPigmentPopoverOpen
             || isBrushDynamicsPopoverOpen
+            || isWelcomeVisible
     }
 
     public func performStudioAnimation(_ animation: Animation?, _ body: () -> Void) {

@@ -326,7 +326,11 @@ impl WatercolorPipelines {
         let fluid_half_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("fluid_half_bgl"),
             entries: &[
-                bgl_uniform(0, false, None),
+                bgl_uniform(
+                    0,
+                    true,
+                    std::num::NonZeroU64::new(std::mem::size_of::<SimUniformsGpu>() as u64),
+                ),
                 bgl_uniform(1, false, None),
                 bgl_storage(2, true),
                 bgl_storage(3, true),
@@ -373,7 +377,11 @@ impl WatercolorPipelines {
         let fluid_full_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("fluid_full_bgl"),
             entries: &[
-                bgl_uniform(0, false, None),
+                bgl_uniform(
+                    0,
+                    true,
+                    std::num::NonZeroU64::new(std::mem::size_of::<SimUniformsGpu>() as u64),
+                ),
                 bgl_uniform(1, false, None),
                 bgl_storage(2, true),
                 bgl_storage(3, true),
@@ -406,7 +414,11 @@ impl WatercolorPipelines {
         let pigment_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("pigment_bgl"),
             entries: &[
-                bgl_uniform(0, false, None),
+                bgl_uniform(
+                    0,
+                    true,
+                    std::num::NonZeroU64::new(std::mem::size_of::<SimUniformsGpu>() as u64),
+                ),
                 bgl_uniform(1, false, None),
                 bgl_uniform(2, false, None),
                 bgl_uniform(3, false, None),
@@ -473,7 +485,11 @@ impl WatercolorPipelines {
                 let multi_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                     label: Some("pigment_multi_bgl"),
                     entries: &[
-                        bgl_uniform(0, false, None),
+                        bgl_uniform(
+                            0,
+                            true,
+                            std::num::NonZeroU64::new(std::mem::size_of::<SimUniformsGpu>() as u64),
+                        ),
                         bgl_uniform(1, false, None),
                         bgl_uniform(2, false, None),
                         bgl_uniform(3, false, None),
@@ -668,6 +684,10 @@ pub struct WatercolorMedium {
 
     // Per-layer uniforms & auxiliary staging buffers
     sim_uniform_buffer: wgpu::Buffer,
+    sim_step_uniform_buffer: wgpu::Buffer,
+    sim_step_uniform_capacity: usize,
+    sim_step_uniform_stride: usize,
+    sim_step_ring_cursor: usize,
     dab_sim_uniform_buffer: wgpu::Buffer,
     reservoir_buffer: wgpu::Buffer,
     dab_dispatch_buffer: wgpu::Buffer,
@@ -739,6 +759,16 @@ impl WatercolorMedium {
         let sim_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("watercolor_sim_uniform"),
             size: std::mem::size_of::<SimUniformsGpu>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let sim_align = device.limits().min_uniform_buffer_offset_alignment.max(4) as usize;
+        let sim_u_size = std::mem::size_of::<SimUniformsGpu>();
+        let sim_step_uniform_stride = sim_u_size.div_ceil(sim_align) * sim_align;
+        let sim_step_uniform_capacity = 256usize;
+        let sim_step_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("watercolor_sim_step_uniforms"),
+            size: (sim_step_uniform_capacity * sim_step_uniform_stride) as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -834,6 +864,10 @@ impl WatercolorMedium {
             tile_dry_streak: vec![0u8; total_tiles],
             tile_last_dab_step: vec![0u32; total_tiles],
             sim_uniform_buffer,
+            sim_step_uniform_buffer,
+            sim_step_uniform_capacity,
+            sim_step_uniform_stride,
+            sim_step_ring_cursor: 0,
             dab_sim_uniform_buffer,
             reservoir_buffer,
             dab_dispatch_buffer,
@@ -1246,6 +1280,32 @@ impl WatercolorMedium {
         self.encode_ring_upload(device, queue, encoder, &sim_buf, 0, bytemuck::bytes_of(&u));
     }
 
+    fn ensure_sim_step_staging_capacity(&mut self, device: &wgpu::Device, step_count: usize) {
+        if step_count > self.sim_step_uniform_capacity {
+            let new_cap = step_count.next_power_of_two().max(256);
+            self.sim_step_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("watercolor_sim_step_uniforms"),
+                size: (new_cap * self.sim_step_uniform_stride) as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.sim_step_uniform_capacity = new_cap;
+            self.sim_step_ring_cursor = 0;
+            self.aux_buffer_gen = self.aux_buffer_gen.wrapping_add(1);
+        }
+    }
+
+    fn alloc_sim_step_ring_base(&mut self, count: usize) -> usize {
+        debug_assert!(count <= self.sim_step_uniform_capacity);
+        let base = if self.sim_step_ring_cursor + count <= self.sim_step_uniform_capacity {
+            self.sim_step_ring_cursor
+        } else {
+            0
+        };
+        self.sim_step_ring_cursor = (base + count) % self.sim_step_uniform_capacity;
+        base
+    }
+
     fn ensure_dab_staging_capacity(&mut self, device: &wgpu::Device, dab_count: usize) {
         if dab_count > self.dab_dispatch_capacity {
             let new_cap = dab_count.next_power_of_two().max(256);
@@ -1364,7 +1424,13 @@ impl WatercolorMedium {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: self.sim_uniform_buffer.as_entire_binding(),
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &self.sim_step_uniform_buffer,
+                        offset: 0,
+                        size: std::num::NonZeroU64::new(
+                            std::mem::size_of::<SimUniformsGpu>() as u64
+                        ),
+                    }),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -1656,7 +1722,13 @@ impl WatercolorMedium {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: self.sim_uniform_buffer.as_entire_binding(),
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &self.sim_step_uniform_buffer,
+                        offset: 0,
+                        size: std::num::NonZeroU64::new(
+                            std::mem::size_of::<SimUniformsGpu>() as u64
+                        ),
+                    }),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -1713,7 +1785,13 @@ impl WatercolorMedium {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: self.sim_uniform_buffer.as_entire_binding(),
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &self.sim_step_uniform_buffer,
+                        offset: 0,
+                        size: std::num::NonZeroU64::new(
+                            std::mem::size_of::<SimUniformsGpu>() as u64
+                        ),
+                    }),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -1789,7 +1867,13 @@ impl WatercolorMedium {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: self.sim_uniform_buffer.as_entire_binding(),
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &self.sim_step_uniform_buffer,
+                        offset: 0,
+                        size: std::num::NonZeroU64::new(
+                            std::mem::size_of::<SimUniformsGpu>() as u64
+                        ),
+                    }),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -2153,7 +2237,6 @@ impl WatercolorMedium {
         let mut still_live = vec![false; total];
         let mut keep_mask = vec![false; total];
         let mut remaining = BURST_STEPS;
-        let burst_start_step = self.step_index;
         let mut chunk_idx = 0usize;
 
         while remaining > 0 && !burst_tiles.is_empty() {
@@ -2162,13 +2245,15 @@ impl WatercolorMedium {
             let burst_count = burst_tiles.len() as u32;
             let burst_pigment_count = burst_pigment_tiles.len() as u32;
 
+            // Each chunk owns a fresh submitted CommandEncoder: reset the dynamic uniform slot
+            // cursor and ensure capacity for `head_steps + tail_steps` so both occupy disjoint
+            // slots while `step_index` advances continuously across substeps, tails, and chunks.
+            self.sim_step_ring_cursor = 0;
+            self.ensure_sim_step_staging_capacity(device, chunk as usize);
+
             let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("instant_dry_burst_chunk"),
             });
-            // Keep `step_index` constant across burst chunks so stochastic f16 rounding matches
-            // a single 60-step burst bit-for-bit.
-            self.step_index = burst_start_step;
-            self.encode_sim_uniforms(device, queue, &mut enc, BURST_DT, burst_count, None);
 
             // Run `chunk - 2` steps coalesced, then clear water+flags stats and run the last 2
             // steps so `water == 0 && wet_pigment == 0` proves BOTH ping-pong buffers are zero!
@@ -2177,7 +2262,9 @@ impl WatercolorMedium {
             if head_steps > 0 {
                 self.encode_sim_steps_coalesced(
                     device,
+                    queue,
                     &mut enc,
+                    BURST_DT,
                     burst_count,
                     burst_pigment_count,
                     head_steps,
@@ -2189,7 +2276,9 @@ impl WatercolorMedium {
             enc.clear_buffer(&self.tile_stats_flags_buffer, 0, None);
             self.encode_sim_steps_coalesced(
                 device,
+                queue,
                 &mut enc,
+                BURST_DT,
                 burst_count,
                 burst_pigment_count,
                 tail_steps,
@@ -2297,7 +2386,6 @@ impl WatercolorMedium {
                 burst_pigment_tiles = next_burst_pigment_tiles;
             }
         }
-        self.step_index = burst_start_step.wrapping_add(BURST_STEPS);
         self.tiles.mark_active_tiles_dirty();
 
         let mut to_bake: Vec<u32> = Vec::new();
@@ -3361,10 +3449,11 @@ impl MediumModule for WatercolorMedium {
         let (substeps, sub_dt) = compute_cfl_substeps(dt_sec);
         self.tiles.sync_gpu_metadata(queue);
         let pigment_active_count = self.tiles.pigment_active_tiles().len() as u32;
-        self.encode_sim_uniforms(device, queue, encoder, sub_dt, active_count, None);
         self.encode_sim_steps_coalesced(
             device,
+            queue,
             encoder,
+            sub_dt,
             active_count,
             pigment_active_count,
             substeps,
@@ -3578,10 +3667,11 @@ impl WatercolorMedium {
         let total_substeps = steps.saturating_mul(substeps_per_step);
         self.tiles.sync_gpu_metadata(queue);
         let pigment_active_count = self.tiles.pigment_active_tiles().len() as u32;
-        self.encode_sim_uniforms(device, queue, encoder, sub_dt, active_count, None);
         let mask = self.encode_sim_steps_coalesced(
             device,
+            queue,
             encoder,
+            sub_dt,
             active_count,
             pigment_active_count,
             total_substeps,
@@ -3601,7 +3691,9 @@ impl WatercolorMedium {
     fn encode_sim_steps_coalesced(
         &mut self,
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
+        dt_sec: f32,
         active_count: u32,
         pigment_active_count: u32,
         step_count: u32,
@@ -3615,6 +3707,35 @@ impl WatercolorMedium {
             encoder.clear_buffer(&self.tile_stats_water_buffer, 0, None);
             encoder.clear_buffer(&self.tile_stats_flags_buffer, 0, None);
         }
+
+        let steps_usize = step_count as usize;
+        self.ensure_sim_step_staging_capacity(device, steps_usize);
+        let ring_base = self.alloc_sim_step_ring_base(steps_usize);
+
+        let orig_step_index = self.step_index;
+        let orig_steps_since_rb = self.steps_since_readback;
+        let mut base_uniform = self.build_sim_uniforms(dt_sec, active_count, None);
+        let stride = self.sim_step_uniform_stride;
+        let needed_bytes = steps_usize * stride;
+        let mut packed_uniforms = core::mem::take(&mut self.scratch_packed_uniforms);
+        packed_uniforms.clear();
+        packed_uniforms.resize(needed_bytes, 0);
+        for step in 0..steps_usize {
+            base_uniform.step_index = orig_step_index.wrapping_add(step as u32);
+            let start = step * stride;
+            let bytes = bytemuck::bytes_of(&base_uniform);
+            packed_uniforms[start..start + bytes.len()].copy_from_slice(bytes);
+        }
+        let sim_step_buf = self.sim_step_uniform_buffer.clone();
+        self.encode_ring_upload(
+            device,
+            queue,
+            encoder,
+            &sim_step_buf,
+            (ring_base * stride) as u64,
+            &packed_uniforms,
+        );
+        self.scratch_packed_uniforms = packed_uniforms;
 
         let active_banks = if pigment_active_count > 0 {
             self.tiles.active_wet_banks_mask()
@@ -3636,8 +3757,6 @@ impl WatercolorMedium {
 
         let unique_parities = step_count.min(2) as usize;
         let mut plans: Vec<StepPlan> = Vec::with_capacity(unique_parities);
-        let orig_step_index = self.step_index;
-        let orig_steps_since_rb = self.steps_since_readback;
 
         for _ in 0..unique_parities {
             // Pass A starts at (fh, ff): advect(fh)->swap, div(fh^1)->swap,
@@ -3679,7 +3798,7 @@ impl WatercolorMedium {
         // Advance tiles to final ping-pong parity cleanly: we already simulated `unique_parities`
         // parity flips above; if `step_count > unique_parities` and `(step_count - unique_parities)`
         // is odd, flip once more so post-pass CPU parity matches the GPU buffers exactly!
-        if ((step_count as usize) - unique_parities) & 1 == 1 {
+        if (steps_usize - unique_parities) & 1 == 1 {
             self.tiles.swap_fluid_half();
             self.tiles.swap_fluid_full();
             for bank in 0..MAX_SLOT_BANKS {
@@ -3691,6 +3810,51 @@ impl WatercolorMedium {
         self.step_index = orig_step_index.wrapping_add(step_count);
         self.steps_since_readback = orig_steps_since_rb.saturating_add(step_count);
 
+        struct ResolvedStepPlan<'a> {
+            fh_a: &'a wgpu::BindGroup,
+            fh_b: &'a wgpu::BindGroup,
+            ff: &'a wgpu::BindGroup,
+            pigment_multi: Option<&'a wgpu::BindGroup>,
+            pigment_single: [Option<&'a wgpu::BindGroup>; MAX_SLOT_BANKS],
+        }
+
+        let mut resolved_plans: Vec<ResolvedStepPlan<'_>> = Vec::with_capacity(plans.len());
+        for p in &plans {
+            let (Some(fh_a), Some(fh_b), Some(ff)) = (
+                self.bg_cache.fluid_half[p.fh_a].as_ref(),
+                self.bg_cache.fluid_half[p.fh_b].as_ref(),
+                self.bg_cache.fluid_full[p.ff].as_ref(),
+            ) else {
+                debug_assert!(false, "simulation bind group cache missing expected slot");
+                return 0;
+            };
+            let pigment_multi = p
+                .pigment_multi_idx
+                .and_then(|idx| self.bg_cache.pigment_multi.get(idx))
+                .map(|(_, bg)| bg);
+            let mut pigment_single = [None; MAX_SLOT_BANKS];
+            for bank in 0..MAX_SLOT_BANKS {
+                if let Some(s) = p.pigment_single[bank] {
+                    let Some(bg) = self.bg_cache.pigment[bank][s].as_ref() else {
+                        debug_assert!(false, "pigment bind group cache missing expected slot");
+                        return 0;
+                    };
+                    pigment_single[bank] = Some(bg);
+                }
+            }
+            resolved_plans.push(ResolvedStepPlan {
+                fh_a,
+                fh_b,
+                ff,
+                pigment_multi,
+                pigment_single,
+            });
+        }
+
+        let Some(first_plan) = resolved_plans.first() else {
+            return 0;
+        };
+
         let half_wg = HALF_TILE_SIZE / 16;
         let jacobi_wg = HALF_TILE_SIZE / 16;
         let full_wg = TILE_SIZE / 16;
@@ -3698,10 +3862,7 @@ impl WatercolorMedium {
 
         let mut written_mask = 0u8;
         let start_coalesced_step = if let Some(ts) = timestamps {
-            let p = &plans[0];
-            let bg_fh_a = self.bg_cache.fluid_half[p.fh_a].as_ref().unwrap();
-            let bg_fh_b = self.bg_cache.fluid_half[p.fh_b].as_ref().unwrap();
-            let bg_ff = self.bg_cache.fluid_full[p.ff].as_ref().unwrap();
+            let dyn_offset = (ring_base * stride) as u32;
 
             // Pass A: fluid_half (advect -> div -> 2x rbgs_3x -> project)
             {
@@ -3714,21 +3875,21 @@ impl WatercolorMedium {
                     }),
                 });
                 pass.set_pipeline(&self.pipelines.fluid_half_advect_pipeline);
-                pass.set_bind_group(0, bg_fh_a, &[]);
+                pass.set_bind_group(0, first_plan.fh_a, &[dyn_offset]);
                 pass.dispatch_workgroups(half_wg, half_wg, active_count);
 
                 pass.set_pipeline(&self.pipelines.fluid_half_div_pipeline);
-                pass.set_bind_group(0, bg_fh_b, &[]);
+                pass.set_bind_group(0, first_plan.fh_b, &[dyn_offset]);
                 pass.dispatch_workgroups(half_wg, half_wg, active_count);
 
                 pass.set_pipeline(&self.pipelines.fluid_half_rbgs_3x_pipeline);
-                pass.set_bind_group(0, bg_fh_a, &[]);
+                pass.set_bind_group(0, first_plan.fh_a, &[dyn_offset]);
                 pass.dispatch_workgroups(jacobi_wg, jacobi_wg, active_count);
-                pass.set_bind_group(0, bg_fh_b, &[]);
+                pass.set_bind_group(0, first_plan.fh_b, &[dyn_offset]);
                 pass.dispatch_workgroups(jacobi_wg, jacobi_wg, active_count);
 
                 pass.set_pipeline(&self.pipelines.fluid_half_project_pipeline);
-                pass.set_bind_group(0, bg_fh_a, &[]);
+                pass.set_bind_group(0, first_plan.fh_a, &[dyn_offset]);
                 pass.dispatch_workgroups(half_wg, half_wg, active_count);
             }
             written_mask |= SIM_TS_BIT_FLUID_HALF;
@@ -3744,15 +3905,15 @@ impl WatercolorMedium {
                     }),
                 });
                 pass.set_pipeline(&self.pipelines.fluid_full_pipeline);
-                pass.set_bind_group(0, bg_ff, &[]);
+                pass.set_bind_group(0, first_plan.ff, &[dyn_offset]);
                 pass.dispatch_workgroups(full_wg, full_wg, active_count);
             }
             written_mask |= SIM_TS_BIT_FLUID_FULL;
 
             // Pass C: pigment_transport (only when at least one pigment bank is active)
             let has_pigment_pass = (self.pipelines.pigment_multi_pipeline.is_some()
-                && p.pigment_multi_idx.is_some())
-                || p.pigment_single.iter().any(Option::is_some);
+                && first_plan.pigment_multi.is_some())
+                || first_plan.pigment_single.iter().any(Option::is_some);
             if has_pigment_pass {
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("sim_pigment_profiled"),
@@ -3762,24 +3923,18 @@ impl WatercolorMedium {
                         end_of_pass_write_index: Some(ts.pigment.1),
                     }),
                 });
-                if let (Some(multi_pipe), Some(multi_idx)) = (
+                if let (Some(multi_pipe), Some(multi_bg)) = (
                     self.pipelines.pigment_multi_pipeline.as_ref(),
-                    p.pigment_multi_idx,
+                    first_plan.pigment_multi,
                 ) {
                     pass.set_pipeline(multi_pipe);
-                    pass.set_bind_group(0, &self.bg_cache.pigment_multi[multi_idx].1, &[]);
+                    pass.set_bind_group(0, multi_bg, &[dyn_offset]);
                     pass.dispatch_workgroups(multi_wg, multi_wg, pigment_active_count);
                 } else {
                     pass.set_pipeline(&self.pipelines.pigment_pipeline);
-                    for bank in 0..MAX_SLOT_BANKS {
-                        if let Some(s) = p.pigment_single[bank] {
-                            pass.set_bind_group(
-                                0,
-                                self.bg_cache.pigment[bank][s].as_ref().unwrap(),
-                                &[],
-                            );
-                            pass.dispatch_workgroups(full_wg, full_wg, pigment_active_count);
-                        }
+                    for &bg in first_plan.pigment_single.iter().flatten() {
+                        pass.set_bind_group(0, bg, &[dyn_offset]);
+                        pass.dispatch_workgroups(full_wg, full_wg, pigment_active_count);
                     }
                 }
                 written_mask |= SIM_TS_BIT_PIGMENT;
@@ -3789,60 +3944,52 @@ impl WatercolorMedium {
             0usize
         };
 
-        if start_coalesced_step < step_count as usize {
+        if start_coalesced_step < steps_usize {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("watercolor_sim_coalesced_pass"),
                 timestamp_writes: None,
             });
-            for step in start_coalesced_step..step_count as usize {
-                let p = &plans[step % unique_parities];
-                let bg_fh_a = self.bg_cache.fluid_half[p.fh_a].as_ref().unwrap();
-                let bg_fh_b = self.bg_cache.fluid_half[p.fh_b].as_ref().unwrap();
-                let bg_ff = self.bg_cache.fluid_full[p.ff].as_ref().unwrap();
+            for step in start_coalesced_step..steps_usize {
+                let p = &resolved_plans[step % unique_parities];
+                let dyn_offset = ((ring_base + step) * stride) as u32;
 
                 // Pass A: advect -> div -> 2x rbgs_3x (6 Red-Black Gauss-Seidel SOR sweeps!) -> project
                 pass.set_pipeline(&self.pipelines.fluid_half_advect_pipeline);
-                pass.set_bind_group(0, bg_fh_a, &[]);
+                pass.set_bind_group(0, p.fh_a, &[dyn_offset]);
                 pass.dispatch_workgroups(half_wg, half_wg, active_count);
 
                 pass.set_pipeline(&self.pipelines.fluid_half_div_pipeline);
-                pass.set_bind_group(0, bg_fh_b, &[]);
+                pass.set_bind_group(0, p.fh_b, &[dyn_offset]);
                 pass.dispatch_workgroups(half_wg, half_wg, active_count);
 
                 pass.set_pipeline(&self.pipelines.fluid_half_rbgs_3x_pipeline);
-                pass.set_bind_group(0, bg_fh_a, &[]);
+                pass.set_bind_group(0, p.fh_a, &[dyn_offset]);
                 pass.dispatch_workgroups(jacobi_wg, jacobi_wg, active_count);
-                pass.set_bind_group(0, bg_fh_b, &[]);
+                pass.set_bind_group(0, p.fh_b, &[dyn_offset]);
                 pass.dispatch_workgroups(jacobi_wg, jacobi_wg, active_count);
 
                 pass.set_pipeline(&self.pipelines.fluid_half_project_pipeline);
-                pass.set_bind_group(0, bg_fh_a, &[]);
+                pass.set_bind_group(0, p.fh_a, &[dyn_offset]);
                 pass.dispatch_workgroups(half_wg, half_wg, active_count);
 
                 // Pass B: full-res shallow-water, absorption & evaporation
                 pass.set_pipeline(&self.pipelines.fluid_full_pipeline);
-                pass.set_bind_group(0, bg_ff, &[]);
+                pass.set_bind_group(0, p.ff, &[dyn_offset]);
                 pass.dispatch_workgroups(full_wg, full_wg, active_count);
 
                 // Pass C: conservative pigment transport (fused multi-bank or single-bank)
-                if let (Some(multi_pipe), Some(multi_idx)) = (
+                if let (Some(multi_pipe), Some(multi_bg)) = (
                     self.pipelines.pigment_multi_pipeline.as_ref(),
-                    p.pigment_multi_idx,
+                    p.pigment_multi,
                 ) {
                     pass.set_pipeline(multi_pipe);
-                    pass.set_bind_group(0, &self.bg_cache.pigment_multi[multi_idx].1, &[]);
+                    pass.set_bind_group(0, multi_bg, &[dyn_offset]);
                     pass.dispatch_workgroups(multi_wg, multi_wg, pigment_active_count);
                 } else {
                     pass.set_pipeline(&self.pipelines.pigment_pipeline);
-                    for bank in 0..MAX_SLOT_BANKS {
-                        if let Some(s) = p.pigment_single[bank] {
-                            pass.set_bind_group(
-                                0,
-                                self.bg_cache.pigment[bank][s].as_ref().unwrap(),
-                                &[],
-                            );
-                            pass.dispatch_workgroups(full_wg, full_wg, pigment_active_count);
-                        }
+                    for &bg in p.pigment_single.iter().flatten() {
+                        pass.set_bind_group(0, bg, &[dyn_offset]);
+                        pass.dispatch_workgroups(full_wg, full_wg, pigment_active_count);
                     }
                 }
             }

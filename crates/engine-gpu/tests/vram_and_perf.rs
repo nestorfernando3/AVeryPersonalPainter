@@ -902,3 +902,280 @@ fn display_color_space_srgb_vs_p3_ks_opacity_and_optional_gpu_timestamps() {
     engine.set_gpu_profiling_enabled(false);
     assert!(!engine.gpu_profiling_enabled());
 }
+
+#[test]
+fn selective_level_cache_rebuild_isolates_below_and_above_edits() {
+    let mut engine = WatercolorEngine::new_headless(EngineConfig {
+        canvas_preset: CanvasSizePreset::Canvas4K,
+        ..EngineConfig::default()
+    })
+    .expect("headless 4K GPU init");
+
+    let mut t = 0.0f64;
+    engine.set_tool(ToolKind::WatercolorRound);
+    engine.set_brush_size(96.0);
+    engine.set_brush_water(0.72);
+    engine.set_brush_load(0.88);
+
+    // Layer 0 (below active): top-left quadrant
+    engine.set_pigment(PigmentId::UltramarineBlue);
+    stroke_line(
+        &mut engine,
+        [256.0, 256.0],
+        [640.0, 256.0],
+        12,
+        0.85,
+        &mut t,
+    );
+    engine.dry_instantly();
+
+    // Layer 1 (will be selected as active): center
+    assert_eq!(engine.add_layer("Activa"), 1);
+    engine.set_pigment(PigmentId::ViridianGreen);
+    stroke_line(
+        &mut engine,
+        [1850.0, 1850.0],
+        [2180.0, 1850.0],
+        12,
+        0.85,
+        &mut t,
+    );
+    engine.dry_instantly();
+
+    // Layer 2 (above active #1): bottom-right quadrant (wider stroke so Layer 2 + Layer 3 differ)
+    assert_eq!(engine.add_layer("Sobre 1"), 2);
+    engine.set_pigment(PigmentId::PyrrolRed);
+    stroke_line(
+        &mut engine,
+        [3100.0, 3200.0],
+        [3750.0, 3200.0],
+        16,
+        0.85,
+        &mut t,
+    );
+    engine.dry_instantly();
+
+    // Layer 3 (above active #2): top-right quadrant
+    assert_eq!(engine.add_layer("Sobre 2"), 3);
+    engine.set_pigment(PigmentId::YellowOchre);
+    stroke_line(
+        &mut engine,
+        [3100.0, 420.0],
+        [3600.0, 420.0],
+        14,
+        0.85,
+        &mut t,
+    );
+    engine.dry_instantly();
+
+    // Select middle Layer 1 so both `below_cache` (Layer 0) and `above_cache` (Layers 2 & 3) exist.
+    assert!(engine.select_layer(1));
+    let (below_0, above_0) = engine.compositor_level_cache_allocated_tiles();
+    let vram_0 = engine.compositor_level_cache_vram_bytes();
+    assert!(below_0 > 0 && below_0 < 128, "below_0={below_0}");
+    assert!(above_0 > 0 && above_0 < 256, "above_0={above_0}");
+    let baseline = engine
+        .render_to_rgba8_display_p3(512, 512)
+        .expect("baseline render");
+
+    // 1. Editing inactive Layer 0 (below active) must ONLY update `below_cache` and leave
+    //    `above_cache` and above-layer quadrants completely untouched.
+    engine.set_layer_visibility(0, false);
+    let (below_after_hide0, above_after_hide0) = engine.compositor_level_cache_allocated_tiles();
+    let above_only_vram = engine.compositor_level_cache_vram_bytes();
+    assert_eq!(
+        below_after_hide0, 0,
+        "hiding sole below layer must drop below_cache to 0"
+    );
+    assert_eq!(
+        above_after_hide0, above_0,
+        "hiding below layer must NOT drop or alter above_cache"
+    );
+    assert!(
+        above_only_vram > 0 && above_only_vram < vram_0,
+        "above_cache VRAM ({above_only_vram}) must remain allocated when below_cache drops to 0"
+    );
+    let dirty_hide0 = engine
+        .last_filtered_dirty_tile_count()
+        .expect("filtered dirty count after hide0");
+    assert!(
+        dirty_hide0 > 0 && dirty_hide0 <= below_0,
+        "hiding below layer must only recomposite below layer tiles (dirty={dirty_hide0}, below_0={below_0})"
+    );
+    let after_hide0 = engine
+        .render_to_rgba8_display_p3(512, 512)
+        .expect("render after hide0");
+    assert_ne!(
+        mean_rgb_rect(&after_hide0, 512, 512, 32, 24, 80, 40),
+        mean_rgb_rect(&baseline, 512, 512, 32, 24, 80, 40),
+        "Layer 0 top-left stroke should disappear when hidden"
+    );
+    assert_eq!(
+        mean_rgb_rect(&after_hide0, 512, 512, 388, 392, 468, 408),
+        mean_rgb_rect(&baseline, 512, 512, 388, 392, 468, 408),
+        "Layer 2 bottom-right stroke must remain pixel-identical when below layer changes"
+    );
+
+    engine.set_layer_visibility(0, true);
+    assert_eq!(
+        engine.compositor_level_cache_allocated_tiles(),
+        (below_0, above_0)
+    );
+    let vram_steady = engine.compositor_level_cache_vram_bytes();
+    assert!(
+        vram_steady > above_only_vram && vram_steady <= vram_0,
+        "re-showing below layer allocates tight below_cache ({vram_steady} in ({above_only_vram}, {vram_0}])"
+    );
+
+    engine.set_layer_opacity(0, 0.45);
+    assert_eq!(
+        engine.compositor_level_cache_allocated_tiles(),
+        (below_0, above_0)
+    );
+    assert_eq!(engine.compositor_level_cache_vram_bytes(), vram_steady);
+    let dirty_op0 = engine
+        .last_filtered_dirty_tile_count()
+        .expect("filtered dirty count after op0");
+    assert!(
+        dirty_op0 > 0 && dirty_op0 <= below_0,
+        "opacity edit on below layer must only dirty below tiles (dirty={dirty_op0}, below_0={below_0})"
+    );
+
+    assert!(engine.set_layer_blend_mode(0, LayerBlendMode::MultiplyGlaze));
+    assert_eq!(
+        engine.compositor_level_cache_allocated_tiles(),
+        (below_0, above_0)
+    );
+    assert_eq!(engine.compositor_level_cache_vram_bytes(), vram_steady);
+
+    // Restore Layer 0 and verify exact restoration of baseline.
+    engine.set_layer_opacity(0, 1.0);
+    assert!(engine.set_layer_blend_mode(0, LayerBlendMode::Normal));
+    let restored0 = engine
+        .render_to_rgba8_display_p3(512, 512)
+        .expect("restored0");
+    assert!(
+        mean_abs_diff(&baseline, &restored0) < 0.01,
+        "restoring below layer must match baseline"
+    );
+
+    // 2. Editing inactive Layer 2 (above active) must ONLY update `above_cache` and leave
+    //    `below_cache` and below-layer quadrants completely untouched.
+    engine.set_layer_visibility(2, false);
+    let (below_after_hide2, above_after_hide2) = engine.compositor_level_cache_allocated_tiles();
+    assert_eq!(
+        below_after_hide2, below_0,
+        "hiding above layer must NOT rebuild or alter below_cache"
+    );
+    assert!(
+        above_after_hide2 > 0 && above_after_hide2 < above_0,
+        "hiding Layer 2 must shrink above_cache strictly to Layer 3 ({above_after_hide2} < {above_0})"
+    );
+    let dirty_hide2 = engine
+        .last_filtered_dirty_tile_count()
+        .expect("filtered dirty count after hide2");
+    assert!(
+        dirty_hide2 > 0 && dirty_hide2 < above_0,
+        "hiding Layer 2 must only recomposite Layer 2 tiles (dirty={dirty_hide2}, above_0={above_0})"
+    );
+    let after_hide2 = engine
+        .render_to_rgba8_display_p3(512, 512)
+        .expect("render after hide2");
+    assert_eq!(
+        mean_rgb_rect(&after_hide2, 512, 512, 32, 24, 80, 40),
+        mean_rgb_rect(&baseline, 512, 512, 32, 24, 80, 40),
+        "Layer 0 top-left stroke must remain pixel-identical when above layer changes"
+    );
+
+    engine.set_layer_visibility(2, true);
+    assert_eq!(
+        engine.compositor_level_cache_allocated_tiles(),
+        (below_0, above_0)
+    );
+    assert_eq!(engine.compositor_level_cache_vram_bytes(), vram_steady);
+
+    engine.set_layer_opacity(2, 0.40);
+    assert!(engine.set_layer_blend_mode(2, LayerBlendMode::ScreenLight));
+    assert_eq!(
+        engine.compositor_level_cache_allocated_tiles(),
+        (below_0, above_0)
+    );
+    assert_eq!(engine.compositor_level_cache_vram_bytes(), vram_steady);
+    let dirty_blend2 = engine
+        .last_filtered_dirty_tile_count()
+        .expect("filtered dirty count after blend2");
+    assert!(
+        dirty_blend2 > 0 && dirty_blend2 < above_0,
+        "blend edit on Layer 2 must only dirty Layer 2 tiles (dirty={dirty_blend2}, above_0={above_0})"
+    );
+
+    engine.set_layer_opacity(2, 1.0);
+    assert!(engine.set_layer_blend_mode(2, LayerBlendMode::Normal));
+    let restored2 = engine
+        .render_to_rgba8_display_p3(512, 512)
+        .expect("restored2");
+    assert!(
+        mean_abs_diff(&baseline, &restored2) < 0.01,
+        "restoring above layer must match baseline"
+    );
+
+    // 3. Overlapping layers across below / active / above: selective rebuild of `below_cache` must
+    //    preserve `above_cache`'s overlapping visual contribution (and vice-versa).
+    assert!(engine.select_layer(0));
+    engine.set_pigment(PigmentId::UltramarineBlue);
+    stroke_line(
+        &mut engine,
+        [1850.0, 1850.0],
+        [2180.0, 1850.0],
+        10,
+        0.85,
+        &mut t,
+    );
+    engine.dry_instantly();
+
+    assert!(engine.select_layer(2));
+    engine.set_pigment(PigmentId::PyrrolRed);
+    stroke_line(
+        &mut engine,
+        [1850.0, 1850.0],
+        [2180.0, 1850.0],
+        10,
+        0.85,
+        &mut t,
+    );
+    engine.dry_instantly();
+
+    assert!(engine.select_layer(1));
+    let (below_ov, above_ov) = engine.compositor_level_cache_allocated_tiles();
+    let overlap_baseline = engine
+        .render_to_rgba8_display_p3(512, 512)
+        .expect("overlap baseline");
+
+    engine.set_layer_opacity(0, 0.35);
+    assert_eq!(
+        engine.compositor_level_cache_allocated_tiles(),
+        (below_ov, above_ov)
+    );
+    engine.set_layer_opacity(0, 1.0);
+    let overlap_after_below = engine
+        .render_to_rgba8_display_p3(512, 512)
+        .expect("overlap after below");
+    assert!(
+        mean_abs_diff(&overlap_baseline, &overlap_after_below) < 0.01,
+        "selective below_cache rebuild must preserve overlapping above_cache"
+    );
+
+    engine.set_layer_opacity(2, 0.35);
+    assert_eq!(
+        engine.compositor_level_cache_allocated_tiles(),
+        (below_ov, above_ov)
+    );
+    engine.set_layer_opacity(2, 1.0);
+    let overlap_after_above = engine
+        .render_to_rgba8_display_p3(512, 512)
+        .expect("overlap after above");
+    assert!(
+        mean_abs_diff(&overlap_baseline, &overlap_after_above) < 0.01,
+        "selective above_cache rebuild must preserve overlapping below_cache"
+    );
+}

@@ -2,6 +2,8 @@
 //! Display P3 / OKLCh colorimetry, NNLS physical sampling, Display P3 ICC profile,
 //! declarative tool profiles (18 curated instruments), and 4 cotton support contracts.
 
+#![cfg_attr(not(test), deny(clippy::unwrap_used))]
+
 pub mod icc;
 pub mod nnls;
 pub mod pigment;
@@ -756,33 +758,97 @@ impl Default for BrushConfig {
     }
 }
 
-/// Canvas resolution presets available in v1 studio (all exact multiples of `TILE_SIZE = 64`).
-#[repr(u32)]
+/// Minimum side length in pixels for a custom canvas (`8` tiles).
+pub const CUSTOM_CANVAS_MIN_SIDE: u32 = 512;
+/// Maximum side length in pixels for a custom canvas (`128` tiles).
+pub const CUSTOM_CANVAS_MAX_SIDE: u32 = 8192;
+/// Maximum total `64x64` tiles permitted on a single canvas (`4096` tiles = 16,777,216 px).
+pub const CUSTOM_CANVAS_MAX_TILES: u32 = 4096;
+/// Required pixel alignment for canvas width and height (`TILE_SIZE = 64`).
+pub const CANVAS_TILE_ALIGN: u32 = TILE_SIZE;
+
+/// Validate custom canvas dimensions against studio bounds (`[512, 8192]`, multiple of `64`,
+/// and `(w / 64) * (h / 64) <= 4096`).
+pub fn validate_custom_canvas_dimensions(
+    width: u32,
+    height: u32,
+) -> Result<(u32, u32), &'static str> {
+    if !(CUSTOM_CANVAS_MIN_SIDE..=CUSTOM_CANVAS_MAX_SIDE).contains(&width)
+        || !(CUSTOM_CANVAS_MIN_SIDE..=CUSTOM_CANVAS_MAX_SIDE).contains(&height)
+    {
+        return Err("custom canvas dimensions must be between 512 and 8192 px");
+    }
+    if !width.is_multiple_of(CANVAS_TILE_ALIGN) || !height.is_multiple_of(CANVAS_TILE_ALIGN) {
+        return Err("custom canvas dimensions must be multiples of 64 px");
+    }
+    let tiles = (width / CANVAS_TILE_ALIGN).saturating_mul(height / CANVAS_TILE_ALIGN);
+    if tiles == 0 || tiles > CUSTOM_CANVAS_MAX_TILES {
+        return Err("custom canvas dimensions exceed 4096 tiles (16,777,216 px) budget");
+    }
+    Ok((width, height))
+}
+
+/// Clamp `width` and `height` to `[512, 8192]`, round each to the nearest `64 px` multiple,
+/// and validate that the resulting tile count fits within `CUSTOM_CANVAS_MAX_TILES` (`4096`).
+pub fn snap_custom_canvas_dimensions(width: u32, height: u32) -> Result<(u32, u32), &'static str> {
+    let snap_side = |v: u32| -> u32 {
+        let clamped = v.clamp(CUSTOM_CANVAS_MIN_SIDE, CUSTOM_CANVAS_MAX_SIDE);
+        ((clamped + CANVAS_TILE_ALIGN / 2) / CANVAS_TILE_ALIGN) * CANVAS_TILE_ALIGN
+    };
+    let sw = snap_side(width);
+    let sh = snap_side(height);
+    validate_custom_canvas_dimensions(sw, sh)
+}
+
+/// Canvas resolution presets available in studio (all exact multiples of `TILE_SIZE = 64`).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum CanvasSizePreset {
     #[default]
-    Canvas2K = 0,
-    Canvas4K = 1,
-    CanvasA4Portrait = 2,
-    CanvasA4Landscape = 3,
-    Canvas3x2Landscape = 4,
+    Canvas2K,
+    Canvas4K,
+    CanvasA4Portrait,
+    CanvasA4Landscape,
+    Canvas3x2Landscape,
     /// A4 portrait at ~302 ppp (210 × 297 mm, exact multiple of 64 px) for print.
-    CanvasA4Portrait300 = 5,
+    CanvasA4Portrait300,
     /// A4 landscape at ~302 ppp for print.
-    CanvasA4Landscape300 = 6,
+    CanvasA4Landscape300,
+    /// User-defined custom dimensions (validated against `[512, 8192]`, `64 px` aligned, `<= 4096` tiles).
+    Custom {
+        width: u32,
+        height: u32,
+    },
 }
 
 impl CanvasSizePreset {
-    pub fn from_u32(v: u32) -> Self {
-        match v {
-            1 => Self::Canvas4K,
-            2 => Self::CanvasA4Portrait,
-            3 => Self::CanvasA4Landscape,
-            4 => Self::Canvas3x2Landscape,
-            5 => Self::CanvasA4Portrait300,
-            6 => Self::CanvasA4Landscape300,
-            _ => Self::Canvas2K,
+    pub const fn preset_code(self) -> u32 {
+        match self {
+            Self::Canvas2K => 0,
+            Self::Canvas4K => 1,
+            Self::CanvasA4Portrait => 2,
+            Self::CanvasA4Landscape => 3,
+            Self::Canvas3x2Landscape => 4,
+            Self::CanvasA4Portrait300 => 5,
+            Self::CanvasA4Landscape300 => 6,
+            Self::Custom { .. } => 7,
         }
+    }
+
+    pub const fn from_preset_code(code: u32) -> Option<Self> {
+        match code {
+            0 => Some(Self::Canvas2K),
+            1 => Some(Self::Canvas4K),
+            2 => Some(Self::CanvasA4Portrait),
+            3 => Some(Self::CanvasA4Landscape),
+            4 => Some(Self::Canvas3x2Landscape),
+            5 => Some(Self::CanvasA4Portrait300),
+            6 => Some(Self::CanvasA4Landscape300),
+            _ => None,
+        }
+    }
+
+    pub fn from_u32(v: u32) -> Self {
+        Self::from_preset_code(v).unwrap_or(Self::Canvas2K)
     }
 
     pub fn dimensions(self) -> (u32, u32) {
@@ -794,13 +860,25 @@ impl CanvasSizePreset {
             Self::Canvas3x2Landscape => (3072, 2048),
             Self::CanvasA4Portrait300 => (2496, 3520),
             Self::CanvasA4Landscape300 => (3520, 2496),
+            Self::Custom { width, height } => (width, height),
         }
     }
 
     /// Physical pixel density (`px/mm`) assuming a ~260 mm studio sheet short/reference edge.
     pub fn px_per_mm(self) -> f32 {
-        let (w, h) = self.dimensions();
-        w.max(h) as f32 / 260.0
+        match self {
+            Self::Custom { width, height } => {
+                if width.max(height) <= 3072 {
+                    12.0
+                } else {
+                    16.0
+                }
+            }
+            _ => {
+                let (w, h) = self.dimensions();
+                w.max(h) as f32 / 260.0
+            }
+        }
     }
 }
 
@@ -895,6 +973,8 @@ pub struct LayerInfo {
     pub wet_state: LayerWetState,
     pub has_graphite: bool,
     pub has_paint: bool,
+    #[serde(default)]
+    pub has_mask: bool,
     #[serde(default)]
     pub blend_mode: LayerBlendMode,
 }
@@ -1267,5 +1347,62 @@ mod tests {
         assert_eq!(neg_inf.left, 0.0);
         assert_eq!(neg_inf.bottom, 0.0);
         assert_eq!(neg_inf.right, 2000.0);
+    }
+
+    #[test]
+    fn custom_canvas_dimensions_validate_snap_and_serde_backwards_compat() {
+        assert_eq!(CUSTOM_CANVAS_MIN_SIDE, 512);
+        assert_eq!(CUSTOM_CANVAS_MAX_SIDE, 8192);
+        assert_eq!(CUSTOM_CANVAS_MAX_TILES, 4096);
+        assert_eq!(CANVAS_TILE_ALIGN, 64);
+
+        // Exact valid bounds and 4096-tile extremes.
+        assert_eq!(validate_custom_canvas_dimensions(512, 512), Ok((512, 512)));
+        assert_eq!(
+            validate_custom_canvas_dimensions(4096, 4096),
+            Ok((4096, 4096))
+        );
+        assert_eq!(
+            validate_custom_canvas_dimensions(8192, 2048),
+            Ok((8192, 2048))
+        );
+        assert_eq!(
+            validate_custom_canvas_dimensions(2048, 8192),
+            Ok((2048, 8192))
+        );
+
+        // Out-of-bounds, unaligned, and over-tile-budget rejections.
+        assert!(validate_custom_canvas_dimensions(0, 2048).is_err());
+        assert!(validate_custom_canvas_dimensions(448, 2048).is_err());
+        assert!(validate_custom_canvas_dimensions(8256, 512).is_err());
+        assert!(validate_custom_canvas_dimensions(2049, 2048).is_err());
+        assert!(validate_custom_canvas_dimensions(8192, 2112).is_err());
+        assert!(validate_custom_canvas_dimensions(8192, 8192).is_err());
+
+        // Snapping behavior.
+        assert_eq!(snap_custom_canvas_dimensions(100, 100), Ok((512, 512)));
+        assert_eq!(snap_custom_canvas_dimensions(2500, 1900), Ok((2496, 1920)));
+        assert_eq!(snap_custom_canvas_dimensions(9000, 2000), Ok((8192, 1984)));
+        assert!(snap_custom_canvas_dimensions(8192, 4096).is_err());
+
+        // Preset codes and px_per_mm.
+        for code in 0..=6u32 {
+            let p = CanvasSizePreset::from_preset_code(code).expect("standard code");
+            assert_eq!(p.preset_code(), code);
+            assert_eq!(CanvasSizePreset::from_u32(code), p);
+        }
+        assert!(CanvasSizePreset::from_preset_code(7).is_none());
+        let custom_sm = CanvasSizePreset::Custom {
+            width: 2560,
+            height: 1920,
+        };
+        assert_eq!(custom_sm.preset_code(), 7);
+        assert_eq!(custom_sm.dimensions(), (2560, 1920));
+        assert_eq!(custom_sm.px_per_mm(), 12.0);
+        let custom_lg = CanvasSizePreset::Custom {
+            width: 5120,
+            height: 3072,
+        };
+        assert_eq!(custom_lg.px_per_mm(), 16.0);
     }
 }

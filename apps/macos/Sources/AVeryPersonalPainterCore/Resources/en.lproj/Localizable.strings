@@ -7,6 +7,7 @@
 "%@ — Clic para recuperar · ⌥+clic para mezclar toque" = "%@ — Click to recall · ⌥+Click to blend a dash";
 "%@, %@" = "%@, %@";
 "%@, código %@" = "%@, code %@";
+"%lld / 4096 teselas" = "%lld / 4096 tiles";
 "%lld capas sobre soporte compartido" = "%lld layers on shared paper support";
 "%lld grados, contraído" = "%lld degrees, collapsed";
 "%lld grados, expandido" = "%lld degrees, expanded";
@@ -52,6 +53,7 @@
 "Acercar" = "Zoom In";
 "Acercar el pliego" = "Zoom in on sheet";
 "Acero fino · trazo nítido con mordida capilar sutil" = "Fine steel nib · crisp line with subtle capillary bite";
+"Activado" = "On";
 "Acuarela" = "Watercolor";
 "Acuarela · %lld" = "Watercolor · %lld";
 "Agua" = "Water";
@@ -62,6 +64,7 @@
 "Ajustar a ventana (⌘0)" = "Fit to Window (⌘0)";
 "Ajustar pliego a la ventana" = "Fit sheet to window";
 "Ajustar tamaño y agua / humedad en vivo" = "Adjust size and water / wetness live";
+"Ajuste 64 px: %lld × %lld px" = "64 px snap: %lld × %lld px";
 "Alejar" = "Zoom Out";
 "Alejar el pliego" = "Zoom out on sheet";
 "Algodón marfil cálido de archivo" = "Warm archival ivory cotton";
@@ -69,7 +72,12 @@
 "Alternar Pincel de Agua" = "Toggle Water Brush";
 "Alternar entre útil activo y Pincel de Agua" = "Toggle between active brush and Water Brush";
 "Alternar modo enfoque (ocultar paneles)" = "Toggle focus mode (hide panels)";
+"Alto (px)" = "Height (px)";
+"Alto personalizado en píxeles" = "Custom height in pixels";
 "Amarillo I." = "Indian Y.";
+"Ancho (px)" = "Width (px)";
+"Ancho personalizado en píxeles" = "Custom width in pixels";
+"Aplicar formato" = "Apply Format";
 "Archivo" = "File";
 "Archivo: Nuevo, Abrir, Guardar, Volver o Exportar" = "File: New, Open, Save, Revert, or Export";
 "Armonía" = "Harmony";
@@ -165,6 +173,7 @@
 "Confirmar nuevo nombre de capa %@" = "Confirm new name for layer %@";
 "Congela la evaporación del agua en el soporte" = "Freezes water evaporation on the paper support";
 "Contiene grafito seco" = "Contains dry graphite";
+"Contiene reserva de enmascarado" = "Contains masking fluid reserve";
 "Contorno del útil" = "Tool outline";
 "Conversión perceptual OKLCh → sRGB fiel para web" = "Perceptual OKLCh → sRGB conversion faithful for web";
 "Coral" = "Coral";
@@ -195,6 +204,7 @@
 "Depositar en pocillo" = "Deposit into well";
 "Depositar pigmento" = "Deposit Pigment";
 "Depositar pigmento en la mesa de porcelana" = "Deposit pigment onto the porcelain tray";
+"Desactivado" = "Off";
 "Desactivado para el útil actual" = "Disabled for the current tool";
 "Desbloquear capa" = "Unlock Layer";
 "Desbloquear capa %@" = "Unlock layer %@";
@@ -218,6 +228,7 @@
 "Diestro" = "Right-Handed";
 "Diestro (útiles izq. · estudio der.)" = "Right-Handed (tools left · studio right)";
 "Dilución de pigmento" = "Pigment Dilution";
+"Dimensiones de pliego personalizadas no válidas (%lld×%lld px · máximo 4096 teselas de 64 px)." = "Invalid custom canvas dimensions (%lld×%lld px · maximum 4096 64-px tiles).";
 "Dinámica" = "Dynamics";
 "Dinámica avanzada y curva de presión del útil" = "Advanced dynamics and tool pressure curve";
 "Dinámica del útil" = "Tool Dynamics";
@@ -415,6 +426,7 @@
 "Incompatibilidad de versión del motor gráfico" = "Graphics engine version mismatch";
 "Intensidad óptica (veladura)" = "Optical Strength (Glaze)";
 "Intenta de nuevo o guarda una copia en otra ubicación." = "Try again or save a copy to another location.";
+"Intercambiar ancho y alto" = "Swap width and height";
 "Izquierda: color muestreado de la imagen · Derecha: mezcla física real de pigmentos" = "Left: sampled image color · Right: achieved physical pigment mix";
 "JPEG · Display P3" = "JPEG · Display P3";
 "JPEG · sRGB perceptual" = "JPEG · Perceptual sRGB";
@@ -474,6 +486,7 @@
 "Mis mezclas guardadas" = "My Saved Mixtures";
 "Modo %@. Receta activa: %@" = "Mode %@. Active recipe: %@";
 "Modo de capa" = "Layer Mode";
+"Modo de degradado: %@" = "Gradient mode: %@";
 "Modo de fusión óptica Kubelka-Munk para la capa activa" = "Kubelka-Munk optical blend mode for the active layer";
 "Modo de mesa de mezcla" = "Mixing tray mode";
 "Modo del degradado central: %@ — Clic para cambiar" = "Center gradient mode: %@ — Click to cycle";
@@ -510,6 +523,7 @@
 "Mías" = "Mine";
 "Mío 1" = "Custom 1";
 "Mío 2" = "Custom 2";
+"Múltiplo de 64 px (512–8192 px)" = "64 px multiple (512–8192 px)";
 "N" = "N";
 "NAVEGACIÓN Y LIENZO" = "NAVIGATION & CANVAS";
 "Nivel de gravedad 360°" = "360° gravity level";
@@ -573,6 +587,9 @@
 "Pausar secado" = "Pause Drying";
 "Pelo de ardilla · gran carga para cielos y lavados" = "Squirrel hair · heavy water load for skies and washes";
 "Personalizada" = "Custom";
+"Personalizado" = "Custom";
+"Personalizado, %@" = "Custom, %@";
+"Personalizado…" = "Custom…";
 "Piel" = "Blush";
 "Pigmento" = "Pigment";
 "Pigmento personalizado añadido" = "Custom pigment added";
@@ -611,6 +628,7 @@
 "Presión" = "Pressure";
 "Pulsa I sobre el lienzo para recuperar los pigmentos de una mezcla." = "Press I on the canvas to recover the pigments of a mix.";
 "Pulsa W para lavar el útil en el vaso de agua antes de cambiar de color." = "Press W to rinse the tool in the water jar before switching colors.";
+"Pulsa para cambiar el modo del degradado central" = "Press to cycle the center gradient mode";
 "Pulsa para cargar esta mezcla guardada" = "Click to load this saved mixture";
 "Pulsa para guardar la mezcla activa en este pocillo" = "Click to save the active mixture into this well";
 "Punta almendrada · pétalos y veladuras suaves" = "Almond tip · petals and soft glazes";
@@ -648,6 +666,7 @@
 "Renombrar mezcla" = "Rename mixture";
 "Renombrar…" = "Rename…";
 "Reserva" = "Masking";
+"Reserva · %lld" = "Masking · %lld";
 "Restablece tamaño, agua, carga y dinámica de %@ a sus valores de taller" = "Resets size, water, load, and dynamics of %@ to studio defaults";
 "Restablecer a 0° plano" = "Reset to 0° flat";
 "Restablecer inclinación 0°" = "Reset tilt to 0°";
@@ -764,6 +783,7 @@
 "Usa las flechas para inclinar el soporte en 360 grados o Inicio para nivelar a 0 grados" = "Use arrow keys to tilt the support 360 degrees or Home to level to 0 degrees";
 "Usa las flechas para inclinar o pulsa Intro para abrir el nivel de gravedad 360 grados" = "Use arrow keys to tilt or press Return to open the 360-degree gravity level";
 "Usa las flechas para mover el punto en entrada y salida, o ajusta la salida con VoiceOver" = "Use arrow keys to move the point along input and output, or adjust output with VoiceOver";
+"Usa valores entre 512 y 8192 px sin superar 4096 teselas de 64 px." = "Use values between 512 and 8192 px without exceeding 4096 64-px tiles.";
 "Vaciar pocillo" = "Clear Well";
 "Valles profundos · granulación marcada" = "Deep valleys · pronounced granulation";
 "Vaso" = "Jar";
@@ -797,6 +817,8 @@
 "Zurdo" = "Left-Handed";
 "Zurdo (estudio izq. · útiles der.)" = "Left-Handed (studio left · tools right)";
 "bloques" = "tiles";
+"con grafito" = "with graphite";
+"con reserva" = "with masking";
 "¿Cambiar el formato del pliego?" = "Change sheet format?";
 "¿Quieres guardar los cambios en «%@»?" = "Do you want to save changes to “%@”?";
 "¿Quieres volver a la última versión guardada de «%@»?" = "Do you want to revert to the last saved version of “%@”?";

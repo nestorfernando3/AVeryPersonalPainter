@@ -818,7 +818,7 @@ struct AVeryPersonalPainterApp: App {
                 }
             }
 
-            // MARK: Útiles (18 Curated Physical Studio Instruments)
+            // MARK: Útiles (20 Curated Physical Studio Instruments)
             CommandMenu(StudioL10n.string("Útiles")) {
                 Button(ShortcutsCatalog.entry(for: .toggleBrushGallery).menuTitle) {
                     model.toggleBrushGallery()
@@ -853,6 +853,15 @@ struct AVeryPersonalPainterApp: App {
 
                 Menu(StudioL10n.string("Grafito y Secos · \(ToolChoice.dryMediaTools.count)")) {
                     ForEach(ToolChoice.dryMediaTools) { tool in
+                        Toggle(tool.name, isOn: Binding(
+                            get: { model.selectedTool == tool },
+                            set: { if $0 { model.selectTool(tool) } }
+                        ))
+                    }
+                }
+
+                Menu(StudioL10n.string("Reserva · \(ToolChoice.maskingTools.count)")) {
+                    ForEach(ToolChoice.maskingTools) { tool in
                         Toggle(tool.name, isOn: Binding(
                             get: { model.selectedTool == tool },
                             set: { if $0 { model.selectTool(tool) } }

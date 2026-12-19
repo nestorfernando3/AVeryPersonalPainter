@@ -119,6 +119,7 @@ fn build_rich_sample_archive() -> AvppArchiveData {
             wet_state: LayerWetState::Dry,
             has_graphite: true,
             has_paint: false,
+            has_mask: false,
             blend_mode: engine_core::LayerBlendMode::Normal,
         },
         LayerInfo {
@@ -130,6 +131,7 @@ fn build_rich_sample_archive() -> AvppArchiveData {
             wet_state: LayerWetState::WetPaused,
             has_graphite: false,
             has_paint: true,
+            has_mask: false,
             blend_mode: engine_core::LayerBlendMode::MultiplyGlaze,
         },
         LayerInfo {
@@ -141,6 +143,7 @@ fn build_rich_sample_archive() -> AvppArchiveData {
             wet_state: LayerWetState::Dry,
             has_graphite: false,
             has_paint: true,
+            has_mask: false,
             blend_mode: engine_core::LayerBlendMode::ScreenLight,
         },
         LayerInfo {
@@ -152,6 +155,7 @@ fn build_rich_sample_archive() -> AvppArchiveData {
             wet_state: LayerWetState::Dry,
             has_graphite: false,
             has_paint: false,
+            has_mask: false,
             blend_mode: engine_core::LayerBlendMode::Normal,
         },
     ];
@@ -993,6 +997,7 @@ fn avpp_layer_blend_mode_survives_engine_save_load_and_legacy_defaults_to_normal
     let parsed: LayerInfo =
         serde_json::from_str(legacy_json).expect("legacy LayerInfo without blend_mode must parse");
     assert_eq!(parsed.blend_mode, engine_core::LayerBlendMode::Normal);
+    assert!(!parsed.has_mask);
 }
 
 fn write_raw_zip_entries(path: &Path, entries: &[(&str, &[u8])]) {
@@ -1139,6 +1144,7 @@ fn transactional_load_avpp_preserves_active_document_layers_tray_and_undo_on_any
                 wet_state: LayerWetState::Dry,
                 has_graphite: false,
                 has_paint: false,
+                has_mask: false,
                 blend_mode: engine_core::LayerBlendMode::Normal,
             }],
         };
@@ -1185,6 +1191,7 @@ fn transactional_load_avpp_preserves_active_document_layers_tray_and_undo_on_any
                     wet_state: LayerWetState::Dry,
                     has_graphite: true,
                     has_paint: false,
+                    has_mask: false,
                     blend_mode: engine_core::LayerBlendMode::Normal,
                 },
                 LayerInfo {
@@ -1196,6 +1203,7 @@ fn transactional_load_avpp_preserves_active_document_layers_tray_and_undo_on_any
                     wet_state: LayerWetState::Dry,
                     has_graphite: false,
                     has_paint: true,
+                    has_mask: false,
                     blend_mode: engine_core::LayerBlendMode::Normal,
                 },
             ],
@@ -1252,6 +1260,7 @@ fn transactional_load_avpp_preserves_active_document_layers_tray_and_undo_on_any
                 wet_state: LayerWetState::Dry,
                 has_graphite: false,
                 has_paint: true,
+                has_mask: false,
                 blend_mode: engine_core::LayerBlendMode::Normal,
             }],
         };
@@ -1368,6 +1377,7 @@ fn avpp_budgets_cross_validation_and_schema_rejection() {
         wet_state: LayerWetState::Dry,
         has_graphite: false,
         has_paint: false,
+        has_mask: false,
         blend_mode: engine_core::LayerBlendMode::Normal,
     };
 
@@ -2030,4 +2040,163 @@ fn legacy_32k_rgba16f_fluid_full_avpp_loads_and_migrates_seamlessly() {
         max_diff <= 1,
         "migrated legacy 32 KiB FluidFull render must match baseline within 1 LSB (max_diff={max_diff})"
     );
+}
+
+#[test]
+fn custom_canvas_v2_roundtrip_invalid_bounds_and_has_mask_pagination_parity() {
+    use engine_stroke::{PointerKind, StrokePhase, StrokeSample};
+
+    let dir = TempTestDir::new("custom_canvas_and_has_mask");
+    let custom_preset = CanvasSizePreset::Custom {
+        width: 2560,
+        height: 1920,
+    };
+
+    // Serde backwards compatibility for CanvasSizePreset unit variants vs Custom.
+    let unit_json = serde_json::to_string(&CanvasSizePreset::CanvasA4Portrait300).unwrap();
+    assert_eq!(unit_json, "\"CanvasA4Portrait300\"");
+    let custom_json = serde_json::to_string(&custom_preset).unwrap();
+    let custom_rt: CanvasSizePreset = serde_json::from_str(&custom_json).unwrap();
+    assert_eq!(custom_rt, custom_preset);
+
+    let mut engine = engine_gpu::WatercolorEngine::new_headless(engine_gpu::EngineConfig {
+        canvas_preset: custom_preset,
+        ..engine_gpu::EngineConfig::default()
+    })
+    .expect("custom 2560x1920 headless init");
+
+    assert_eq!(engine.telemetry().canvas_width, 2560);
+    assert_eq!(engine.telemetry().canvas_height, 1920);
+    assert!(!engine.layer_info(0).unwrap().has_mask);
+
+    // Layer 0 (hidden after adding Layer 1) receives masking fluid.
+    let stroke_line = |eng: &mut engine_gpu::WatercolorEngine, y: f32, t0: f64| {
+        let samples: Vec<StrokeSample> = (0..=10)
+            .map(|i| {
+                let u = i as f32 / 10.0;
+                StrokeSample {
+                    x: 400.0 + 600.0 * u,
+                    y,
+                    pressure: 0.9,
+                    altitude: 1.2,
+                    azimuth: 0.0,
+                    barrel_rotation: 0.0,
+                    time_sec: t0 + i as f64 * 0.01,
+                    phase: if i == 0 {
+                        StrokePhase::Down
+                    } else if i == 10 {
+                        StrokePhase::Up
+                    } else {
+                        StrokePhase::Move
+                    },
+                    pointer_kind: PointerKind::Pen,
+                    buttons_mask: 1,
+                }
+            })
+            .collect();
+        eng.push_stroke_samples(&samples);
+    };
+
+    engine.set_tool(engine_core::ToolKind::MaskingFluid);
+    engine.set_brush_size(96.0);
+    stroke_line(&mut engine, 640.0, 0.0);
+    engine.flush_pending_undo();
+    assert!(
+        engine.layer_info(0).unwrap().has_mask,
+        "live layer with masking fluid must report has_mask = true"
+    );
+
+    // Add Layer 1 (watercolor only, no mask), hide Layer 0, and force LRU pagination.
+    let l1 = engine.add_layer("Acuarela");
+    assert_eq!(l1, 1);
+    engine.set_tool(engine_core::ToolKind::WatercolorRound);
+    engine.set_pigment(PigmentId::UltramarineBlue);
+    engine.set_brush_size(96.0);
+    stroke_line(&mut engine, 960.0, 1.0);
+    engine.dry_instantly();
+    engine.set_layer_visibility(0, false);
+    engine.set_inactive_layer_vram_budget(0);
+    assert!(
+        engine.is_layer_paged_out(0),
+        "hidden layer 0 should page out under 0 budget"
+    );
+    assert!(
+        engine.layer_info(0).unwrap().has_mask,
+        "paged-out layer 0 must preserve has_mask = true"
+    );
+    assert!(
+        !engine.layer_info(1).unwrap().has_mask,
+        "layer 1 without mask must report has_mask = false"
+    );
+
+    // Save `.avpp` and reload into a fresh engine with different preset; hidden Layer 0 loads
+    // directly into `PagedLayerArchive` via SnapshotChannel::Mask scan!
+    let doc_path = dir.join("custom_2560x1920_masked.avpp");
+    engine.save_avpp(&doc_path).expect("save custom .avpp");
+
+    let mut reloaded =
+        engine_gpu::WatercolorEngine::new_headless(engine_gpu::EngineConfig::default())
+            .expect("fresh headless engine");
+    reloaded.load_avpp(&doc_path).expect("load custom .avpp");
+    assert_eq!(reloaded.telemetry().canvas_width, 2560);
+    assert_eq!(reloaded.telemetry().canvas_height, 1920);
+    assert_eq!(reloaded.layer_count(), 2);
+    assert!(
+        reloaded.layer_info(0).unwrap().has_mask,
+        "reloaded hidden/paged layer 0 must report has_mask = true"
+    );
+    assert!(!reloaded.layer_info(1).unwrap().has_mask);
+
+    // Corrupt custom dimensions in manifest (both unaligned and >4096 tiles) must fail load_avpp.
+    let preview_png = encode_png_rgba8_display_p3(1, 1, &[255, 255, 255, 255]).unwrap();
+    let empty_tray_blob = build_valid_tray_entry_bytes(&[]);
+    for (tag, bad_w, bad_h) in [
+        ("unaligned", 2500u32, 1920u32),
+        ("over_tile_budget", 8192u32, 4096u32),
+        ("below_min_side", 448u32, 512u32),
+    ] {
+        let bad_path = dir.join(&format!("bad_custom_{tag}.avpp"));
+        let manifest = DocumentManifest {
+            schema_version: AVPP_SCHEMA_VERSION,
+            app_version: "0.2.0-beta.1".to_string(),
+            canvas_preset: CanvasSizePreset::Custom {
+                width: bad_w,
+                height: bad_h,
+            },
+            width: bad_w,
+            height: bad_h,
+            px_per_mm: 12.0,
+            support_kind: SupportKind::ColdPressCotton,
+            support_warmth: 0.35,
+            support_seed: 0x51A7_E90D,
+            pigment_set: PigmentSetKind::Classic14,
+            custom_pigments: Vec::new(),
+            active_layer_index: 0,
+            layers: vec![LayerInfo {
+                id: 1,
+                name: "Capa 1".to_string(),
+                visible: true,
+                opacity: 1.0,
+                locked: false,
+                wet_state: LayerWetState::Dry,
+                has_graphite: false,
+                has_paint: false,
+                has_mask: false,
+                blend_mode: engine_core::LayerBlendMode::Normal,
+            }],
+        };
+        let manifest_bytes = serde_json::to_vec(&manifest).unwrap();
+        write_raw_zip_entries(
+            &bad_path,
+            &[
+                ("manifest.json", &manifest_bytes),
+                ("preview.png", &preview_png),
+                ("palette/mixing_tray.lz4", &empty_tray_blob),
+            ],
+        );
+        assert!(
+            load_avpp(&bad_path).is_err(),
+            "bad custom manifest ({tag}: {bad_w}x{bad_h}) must be rejected"
+        );
+    }
 }

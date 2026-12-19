@@ -704,6 +704,33 @@ public struct LayerItem: Identifiable, Equatable, Sendable {
     public var wetStatus: WetStatus
     public var hasGraphite: Bool
     public var hasPaint: Bool
+    public var hasMask: Bool
+
+    public init(
+        index: Int,
+        id: UInt64,
+        name: String,
+        visible: Bool = true,
+        opacity: Float = 1.0,
+        locked: Bool = false,
+        blendMode: LayerBlendModeChoice = .normal,
+        wetStatus: WetStatus = .dry,
+        hasGraphite: Bool = false,
+        hasPaint: Bool = false,
+        hasMask: Bool = false
+    ) {
+        self.index = index
+        self.id = id
+        self.name = name
+        self.visible = visible
+        self.opacity = opacity.isFinite ? min(max(opacity, 0.0), 1.0) : 1.0
+        self.locked = locked
+        self.blendMode = blendMode
+        self.wetStatus = wetStatus
+        self.hasGraphite = hasGraphite
+        self.hasPaint = hasPaint
+        self.hasMask = hasMask
+    }
 
     public init?(index: Int, cValue: AvppLayerInfoC) {
         guard cValue.valid else { return nil }
@@ -718,6 +745,7 @@ public struct LayerItem: Identifiable, Equatable, Sendable {
         self.wetStatus = WetStatus(rawEngineValue: cValue.wet_state)
         self.hasGraphite = cValue.has_graphite
         self.hasPaint = cValue.has_paint
+        self.hasMask = cValue.has_mask
     }
 }
 

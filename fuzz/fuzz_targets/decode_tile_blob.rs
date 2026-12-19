@@ -52,6 +52,7 @@ fn static_shell() -> &'static StaticShell {
                 wet_state: LayerWetState::Dry,
                 has_graphite: false,
                 has_paint: true,
+                has_mask: false,
                 blend_mode: LayerBlendMode::Normal,
             }],
         };

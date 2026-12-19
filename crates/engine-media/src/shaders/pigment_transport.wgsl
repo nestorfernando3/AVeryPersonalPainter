@@ -582,23 +582,28 @@ fn pigment_transport_step(
             }
 
             let net_to_settled = delta_settle - delta_rewet;
-            if (has_settled && any(net_to_settled != vec4<f32>(0.0))) {
-                let settled_target = clamp(settled + net_to_settled, vec4<f32>(0.0), vec4<f32>(5.0));
-                let r_base = sim.step_index * 17u + bank * 97u;
-                let p_coord = vec2<f32>(f32(px), f32(py));
-                let rand4 = vec4<f32>(
-                    hash21(p_coord, r_base + 1u),
-                    hash21(p_coord, r_base + 2u),
-                    hash21(p_coord, r_base + 3u),
-                    hash21(p_coord, r_base + 4u),
-                );
-                var settled_q = stochastic_round_f16_vec4(settled_target, rand4);
-                // Preserve exact mass conservation if stochastic round-up exceeds remaining `conc`.
-                let avail_max = settled_orig + conc;
-                settled_q = select(settled_q, min(settled_target, avail_max), settled_q > avail_max);
-                let actual_net = settled_q - settled_orig;
-                settled = settled_q;
-                conc = clamp(conc - actual_net, vec4<f32>(0.0), vec4<f32>(5.0));
+            if (has_settled) {
+                if (any(net_to_settled != vec4<f32>(0.0))) {
+                    let settled_target = clamp(settled + net_to_settled, vec4<f32>(0.0), vec4<f32>(5.0));
+                    let r_base = sim.step_index * 17u + bank * 97u;
+                    let p_coord = vec2<f32>(f32(px), f32(py));
+                    let rand4 = vec4<f32>(
+                        hash21(p_coord, r_base + 1u),
+                        hash21(p_coord, r_base + 2u),
+                        hash21(p_coord, r_base + 3u),
+                        hash21(p_coord, r_base + 4u),
+                    );
+                    var settled_q = stochastic_round_f16_vec4(settled_target, rand4);
+                    // Preserve exact mass conservation if stochastic round-up exceeds remaining `conc`.
+                    let avail_max = settled_orig + conc;
+                    settled_q = select(settled_q, min(settled_target, avail_max), settled_q > avail_max);
+                    let actual_net = settled_q - settled_orig;
+                    settled = settled_q;
+                    conc = clamp(conc - actual_net, vec4<f32>(0.0), vec4<f32>(5.0));
+                } else {
+                    settled = max(settled + net_to_settled, vec4<f32>(0.0));
+                    conc = max(conc - net_to_settled, vec4<f32>(0.0));
+                }
             } else {
                 conc = max(conc - delta_settle, vec4<f32>(0.0));
             }

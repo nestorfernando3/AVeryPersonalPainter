@@ -526,6 +526,7 @@ struct PhysicalPaletteView: View {
             }
             .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.90))
             .help(StudioL10n.string("Guardar nombre"))
+            .accessibilityLabel(StudioL10n.string("Guardar nombre"))
 
             Button {
                 cancelSavedMixtureRename()
@@ -539,6 +540,7 @@ struct PhysicalPaletteView: View {
             }
             .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.90))
             .help(StudioL10n.string("Cancelar renombrado"))
+            .accessibilityLabel(StudioL10n.string("Cancelar renombrado"))
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
