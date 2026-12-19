@@ -3,7 +3,8 @@
 //! Measures core studio pipeline performance across 2K (`2048x2048`) and 4K (`4096x4096`)
 //! canvases: procedural cotton support synthesis, parallel engine startup, interactive stroke
 //! ingestion, headless fluid simulation + compositing, 4K zoomed-out incremental mipmap painting,
-//! 4K full-wet `dry_instantly()`, `.avpp` save/load, and 4K Display P3 / sRGB exports.
+//! 4K full-wet `dry_instantly()`, `.avpp` save/load, 4K Display P3 / sRGB / OpenRaster exports,
+//! and time-lapse frame replay.
 //!
 //! Usage:
 //!   cargo run --release -p engine-gpu --example perf_bench
@@ -645,6 +646,109 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             vram_mib: None,
             gpu_pass_ms: None,
             notes: Some(notes.to_string()),
+        });
+    }
+
+    // 9. 4K 3-layer OpenRaster (`.ora`) O(N) incremental export
+    {
+        let mut t = 20.0f64;
+        engine_4k.add_layer("Luz cálida");
+        engine_4k.set_tool(ToolKind::WatercolorRound);
+        engine_4k.set_pigment(PigmentId::IndianYellow);
+        engine_4k.set_brush_size(96.0);
+        engine_4k.set_brush_water(0.72);
+        engine_4k.set_brush_load(0.84);
+        push_wave_stroke(
+            &mut engine_4k,
+            [1100.0, 1500.0],
+            [3000.0, 2500.0],
+            110.0,
+            18,
+            0.80,
+            &mut t,
+        );
+        engine_4k.step_simulation_headless(6, 1.0 / 60.0);
+        engine_4k.dry_instantly();
+        engine_4k.tick_and_render(1.0 / 60.0)?;
+
+        let ora_path = tmp.path().join("bench_4k_3layers.ora");
+        let start = Instant::now();
+        let ora_report = engine_4k.export_openraster(&ora_path)?;
+        let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+        let out_bytes = fs::metadata(&ora_path)?.len();
+        metrics.push(BenchMetric {
+            name: "export_4k_openraster_3layers",
+            canvas: "4096x4096",
+            iterations: 1,
+            total_ms: round3(elapsed_ms),
+            per_iter_ms: round3(elapsed_ms),
+            output_bytes: Some(out_bytes),
+            active_tiles: None,
+            vram_mib: None,
+            gpu_pass_ms: None,
+            notes: Some(format!(
+                "3-layer 4K OpenRaster O(N) export ({} layers, {} clipped px)",
+                ora_report.layer_count, ora_report.clipped_pixels
+            )),
+        });
+    }
+
+    // 10. 4K Time-lapse replay frame export (12 chronological 1920x1920 PNG frames, no per-frame fsync)
+    {
+        let mut tl_t = 40.0f64;
+        engine_4k.set_tool(ToolKind::Graphite6B);
+        engine_4k.set_brush_size(24.0);
+        let mut step_idx = 0usize;
+        while engine_4k.undo_step_count() + engine_4k.pending_async_undo_count() < 11 {
+            let y = 700.0 + (step_idx as f32) * 260.0;
+            push_wave_stroke(
+                &mut engine_4k,
+                [800.0, y],
+                [3200.0, y + 60.0],
+                36.0,
+                12,
+                0.78,
+                &mut tl_t,
+            );
+            engine_4k.tick_and_render(1.0 / 60.0)?;
+            step_idx += 1;
+            if step_idx > 20 {
+                break;
+            }
+        }
+        for _ in 0..40 {
+            if engine_4k.pending_async_undo_count() == 0 {
+                break;
+            }
+            engine_4k.tick_and_render(1.0 / 60.0)?;
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        engine_4k.wait_for_gpu_idle();
+
+        let tl_dir = tmp.path().join("timelapse_12f");
+        let start = Instant::now();
+        let tl_report = engine_4k.export_timelapse_frames(&tl_dir, 1920, |_, _| true)?;
+        let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+        let mut total_bytes = 0u64;
+        for i in 0..tl_report.frame_count {
+            let frame_path = tl_dir.join(engine_gpu::timelapse_frame_name(i));
+            total_bytes += fs::metadata(&frame_path)?.len();
+        }
+        let iters = (tl_report.frame_count as usize).max(1);
+        metrics.push(BenchMetric {
+            name: "export_timelapse_frames_12f",
+            canvas: "4096x4096",
+            iterations: iters,
+            total_ms: round3(elapsed_ms),
+            per_iter_ms: round3(elapsed_ms / iters as f64),
+            output_bytes: Some(total_bytes),
+            active_tiles: None,
+            vram_mib: None,
+            gpu_pass_ms: None,
+            notes: Some(format!(
+                "{}x{} PNG replay ({} frames, no per-frame fsync)",
+                tl_report.width, tl_report.height, tl_report.frame_count
+            )),
         });
     }
 

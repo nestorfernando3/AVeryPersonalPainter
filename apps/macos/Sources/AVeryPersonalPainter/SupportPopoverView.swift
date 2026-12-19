@@ -2,6 +2,11 @@ import AVeryPersonalPainterCore
 import AppKit
 import SwiftUI
 
+private enum SupportFormatPickerTag: Hashable {
+    case preset(CanvasPresetChoice)
+    case customEditor
+}
+
 /// Liquid Glass Support & Physics Popover exposing all 4 curated Display P3 cotton papers
 /// (untouched color-faithful swatches), live paper warmth lens slider, pre-wetting, collapsible
 /// crystal gravity/tilt spirit level, drying pause, moisture map, and sheet formats.
@@ -11,17 +16,60 @@ struct SupportPopoverView: View {
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private var _isEditingCustomFormat = SwiftUI.State<Bool>(initialValue: false)
+    private var _customWidthText = SwiftUI.State<String>(initialValue: "2048")
+    private var _customHeightText = SwiftUI.State<String>(initialValue: "2048")
+
+    private var isEditingCustomFormat: Bool {
+        get { _isEditingCustomFormat.wrappedValue }
+        nonmutating set { _isEditingCustomFormat.wrappedValue = newValue }
+    }
+
+    private var customWidthText: String {
+        get { _customWidthText.wrappedValue }
+        nonmutating set { _customWidthText.wrappedValue = newValue }
+    }
+
+    private var customHeightText: String {
+        get { _customHeightText.wrappedValue }
+        nonmutating set { _customHeightText.wrappedValue = newValue }
+    }
+
     private var accentForeground: Color {
         LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast)
     }
 
-    private var canvasPresetPickerBinding: Binding<CanvasPresetChoice> {
+    private var parsedCustomWidth: Int? {
+        Int(customWidthText.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    private var parsedCustomHeight: Int? {
+        Int(customHeightText.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    private var validatedCustomDimensions: (width: Int, height: Int)? {
+        guard let w = parsedCustomWidth, let h = parsedCustomHeight else { return nil }
+        return EngineBridge.validateCustomCanvasDimensions(width: w, height: h)
+    }
+
+    private var canvasPresetPickerBinding: Binding<SupportFormatPickerTag> {
         Binding(
-            get: { model.canvasPreset },
-            set: { requested in
-                guard requested != model.canvasPreset else { return }
-                model.isSupportPopoverOpen = false
-                model.requestCanvasPresetChange(requested)
+            get: {
+                isEditingCustomFormat ? .customEditor : .preset(model.canvasPreset)
+            },
+            set: { selection in
+                switch selection {
+                case .customEditor:
+                    let px = model.canvasPreset.pixelSize
+                    customWidthText = String(Int(px.width))
+                    customHeightText = String(Int(px.height))
+                    isEditingCustomFormat = true
+                case .preset(let requested):
+                    isEditingCustomFormat = false
+                    guard requested != model.canvasPreset else { return }
+                    model.isSupportPopoverOpen = false
+                    model.requestCanvasPresetChange(requested)
+                }
             }
         )
     }
@@ -162,19 +210,32 @@ struct SupportPopoverView: View {
                     Spacer()
                     Text(model.canvasPreset.detailLabel)
                         .font(LiquidGlassTokens.Typography.monoCaption)
+                        .monospacedDigit()
                         .foregroundStyle(.secondary)
                 }
 
                 Picker(StudioL10n.string("Formato del pliego"), selection: canvasPresetPickerBinding) {
                     ForEach(CanvasPresetChoice.allCases) { preset in
-                        Text("\(preset.label) (\(preset.detailLabel))").tag(preset)
+                        Text("\(preset.label) (\(preset.detailLabel))")
+                            .tag(SupportFormatPickerTag.preset(preset))
                     }
+                    if model.canvasPreset.isCustom {
+                        Text("\(model.canvasPreset.label) (\(model.canvasPreset.detailLabel))")
+                            .tag(SupportFormatPickerTag.preset(model.canvasPreset))
+                    }
+                    Divider()
+                    Text(StudioL10n.string("Personalizado…"))
+                        .tag(SupportFormatPickerTag.customEditor)
                 }
                 .pickerStyle(.menu)
                 .labelsHidden()
                 .controlSize(.small)
                 .accessibilityLabel(StudioL10n.string("Formato del pliego"))
                 .accessibilityHint(StudioL10n.string("Elegir otro formato solicita confirmación para crear un pliego nuevo"))
+
+                if isEditingCustomFormat {
+                    customFormatEditor
+                }
 
                 Text(StudioL10n.string("Cambiar el formato crea un pliego nuevo previa confirmación."))
                     .font(LiquidGlassTokens.Typography.tiny)
@@ -183,6 +244,87 @@ struct SupportPopoverView: View {
             }
         }
         .padding(13)
+    }
+
+    private var customFormatEditor: some View {
+        let valid = validatedCustomDimensions
+        let tiles = valid.map { ($0.width / 64) * ($0.height / 64) }
+        let needsSnap = valid.map { $0.width != parsedCustomWidth || $0.height != parsedCustomHeight } ?? false
+        let warningColor = LiquidGlassTokens.Palette.destructive(for: colorScheme, contrast: colorSchemeContrast)
+        let targetPreset = valid.map { CanvasPresetChoice.custom(width: $0.width, height: $0.height) }
+        let canApply = targetPreset != nil && targetPreset != model.canvasPreset
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(StudioL10n.string("Ancho (px)"))
+                        .font(LiquidGlassTokens.Typography.micro)
+                        .foregroundStyle(.secondary)
+                    TextField(StudioL10n.string("Ancho (px)"), text: _customWidthText.projectedValue)
+                        .textFieldStyle(.roundedBorder)
+                        .controlSize(.mini)
+                        .monospacedDigit()
+                        .accessibilityLabel(StudioL10n.string("Ancho personalizado en píxeles"))
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(StudioL10n.string("Alto (px)"))
+                        .font(LiquidGlassTokens.Typography.micro)
+                        .foregroundStyle(.secondary)
+                    TextField(StudioL10n.string("Alto (px)"), text: _customHeightText.projectedValue)
+                        .textFieldStyle(.roundedBorder)
+                        .controlSize(.mini)
+                        .monospacedDigit()
+                        .accessibilityLabel(StudioL10n.string("Alto personalizado en píxeles"))
+                }
+            }
+
+            if let valid, let tiles {
+                HStack(spacing: 4) {
+                    Text(
+                        needsSnap
+                            ? StudioL10n.string("Ajuste 64 px: \(valid.width) × \(valid.height) px")
+                            : StudioL10n.string("Múltiplo de 64 px (512–8192 px)")
+                    )
+                    .font(LiquidGlassTokens.Typography.micro)
+                    .monospacedDigit()
+                    .foregroundStyle(needsSnap ? accentForeground : .secondary)
+
+                    Spacer(minLength: 4)
+
+                    Text(StudioL10n.string("\(tiles) / 4096 teselas"))
+                        .font(LiquidGlassTokens.Typography.monoMicro)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+            } else {
+                Text(StudioL10n.string("Usa valores entre 512 y 8192 px sin superar 4096 teselas de 64 px."))
+                    .font(LiquidGlassTokens.Typography.micro)
+                    .foregroundStyle(warningColor)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            HStack(spacing: 6) {
+                Spacer()
+                Button(StudioL10n.string("Cancelar")) {
+                    isEditingCustomFormat = false
+                }
+                .controlSize(.small)
+                .liquidGlassNativeButton(prominent: false)
+
+                Button(StudioL10n.string("Aplicar formato")) {
+                    guard let requested = targetPreset, requested != model.canvasPreset else { return }
+                    isEditingCustomFormat = false
+                    model.isSupportPopoverOpen = false
+                    model.requestCanvasPresetChange(requested)
+                }
+                .controlSize(.small)
+                .liquidGlassNativeButton(prominent: true)
+                .disabled(!canApply)
+            }
+        }
+        .padding(8)
+        .liquidGlassCard(cornerRadius: 9, isSelected: true, accent: accentForeground)
     }
 
     private func paperCard(_ kind: SupportKindChoice) -> some View {

@@ -6,16 +6,64 @@ import Observation
 
 // MARK: - Canvas & Export Formats
 
-public enum CanvasPresetChoice: UInt32, CaseIterable, Identifiable, Sendable {
-    case preset2K = 0
-    case preset4K = 1
-    case a4Portrait = 2
-    case a4Landscape = 3
-    case ratio3x2 = 4
-    case a4Portrait300 = 5
-    case a4Landscape300 = 6
+public enum CanvasPresetChoice: Hashable, Identifiable, Sendable {
+    case preset2K
+    case preset4K
+    case a4Portrait
+    case a4Landscape
+    case ratio3x2
+    case a4Portrait300
+    case a4Landscape300
+    case custom(width: Int, height: Int)
 
-    public var id: UInt32 { rawValue }
+    public static let standardCases: [CanvasPresetChoice] = [
+        .preset2K,
+        .preset4K,
+        .a4Portrait,
+        .a4Landscape,
+        .ratio3x2,
+        .a4Portrait300,
+        .a4Landscape300,
+    ]
+
+    public static let allCases: [CanvasPresetChoice] = standardCases
+
+    public var rawValue: UInt32 {
+        switch self {
+        case .preset2K: 0
+        case .preset4K: 1
+        case .a4Portrait: 2
+        case .a4Landscape: 3
+        case .ratio3x2: 4
+        case .a4Portrait300: 5
+        case .a4Landscape300: 6
+        case .custom: 7
+        }
+    }
+
+    public var id: String {
+        switch self {
+        case .custom(let width, let height):
+            "custom-\(width)x\(height)"
+        default:
+            "preset-\(rawValue)"
+        }
+    }
+
+    public var isCustom: Bool {
+        if case .custom = self { return true }
+        return false
+    }
+
+    public var customDimensions: (width: UInt32, height: UInt32)? {
+        guard case .custom(let width, let height) = self,
+              let w = UInt32(exactly: width),
+              let h = UInt32(exactly: height),
+              w > 0, h > 0 else {
+            return nil
+        }
+        return (w, h)
+    }
 
     public var label: String {
         switch self {
@@ -26,8 +74,11 @@ public enum CanvasPresetChoice: UInt32, CaseIterable, Identifiable, Sendable {
         case .ratio3x2: StudioL10n.string("3:2 Paisaje")
         case .a4Portrait300: StudioL10n.string("A4 Vertical · 300 ppp")
         case .a4Landscape300: StudioL10n.string("A4 Horizontal · 300 ppp")
+        case .custom: StudioL10n.string("Personalizado")
         }
     }
+
+    public var title: String { label }
 
     public var shortLabel: String {
         switch self {
@@ -38,6 +89,7 @@ public enum CanvasPresetChoice: UInt32, CaseIterable, Identifiable, Sendable {
         case .ratio3x2: "3:2"
         case .a4Portrait300: StudioL10n.string("A4 V 300")
         case .a4Landscape300: StudioL10n.string("A4 H 300")
+        case .custom(let width, let height): "\(width)×\(height)"
         }
     }
 
@@ -50,6 +102,7 @@ public enum CanvasPresetChoice: UInt32, CaseIterable, Identifiable, Sendable {
         case .ratio3x2: "3072 × 2048"
         case .a4Portrait300: "2496 × 3520"
         case .a4Landscape300: "3520 × 2496"
+        case .custom(let width, let height): "\(width) × \(height)"
         }
     }
 
@@ -62,6 +115,7 @@ public enum CanvasPresetChoice: UInt32, CaseIterable, Identifiable, Sendable {
         case .ratio3x2: CGSize(width: 3072, height: 2048)
         case .a4Portrait300: CGSize(width: 2496, height: 3520)
         case .a4Landscape300: CGSize(width: 3520, height: 2496)
+        case .custom(let width, let height): CGSize(width: max(width, 0), height: max(height, 0))
         }
     }
 
@@ -74,13 +128,18 @@ public enum CanvasPresetChoice: UInt32, CaseIterable, Identifiable, Sendable {
         case .ratio3x2: UInt32(AvppCanvasPreset_Canvas3x2Landscape.rawValue)
         case .a4Portrait300: UInt32(AvppCanvasPreset_CanvasA4Portrait300.rawValue)
         case .a4Landscape300: UInt32(AvppCanvasPreset_CanvasA4Landscape300.rawValue)
+        case .custom: UInt32(AvppCanvasPreset_Canvas2K.rawValue)
         }
     }
 
     public static func matchingDimensions(width: UInt32, height: UInt32) -> CanvasPresetChoice? {
-        allCases.first {
+        guard width > 0, height > 0 else { return nil }
+        if let standard = standardCases.first(where: {
             UInt32($0.pixelSize.width) == width && UInt32($0.pixelSize.height) == height
+        }) {
+            return standard
         }
+        return .custom(width: Int(width), height: Int(height))
     }
 }
 
@@ -144,6 +203,32 @@ public enum ExportFormatChoice: UInt32, CaseIterable, Identifiable, Sendable {
         // makes any accidental call fail with `InvalidArgument` instead of exporting something else.
         case .timelapseMovie: UInt32.max
         }
+    }
+
+    public var colorProfileLabel: String {
+        switch self {
+        case .png8DisplayP3, .png16DisplayP3, .jpegDisplayP3, .openRasterLayers:
+            "Display P3"
+        case .png8Srgb, .jpegSrgb:
+            "sRGB"
+        case .timelapseMovie:
+            "H.264 · Rec. 709"
+        }
+    }
+
+    public func effectiveExportSize(for canvasSize: CGSize) -> CGSize {
+        let cw = max(Int(canvasSize.width.rounded()), 1)
+        let ch = max(Int(canvasSize.height.rounded()), 1)
+        guard isTimelapse else {
+            return CGSize(width: cw, height: ch)
+        }
+        let side = Float(min(max(TimelapseExportRunner.maxSide, 64), 4096))
+        let scale = min(side / Float(max(cw, ch)), 1.0)
+        let even: (Float) -> Int = { value in
+            let rounded = max(Int(value.rounded()), 2)
+            return rounded & ~1
+        }
+        return CGSize(width: even(Float(cw) * scale), height: even(Float(ch) * scale))
     }
 }
 

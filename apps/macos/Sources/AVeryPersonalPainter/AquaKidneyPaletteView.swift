@@ -206,6 +206,17 @@ struct AquaKidneyPaletteView: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
+    private enum KidneyAccessoryFocus: Hashable {
+        case gradientMode
+        case unfoldPalette
+        case unfoldOrb
+        case saveMixOrb
+        case deposit
+        case pin
+    }
+
+    @FocusState private var focusedAccessoryControl: KidneyAccessoryFocus?
+
     private var _isHoveringPlate = SwiftUI.State<Bool>(initialValue: false)
     private var _isHoveringCapsule = SwiftUI.State<Bool>(initialValue: false)
     private var _isHoveringCenter = SwiftUI.State<Bool>(initialValue: false)
@@ -497,7 +508,11 @@ struct AquaKidneyPaletteView: View {
     }
 
     private var isShowingHoverCapsule: Bool {
-        (isHoveringPlate || isHoveringCapsule) && !isGradientBloomOpen
+        let hasCapsuleFocus = focusedAccessoryControl == .gradientMode
+            || focusedAccessoryControl == .unfoldPalette
+            || focusedAccessoryControl == .deposit
+            || focusedAccessoryControl == .pin
+        return (isHoveringPlate || isHoveringCapsule || hasCapsuleFocus) && !isGradientBloomOpen
     }
 
     private var activeDominantSlot: Int? {
@@ -1049,6 +1064,7 @@ struct AquaKidneyPaletteView: View {
                 .minimumScaleFactor(0.82)
                 .frame(height: max(height - 5, 18))
                 .padding(.horizontal, 2)
+                .accessibilityLabel(bank.label)
         }
         .accessibilityLabel(StudioL10n.string("Banco de colores de la paleta"))
     }
@@ -1783,6 +1799,8 @@ struct AquaKidneyPaletteView: View {
     private var unfoldCornerOrbButton: some View {
         let accent = LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast)
         let dark = colorScheme == .dark
+        let isFocused = focusedAccessoryControl == .unfoldOrb
+        let isHighlighted = isHoveringPlate || isFocused
 
         return Button {
             NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
@@ -1790,7 +1808,7 @@ struct AquaKidneyPaletteView: View {
         } label: {
             Image(systemName: "paintpalette")
                 .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(isHoveringPlate ? accent : .secondary)
+                .foregroundStyle(isHighlighted ? accent : .secondary)
                 .frame(width: 26, height: 26)
                 .background(
                     Circle().fill(
@@ -1801,14 +1819,15 @@ struct AquaKidneyPaletteView: View {
                 )
                 .overlay(
                     Circle().strokeBorder(
-                        LiquidGlassTokens.bezelRim(for: colorScheme, accent: accent, isSelected: false),
-                        lineWidth: 0.85
+                        LiquidGlassTokens.bezelRim(for: colorScheme, accent: accent, isSelected: isFocused),
+                        lineWidth: isFocused ? 1.25 : 0.85
                     )
                 )
                 .shadow(color: Color.black.opacity(dark ? 0.32 : 0.10), radius: 5, y: 2)
                 .contentShape(Circle())
         }
         .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.92))
+        .focused($focusedAccessoryControl, equals: .unfoldOrb)
         .help(StudioL10n.string("Desplegar paleta completa y mesa de porcelana (P)"))
         .accessibilityLabel(StudioL10n.string("Desplegar paleta (P)"))
     }
@@ -1817,6 +1836,8 @@ struct AquaKidneyPaletteView: View {
         let accent = LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast)
         let dark = colorScheme == .dark
         let disabled = model.activeRecipe.isCleanWater
+        let isFocused = focusedAccessoryControl == .saveMixOrb
+        let isHighlighted = isHoveringPlate || isFocused
 
         return Button {
             NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
@@ -1831,19 +1852,20 @@ struct AquaKidneyPaletteView: View {
 
                 Image(systemName: "plus")
                     .font(.system(size: 11.5, weight: .bold))
-                    .foregroundStyle(disabled ? Color.secondary.opacity(0.45) : (isHoveringPlate ? accent : Color.secondary))
+                    .foregroundStyle(disabled ? Color.secondary.opacity(0.45) : (isHighlighted ? accent : Color.secondary))
             }
             .frame(width: 26, height: 26)
             .overlay(
                 Circle().strokeBorder(
-                    LiquidGlassTokens.bezelRim(for: colorScheme),
-                    lineWidth: 0.85
+                    LiquidGlassTokens.bezelRim(for: colorScheme, accent: accent, isSelected: isFocused),
+                    lineWidth: isFocused ? 1.25 : 0.85
                 )
             )
             .shadow(color: Color.black.opacity(dark ? 0.32 : 0.10), radius: 5, y: 2)
             .contentShape(Circle())
         }
         .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.92))
+        .focused($focusedAccessoryControl, equals: .saveMixOrb)
         .disabled(disabled)
         .opacity(disabled ? 0.45 : 1.0)
         .help(StudioL10n.string("Guardar la mezcla activa en «Mías»"))
@@ -2496,7 +2518,10 @@ struct AquaKidneyPaletteView: View {
                 )
             }
             .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.94))
+            .focused($focusedAccessoryControl, equals: .gradientMode)
             .help(StudioL10n.string("Modo del degradado central: \(mode.label) — Clic para cambiar"))
+            .accessibilityLabel(StudioL10n.string("Modo de degradado: \(mode.label)"))
+            .accessibilityHint(StudioL10n.string("Pulsa para cambiar el modo del degradado central"))
 
             LiquidGlassDivider(.vertical(height: 10))
 
@@ -2510,7 +2535,9 @@ struct AquaKidneyPaletteView: View {
                     .fixedSize()
             }
             .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.94))
+            .focused($focusedAccessoryControl, equals: .unfoldPalette)
             .help(StudioL10n.string("Desplegar paleta (P)"))
+            .accessibilityLabel(StudioL10n.string("Desplegar paleta (P)"))
         }
         .padding(.horizontal, 9.5)
         .padding(.vertical, 4.5)
@@ -2544,9 +2571,9 @@ struct AquaKidneyPaletteView: View {
         .onHover { hovering in
             updateHoverState { isHoveringCapsule = hovering }
         }
-        .opacity(visible ? 1.0 : 0.0)
+        .opacity(visible ? 1.0 : 0.001)
         .scaleEffect(visible || reduceMotion ? 1.0 : 0.94)
-        .allowsHitTesting(visible)
+        .allowsHitTesting(!isGradientBloomOpen)
         .animation(reduceMotion ? .none : .easeOut(duration: 0.16), value: visible)
     }
 
@@ -2704,12 +2731,14 @@ struct AquaKidneyPaletteView: View {
             .contentShape(Capsule())
         }
         .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.95))
+        .focused($focusedAccessoryControl, equals: .deposit)
         .onHover { hovering in
             updateHoverState { isHoveringCapsule = hovering }
         }
-        .opacity(visible ? 1 : 0)
-        .allowsHitTesting(visible)
+        .opacity(visible ? 1.0 : 0.001)
+        .allowsHitTesting(!isGradientBloomOpen)
         .help(StudioL10n.string("Deposita una gota fresca de este pigmento directamente en la mesa de mezcla"))
+        .accessibilityLabel(StudioL10n.string("Depositar en pocillo"))
     }
 
     private var hoverControlFill: Color {
@@ -2740,11 +2769,12 @@ struct AquaKidneyPaletteView: View {
                 .contentShape(Circle())
         }
         .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.92))
+        .focused($focusedAccessoryControl, equals: .pin)
         .onHover { hovering in
             updateHoverState { isHoveringCapsule = hovering }
         }
-        .opacity(visible ? 1 : 0)
-        .allowsHitTesting(visible)
+        .opacity(visible ? 1.0 : 0.001)
+        .allowsHitTesting(!isGradientBloomOpen)
         .help(StudioL10n.string("Mantener la paleta abierta al tocar el soporte"))
         .accessibilityLabel(pinned ? StudioL10n.string("Desfijar paleta") : StudioL10n.string("Fijar paleta"))
         .accessibilityAddTraits(pinned ? .isSelected : [])

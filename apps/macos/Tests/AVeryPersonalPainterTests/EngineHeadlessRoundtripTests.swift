@@ -1075,4 +1075,517 @@ struct EngineHeadlessRoundtripTests {
         }
         #expect(samples >= Int(after.undoSteps) + 1, "samples=\(samples) undoSteps=\(after.undoSteps)")
     }
+
+    // MARK: - 9. Masking Fluid, .avpp v2 hasMask & Undo/Redo (BL-023 / BL-024)
+
+    @Test("Masking fluid reserve protects paper, persists hasMask across .avpp v2, and supports undo/redo with maskRemover")
+    func maskingFluidAvppV2HasMaskAndUndoRedoRoundtrip() async throws {
+        let tempDir = try makeTempDirectory(prefix: "masking-v2")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let bridge = try await makeHeadlessBridge(preset: .preset2K)
+        defer { bridge.shutdown() }
+
+        let initialLayer0 = try #require(bridge.layerInfo(at: 0))
+        #expect(!initialLayer0.hasMask)
+        #expect(!initialLayer0.hasPaint)
+
+        // 1. Paint masking fluid horizontally across y = 1024 and verify undo/redo toggles hasMask cleanly.
+        bridge.setTool(.maskingFluid)
+        bridge.setBrushSize(150.0)
+        await paintWetWatercolorStroke(
+            on: bridge,
+            from: CGPoint(x: 820, y: 1024),
+            to: CGPoint(x: 1228, y: 1024),
+            steps: 20,
+            pressure: 0.92,
+            startTime: 1.0,
+            simFramesAfter: 4
+        )
+        _ = await waitForUndoReady(on: bridge)
+
+        let maskedLayer0 = try #require(bridge.layerInfo(at: 0))
+        #expect(maskedLayer0.hasMask)
+        #expect(!maskedLayer0.hasPaint)
+
+        #expect(bridge.undo())
+        #expect(bridge.tickAndRender(dtSec: 1.0 / 60.0))
+        let unmaskedLayer0 = try #require(bridge.layerInfo(at: 0))
+        #expect(!unmaskedLayer0.hasMask)
+
+        #expect(bridge.redo())
+        #expect(bridge.tickAndRender(dtSec: 1.0 / 60.0))
+        let redoneMaskedLayer0 = try #require(bridge.layerInfo(at: 0))
+        #expect(redoneMaskedLayer0.hasMask)
+
+        // 2. Paint watercolor across the masked band; outside gets pigment, masked center remains clean paper.
+        let ultramarineSlot = Int(AvppPigmentId_UltramarineBlue.rawValue)
+        bridge.setTool(.watercolorRound)
+        bridge.setPigmentIndex(UInt32(ultramarineSlot))
+        bridge.setBrushSize(88.0)
+        bridge.setBrushWater(0.80)
+        bridge.setBrushLoad(0.90)
+        await paintWetWatercolorStroke(
+            on: bridge,
+            from: CGPoint(x: 1024, y: 720),
+            to: CGPoint(x: 1024, y: 1328),
+            steps: 24,
+            pressure: 0.88,
+            startTime: 2.0,
+            simFramesAfter: 12
+        )
+
+        let outsideBefore = sampleCanvasUnbiased(on: bridge, x: 1024, y: 760)
+        #expect(!outsideBefore.recipe.isCleanWater)
+        #expect(outsideBefore.recipe.dominantSlot == ultramarineSlot)
+
+        let insideBefore = sampleCanvasUnbiased(on: bridge, x: 1024, y: 1024)
+        #expect(!insideBefore.exactWetSample)
+        #expect(insideBefore.recipe.isCleanWater)
+
+        // 3. Save .avpp v2 and reload into a fresh engine -> verify hasMask == true and mask barrier survive.
+        let avppURL = tempDir.appendingPathComponent("masked_v2.avpp")
+        switch await bridge.saveAvppAsync(path: avppURL.path) {
+        case .success:
+            break
+        case .failure(let error):
+            Issue.record("saveAvppAsync failed for masked doc: \(error.userFacingDiagnosticDetail)")
+            return
+        }
+
+        let reloaded = try await makeHeadlessBridge(preset: .preset2K)
+        defer { reloaded.shutdown() }
+        switch await reloaded.loadAvppAsync(path: avppURL.path) {
+        case .success:
+            break
+        case .failure(let error):
+            Issue.record("loadAvppAsync failed for masked doc: \(error.userFacingDiagnosticDetail)")
+            return
+        }
+        #expect(reloaded.tickAndRender(dtSec: 1.0 / 60.0))
+
+        let reloadedLayer0 = try #require(reloaded.layerInfo(at: 0))
+        #expect(reloadedLayer0.hasMask)
+        #expect(reloadedLayer0.hasPaint)
+
+        let outsideReloaded = sampleCanvasUnbiased(on: reloaded, x: 1024, y: 760)
+        #expect(!outsideReloaded.recipe.isCleanWater)
+        #expect(outsideReloaded.recipe.dominantSlot == ultramarineSlot)
+
+        let insideReloaded = sampleCanvasUnbiased(on: reloaded, x: 1024, y: 1024)
+        #expect(insideReloaded.recipe.isCleanWater)
+
+        // 4. Erase the mask with maskRemover, verify undo/redo of maskRemover, then verify lifted mask allows watercolor
+        //    and undoing maskRemover restores the blocking mask barrier.
+        reloaded.setTool(.maskRemover)
+        reloaded.setBrushSize(220.0)
+        for pass in 0..<2 {
+            await paintWetWatercolorStroke(
+                on: reloaded,
+                from: CGPoint(x: 780, y: 1024),
+                to: CGPoint(x: 1268, y: 1024),
+                steps: 24,
+                pressure: 1.0,
+                startTime: 4.0 + Double(pass) * 1.0,
+                simFramesAfter: 4
+            )
+            _ = await waitForUndoReady(on: reloaded)
+        }
+        let removerSteps = Int(reloaded.pollTelemetry().undoSteps)
+        #expect(removerSteps >= 2)
+
+        // Undo maskRemover strokes, then redo them cleanly before any subsequent stroke truncates the redo stack.
+        for _ in 0..<removerSteps {
+            #expect(reloaded.undo())
+        }
+        #expect(reloaded.tickAndRender(dtSec: 1.0 / 60.0))
+        for _ in 0..<removerSteps {
+            #expect(reloaded.redo())
+        }
+        #expect(reloaded.tickAndRender(dtSec: 1.0 / 60.0))
+
+        // With redone maskRemover active, watercolor now deposits at (1024, 1024).
+        reloaded.setTool(.watercolorRound)
+        reloaded.setPigmentIndex(UInt32(ultramarineSlot))
+        reloaded.setBrushSize(88.0)
+        reloaded.setBrushWater(0.80)
+        reloaded.setBrushLoad(0.90)
+        await paintWetWatercolorStroke(
+            on: reloaded,
+            from: CGPoint(x: 940, y: 1024),
+            to: CGPoint(x: 1108, y: 1024),
+            steps: 12,
+            pressure: 0.90,
+            startTime: 8.0,
+            simFramesAfter: 8
+        )
+        _ = await waitForUndoReady(on: reloaded)
+        let paintedAfterMaskRemoval = sampleCanvasUnbiased(on: reloaded, x: 1024, y: 1024)
+        #expect(!paintedAfterMaskRemoval.recipe.isCleanWater)
+        #expect(paintedAfterMaskRemoval.recipe.dominantSlot == ultramarineSlot)
+
+        // Undo watercolor + maskRemover -> reserve wall is restored and blocks a fresh wash at (1024, 1024).
+        let stepsAfterPaint = Int(reloaded.pollTelemetry().undoSteps)
+        for _ in 0..<stepsAfterPaint {
+            #expect(reloaded.undo())
+        }
+        #expect(reloaded.tickAndRender(dtSec: 1.0 / 60.0))
+        reloaded.setTool(.watercolorRound)
+        reloaded.setPigmentIndex(UInt32(ultramarineSlot))
+        reloaded.setBrushSize(88.0)
+        reloaded.setBrushWater(0.80)
+        reloaded.setBrushLoad(0.90)
+        await paintWetWatercolorStroke(
+            on: reloaded,
+            from: CGPoint(x: 940, y: 1024),
+            to: CGPoint(x: 1108, y: 1024),
+            steps: 12,
+            pressure: 0.90,
+            startTime: 10.0,
+            simFramesAfter: 8
+        )
+        let blockedAfterUndo = sampleCanvasUnbiased(on: reloaded, x: 1024, y: 1024)
+        #expect(blockedAfterUndo.recipe.isCleanWater)
+        #expect(!reloaded.isPoisoned)
+    }
+
+    // MARK: - 10. Undo/Redo of All 5 Layer Properties
+
+    @Test("Undo and redo restore all 5 layer properties (opacity, visible, locked, blendMode, name) via EngineBridge and StudioModel")
+    func layerFivePropertiesUndoRedoRoundtrip() async throws {
+        let suiteName = "org.averypersonalpainter.tests.layers-undo.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        let tempDir = try makeTempDirectory(prefix: "layers-undo")
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        let bridge = try await makeHeadlessBridge(preset: .preset2K)
+        defer { bridge.shutdown() }
+
+        let model = StudioModel(
+            userDefaults: defaults,
+            recentDocumentsStore: RecentDocumentsStore(
+                defaults: defaults,
+                storageKey: "test.layers.recents",
+                requireExistingFiles: false
+            ),
+            autosaveManager: AutosaveManager(recoveryDirectory: tempDir),
+            systemRecentDocumentRecorder: { _ in },
+            engineBridge: bridge
+        )
+        defer { model.prepareForCleanTermination() }
+
+        model.refreshLayersFromEngine()
+        let initial = try #require(bridge.layerInfo(at: 0))
+        let initialName = initial.name
+        #expect(initial.visible)
+        #expect(abs(initial.opacity - 1.0) < 1e-4)
+        #expect(!initial.locked)
+        #expect(initial.blendMode == .normal)
+
+        // Mutate all 5 layer properties sequentially (each produces a distinct undo step).
+        model.setLayerOpacity(at: 0, opacity: 0.42)
+        model.setLayerVisibility(at: 0, visible: false)
+        model.setLayerLocked(at: 0, locked: true)
+        model.setLayerBlendMode(at: 0, mode: .multiplyGlaze)
+        model.renameLayer(at: 0, name: "Cielo Acuarela")
+
+        let mutatedBridge = try #require(bridge.layerInfo(at: 0))
+        let mutatedModel = try #require(model.layers.first)
+        for snapshot in [mutatedBridge, mutatedModel] {
+            #expect(abs(snapshot.opacity - 0.42) < 0.01)
+            #expect(!snapshot.visible)
+            #expect(snapshot.locked)
+            #expect(snapshot.blendMode == .multiplyGlaze)
+            #expect(snapshot.name == "Cielo Acuarela")
+        }
+
+        // Undo 1: name
+        model.undo()
+        #expect(bridge.layerInfo(at: 0)?.name == initialName)
+        #expect(model.layers.first?.name == initialName)
+        #expect(bridge.layerInfo(at: 0)?.blendMode == .multiplyGlaze)
+
+        // Undo 2: blendMode
+        model.undo()
+        #expect(bridge.layerInfo(at: 0)?.blendMode == .normal)
+        #expect(model.layers.first?.blendMode == .normal)
+        #expect(bridge.layerInfo(at: 0)?.locked == true)
+
+        // Undo 3: locked
+        model.undo()
+        #expect(bridge.layerInfo(at: 0)?.locked == false)
+        #expect(model.layers.first?.locked == false)
+        #expect(bridge.layerInfo(at: 0)?.visible == false)
+
+        // Undo 4: visible
+        model.undo()
+        #expect(bridge.layerInfo(at: 0)?.visible == true)
+        #expect(model.layers.first?.visible == true)
+        #expect(abs((bridge.layerInfo(at: 0)?.opacity ?? 0.0) - 0.42) < 0.01)
+
+        // Undo 5: opacity
+        model.undo()
+        #expect(abs((bridge.layerInfo(at: 0)?.opacity ?? 0.0) - 1.0) < 1e-3)
+        #expect(abs((model.layers.first?.opacity ?? 0.0) - 1.0) < 1e-3)
+
+        // Redo all 5 in order
+        for _ in 0..<5 {
+            model.redo()
+        }
+        let redoneBridge = try #require(bridge.layerInfo(at: 0))
+        let redoneModel = try #require(model.layers.first)
+        for snapshot in [redoneBridge, redoneModel] {
+            #expect(abs(snapshot.opacity - 0.42) < 0.01)
+            #expect(!snapshot.visible)
+            #expect(snapshot.locked)
+            #expect(snapshot.blendMode == .multiplyGlaze)
+            #expect(snapshot.name == "Cielo Acuarela")
+        }
+        #expect(!bridge.isPoisoned)
+    }
+
+    // MARK: - 11. A4 300 ppi Portrait & Landscape Roundtrip
+
+    @Test("a4Portrait300 (2496x3520) and a4Landscape300 (3520x2496) paint, save/load .avpp, and export exact pixel dimensions")
+    func a4300DpiRoundtripAndExportDimensions() async throws {
+        let tempDir = try makeTempDirectory(prefix: "a4-300")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let cases: [(preset: CanvasPresetChoice, width: UInt32, height: UInt32, tag: String)] = [
+            (.a4Portrait300, 2496, 3520, "a4_portrait_300"),
+            (.a4Landscape300, 3520, 2496, "a4_landscape_300"),
+        ]
+
+        for entry in cases {
+            let bridge = try await makeHeadlessBridge(preset: entry.preset)
+            defer { bridge.shutdown() }
+
+            let initialTelemetry = bridge.pollTelemetry()
+            #expect(initialTelemetry.canvasWidth == entry.width)
+            #expect(initialTelemetry.canvasHeight == entry.height)
+            #expect(
+                CanvasPresetChoice.matchingDimensions(
+                    width: initialTelemetry.canvasWidth,
+                    height: initialTelemetry.canvasHeight
+                ) == entry.preset
+            )
+
+            let cx = Float(entry.width) * 0.5
+            let cy = Float(entry.height) * 0.5
+            let alizarinSlot = Int(AvppPigmentId_AlizarinCrimson.rawValue)
+            bridge.setTool(.watercolorRound)
+            bridge.setPigmentIndex(UInt32(alizarinSlot))
+            bridge.setBrushSize(96.0)
+            bridge.setBrushWater(0.75)
+            bridge.setBrushLoad(0.88)
+            await paintWetWatercolorStroke(
+                on: bridge,
+                from: CGPoint(x: Double(cx - 200), y: Double(cy)),
+                to: CGPoint(x: Double(cx + 200), y: Double(cy)),
+                steps: 14,
+                pressure: 0.85,
+                startTime: 1.0,
+                simFramesAfter: 8
+            )
+
+            let paintedSample = sampleCanvasUnbiased(on: bridge, x: cx, y: cy)
+            #expect(!paintedSample.recipe.isCleanWater)
+            #expect(paintedSample.recipe.dominantSlot == alizarinSlot)
+
+            let avppURL = tempDir.appendingPathComponent("\(entry.tag).avpp")
+            switch await bridge.saveAvppAsync(path: avppURL.path) {
+            case .success:
+                break
+            case .failure(let error):
+                Issue.record("saveAvppAsync(\(entry.tag)) failed: \(error.userFacingDiagnosticDetail)")
+                return
+            }
+
+            let reloaded = try await makeHeadlessBridge(preset: .preset2K)
+            defer { reloaded.shutdown() }
+            switch await reloaded.loadAvppAsync(path: avppURL.path) {
+            case .success:
+                break
+            case .failure(let error):
+                Issue.record("loadAvppAsync(\(entry.tag)) failed: \(error.userFacingDiagnosticDetail)")
+                return
+            }
+            #expect(reloaded.tickAndRender(dtSec: 1.0 / 60.0))
+
+            let reloadedTelemetry = reloaded.pollTelemetry()
+            #expect(reloadedTelemetry.canvasWidth == entry.width)
+            #expect(reloadedTelemetry.canvasHeight == entry.height)
+            #expect(
+                CanvasPresetChoice.matchingDimensions(
+                    width: reloadedTelemetry.canvasWidth,
+                    height: reloadedTelemetry.canvasHeight
+                ) == entry.preset
+            )
+            let reloadedSample = sampleCanvasUnbiased(on: reloaded, x: cx, y: cy)
+            #expect(!reloadedSample.recipe.isCleanWater)
+            #expect(reloadedSample.recipe.dominantSlot == alizarinSlot)
+
+            let pngURL = tempDir.appendingPathComponent("\(entry.tag).png")
+            switch await reloaded.exportImageAsync(path: pngURL.path, format: .png8DisplayP3) {
+            case .success:
+                break
+            case .failure(let error):
+                Issue.record("exportImageAsync(\(entry.tag)) failed: \(error.userFacingDiagnosticDetail)")
+                return
+            }
+            let pngSource = try #require(CGImageSourceCreateWithURL(pngURL as CFURL, nil))
+            let pngImage = try #require(CGImageSourceCreateImageAtIndex(pngSource, 0, nil))
+            #expect(pngImage.width == Int(entry.width))
+            #expect(pngImage.height == Int(entry.height))
+        }
+    }
+
+    // MARK: - 12. Custom Canvas Dimensions End-to-End (BL-004)
+
+    @Test("Custom(w, h) validates, snaps, rejects invalid bounds, roundtrips .avpp v2, and handles setCanvasPreset/newDocument")
+    func customCanvasDimensionsEndToEnd() async throws {
+        let tempDir = try makeTempDirectory(prefix: "custom-canvas")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        // 1. Validation & snapping contract (64 px alignment, [512, 8192], <= 4096 tiles).
+        let exactA = try #require(EngineBridge.validateCustomCanvasDimensions(width: 1280, height: 1920))
+        #expect(exactA == (1280, 1920))
+        let exactB = try #require(EngineBridge.validateCustomCanvasDimensions(width: 2560, height: 1600))
+        #expect(exactB == (2560, 1600))
+        let snapped1440 = try #require(EngineBridge.validateCustomCanvasDimensions(width: 2560, height: 1440))
+        #expect(snapped1440 == (2560, 1472))
+        let snapped = try #require(EngineBridge.validateCustomCanvasDimensions(width: 1000, height: 1000))
+        #expect(snapped == (1024, 1024))
+        let maxBudget = try #require(EngineBridge.validateCustomCanvasDimensions(width: 8192, height: 2048))
+        #expect(maxBudget == (8192, 2048))
+
+        #expect(EngineBridge.validateCustomCanvasDimensions(width: 8192, height: 8192) == nil)
+        #expect(EngineBridge.validateCustomCanvasDimensions(width: 8192, height: 4096) == nil)
+        #expect(EngineBridge.validateCustomCanvasDimensions(width: 0, height: 1024) == nil)
+        #expect(EngineBridge.validateCustomCanvasDimensions(width: -64, height: 1024) == nil)
+
+        // 2. Headless creation rejects out-of-bounds, < 512, and unaligned dimensions cleanly.
+        for (badW, badH) in [(8192, 8192), (256, 512), (1000, 1000)] {
+            let badBridge = EngineBridge()
+            defer { badBridge.shutdown() }
+            switch badBridge.attachHeadlessWithResult(canvasPreset: .custom(width: badW, height: badH)) {
+            case .success:
+                Issue.record("Expected attachHeadlessWithResult(\(badW)x\(badH)) to reject invalid custom dimensions")
+            case .failure(let error):
+                #expect(error.status == .invalidArgument)
+                #expect(!error.isPoisoned)
+            }
+            #expect(!badBridge.isAttached)
+        }
+
+        // 3. Valid custom 1280x1920 headless engine -> paint -> .avpp v2 save/load -> PNG export.
+        let custom1280x1920 = CanvasPresetChoice.custom(width: 1280, height: 1920)
+        let bridge = try await makeHeadlessBridge(preset: custom1280x1920)
+        defer { bridge.shutdown() }
+
+        let t0 = bridge.pollTelemetry()
+        #expect(t0.canvasWidth == 1280)
+        #expect(t0.canvasHeight == 1920)
+        #expect(
+            CanvasPresetChoice.matchingDimensions(width: t0.canvasWidth, height: t0.canvasHeight)
+                == custom1280x1920
+        )
+
+        let phthaloSlot = Int(AvppPigmentId_PhthaloBlue.rawValue)
+        bridge.setTool(.watercolorRound)
+        bridge.setPigmentIndex(UInt32(phthaloSlot))
+        bridge.setBrushSize(72.0)
+        bridge.setBrushWater(0.74)
+        bridge.setBrushLoad(0.86)
+        await paintWetWatercolorStroke(
+            on: bridge,
+            from: CGPoint(x: 480, y: 960),
+            to: CGPoint(x: 800, y: 960),
+            steps: 14,
+            pressure: 0.85,
+            startTime: 1.0,
+            simFramesAfter: 8
+        )
+
+        let customAvppURL = tempDir.appendingPathComponent("custom_1280x1920.avpp")
+        switch await bridge.saveAvppAsync(path: customAvppURL.path) {
+        case .success:
+            break
+        case .failure(let error):
+            Issue.record("saveAvppAsync custom failed: \(error.userFacingDiagnosticDetail)")
+            return
+        }
+
+        let reloaded = try await makeHeadlessBridge(preset: .preset2K)
+        defer { reloaded.shutdown() }
+        switch await reloaded.loadAvppAsync(path: customAvppURL.path) {
+        case .success:
+            break
+        case .failure(let error):
+            Issue.record("loadAvppAsync custom failed: \(error.userFacingDiagnosticDetail)")
+            return
+        }
+        #expect(reloaded.tickAndRender(dtSec: 1.0 / 60.0))
+
+        let reloadedTelemetry = reloaded.pollTelemetry()
+        #expect(reloadedTelemetry.canvasWidth == 1280)
+        #expect(reloadedTelemetry.canvasHeight == 1920)
+        #expect(
+            CanvasPresetChoice.matchingDimensions(
+                width: reloadedTelemetry.canvasWidth,
+                height: reloadedTelemetry.canvasHeight
+            ) == custom1280x1920
+        )
+        let customSample = sampleCanvasUnbiased(on: reloaded, x: 640, y: 960)
+        #expect(!customSample.recipe.isCleanWater)
+        #expect(customSample.recipe.dominantSlot == phthaloSlot)
+
+        let pngURL = tempDir.appendingPathComponent("custom_1280x1920.png")
+        switch await reloaded.exportImageAsync(path: pngURL.path, format: .png8DisplayP3) {
+        case .success:
+            break
+        case .failure(let error):
+            Issue.record("exportImageAsync custom failed: \(error.userFacingDiagnosticDetail)")
+            return
+        }
+        let pngSource = try #require(CGImageSourceCreateWithURL(pngURL as CFURL, nil))
+        let pngImage = try #require(CGImageSourceCreateImageAtIndex(pngSource, 0, nil))
+        #expect(pngImage.width == 1280)
+        #expect(pngImage.height == 1920)
+
+        // 4. setCanvasPreset and newDocument with valid .custom(2560, 1600) and non-destructive rejection on invalid bounds.
+        #expect(reloaded.setCanvasPreset(.custom(width: 2560, height: 1600)))
+        let switchedTelemetry = reloaded.pollTelemetry()
+        #expect(switchedTelemetry.canvasWidth == 2560)
+        #expect(switchedTelemetry.canvasHeight == 1600)
+
+        for invalid in [
+            CanvasPresetChoice.custom(width: 8192, height: 8192),
+            .custom(width: 256, height: 512),
+            .custom(width: 1000, height: 1000),
+            .custom(width: 2560, height: 1440), // non-multiple of 64
+        ] {
+            #expect(!reloaded.setCanvasPreset(invalid))
+            #expect(reloaded.lastError?.status == .invalidArgument)
+            #expect(!reloaded.isPoisoned)
+            #expect(reloaded.pollTelemetry().canvasWidth == 2560)
+            #expect(reloaded.pollTelemetry().canvasHeight == 1600)
+        }
+
+        #expect(reloaded.newDocument(preset: .custom(width: 1280, height: 1920), support: .hotPress, warmth: 0.40))
+        #expect(reloaded.pollTelemetry().canvasWidth == 1280)
+        #expect(reloaded.pollTelemetry().canvasHeight == 1920)
+        #expect(reloaded.supportKind() == .hotPress)
+
+        #expect(!reloaded.newDocument(preset: .custom(width: 8192, height: 8192), support: .rough, warmth: 0.60))
+        #expect(reloaded.lastError?.status == .invalidArgument)
+        #expect(!reloaded.isPoisoned)
+        #expect(reloaded.pollTelemetry().canvasWidth == 1280)
+        #expect(reloaded.pollTelemetry().canvasHeight == 1920)
+        #expect(reloaded.supportKind() == .hotPress)
+    }
 }

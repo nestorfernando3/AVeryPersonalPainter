@@ -4,6 +4,7 @@
 //! and coarse-grained engine commands per ADR-0001 through ADR-0006 and Issue #13.
 
 #![deny(unsafe_op_in_unsafe_fn)]
+#![cfg_attr(not(test), deny(clippy::unwrap_used))]
 
 use engine_media::MIXING_TRAY_SIZE;
 

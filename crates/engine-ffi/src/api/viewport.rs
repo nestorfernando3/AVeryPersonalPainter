@@ -3,8 +3,9 @@
 use engine_core::{CanvasSizePreset, StudioTheme};
 use engine_gpu::{RenderMode, ViewportTransform};
 
-use crate::convert::{parse_enum, sanitize_f32};
+use crate::convert::{parse_custom_canvas_dims, parse_enum, sanitize_f32};
 use crate::guard::{with_engine_mut, AvppEngine};
+use crate::status::record_engine_error;
 use crate::types::{
     AvppCanvasPreset, AvppRenderMode, AvppSafeInsetsC, AvppStudioTheme, ViewportStateC,
 };
@@ -46,9 +47,44 @@ pub unsafe extern "C" fn engine_set_canvas_preset(engine: *mut AvppEngine, prese
                 "preset",
                 preset,
             ) {
-                eng.inner.set_canvas_preset(parsed);
+                if let Err(err) = eng.inner.set_canvas_preset(parsed) {
+                    record_engine_error("engine_set_canvas_preset", &eng.inner, &err, false);
+                }
             }
         });
+    }
+}
+
+/// Switch canvas dimensions to a validated custom size (`[512, 8192]`, `64 px` multiple, `<= 4096` tiles).
+/// Returns `true` on success; on invalid bounds, preserves the active document and records `InvalidArgument`.
+///
+/// # Safety
+/// `engine` must be a valid pointer to `AvppEngine`.
+#[no_mangle]
+pub unsafe extern "C" fn engine_set_canvas_preset_custom(
+    engine: *mut AvppEngine,
+    width: u32,
+    height: u32,
+) -> bool {
+    // SAFETY: Caller guarantees `engine` is null or a valid live `AvppEngine` pointer.
+    unsafe {
+        with_engine_mut("engine_set_canvas_preset_custom", engine, false, |eng| {
+            let Some((cw, ch)) =
+                parse_custom_canvas_dims("engine_set_canvas_preset_custom", width, height)
+            else {
+                return false;
+            };
+            match eng.inner.set_canvas_preset(CanvasSizePreset::Custom {
+                width: cw,
+                height: ch,
+            }) {
+                Ok(()) => true,
+                Err(err) => {
+                    record_engine_error("engine_set_canvas_preset_custom", &eng.inner, &err, false);
+                    false
+                }
+            }
+        })
     }
 }
 

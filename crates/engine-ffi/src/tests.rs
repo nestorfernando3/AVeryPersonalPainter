@@ -106,6 +106,7 @@ fn c_abi_struct_sizes_alignments_and_offsets() {
     assert_eq!(offset_of!(AvppLayerInfoC, has_paint), 19);
     assert_eq!(offset_of!(AvppLayerInfoC, valid), 20);
     assert_eq!(offset_of!(AvppLayerInfoC, blend_mode), 21);
+    assert_eq!(offset_of!(AvppLayerInfoC, has_mask), 22);
     assert_eq!(offset_of!(AvppLayerInfoC, name), 24);
 
     assert_eq!(size_of::<AvppRecipeC>(), 72);
@@ -2420,4 +2421,162 @@ fn timelapse_export_ffi_reports_starts_mid_history_after_undo_eviction() {
     }
 
     let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn custom_canvas_dims_and_has_mask_ffi_roundtrip() {
+    // SAFETY: Testing documented FFI contracts on valid pointers, null pointers, and a live headless handle.
+    unsafe {
+        // 1. `engine_validate_custom_canvas_dims` snapping & bounds rejection.
+        let mut sw = 0u32;
+        let mut sh = 0u32;
+        assert!(engine_validate_custom_canvas_dims(
+            2500, 1900, &mut sw, &mut sh
+        ));
+        assert_eq!((sw, sh), (2496, 1920));
+        assert_eq!(engine_last_status(), AvppStatus::Ok as u32);
+
+        // Null output pointers are permitted.
+        assert!(engine_validate_custom_canvas_dims(
+            1280,
+            1024,
+            core::ptr::null_mut(),
+            core::ptr::null_mut()
+        ));
+
+        // Zero and >4096-tile budgets fail cleanly with InvalidArgument.
+        assert!(!engine_validate_custom_canvas_dims(
+            0, 1024, &mut sw, &mut sh
+        ));
+        assert_last_error(AvppStatus::InvalidArgument);
+        assert!(!engine_validate_custom_canvas_dims(
+            8192, 4096, &mut sw, &mut sh
+        ));
+        assert_last_error(AvppStatus::InvalidArgument);
+
+        // Misaligned output pointer rejected cleanly.
+        let unaligned_ptr = core::ptr::without_provenance_mut::<u32>(1);
+        assert!(!engine_validate_custom_canvas_dims(
+            1024,
+            1024,
+            unaligned_ptr,
+            &mut sh
+        ));
+        assert_last_error(AvppStatus::InvalidArgument);
+
+        // 2. Null handle checks on custom creation/document/preset entry points.
+        let null_metal =
+            engine_create_metal_custom(core::ptr::null_mut(), 1280, 800, 2.0, 1536, 1024);
+        assert!(null_metal.is_null());
+        assert_last_error(AvppStatus::NullHandle);
+
+        assert!(!engine_new_document_custom(
+            core::ptr::null_mut(),
+            1536,
+            1024,
+            AvppSupportKind::ColdPressCotton as u32,
+            0.35
+        ));
+        assert_last_error(AvppStatus::NullHandle);
+
+        assert!(!engine_set_canvas_preset_custom(
+            core::ptr::null_mut(),
+            1536,
+            1024
+        ));
+        assert_last_error(AvppStatus::NullHandle);
+
+        // 3. `engine_create_headless_custom` rejects invalid dims and succeeds on valid dims.
+        for (bw, bh) in [(100u32, 100u32), (2500, 1920), (8192, 8192)] {
+            assert!(engine_create_headless_custom(bw, bh).is_null());
+            assert_last_error(AvppStatus::InvalidArgument);
+        }
+
+        let eng = engine_create_headless_custom(1536, 1024);
+        assert!(!eng.is_null());
+        assert_eq!(engine_last_status(), AvppStatus::Ok as u32);
+        let t0 = engine_get_telemetry(eng);
+        assert_eq!(t0.canvas_width, 1536);
+        assert_eq!(t0.canvas_height, 1024);
+        assert_eq!(t0.total_tiles, (1536 / 64) * (1024 / 64));
+
+        // 4. `engine_set_canvas_preset_custom` & `engine_new_document_custom` reject invalid
+        // dimensions non-destructively and switch cleanly on valid ones.
+        assert!(!engine_set_canvas_preset_custom(eng, 8192, 4096));
+        assert_last_error(AvppStatus::InvalidArgument);
+        assert_eq!(engine_get_telemetry(eng).canvas_width, 1536);
+
+        assert!(engine_set_canvas_preset_custom(eng, 1920, 1280));
+        let t1 = engine_get_telemetry(eng);
+        assert_eq!(t1.canvas_width, 1920);
+        assert_eq!(t1.canvas_height, 1280);
+
+        assert!(!engine_new_document_custom(
+            eng,
+            1000,
+            1000,
+            AvppSupportKind::HotPressCotton as u32,
+            0.4
+        ));
+        assert_last_error(AvppStatus::InvalidArgument);
+        assert_eq!(engine_get_telemetry(eng).canvas_width, 1920);
+
+        assert!(engine_new_document_custom(
+            eng,
+            1280,
+            896,
+            AvppSupportKind::RoughCotton as u32,
+            0.55
+        ));
+        let t2 = engine_get_telemetry(eng);
+        assert_eq!(t2.canvas_width, 1280);
+        assert_eq!(t2.canvas_height, 896);
+        assert_eq!(
+            engine_get_support_kind(eng),
+            AvppSupportKind::RoughCotton as u32
+        );
+
+        // 5. `has_mask` surfaced accurately through `AvppLayerInfoC`.
+        assert!(!engine_get_layer_info(eng, 0).has_mask);
+        engine_set_tool(eng, AvppToolKind::MaskingFluid as u32);
+        engine_set_brush_size(eng, 64.0);
+        let samples = [
+            StrokeSampleC {
+                x: 400.0,
+                y: 400.0,
+                pressure: 0.9,
+                altitude: 1.2,
+                azimuth: 0.0,
+                barrel_rotation: 0.0,
+                time_sec: 0.01,
+                phase: AvppStrokePhase::Down as u8,
+                pointer_kind: AvppPointerKind::Pen as u8,
+                buttons_mask: 1,
+                _reserved: 0,
+            },
+            StrokeSampleC {
+                x: 560.0,
+                y: 400.0,
+                pressure: 0.9,
+                altitude: 1.2,
+                azimuth: 0.0,
+                barrel_rotation: 0.0,
+                time_sec: 0.02,
+                phase: AvppStrokePhase::Up as u8,
+                pointer_kind: AvppPointerKind::Pen as u8,
+                buttons_mask: 0,
+                _reserved: 0,
+            },
+        ];
+        engine_push_stroke_samples(eng, samples.as_ptr(), samples.len());
+        assert!(engine_get_layer_info(eng, 0).has_mask);
+
+        let name2 = CString::new("Capa 2").unwrap();
+        let idx2 = engine_add_layer(eng, name2.as_ptr());
+        assert_eq!(idx2, 1);
+        assert!(!engine_get_layer_info(eng, 1).has_mask);
+        assert!(engine_get_layer_info(eng, 0).has_mask);
+
+        engine_destroy(eng);
+    }
 }

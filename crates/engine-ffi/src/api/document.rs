@@ -4,7 +4,7 @@ use core::ffi::{c_char, c_void};
 
 use engine_core::{CanvasSizePreset, ExportFormat, SupportKind};
 
-use crate::convert::{parse_enum, read_c_path, sanitize_f32};
+use crate::convert::{parse_custom_canvas_dims, parse_enum, read_c_path, sanitize_f32};
 use crate::guard::{with_engine_mut, with_engine_ref, AvppEngine, AvppEngineBody};
 use crate::status::{record_engine_error, set_last_error, AvppStatus};
 use crate::types::{
@@ -109,13 +109,66 @@ pub unsafe extern "C" fn engine_new_document(
             ) else {
                 return;
             };
-            eng.scratch_samples.clear();
-            eng.inner.new_document(
+            if let Err(err) = eng.inner.new_document(
                 parsed_preset,
                 parsed_support,
                 sanitize_f32(warmth, 0.35).clamp(0.0, 1.0),
-            );
+            ) {
+                record_engine_error("engine_new_document", &eng.inner, &err, false);
+                return;
+            }
+            eng.scratch_samples.clear();
         });
+    }
+}
+
+/// Create a fresh document sheet with validated custom pixel dimensions, paper support, and warmth.
+/// Returns `true` on success; on invalid bounds or GPU error, preserves the active document and
+/// records the failure in `engine_last_status` / `engine_last_error_message`.
+///
+/// # Safety
+/// `engine` must be a valid pointer to `AvppEngine`.
+#[no_mangle]
+pub unsafe extern "C" fn engine_new_document_custom(
+    engine: *mut AvppEngine,
+    width: u32,
+    height: u32,
+    support: u32,
+    warmth: f32,
+) -> bool {
+    // SAFETY: Caller guarantees `engine` is null or a valid live `AvppEngine` pointer.
+    unsafe {
+        with_engine_mut("engine_new_document_custom", engine, false, |eng| {
+            let Some((cw, ch)) =
+                parse_custom_canvas_dims("engine_new_document_custom", width, height)
+            else {
+                return false;
+            };
+            let Some(parsed_support) = parse_enum::<AvppSupportKind, SupportKind>(
+                "engine_new_document_custom",
+                "support",
+                support,
+            ) else {
+                return false;
+            };
+            match eng.inner.new_document(
+                CanvasSizePreset::Custom {
+                    width: cw,
+                    height: ch,
+                },
+                parsed_support,
+                sanitize_f32(warmth, 0.35).clamp(0.0, 1.0),
+            ) {
+                Ok(()) => {
+                    eng.scratch_samples.clear();
+                    true
+                }
+                Err(err) => {
+                    record_engine_error("engine_new_document_custom", &eng.inner, &err, false);
+                    false
+                }
+            }
+        })
     }
 }
 

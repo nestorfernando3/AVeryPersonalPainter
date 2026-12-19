@@ -264,6 +264,13 @@ impl WatercolorEngine {
         archive: AvppArchiveData,
     ) -> Result<(), EngineError> {
         let m = &archive.manifest;
+        if let engine_core::CanvasSizePreset::Custom { width, height } = m.canvas_preset {
+            engine_core::validate_custom_canvas_dimensions(width, height).map_err(|e| {
+                EngineError::Io(format!(
+                    "invalid custom canvas dimensions {width}x{height}: {e}"
+                ))
+            })?;
+        }
 
         // 1. Strictly validate custom `+` pigments (slots 14..=15) without mutating `self`.
         let mut new_custom_pigments: [Option<CustomPigmentEntry>; 2] = [None, None];
@@ -383,6 +390,7 @@ impl WatercolorEngine {
                 let mut has_any_wet = false;
                 let mut has_graphite = false;
                 let mut has_paint = false;
+                let mut has_mask = false;
                 let mut active_wet_tiles: HashSet<u32> = HashSet::new();
                 let mut non_empty_set: HashSet<u32> = HashSet::new();
                 let mut compressed_bytes = 0u64;
@@ -414,7 +422,9 @@ impl WatercolorEngine {
                             has_paint = true;
                             active_wet_tiles.insert(ti);
                         }
-                        SnapshotChannel::Mask => {}
+                        SnapshotChannel::Mask => {
+                            has_mask = true;
+                        }
                     }
                 }
                 if dry_rt_count > MAX_DRY_RT_CAPACITY_TILES {
@@ -529,6 +539,7 @@ impl WatercolorEngine {
                     optical_descriptor,
                     has_graphite,
                     has_paint,
+                    has_mask,
                     has_bank3_wet_or_settled: has_bank3_tiles,
                     compressed_bytes,
                 });

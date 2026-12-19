@@ -792,6 +792,19 @@ fn validate_manifest_with_limit(
             manifest.width, manifest.height, manifest.canvas_preset, preset_w, preset_h
         )));
     }
+    if matches!(
+        manifest.canvas_preset,
+        engine_core::CanvasSizePreset::Custom { .. }
+    ) {
+        engine_core::validate_custom_canvas_dimensions(manifest.width, manifest.height).map_err(
+            |e| {
+                EngineError::Io(format!(
+                    "invalid .avpp custom canvas dimensions {}x{}: {e}",
+                    manifest.width, manifest.height
+                ))
+            },
+        )?;
+    }
     if manifest.layers.is_empty() {
         return Err(EngineError::Io(
             ".avpp manifest must contain at least one layer".to_string(),
@@ -1397,6 +1410,7 @@ mod tests {
                 wet_state: LayerWetState::Dry,
                 has_graphite: false,
                 has_paint: false,
+                has_mask: false,
                 blend_mode: LayerBlendMode::Normal,
             }],
         };

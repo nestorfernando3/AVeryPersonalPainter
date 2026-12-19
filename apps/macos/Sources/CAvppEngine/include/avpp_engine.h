@@ -487,7 +487,8 @@ typedef struct AvppLayerInfoC {
     bool has_paint;
     bool valid;
     uint8_t blend_mode;
-    uint8_t _pad[2];
+    bool has_mask;
+    uint8_t _pad[1];
     uint8_t name[64];
 } AvppLayerInfoC;
 
@@ -777,6 +778,20 @@ void engine_new_document(struct AvppEngine *engine,
                          float warmth);
 
 /**
+ * Create a fresh document sheet with validated custom pixel dimensions, paper support, and warmth.
+ * Returns `true` on success; on invalid bounds or GPU error, preserves the active document and
+ * records the failure in `engine_last_status` / `engine_last_error_message`.
+ *
+ * # Safety
+ * `engine` must be a valid pointer to `AvppEngine`.
+ */
+bool engine_new_document_custom(struct AvppEngine *engine,
+                                uint32_t width,
+                                uint32_t height,
+                                uint32_t support,
+                                float warmth);
+
+/**
  * Save the full physical document as a native `.avpp` archive at `path_utf8`.
  *
  * # Safety
@@ -996,6 +1011,19 @@ bool engine_is_device_lost(const struct AvppEngine *engine);
 uintptr_t engine_last_gpu_error(const struct AvppEngine *engine, char *buf, uintptr_t buf_len);
 
 /**
+ * Validate and snap custom canvas dimensions (`[512, 8192]`, `64 px` multiple, `<= 4096` tiles).
+ * Writes snapped dimensions into `out_snapped_w` and `out_snapped_h` (when non-null) and returns
+ * `true` if valid, or `false` (recording `AvppStatus::InvalidArgument`) if invalid.
+ *
+ * # Safety
+ * If non-null, `out_snapped_w` and `out_snapped_h` must be properly aligned writable `uint32_t` pointers.
+ */
+bool engine_validate_custom_canvas_dims(uint32_t width,
+                                        uint32_t height,
+                                        uint32_t *out_snapped_w,
+                                        uint32_t *out_snapped_h);
+
+/**
  * Create a new engine attached to a `CAMetalLayer` pointer (`*mut c_void`).
  * On macOS, the engine retains a strong Objective-C reference to `metal_layer` until destroyed.
  * Returns null on failure and records the cause in `engine_last_status` / `engine_last_error_message`.
@@ -1010,11 +1038,32 @@ struct AvppEngine *engine_create_metal(void *metal_layer,
                                        uint32_t canvas_preset);
 
 /**
+ * Create a new engine attached to a `CAMetalLayer` pointer with validated custom canvas dimensions
+ * (`width`, `height` in `[512, 8192]`, multiples of `64`, and `<= 4096` tiles).
+ *
+ * # Safety
+ * `metal_layer` must be a valid `CAMetalLayer` pointer (or null, which returns null safely).
+ */
+struct AvppEngine *engine_create_metal_custom(void *metal_layer,
+                                              uint32_t surface_width,
+                                              uint32_t surface_height,
+                                              float scale_factor,
+                                              uint32_t width,
+                                              uint32_t height);
+
+/**
  * Create a new headless GPU engine without a `CAMetalLayer` or window surface (used for
  * automated integration tests, offline validation, and background document processing).
  * Returns null on failure and records the cause in `engine_last_status` / `engine_last_error_message`.
  */
 struct AvppEngine *engine_create_headless(uint32_t canvas_preset);
+
+/**
+ * Create a new headless GPU engine with validated custom canvas dimensions
+ * (`width`, `height` in `[512, 8192]`, multiples of `64`, and `<= 4096` tiles).
+ * Returns null on failure and records `AvppStatus::InvalidArgument` or GPU diagnostics.
+ */
+struct AvppEngine *engine_create_headless_custom(uint32_t width, uint32_t height);
 
 /**
  * Destroy an engine instance previously created by `engine_create_metal` or `engine_create_headless`.
@@ -1303,6 +1352,17 @@ void engine_resize_surface(struct AvppEngine *engine,
  * `engine` must be a valid pointer to `AvppEngine`.
  */
 void engine_set_canvas_preset(struct AvppEngine *engine, uint32_t preset);
+
+/**
+ * Switch canvas dimensions to a validated custom size (`[512, 8192]`, `64 px` multiple, `<= 4096` tiles).
+ * Returns `true` on success; on invalid bounds, preserves the active document and records `InvalidArgument`.
+ *
+ * # Safety
+ * `engine` must be a valid pointer to `AvppEngine`.
+ */
+bool engine_set_canvas_preset_custom(struct AvppEngine *engine,
+                                     uint32_t width,
+                                     uint32_t height);
 
 /**
  * Update camera viewport transform (pan, zoom, rotation, horizontal flip).

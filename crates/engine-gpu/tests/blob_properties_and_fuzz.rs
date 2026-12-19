@@ -397,6 +397,7 @@ fn minimal_valid_manifest_json() -> Vec<u8> {
             wet_state: LayerWetState::Dry,
             has_graphite: false,
             has_paint: true,
+            has_mask: false,
             blend_mode: LayerBlendMode::Normal,
         }],
     };
@@ -761,6 +762,7 @@ fn prop_full_avpp_archive_and_tile_channel_blobs_lossless_roundtrip() {
                 wet_state: wet_states[rng.gen_usize(wet_states.len())],
                 has_graphite: rng.gen_usize(2) == 0,
                 has_paint: rng.gen_usize(2) == 0,
+                has_mask: rng.gen_usize(2) == 0,
                 blend_mode: blend_modes[rng.gen_usize(blend_modes.len())],
             };
 
@@ -1250,6 +1252,7 @@ fn adversarial_mask_tile_payloads_fail_transactionally_without_corrupting_engine
                 wet_state: LayerWetState::Dry,
                 has_graphite: false,
                 has_paint: false,
+                has_mask: false,
                 blend_mode: LayerBlendMode::Normal,
             },
             LayerInfo {
@@ -1261,6 +1264,7 @@ fn adversarial_mask_tile_payloads_fail_transactionally_without_corrupting_engine
                 wet_state: LayerWetState::Dry,
                 has_graphite: false,
                 has_paint: false,
+                has_mask: false,
                 blend_mode: LayerBlendMode::Normal,
             },
         ],

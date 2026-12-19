@@ -466,20 +466,18 @@ impl StrokeUndoRecorder {
                 .is_some_and(|c| c.cursor.saturating_add(total_bytes) <= c.staging.size());
             if !fits_current {
                 active_undo.flush_current_chunk();
-                let alloc_size = total_bytes.max(BEFORE_STAGING_CHUNK_MIN_BYTES);
-                let staging =
-                    self.staging_ring
-                        .acquire(device, alloc_size, "cow_before_tile_chunk");
-                active_undo.current_before_chunk = Some(ActiveStagingChunk {
+            }
+            let alloc_size = total_bytes.max(BEFORE_STAGING_CHUNK_MIN_BYTES);
+            let staging_ring = &mut self.staging_ring;
+            let copy_plan_len = copy_plan.len();
+            let chunk = active_undo.current_before_chunk.get_or_insert_with(|| {
+                let staging = staging_ring.acquire(device, alloc_size, "cow_before_tile_chunk");
+                ActiveStagingChunk {
                     staging,
                     cursor: 0,
-                    entries: Vec::with_capacity(copy_plan.len().max(16)),
-                });
-            }
-            let chunk = active_undo
-                .current_before_chunk
-                .as_mut()
-                .expect("current_before_chunk initialized above");
+                    entries: Vec::with_capacity(copy_plan_len.max(16)),
+                }
+            });
             let base_off = chunk.cursor;
             for (key, ti, ch, rel_off, len) in copy_plan {
                 if let Some((src_buf, src_off, _)) = tiles.locate_channel_buffer(ti, ch) {

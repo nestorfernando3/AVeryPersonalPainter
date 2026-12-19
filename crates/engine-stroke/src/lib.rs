@@ -4,6 +4,8 @@
 //! - `kurbo` Centripetal Catmull-Rom spline reconstruction resampled strictly by arc length
 //! - `BrushTipEmitter` producing GPU-ready deformable 64-byte footprint dabs
 
+#![cfg_attr(not(test), deny(clippy::unwrap_used))]
+
 pub mod emitter;
 pub mod one_euro;
 pub mod smoothing;
@@ -490,10 +492,19 @@ impl StrokePipeline {
 
 #[inline]
 fn sanitize_sample(s: &StrokeSample) -> FilteredControlPoint {
+    const MAX_COORD: f32 = 1_000_000.0;
     FilteredControlPoint {
         pos: Vec2::new(
-            if s.x.is_finite() { s.x } else { 0.0 },
-            if s.y.is_finite() { s.y } else { 0.0 },
+            if s.x.is_finite() {
+                s.x.clamp(-MAX_COORD, MAX_COORD)
+            } else {
+                0.0
+            },
+            if s.y.is_finite() {
+                s.y.clamp(-MAX_COORD, MAX_COORD)
+            } else {
+                0.0
+            },
         ),
         pressure: if s.pressure.is_finite() {
             s.pressure.clamp(0.0, 1.0)
@@ -1817,6 +1828,59 @@ mod tests {
                     assert!(d.pigment_load.is_finite());
                 }
             }
+        }
+    }
+
+    #[test]
+    fn pipeline_sanitizes_nan_inf_and_zero_dt_samples() {
+        let mut pipe = StrokePipeline::new(StrokePipelineConfig::default());
+        let brush = BrushConfig {
+            size_px: f32::NAN,
+            water: f32::INFINITY,
+            load: f32::NEG_INFINITY,
+            ..BrushConfig::default()
+        };
+        let samples = [
+            mk_sample(
+                f32::NAN,
+                f32::INFINITY,
+                f32::NAN,
+                f32::NEG_INFINITY,
+                f32::NAN,
+                f64::NAN,
+                StrokePhase::Down,
+                PointerKind::Pen,
+            ),
+            mk_sample(
+                25.0,
+                30.0,
+                f32::INFINITY,
+                0.5,
+                0.2,
+                0.0,
+                StrokePhase::Move,
+                PointerKind::Pen,
+            ),
+            mk_sample(
+                60.0,
+                55.0,
+                0.5,
+                0.5,
+                0.3,
+                0.0,
+                StrokePhase::Up,
+                PointerKind::Pen,
+            ),
+        ];
+        let mut dabs = Vec::new();
+        pipe.process_samples(&samples, &brush, &mut dabs);
+        assert!(!dabs.is_empty());
+        for d in &dabs {
+            assert!(d.pos[0].is_finite() && d.pos[1].is_finite());
+            assert!(d.vel[0].is_finite() && d.vel[1].is_finite());
+            assert!(d.radius_major.is_finite() && d.radius_minor.is_finite());
+            assert!(d.angle_rad.is_finite() && d.pressure.is_finite());
+            assert!(d.water_amount.is_finite() && d.pigment_load.is_finite());
         }
     }
 }
