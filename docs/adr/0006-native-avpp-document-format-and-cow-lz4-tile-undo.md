@@ -19,3 +19,11 @@ Para preservar fielmente el estado físico completo de una obra de **AVeryPerson
 - **Seguridad contra corrupción y recuperación**: todo guardado escribe a un archivo temporal y ejecuta reemplazo atómico (`replaceItemAt`), complementado con autoguardado de respaldo gestionado por `NSDocument`.
 - **Coherencia con el motor de *tiles* ([ADR-0005](./0005-sparse-storage-tile-pools-hybrid-fluid-and-medium-module-contract.md))**: la misma unidad de *tile* `64×64` comprimida con LZ4 sirve para paginación LRU de capas inactivas, deltas CoW de deshacer/rehacer y serialización en `.avpp`, eliminando traducciones intermedias de formato.
 - **Exportación separada de la persistencia**: la interoperabilidad externa en v1 se resuelve mediante exportación a PNG (8/16-bit) y JPEG con el grano del **soporte** compuesto en Display P3 (ICC embebido) u opción perceptual OKLCh → sRGB; `.ora` y PSD permanecen fuera del alcance de v1.
+
+## Estado actual
+
+*Última revisión: 2026-12-19 (`.avpp` esquema v2, `Custom(w, h)` y campaña `cargo-fuzz` en Kaggle).*
+
+- **Esquema `.avpp` v2 (`AVPP_SCHEMA_VERSION = 2`):** incluye el canal de reserva `tiles_mask.lz4` y el indicador `has_mask` en `LayerInfo` ([ADR-0009](./0009-masking-fluid-reserve-channel.md)), migración automática v1→v2 en carga transaccional, soporte de formatos `Custom(w, h)` (`512..=8192` px, múltiplos de `64 px`, `≤ 4096` *tiles*), bandeja de mezcla cerámica `672×672` y miniatura Quick Look (`AvppThumbnail.appex`).
+- **Endurecimiento y *fuzzing*:** carga 100 % transaccional con descompresión LZ4 acotada (`ArchiveBudgets`), cero `.unwrap()` en producción y **`828.795` ejecuciones** de `cargo-fuzz` (`load_avpp`, `decode_tile_blob`, `decode_tray_blob`) con `0` fallos.
+- **Exportaciones externas ampliadas:** además de PNG/JPEG Display P3/sRGB, se incorporaron exportación por capas OpenRaster (`.ora` en $O(N)$, [ADR-0008](./0008-layered-openraster-export-in-context-layer-filters.md)) y *time-lapse* `.mov` H.264 reproducido desde el historial CoW, manteniendo `.avpp` v2 como formato nativo físico sin pérdida.

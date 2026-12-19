@@ -552,403 +552,419 @@ struct AVeryPersonalPainterApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1440, height: 900)
         .commands {
-            // MARK: AVeryPersonalPainter (App Menu)
-            CommandGroup(replacing: .appInfo) {
-                Button(StudioL10n.string("Acerca de AVeryPersonalPainter")) {
-                    appDelegate.openAboutWindow()
+            AppAndEditingCommands(model: model, appDelegate: appDelegate)
+            StudioToolsAndHelpCommands(model: model)
+        }
+    }
+}
+
+fileprivate struct AppAndEditingCommands: Commands {
+    let model: StudioModel
+    let appDelegate: StudioAppDelegate
+
+    var body: some Commands {
+        // MARK: AVeryPersonalPainter (App Menu)
+        CommandGroup(replacing: .appInfo) {
+            Button(StudioL10n.string("Acerca de AVeryPersonalPainter")) {
+                appDelegate.openAboutWindow()
+            }
+        }
+
+        CommandGroup(replacing: .appSettings) {
+            Button(ShortcutsCatalog.entry(for: .preferences).menuTitle) {
+                model.openPreferences()
+            }
+            .studioKeyboardShortcut(.preferences)
+        }
+
+        // MARK: Archivo
+        CommandGroup(replacing: .newItem) {
+            Button(ShortcutsCatalog.entry(for: .newDocument).menuTitle) {
+                model.isNewDocumentSheetOpen = true
+            }
+            .studioKeyboardShortcut(.newDocument)
+
+            Button(ShortcutsCatalog.entry(for: .openDocument).menuTitle) {
+                StudioFilePanels.openAvppDocument(model: model)
+            }
+            .studioKeyboardShortcut(.openDocument)
+
+            Menu(StudioL10n.string("Abrir reciente")) {
+                if model.recentDocumentURLs.isEmpty {
+                    Button(StudioL10n.string("Sin obras recientes")) {}
+                        .disabled(true)
+                } else {
+                    ForEach(model.recentDocumentURLs, id: \.self) { url in
+                        Button(url.deletingPathExtension().lastPathComponent) {
+                            StudioFilePanels.openRecentDocument(url: url, model: model)
+                        }
+                    }
+                    Divider()
+                    Button(StudioL10n.string("Limpiar recientes")) {
+                        model.clearRecentDocuments()
+                    }
                 }
             }
+        }
 
-            CommandGroup(replacing: .appSettings) {
-                Button(ShortcutsCatalog.entry(for: .preferences).menuTitle) {
-                    model.openPreferences()
-                }
-                .studioKeyboardShortcut(.preferences)
+        CommandGroup(replacing: .saveItem) {
+            Button(ShortcutsCatalog.entry(for: .saveDocument).menuTitle) {
+                StudioFilePanels.saveAvppDocument(model: model, forceSaveAs: false)
             }
+            .studioKeyboardShortcut(.saveDocument)
 
-            // MARK: Archivo
-            CommandGroup(replacing: .newItem) {
-                Button(ShortcutsCatalog.entry(for: .newDocument).menuTitle) {
-                    model.isNewDocumentSheetOpen = true
-                }
-                .studioKeyboardShortcut(.newDocument)
+            Button(ShortcutsCatalog.entry(for: .saveDocumentAs).menuTitle) {
+                StudioFilePanels.saveAvppDocument(model: model, forceSaveAs: true)
+            }
+            .studioKeyboardShortcut(.saveDocumentAs)
 
-                Button(ShortcutsCatalog.entry(for: .openDocument).menuTitle) {
-                    StudioFilePanels.openAvppDocument(model: model)
-                }
-                .studioKeyboardShortcut(.openDocument)
+            Button(StudioL10n.string("Volver a lo guardado")) {
+                StudioFilePanels.revertToSavedDocument(model: model)
+            }
+            .disabled(model.currentDocumentURL == nil || !model.hasUnsavedChanges)
 
-                Menu(StudioL10n.string("Abrir reciente")) {
-                    if model.recentDocumentURLs.isEmpty {
-                        Button(StudioL10n.string("Sin obras recientes")) {}
-                            .disabled(true)
+            Divider()
+
+            Button(ShortcutsCatalog.entry(for: .exportImage).menuTitle) {
+                model.isExportImageSheetOpen = true
+            }
+            .studioKeyboardShortcut(.exportImage)
+
+            Divider()
+
+            Button(ShortcutsCatalog.entry(for: .closeWindow).menuTitle) {
+                appDelegate.performCloseActiveWindow()
+            }
+            .studioKeyboardShortcut(.closeWindow)
+        }
+
+        CommandGroup(replacing: .printItem) {}
+
+        // MARK: Edición
+        CommandGroup(replacing: .undoRedo) {
+            Button(ShortcutsCatalog.entry(for: .undo).menuTitle) {
+                if let textView = NSApplication.shared.keyWindow?.firstResponder as? NSText {
+                    if let um = textView.undoManager, um.canUndo {
+                        um.undo()
                     } else {
-                        ForEach(model.recentDocumentURLs, id: \.self) { url in
-                            Button(url.deletingPathExtension().lastPathComponent) {
-                                StudioFilePanels.openRecentDocument(url: url, model: model)
-                            }
-                        }
-                        Divider()
-                        Button(StudioL10n.string("Limpiar recientes")) {
-                            model.clearRecentDocuments()
-                        }
+                        NSApplication.shared.sendAction(Selector(("undo:")), to: nil, from: nil)
                     }
+                } else {
+                    model.undo()
                 }
             }
+            .studioKeyboardShortcut(.undo)
+            .disabled(!model.canUndo && !model.isEditingTextField)
 
-            CommandGroup(replacing: .saveItem) {
-                Button(ShortcutsCatalog.entry(for: .saveDocument).menuTitle) {
-                    StudioFilePanels.saveAvppDocument(model: model, forceSaveAs: false)
-                }
-                .studioKeyboardShortcut(.saveDocument)
-
-                Button(ShortcutsCatalog.entry(for: .saveDocumentAs).menuTitle) {
-                    StudioFilePanels.saveAvppDocument(model: model, forceSaveAs: true)
-                }
-                .studioKeyboardShortcut(.saveDocumentAs)
-
-                Button(StudioL10n.string("Volver a lo guardado")) {
-                    StudioFilePanels.revertToSavedDocument(model: model)
-                }
-                .disabled(model.currentDocumentURL == nil || !model.hasUnsavedChanges)
-
-                Divider()
-
-                Button(ShortcutsCatalog.entry(for: .exportImage).menuTitle) {
-                    model.isExportImageSheetOpen = true
-                }
-                .studioKeyboardShortcut(.exportImage)
-
-                Divider()
-
-                Button(ShortcutsCatalog.entry(for: .closeWindow).menuTitle) {
-                    appDelegate.performCloseActiveWindow()
-                }
-                .studioKeyboardShortcut(.closeWindow)
-            }
-
-            CommandGroup(replacing: .printItem) {}
-
-            // MARK: Edición
-            CommandGroup(replacing: .undoRedo) {
-                Button(ShortcutsCatalog.entry(for: .undo).menuTitle) {
-                    if let textView = NSApplication.shared.keyWindow?.firstResponder as? NSText {
-                        if let um = textView.undoManager, um.canUndo {
-                            um.undo()
-                        } else {
-                            NSApplication.shared.sendAction(Selector(("undo:")), to: nil, from: nil)
-                        }
+            Button(ShortcutsCatalog.entry(for: .redo).menuTitle) {
+                if let textView = NSApplication.shared.keyWindow?.firstResponder as? NSText {
+                    if let um = textView.undoManager, um.canRedo {
+                        um.redo()
                     } else {
-                        model.undo()
+                        NSApplication.shared.sendAction(Selector(("redo:")), to: nil, from: nil)
                     }
-                }
-                .studioKeyboardShortcut(.undo)
-                .disabled(!model.canUndo && !model.isEditingTextField)
-
-                Button(ShortcutsCatalog.entry(for: .redo).menuTitle) {
-                    if let textView = NSApplication.shared.keyWindow?.firstResponder as? NSText {
-                        if let um = textView.undoManager, um.canRedo {
-                            um.redo()
-                        } else {
-                            NSApplication.shared.sendAction(Selector(("redo:")), to: nil, from: nil)
-                        }
-                    } else {
-                        model.redo()
-                    }
-                }
-                .studioKeyboardShortcut(.redo)
-                .disabled(!model.canRedo && !model.isEditingTextField)
-            }
-
-            CommandGroup(after: .undoRedo) {
-                Divider()
-
-                Button(StudioL10n.string("Limpiar capa activa")) {
-                    model.clearCanvas()
+                } else {
+                    model.redo()
                 }
             }
+            .studioKeyboardShortcut(.redo)
+            .disabled(!model.canRedo && !model.isEditingTextField)
+        }
 
-            // MARK: Visualización (Native macOS View Menu — Zero Duplicate "Vista")
-            CommandGroup(after: .toolbar) {
-                Button(ShortcutsCatalog.entry(for: .zoomIn).menuTitle) {
-                    model.zoomIn()
+        CommandGroup(after: .undoRedo) {
+            Divider()
+
+            Button(StudioL10n.string("Limpiar capa activa")) {
+                model.clearCanvas()
+            }
+        }
+
+        // MARK: Visualización (Native macOS View Menu — Zero Duplicate "Vista")
+        CommandGroup(after: .toolbar) {
+            Button(ShortcutsCatalog.entry(for: .zoomIn).menuTitle) {
+                model.zoomIn()
+            }
+            .studioKeyboardShortcut(.zoomIn)
+
+            Button(ShortcutsCatalog.entry(for: .zoomOut).menuTitle) {
+                model.zoomOut()
+            }
+            .studioKeyboardShortcut(.zoomOut)
+
+            Button(ShortcutsCatalog.entry(for: .fitToWindow).menuTitle) {
+                model.resetCamera()
+            }
+            .studioKeyboardShortcut(.fitToWindow)
+
+            Button(ShortcutsCatalog.entry(for: .actualSize).menuTitle) {
+                model.zoomToActualSize()
+            }
+            .studioKeyboardShortcut(.actualSize)
+
+            Divider()
+
+            Button(ShortcutsCatalog.entry(for: .rotateLeft15).menuTitle) {
+                model.rotateBy(degrees: -15.0)
+            }
+            .studioKeyboardShortcut(.rotateLeft15)
+
+            Button(ShortcutsCatalog.entry(for: .rotateRight15).menuTitle) {
+                model.rotateBy(degrees: 15.0)
+            }
+            .studioKeyboardShortcut(.rotateRight15)
+
+            Button(ShortcutsCatalog.entry(for: .resetRotation).menuTitle) {
+                model.resetRotation()
+            }
+            .studioKeyboardShortcut(.resetRotation)
+
+            Button(ShortcutsCatalog.entry(for: .toggleFlipX).menuTitle) {
+                model.toggleFlipX()
+            }
+            .studioKeyboardShortcut(.toggleFlipX)
+
+            Divider()
+
+            Menu(StudioL10n.string("Tema del estudio")) {
+                ForEach(StudioThemeChoice.allCases) { theme in
+                    ThemeMenuToggle(theme: theme, model: model)
                 }
-                .studioKeyboardShortcut(.zoomIn)
+            }
 
-                Button(ShortcutsCatalog.entry(for: .zoomOut).menuTitle) {
-                    model.zoomOut()
-                }
-                .studioKeyboardShortcut(.zoomOut)
-
-                Button(ShortcutsCatalog.entry(for: .fitToWindow).menuTitle) {
-                    model.resetCamera()
-                }
-                .studioKeyboardShortcut(.fitToWindow)
-
-                Button(ShortcutsCatalog.entry(for: .actualSize).menuTitle) {
-                    model.zoomToActualSize()
-                }
-                .studioKeyboardShortcut(.actualSize)
-
-                Divider()
-
-                Button(ShortcutsCatalog.entry(for: .rotateLeft15).menuTitle) {
-                    model.rotateBy(degrees: -15.0)
-                }
-                .studioKeyboardShortcut(.rotateLeft15)
-
-                Button(ShortcutsCatalog.entry(for: .rotateRight15).menuTitle) {
-                    model.rotateBy(degrees: 15.0)
-                }
-                .studioKeyboardShortcut(.rotateRight15)
-
-                Button(ShortcutsCatalog.entry(for: .resetRotation).menuTitle) {
-                    model.resetRotation()
-                }
-                .studioKeyboardShortcut(.resetRotation)
-
-                Button(ShortcutsCatalog.entry(for: .toggleFlipX).menuTitle) {
-                    model.toggleFlipX()
-                }
-                .studioKeyboardShortcut(.toggleFlipX)
-
-                Divider()
-
-                Menu(StudioL10n.string("Tema del estudio")) {
-                    ForEach(StudioThemeChoice.allCases) { theme in
-                        ThemeMenuToggle(theme: theme, model: model)
-                    }
-                }
-
-                Menu(StudioL10n.string("Disposición del estudio")) {
-                    Toggle(StudioL10n.string("Diestro (útiles izq. · estudio der.)"), isOn: Binding(
-                        get: { model.handedness == .rightHanded },
-                        set: { if $0 { model.handedness = .rightHanded } }
-                    ))
-                    Toggle(StudioL10n.string("Zurdo (estudio izq. · útiles der.)"), isOn: Binding(
-                        get: { model.handedness == .leftHanded },
-                        set: { if $0 { model.handedness = .leftHanded } }
-                    ))
-                }
-
-                Toggle(StudioL10n.string("Mapa de humedad"), isOn: Binding(
-                    get: { model.renderMoistureMap },
-                    set: { model.renderMoistureMap = $0 }
+            Menu(StudioL10n.string("Disposición del estudio")) {
+                Toggle(StudioL10n.string("Diestro (útiles izq. · estudio der.)"), isOn: Binding(
+                    get: { model.handedness == .rightHanded },
+                    set: { if $0 { model.handedness = .rightHanded } }
                 ))
-
-                Divider()
-
-                Button(ShortcutsCatalog.entry(for: .referenceImagePanel).menuTitle) {
-                    model.openReferencePanel()
-                }
-                .studioKeyboardShortcut(.referenceImagePanel)
-
-                Toggle(ShortcutsCatalog.entry(for: .toggleFocusMode).menuTitle, isOn: Binding(
-                    get: { model.isFocusMode },
-                    set: { _ in model.toggleFocusMode() }
-                ))
-                .studioKeyboardShortcut(.toggleFocusMode)
-
-                Toggle(StudioL10n.string("HUD de telemetría"), isOn: Binding(
-                    get: { model.showTelemetryHUD },
-                    set: { model.showTelemetryHUD = $0 }
+                Toggle(StudioL10n.string("Zurdo (estudio izq. · útiles der.)"), isOn: Binding(
+                    get: { model.handedness == .leftHanded },
+                    set: { if $0 { model.handedness = .leftHanded } }
                 ))
             }
 
-            // MARK: Capas
-            CommandMenu(StudioL10n.string("Capas")) {
-                Button(ShortcutsCatalog.entry(for: .newLayer).menuTitle) {
-                    model.addLayer()
+            Toggle(StudioL10n.string("Mapa de humedad"), isOn: Binding(
+                get: { model.renderMoistureMap },
+                set: { model.renderMoistureMap = $0 }
+            ))
+
+            Divider()
+
+            Button(ShortcutsCatalog.entry(for: .referenceImagePanel).menuTitle) {
+                model.openReferencePanel()
+            }
+            .studioKeyboardShortcut(.referenceImagePanel)
+
+            Toggle(ShortcutsCatalog.entry(for: .toggleFocusMode).menuTitle, isOn: Binding(
+                get: { model.isFocusMode },
+                set: { _ in model.toggleFocusMode() }
+            ))
+            .studioKeyboardShortcut(.toggleFocusMode)
+
+            Toggle(StudioL10n.string("HUD de telemetría"), isOn: Binding(
+                get: { model.showTelemetryHUD },
+                set: { model.showTelemetryHUD = $0 }
+            ))
+        }
+    }
+}
+
+fileprivate struct StudioToolsAndHelpCommands: Commands {
+    let model: StudioModel
+
+    var body: some Commands {
+        // MARK: Capas
+        CommandMenu(StudioL10n.string("Capas")) {
+            Button(ShortcutsCatalog.entry(for: .newLayer).menuTitle) {
+                model.addLayer()
+            }
+            .studioKeyboardShortcut(.newLayer)
+
+            Button(ShortcutsCatalog.entry(for: .duplicateLayer).menuTitle) {
+                model.duplicateActiveLayer()
+            }
+            .studioKeyboardShortcut(.duplicateLayer)
+            .disabled(model.layers.isEmpty)
+
+            Button(StudioL10n.string("Eliminar capa activa")) {
+                model.deleteActiveLayer()
+            }
+            .disabled(model.layers.count <= 1)
+
+            Button(ShortcutsCatalog.entry(for: .mergeLayerDown).menuTitle) {
+                model.mergeActiveLayerDown()
+            }
+            .studioKeyboardShortcut(.mergeLayerDown)
+            .disabled(model.activeLayerIndex <= 0)
+
+            Divider()
+
+            Button(StudioL10n.string("Subir capa")) {
+                model.moveActiveLayer(delta: 1)
+            }
+            .disabled(model.activeLayerIndex >= model.layers.count - 1)
+
+            Button(StudioL10n.string("Bajar capa")) {
+                model.moveActiveLayer(delta: -1)
+            }
+            .disabled(model.activeLayerIndex <= 0)
+
+            Divider()
+
+            Button(model.activeLayer?.visible == false ? StudioL10n.string("Mostrar capa activa") : StudioL10n.string("Ocultar capa activa")) {
+                model.toggleActiveLayerVisibility()
+            }
+            .disabled(model.activeLayer == nil)
+
+            Button(model.activeLayer?.locked == true ? StudioL10n.string("Desbloquear capa activa") : StudioL10n.string("Bloquear capa activa")) {
+                model.toggleActiveLayerLock()
+            }
+            .disabled(model.activeLayer == nil)
+
+            Divider()
+
+            Button(ShortcutsCatalog.entry(for: .dryInstantly).menuTitle) {
+                model.dryInstantly()
+            }
+            .studioKeyboardShortcut(.dryInstantly)
+
+            Button(StudioL10n.string("Humedecer toda la capa")) {
+                model.wetEntireSupport()
+            }
+        }
+
+        // MARK: Útiles (20 Curated Physical Studio Instruments)
+        CommandMenu(StudioL10n.string("Útiles")) {
+            Button(ShortcutsCatalog.entry(for: .toggleBrushGallery).menuTitle) {
+                model.toggleBrushGallery()
+            }
+
+            Button(StudioL10n.string("Dinámica del útil…")) {
+                if model.isFocusMode {
+                    model.isFocusMode = false
                 }
-                .studioKeyboardShortcut(.newLayer)
+                model.isBrushDynamicsPopoverOpen = true
+            }
 
-                Button(ShortcutsCatalog.entry(for: .duplicateLayer).menuTitle) {
-                    model.duplicateActiveLayer()
-                }
-                .studioKeyboardShortcut(.duplicateLayer)
-                .disabled(model.layers.isEmpty)
+            Divider()
 
-                Button(StudioL10n.string("Eliminar capa activa")) {
-                    model.deleteActiveLayer()
-                }
-                .disabled(model.layers.count <= 1)
-
-                Button(ShortcutsCatalog.entry(for: .mergeLayerDown).menuTitle) {
-                    model.mergeActiveLayerDown()
-                }
-                .studioKeyboardShortcut(.mergeLayerDown)
-                .disabled(model.activeLayerIndex <= 0)
-
-                Divider()
-
-                Button(StudioL10n.string("Subir capa")) {
-                    model.moveActiveLayer(delta: 1)
-                }
-                .disabled(model.activeLayerIndex >= model.layers.count - 1)
-
-                Button(StudioL10n.string("Bajar capa")) {
-                    model.moveActiveLayer(delta: -1)
-                }
-                .disabled(model.activeLayerIndex <= 0)
-
-                Divider()
-
-                Button(model.activeLayer?.visible == false ? StudioL10n.string("Mostrar capa activa") : StudioL10n.string("Ocultar capa activa")) {
-                    model.toggleActiveLayerVisibility()
-                }
-                .disabled(model.activeLayer == nil)
-
-                Button(model.activeLayer?.locked == true ? StudioL10n.string("Desbloquear capa activa") : StudioL10n.string("Bloquear capa activa")) {
-                    model.toggleActiveLayerLock()
-                }
-                .disabled(model.activeLayer == nil)
-
-                Divider()
-
-                Button(ShortcutsCatalog.entry(for: .dryInstantly).menuTitle) {
-                    model.dryInstantly()
-                }
-                .studioKeyboardShortcut(.dryInstantly)
-
-                Button(StudioL10n.string("Humedecer toda la capa")) {
-                    model.wetEntireSupport()
+            Menu(StudioL10n.string("Acuarela · \(ToolChoice.watercolorTools.count)")) {
+                ForEach(ToolChoice.watercolorTools) { tool in
+                    ToolMenuToggle(tool: tool, model: model)
                 }
             }
 
-            // MARK: Útiles (20 Curated Physical Studio Instruments)
-            CommandMenu(StudioL10n.string("Útiles")) {
-                Button(ShortcutsCatalog.entry(for: .toggleBrushGallery).menuTitle) {
-                    model.toggleBrushGallery()
-                }
-
-                Button(StudioL10n.string("Dinámica del útil…")) {
-                    if model.isFocusMode {
-                        model.isFocusMode = false
-                    }
-                    model.isBrushDynamicsPopoverOpen = true
-                }
-
-                Divider()
-
-                Menu(StudioL10n.string("Acuarela · \(ToolChoice.watercolorTools.count)")) {
-                    ForEach(ToolChoice.watercolorTools) { tool in
-                        ToolMenuToggle(tool: tool, model: model)
-                    }
-                }
-
-                Menu(StudioL10n.string("Gouache y Tinta · \(ToolChoice.gouacheInkTools.count)")) {
-                    ForEach(ToolChoice.gouacheInkTools) { tool in
-                        ToolMenuToggle(tool: tool, model: model)
-                    }
-                }
-
-                Menu(StudioL10n.string("Grafito y Secos · \(ToolChoice.dryMediaTools.count)")) {
-                    ForEach(ToolChoice.dryMediaTools) { tool in
-                        ToolMenuToggle(tool: tool, model: model)
-                    }
-                }
-
-                Menu(StudioL10n.string("Reserva · \(ToolChoice.maskingTools.count)")) {
-                    ForEach(ToolChoice.maskingTools) { tool in
-                        ToolMenuToggle(tool: tool, model: model)
-                    }
-                }
-
-                Divider()
-
-                Button(ShortcutsCatalog.entry(for: .increaseBrushSize).menuTitle) {
-                    model.adjustBrushSize(byMultiplier: 1.15)
-                }
-
-                Button(ShortcutsCatalog.entry(for: .decreaseBrushSize).menuTitle) {
-                    model.adjustBrushSize(byMultiplier: 1.0 / 1.15)
-                }
-
-                Button(ShortcutsCatalog.entry(for: .sampleCanvasPhysical).menuTitle) {
-                    model.requestPhysicalCanvasSample()
-                }
-                .studioKeyboardShortcut(.sampleCanvasPhysical)
-
-                Divider()
-
-                Menu(StudioL10n.string("Estabilización")) {
-                    Toggle(StudioL10n.string("Directo 1€"), isOn: Binding(
-                        get: { model.stabilization == .directOneEuro },
-                        set: { if $0 { model.stabilization = .directOneEuro } }
-                    ))
-                    Toggle(StudioL10n.string("Suave circular"), isOn: Binding(
-                        get: { model.stabilization == .smoothCircular },
-                        set: { if $0 { model.stabilization = .smoothCircular } }
-                    ))
+            Menu(StudioL10n.string("Gouache y Tinta · \(ToolChoice.gouacheInkTools.count)")) {
+                ForEach(ToolChoice.gouacheInkTools) { tool in
+                    ToolMenuToggle(tool: tool, model: model)
                 }
             }
 
-            // MARK: Paleta
-            CommandMenu(StudioL10n.string("Paleta")) {
-                Button(model.isPaletteUnfolded ? StudioL10n.string("Plegar paleta (P)") : StudioL10n.string("Desplegar paleta (P)")) {
-                    model.togglePalette()
+            Menu(StudioL10n.string("Grafito y Secos · \(ToolChoice.dryMediaTools.count)")) {
+                ForEach(ToolChoice.dryMediaTools) { tool in
+                    ToolMenuToggle(tool: tool, model: model)
                 }
+            }
 
-                Toggle(StudioL10n.string("Fijar paleta"), isOn: Binding(
-                    get: { model.isPalettePinned },
-                    set: { model.isPalettePinned = $0 }
+            Menu(StudioL10n.string("Reserva · \(ToolChoice.maskingTools.count)")) {
+                ForEach(ToolChoice.maskingTools) { tool in
+                    ToolMenuToggle(tool: tool, model: model)
+                }
+            }
+
+            Divider()
+
+            Button(ShortcutsCatalog.entry(for: .increaseBrushSize).menuTitle) {
+                model.adjustBrushSize(byMultiplier: 1.15)
+            }
+
+            Button(ShortcutsCatalog.entry(for: .decreaseBrushSize).menuTitle) {
+                model.adjustBrushSize(byMultiplier: 1.0 / 1.15)
+            }
+
+            Button(ShortcutsCatalog.entry(for: .sampleCanvasPhysical).menuTitle) {
+                model.requestPhysicalCanvasSample()
+            }
+            .studioKeyboardShortcut(.sampleCanvasPhysical)
+
+            Divider()
+
+            Menu(StudioL10n.string("Estabilización")) {
+                Toggle(StudioL10n.string("Directo 1€"), isOn: Binding(
+                    get: { model.stabilization == .directOneEuro },
+                    set: { if $0 { model.stabilization = .directOneEuro } }
                 ))
-
-                Menu(StudioL10n.string("Estuche de pigmentos")) {
-                    ForEach(PigmentSetChoice.allCases) { set in
-                        PigmentSetMenuToggle(pigmentSet: set, model: model)
-                    }
-                }
-
-                Divider()
-
-                Button(ShortcutsCatalog.entry(for: .rinseBrush).menuTitle) {
-                    model.rinseBrush()
-                }
-
-                Divider()
-
-                Menu(StudioL10n.string("Modo de mesa de mezcla")) {
-                    ForEach(MixingTrayModeChoice.allCases) { mode in
-                        MixingTrayModeMenuToggle(mode: mode, model: model)
-                    }
-                }
-
-                Button(StudioL10n.string("Limpiar mesa de mezcla")) {
-                    model.clearMixingTray()
-                }
-            }
-
-            // MARK: Soporte
-            CommandMenu(StudioL10n.string("Soporte")) {
-                Menu(StudioL10n.string("Papel de algodón")) {
-                    ForEach(SupportKindChoice.allCases) { kind in
-                        SupportMenuToggle(kind: kind, model: model)
-                    }
-                }
-
-                Divider()
-
-                Toggle(StudioL10n.string("Pausar secado"), isOn: Binding(
-                    get: { model.dryingPaused },
-                    set: { model.dryingPaused = $0 }
+                Toggle(StudioL10n.string("Suave circular"), isOn: Binding(
+                    get: { model.stabilization == .smoothCircular },
+                    set: { if $0 { model.stabilization = .smoothCircular } }
                 ))
+            }
+        }
 
-                Button(StudioL10n.string("Restablecer inclinación 0°")) {
-                    model.resetGravity()
+        // MARK: Paleta
+        CommandMenu(StudioL10n.string("Paleta")) {
+            Button(model.isPaletteUnfolded ? StudioL10n.string("Plegar paleta (P)") : StudioL10n.string("Desplegar paleta (P)")) {
+                model.togglePalette()
+            }
+
+            Toggle(StudioL10n.string("Fijar paleta"), isOn: Binding(
+                get: { model.isPalettePinned },
+                set: { model.isPalettePinned = $0 }
+            ))
+
+            Menu(StudioL10n.string("Estuche de pigmentos")) {
+                ForEach(PigmentSetChoice.allCases) { set in
+                    PigmentSetMenuToggle(pigmentSet: set, model: model)
                 }
             }
 
-            // MARK: Ayuda
-            CommandGroup(replacing: .help) {
-                Button(ShortcutsCatalog.entry(for: .shortcutsGuide).menuTitle) {
-                    model.isShortcutsGuideOpen = true
-                }
-                .studioKeyboardShortcut(.shortcutsGuide)
+            Divider()
 
-                Button(StudioL10n.string("Bienvenida al estudio")) {
-                    model.showWelcome()
+            Button(ShortcutsCatalog.entry(for: .rinseBrush).menuTitle) {
+                model.rinseBrush()
+            }
+
+            Divider()
+
+            Menu(StudioL10n.string("Modo de mesa de mezcla")) {
+                ForEach(MixingTrayModeChoice.allCases) { mode in
+                    MixingTrayModeMenuToggle(mode: mode, model: model)
                 }
+            }
+
+            Button(StudioL10n.string("Limpiar mesa de mezcla")) {
+                model.clearMixingTray()
+            }
+        }
+
+        // MARK: Soporte
+        CommandMenu(StudioL10n.string("Soporte")) {
+            Menu(StudioL10n.string("Papel de algodón")) {
+                ForEach(SupportKindChoice.allCases) { kind in
+                    SupportMenuToggle(kind: kind, model: model)
+                }
+            }
+
+            Divider()
+
+            Toggle(StudioL10n.string("Pausar secado"), isOn: Binding(
+                get: { model.dryingPaused },
+                set: { model.dryingPaused = $0 }
+            ))
+
+            Button(StudioL10n.string("Restablecer inclinación 0°")) {
+                model.resetGravity()
+            }
+        }
+
+        // MARK: Ayuda
+        CommandGroup(replacing: .help) {
+            Button(ShortcutsCatalog.entry(for: .shortcutsGuide).menuTitle) {
+                model.isShortcutsGuideOpen = true
+            }
+            .studioKeyboardShortcut(.shortcutsGuide)
+
+            Button(StudioL10n.string("Bienvenida al estudio")) {
+                model.showWelcome()
             }
         }
     }

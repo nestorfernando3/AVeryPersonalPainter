@@ -19,6 +19,7 @@ Su motor portátil combina un modelo sustractivo espectral **Kubelka-Munk de 2 c
   - **Acuarela (10):** Pincel Redondo, Mopa / Aguada, Pincel Plano, Delineador, Lengua de Gato, Abanico, Cerda Seca, Salpicadura, Pincel de Agua y Esponja Porosa.
   - **Gouache y Tinta (3):** Gouache Cubriente, Sumi-e Caligráfico y Pluma de Tinta.
   - **Grafito y Secos (5):** Lápiz 2H, Lápiz 2B, Lápiz 6B, Carboncillo Sauce y Borrador Moldeable (actúa solo sobre grafito y medios secos sin alterar la acuarela).
+  - **Reserva (2):** Fluido de Enmascarar y Goma de Enmascarar (canal de reserva física por capa con paredes de flujo cero y película amarillenta solo en el estudio; [ADR-0009](./docs/adr/0009-masking-fluid-reserve-channel.md)).
 - **4 soportes físicos de algodón:** *Grano Fino*, *Grano Grueso*, *Satinado* y *Crema Cálido*, con ruido macroscópico prehorneado `256×256`, calidez del papel en vivo, prehumedecimiento total del pliego, control de inclinación/gravedad 360° (`0°–45°`), pausa/ritmo de secado y vista auxiliar de mapa de humedad.
 - **Paleta única plegable (`P`) con riñón de cristal en voladizo y degradado central:** plegada, el riñón de cristal soplado sobresale en voladizo fuera de la barra lateral (`9` pocillos cóncavos en `4` bancos instantáneos: *Esencial*, *Estudio*, *Mezclas* curadas de 2–3 pigmentos y *Mías*, más gota de enjuague `W`, `3` perlas recientes y `⌥+Clic` para mezclar un toque `+35 %`). Mantener pulsado y arrastrar en el charco húmedo central despliega un degradado cromático óptico Display P3 (*Espectro*, *Armonía* o *Tono*) con lupa comparativa y receta física en vivo. Desplegada (`P` o clic rápido en el centro), el riñón se repliega suavemente y abre el panel unido a la barra con el estuche arrastrable, la **Mesa de Mezcla de Porcelana interactiva (`672×672`)** con 4 modos (*Mezclar*, *Agua*, *Esponja*, *Muestrear*) y **8 pocillos cerámicos de mezclas guardadas**, mientras el riñón muestra la mezcla activa, el **vaso de agua (`W`)** y el botón de fijar.
 - **Muestreo físico (`I` / `⌥⌘I`):** captura directa de la receta de pigmentos en zonas húmedas o en la porcelana, y ajuste espectral no negativo (NNLS) contra el estuche cuando la pintura está seca.
@@ -26,14 +27,14 @@ Su motor portátil combina un modelo sustractivo espectral **Kubelka-Munk de 2 c
 - **Deshacer *Copy-on-Write* por *tiles* con LZ4:** historial asíncrono no bloqueante (anillo de *staging* al levantar el lápiz) con verificación transaccional en cada deshacer/rehacer ([ADR-0006](./docs/adr/0006-native-avpp-document-format-and-cow-lz4-tile-undo.md)).
 - **Formato nativo `.avpp`, seguridad de datos y E/S asíncrona:**
   - Contenedor ZIP *STORE* atómico (`sync_all` en archivo y directorio padre + `rename`), carga **100 % transaccional** con presupuestos estrictos y LZ4 acotado (un archivo dañado jamás vacía ni corrompe la obra abierta), doble clic en Finder, documentos recientes en el Dock (`NSDocumentController`), aviso nativo de cambios sin guardar y autoguardado de recuperación por documento.
-  - **Confirmación no destructiva del formato de pliego:** cambiar el formato del lienzo (`2K Cuadrado` `2048×2048`, `4K Cuadrado` `4096×4096`, `A4 Vertical` `2048×2880`, `A4 Horizontal` `2880×2048`, `3:2 Paisaje` `3072×2048`) solicita confirmación explícita (con opción de guardar primero cuando hay cambios sin guardar) antes de crear un pliego nuevo.
+  - **Confirmación no destructiva del formato de pliego:** cambiar entre los 7 formatos predefinidos (`2K Cuadrado` `2048×2048`, `4K Cuadrado` `4096×4096`, `A4 Vertical` `2048×2880`, `A4 Horizontal` `2880×2048`, `3:2 Paisaje` `3072×2048`, `A4 Vertical · 300 ppp` `2496×3520`, `A4 Horizontal · 300 ppp` `3520×2496`) o un formato **Personalizado `Custom(w, h)`** (`512..=8192` px en múltiplos de `64 px`, hasta `4096` *tiles*) solicita confirmación explícita (con opción de guardar primero cuando hay cambios sin guardar) antes de crear un pliego nuevo.
   - **Guardado, apertura, autoguardado y exportación en segundo plano:** ejecutados en `EngineFileIOActor` con indicador de progreso en la interfaz y alertas nativas (`NSAlert`) con el diagnóstico real del motor FFI (`AvppStatus` + `engine_last_error_message`) y acciones de recuperación (*Reintentar*, *Guardar como…*, *Recrear motor gráfico*).
-  - Exportación paralela en **PNG 8-bit Display P3**, **PNG 16-bit Display P3**, **PNG 8-bit sRGB perceptual (OKLCh)**, **JPEG Display P3** y **JPEG sRGB perceptual**.
+  - Exportación paralela en **PNG 8-bit Display P3**, **PNG 16-bit Display P3**, **PNG 8-bit sRGB perceptual (OKLCh)**, **JPEG Display P3**, **JPEG sRGB perceptual**, **OpenRaster por capas (`.ora`, [ADR-0008](./docs/adr/0008-layered-openraster-export-in-context-layer-filters.md))** y **Time-lapse (`.mov` H.264)**.
 - **Accesibilidad real y localización bilingüe (`es` / `en`):**
   - **VoiceOver y teclado completos:** `AtelierSlider`, `AtelierRampSlider`, editores de curvas de presión (`P1`/`P2`), nivel de gravedad 360°, Galería de útiles, filas de capas (con acción de renombrar), lienzo y mesa de porcelana exponen etiquetas, valores, acciones ajustables y navegación por teclado; la paleta muestra códigos **C.I.** de pigmento como alternativa no cromática para daltonismo.
   - **Acceso total por teclado de macOS:** `Tab` nunca se intercepta y `Espacio` solo activa el paneo cuando el lienzo es el primer respondedor; el modo enfoque utiliza `⌃⌘F` y `Esc` cierra paneles flotantes y dinámica del útil.
   - ***Reducir movimiento* completo:** todas las transiciones y animaciones SwiftUI y del modelo (menú radial, popovers, *toasts*, deslizadores y barra de herramientas) respetan `accessibilityReduceMotion`, junto con *Reducir transparencia*, *Aumentar contraste*, temas neutros (*Claro piedra* / *Oscuro neutro*) y disposición *Diestro* / *Zurdo*.
-  - **Catálogo bilingüe `Localizable.xcstrings` (`es` / `en`):** 810 entradas sincronizadas con `defaultLocalization: "es"` y formateo numérico sensible a la configuración regional.
+  - **Catálogo bilingüe `Localizable.xcstrings` (`es` / `en`):** 832 entradas sincronizadas con `defaultLocalization: "es"` y formateo numérico sensible a la configuración regional.
 
 ---
 
@@ -98,7 +99,7 @@ El núcleo pictórico y físico se compila en **Rust + `wgpu` (Metal)** y se enl
 │   └── Tests/          # Suites Swift Testing (lógica Core, ABI/errores FFI, localización y pruebas headless Swift↔Rust)
 ├── fuzz/               # Workspace aislado cargo-fuzz / libFuzzer (`load_avpp`, `decode_tile_blob`, `decode_tray_blob`)
 ├── scripts/            # Compilación Rust + cbindgen, empaquetado/notarización `.app`/`.dmg` y verificación supply-chain
-└── docs/               # Arquitectura (`architecture.md`), benchmarks (`perf.md`), diagnóstico y ADRs (0001–0006)
+└── docs/               # Arquitectura (`architecture.md`), benchmarks (`perf.md`), diagnóstico y ADRs (0001–0009)
 ```
 
 ---
@@ -186,3 +187,6 @@ xattr -dr com.apple.quarantine /Applications/AVeryPersonalPainter.app
   - [ADR-0004 · Kubelka-Munk de 8 bandas, 16 *slots* y secado estratificado](./docs/adr/0004-eight-band-kubelka-munk-slots-and-stratified-dry-layers.md)
   - [ADR-0005 · Piscinas dispersas de *tiles*, solver híbrido y contrato `MediumModule`](./docs/adr/0005-sparse-storage-tile-pools-hybrid-fluid-and-medium-module-contract.md)
   - [ADR-0006 · Formato nativo `.avpp` y deshacer *Copy-on-Write* con LZ4](./docs/adr/0006-native-avpp-document-format-and-cow-lz4-tile-undo.md)
+  - [ADR-0007 · Arquitectura de ventana y documento único en v1](./docs/adr/0007-single-window-single-document-v1.md)
+  - [ADR-0008 · Exportación OpenRaster por capas mediante filtros en contexto](./docs/adr/0008-layered-openraster-export-in-context-layer-filters.md)
+  - [ADR-0009 · Canal de reserva / fluido de enmascarar por capa](./docs/adr/0009-masking-fluid-reserve-channel.md)
