@@ -1052,28 +1052,44 @@ struct EngineHeadlessRoundtripTests {
         #expect(after.undoSteps >= 2)
         #expect(!bridge.isPoisoned)
 
-        let asset = AVURLAsset(url: movieURL)
-        let tracks = try await asset.loadTracks(withMediaType: .video)
-        #expect(tracks.count == 1)
-        let track = try #require(tracks.first)
-        let size = try await track.load(.naturalSize)
+        let movieInfo = try await Self.inspectMovie(at: movieURL)
+        #expect(movieInfo.trackCount == 1)
+        let size = try #require(movieInfo.naturalSize)
         #expect(max(size.width, size.height) == CGFloat(TimelapseExportRunner.maxSide))
         let options = TimelapseMovieWriter.Options()
         let expectedFrames = Double(after.undoSteps + 1)
             + options.holdFinalFrameSeconds * Double(options.framesPerSecond)
-        let duration = try await asset.load(.duration).seconds
-        #expect(abs(duration - expectedFrames / Double(options.framesPerSecond)) < 0.2)
+        #expect(abs(movieInfo.durationSeconds - expectedFrames / Double(options.framesPerSecond)) < 0.2)
+        #expect(movieInfo.readStarted)
+        #expect(
+            movieInfo.sampleCount >= Int(after.undoSteps) + 1,
+            "samples=\(movieInfo.sampleCount) undoSteps=\(after.undoSteps)"
+        )
+    }
 
-        // Every history frame is in the file (the encoder may add samples to cover the hold).
+    private nonisolated static func inspectMovie(at movieURL: URL) async throws -> (
+        trackCount: Int,
+        naturalSize: CGSize?,
+        durationSeconds: Double,
+        readStarted: Bool,
+        sampleCount: Int
+    ) {
+        let asset = AVURLAsset(url: movieURL)
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        let duration = try await asset.load(.duration).seconds
+        guard let track = tracks.first else {
+            return (tracks.count, nil, duration, false, 0)
+        }
+        let size = try await track.load(.naturalSize)
         let reader = try AVAssetReader(asset: asset)
         let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
         reader.add(output)
-        #expect(reader.startReading())
+        let readStarted = reader.startReading()
         var samples = 0
         while output.copyNextSampleBuffer() != nil {
             samples += 1
         }
-        #expect(samples >= Int(after.undoSteps) + 1, "samples=\(samples) undoSteps=\(after.undoSteps)")
+        return (tracks.count, size, duration, readStarted, samples)
     }
 
     // MARK: - 9. Masking Fluid, .avpp v2 hasMask & Undo/Redo (BL-023 / BL-024)
