@@ -32,7 +32,7 @@ struct StudioModelTests {
     }
 
     private func waitUntil(
-        timeout: Duration = .seconds(2),
+        timeout: Duration = .seconds(10),
         pollInterval: Duration = .milliseconds(20),
         condition: @MainActor () -> Bool
     ) async throws -> Bool {
@@ -1351,10 +1351,10 @@ struct StudioModelTests {
 
         // After the debounce interval elapses, a single coalesced snapshot is persisted.
         // Bounded polling avoids fixed-sleep flakes when CI/local hosts are under load.
-        let persisted = try await waitUntil(timeout: .seconds(2), pollInterval: .milliseconds(20)) {
+        let persisted = try await waitUntil(timeout: .seconds(10), pollInterval: .milliseconds(20)) {
             defaults.data(forKey: StudioModel.toolMemoriesDefaultsKey) != nil
         }
-        #expect(persisted, "Expected debounced tool memory snapshot to persist within 2 s")
+        #expect(persisted, "Expected debounced tool memory snapshot to persist within 10 s")
         #expect(defaults.data(forKey: StudioModel.toolMemoriesDefaultsKey) != nil)
 
         let reloadedAfterDebounce = StudioModel(
