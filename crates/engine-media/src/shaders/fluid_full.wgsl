@@ -30,7 +30,11 @@ var<workgroup> sh_ff: array<vec4<f32>, 324>;
 var<workgroup> sh_h: array<f32, 324>;
 var<workgroup> sh_c2: array<f32, 324>;
 var<workgroup> sh_vel: array<vec2<f32>, 100>;
-var<workgroup> sh_seal: array<u32, 324>;
+var<workgroup> sh_seal_rows: array<atomic<u32>, 18>;
+
+fn is_sealed_shared(sx: u32, sy: u32) -> bool {
+    return (atomicLoad(&sh_seal_rows[sy]) & (1u << sx)) != 0u;
+}
 
 // Fast local-tile-first check whether full-res pixel `(px, py)` is sealed by dried masking fluid.
 fn full_px_sealed_fast(
@@ -137,47 +141,40 @@ fn read_half_vel_fast(
     return unpack_rgba16f(vec2<u32>(fluid_half_src[idx], fluid_half_src[idx + 1u])).xy;
 }
 
-// Bilinearly upsample half-res velocity (px/s) from the 10x10 workgroup shared velocity tile.
-fn sample_vel_shared(px: i32, py: i32, base_hx: i32, base_hy: i32) -> vec2<f32> {
-    let hp = vec2<f32>(f32(px) + 0.5, f32(py) + 0.5) * 0.5 - vec2<f32>(0.5);
-    let i0 = vec2<i32>(floor(hp));
-    let f = fract(hp);
-    let sx = u32(i0.x - base_hx);
-    let sy = u32(i0.y - base_hy);
-    let row0 = sy * 10u + sx;
-    let v00 = sh_vel[row0];
-    let v10 = sh_vel[row0 + 1u];
-    let v01 = sh_vel[row0 + 10u];
-    let v11 = sh_vel[row0 + 11u];
-    return mix(mix(v00, v10, f.x), mix(v01, v11, f.x), f.y);
-}
-
-fn sample_vel_shared_x(px: i32, py: i32, base_hx: i32, base_hy: i32) -> f32 {
-    let hp = vec2<f32>(f32(px) + 0.5, f32(py) + 0.5) * 0.5 - vec2<f32>(0.5);
-    let i0 = vec2<i32>(floor(hp));
-    let f = fract(hp);
-    let sx = u32(i0.x - base_hx);
-    let sy = u32(i0.y - base_hy);
-    let row0 = sy * 10u + sx;
-    return mix(
-        mix(sh_vel[row0].x, sh_vel[row0 + 1u].x, f.x),
-        mix(sh_vel[row0 + 10u].x, sh_vel[row0 + 11u].x, f.x),
-        f.y,
-    );
-}
-
-fn sample_vel_shared_y(px: i32, py: i32, base_hx: i32, base_hy: i32) -> f32 {
-    let hp = vec2<f32>(f32(px) + 0.5, f32(py) + 0.5) * 0.5 - vec2<f32>(0.5);
-    let i0 = vec2<i32>(floor(hp));
-    let f = fract(hp);
-    let sx = u32(i0.x - base_hx);
-    let sy = u32(i0.y - base_hy);
-    let row0 = sy * 10u + sx;
-    return mix(
-        mix(sh_vel[row0].y, sh_vel[row0 + 1u].y, f.x),
-        mix(sh_vel[row0 + 10u].y, sh_vel[row0 + 11u].y, f.x),
-        f.y,
-    );
+// Uniform flat-board water face flux fast path (precomputed `wm_c`, `cap`, `diff_cap`, `diff_base`).
+fn water_face_flux_flat(
+    w_c: f32,
+    m_c: f32,
+    wm_c: f32,
+    w_nb: f32,
+    m_nb: f32,
+    v_face_px_per_sec: f32,
+    dt: f32,
+    cap: f32,
+    diff_cap: f32,
+    diff_base: f32,
+    out_cap: f32,
+    is_outside_canvas: bool,
+    is_unallocated_wall: bool,
+) -> f32 {
+    if (is_unallocated_wall) {
+        return 0.0;
+    }
+    let v_face = v_face_px_per_sec * dt;
+    if (is_outside_canvas) {
+        return min(max(v_face, 0.0), out_cap) * w_c;
+    }
+    let wet_both = min(wm_c, smoothstep(0.02, 0.14, m_nb));
+    if (wet_both <= 0.0) {
+        return 0.0;
+    }
+    let v_eff = select(v_face, 0.0, wet_both < 0.20);
+    let adv = select(max(v_eff * wet_both, -cap) * w_nb, min(v_eff * wet_both, cap) * w_c, v_eff > 0.0);
+    let diff_w = w_c - w_nb;
+    let semi_cond = select(m_c > 0.15 && w_nb > w_c * 1.40, m_nb > 0.15 && w_c > w_nb * 1.40, diff_w > 0.0);
+    let semi_wet_boost = select(1.0, 1.0 + 0.45 * sim.backrun_strength, semi_cond);
+    let diff_rate = min(diff_base * semi_wet_boost * wet_both, diff_cap);
+    return clamp(adv + diff_rate * diff_w, -cap * w_nb, cap * w_c);
 }
 
 // Symmetric conservative upwind + height-leveling + cohesive surface-tension gravity water flux.
@@ -326,8 +323,8 @@ fn cap_face_flux(
     c2_nb: f32,
     axis_sign: f32,
     base_abs: f32,
-    sizing: f32,
-    dt: f32,
+    cap_k_base: f32,
+    cap_lim: f32,
     is_outside_canvas: bool,
     is_unallocated_wall: bool,
 ) -> f32 {
@@ -335,19 +332,17 @@ fn cap_face_flux(
         return 0.0;
     }
     let peak_cap = max(cap_c, cap_nb);
-    // Dry-brush / trace films stay crisp; wet washes creep organically into adjacent dry fibers.
-    let drive_gate = smoothstep(0.032, 0.11, peak_cap);
-    if (drive_gate <= 0.0001) {
+    if (peak_cap <= 0.032) {
         return 0.0;
     }
+    // Dry-brush / trace films stay crisp; wet washes creep organically into adjacent dry fibers.
+    let drive_gate = smoothstep(0.032, 0.11, peak_cap);
     let h_mid = 0.5 * (h_c + h_nb);
     let c2_mid = 0.5 * (c2_c + c2_nb);
     let abs_mid = clamp(base_abs + (0.5 - h_mid) * 0.24, 0.12, 0.98);
     let valley_cond = clamp(1.32 - 0.72 * h_mid, 0.35, 1.35);
     let aniso_cond = clamp(1.0 + 0.32 * axis_sign * c2_mid, 0.60, 1.40);
-    let sizing_factor = clamp(1.35 - 0.70 * sizing, 0.45, 1.15);
-    let cap_lim = min(0.16 * (dt * REF_SIM_HZ), 0.16);
-    let k_cap = min(0.145 * (dt * REF_SIM_HZ) * abs_mid * valley_cond * aniso_cond * sizing_factor * drive_gate, cap_lim);
+    let k_cap = min(cap_k_base * abs_mid * valley_cond * aniso_cond * drive_gate, cap_lim);
     return k_cap * (cap_c - cap_nb);
 }
 
@@ -358,15 +353,17 @@ fn fluid_full_step(
     @builtin(workgroup_id) wid: vec3<u32>,
 ) {
     let tid = lid.y * 16u + lid.x;
+    let has_mask = (sim.drying_mode & SIM_FLAG_HAS_MASK) != 0u;
+    let drying_mode = sim.drying_mode & DRYING_MODE_MASK;
     if (tid == 0u) {
         atomicStore(&wg_max_water, 0u);
         atomicStore(&wg_edge_flags, 0u);
         atomicStore(&wg_any_wet, 0u);
     }
+    if (has_mask && tid < 18u) {
+        atomicStore(&sh_seal_rows[tid], 0u);
+    }
     workgroupBarrier();
-
-    let has_mask = (sim.drying_mode & SIM_FLAG_HAS_MASK) != 0u;
-    let drying_mode = sim.drying_mode & DRYING_MODE_MASK;
 
     var valid_tile = false;
     var tile_idx = 0u;
@@ -402,26 +399,22 @@ fn fluid_full_step(
     let s_idx = (lid.y + 1u) * 18u + (lid.x + 1u);
 
     if (valid_tile) {
-        // Direct interior load (zero bounds checks, zero div/mod-by-18) + single-pass 68-pixel halo.
         let p_int = full_tile_px_idx(full_slot, lx, ly);
         let fw_int = fluid_water_f32_src[p_int];
         let zw_word = fluid_full_src[p_int];
-        var cell_int = vec4<f32>(max(fw_int.x, 0.0), max(fw_int.y, 0.0), 0.0, 0.0);
-        if (zw_word != 0u) {
+        var c_int = vec4<f32>(0.0);
+        if (fw_int.x > 0.0 || fw_int.y > 0.0 || zw_word != 0u) {
             let zw = unpack2x16float(zw_word);
-            cell_int.z = max(zw.x, 0.0);
-            cell_int.w = max(zw.y, 0.0);
+            c_int = vec4<f32>(max(fw_int.x, 0.0), max(fw_int.y, 0.0), clamp(zw.x, 0.0, 1.0), clamp(zw.y, 0.0, 1.0));
         }
-        sh_ff[s_idx] = cell_int;
-        if (has_mask) {
-            var sealed_int = 0u;
-            if (local_mask_slot != UNALLOCATED_SLOT) {
-                sealed_int = select(0u, 1u, unpack_mask_byte(mask_buf[mask_tile_word_idx(local_mask_slot, lx, ly)], lx) >= MASK_SEAL_THRESHOLD);
-            }
-            sh_seal[s_idx] = sealed_int;
-        }
-        if (cell_int.x > 0.0 || cell_int.y > 0.0 || cell_int.z > 0.0) {
+        sh_ff[s_idx] = c_int;
+        if (c_int.x > 0.0 || c_int.y > 0.0 || c_int.z > 0.0) {
             atomicStore(&wg_any_wet, 1u);
+        }
+        if (has_mask && local_mask_slot != UNALLOCATED_SLOT) {
+            if (unpack_mask_byte(mask_buf[mask_tile_word_idx(local_mask_slot, lx, ly)], lx) >= MASK_SEAL_THRESHOLD) {
+                atomicOr(&sh_seal_rows[lid.y + 1u], 1u << (lid.x + 1u));
+            }
         }
         if (tid < 68u) {
             var sx = 0u;
@@ -448,8 +441,8 @@ fn fluid_full_step(
             let gy = base_py + i32(sy);
             let cell = read_full_cell_f32_fast(gx, gy, tile_px0, tile_py0, full_slot);
             sh_ff[h_idx] = cell;
-            if (has_mask) {
-                sh_seal[h_idx] = select(0u, 1u, full_px_sealed_fast(gx, gy, tile_px0, tile_py0, local_mask_slot));
+            if (has_mask && full_px_sealed_fast(gx, gy, tile_px0, tile_py0, local_mask_slot)) {
+                atomicOr(&sh_seal_rows[sy], 1u << sx);
             }
             if (cell.x > 0.0 || cell.y > 0.0 || cell.z > 0.0) {
                 atomicStore(&wg_any_wet, 1u);
@@ -467,7 +460,6 @@ fn fluid_full_step(
     var paper_abs = 0.5;
     var paper_c2 = 0.0;
     if (valid_tile && any_wet) {
-        // Single `paper_macro_tex` fetch returns `(height, absorbency, micro_rough, c2)`!
         let paper = sample_paper_support_aniso_baked(pxf, support_u, paper_height_tex, paper_aux_tex, paper_macro_tex, paper_sampler);
         paper_h = paper.x;
         paper_abs = paper.y;
@@ -475,7 +467,7 @@ fn fluid_full_step(
         sh_h[s_idx] = paper_h;
         sh_c2[s_idx] = paper_c2;
 
-        // Cooperative zero-divergence 64-pixel border halo load (2 full SIMD groups, skipping aux_tex!).
+        // Cooperative zero-divergence 64-pixel border halo load (2 full SIMD groups).
         if (tid < 64u) {
             let side = tid >> 4u;
             let k = tid & 15u;
@@ -531,18 +523,19 @@ fn fluid_full_step(
                 && (tile_table[tile_idx - sim.grid_w].fluid_full_slot == UNALLOCATED_SLOT);
 
             // Masking-fluid walls (ADR-0009): a face is sealed when either side is under dried latex.
-            // They only gate fluxes; evaporation still sees the sealed neighbor as dry air, so washes
-            // keep their characteristic hard, darkened edge against the reserve.
             var flow_wall_r = wall_r;
             var flow_wall_l = wall_l;
             var flow_wall_d = wall_d;
             var flow_wall_u = wall_u;
             if (has_mask) {
-                let sealed_c = sh_seal[s_idx] != 0u;
-                flow_wall_r = wall_r || sealed_c || sh_seal[s_idx + 1u] != 0u;
-                flow_wall_l = wall_l || sealed_c || sh_seal[s_idx - 1u] != 0u;
-                flow_wall_d = wall_d || sealed_c || sh_seal[s_idx + 18u] != 0u;
-                flow_wall_u = wall_u || sealed_c || sh_seal[s_idx - 18u] != 0u;
+                let slx = lid.x + 1u;
+                let sly = lid.y + 1u;
+                let row_c = atomicLoad(&sh_seal_rows[sly]);
+                let sealed_c = (row_c & (1u << slx)) != 0u;
+                flow_wall_r = wall_r || sealed_c || ((row_c & (1u << (slx + 1u))) != 0u);
+                flow_wall_l = wall_l || sealed_c || ((row_c & (1u << (slx - 1u))) != 0u);
+                flow_wall_d = wall_d || sealed_c || is_sealed_shared(slx, sly + 1u);
+                flow_wall_u = wall_u || sealed_c || is_sealed_shared(slx, sly - 1u);
             }
 
             let out_r = px + 1 >= i32(sim.canvas_w);
@@ -559,16 +552,16 @@ fn fluid_full_step(
             var tw_horiz_r = 0.0;
             var tw_horiz_l = 0.0;
             if (grav_mag > 0.0001) {
-                let ul = sh_ff[s_idx - 19u];
-                let ur = sh_ff[s_idx - 17u];
-                let dl = sh_ff[s_idx + 17u];
-                let dr = sh_ff[s_idx + 19u];
+                let ul_z = sh_ff[s_idx - 19u].z;
+                let ur_z = sh_ff[s_idx - 17u].z;
+                let dl_z = sh_ff[s_idx + 17u].z;
+                let dr_z = sh_ff[s_idx + 19u].z;
                 tw_vert_c = 0.5 * (l.z + r.z);
-                tw_vert_d = 0.5 * (dl.z + dr.z);
-                tw_vert_u = 0.5 * (ul.z + ur.z);
+                tw_vert_d = 0.5 * (dl_z + dr_z);
+                tw_vert_u = 0.5 * (ul_z + ur_z);
                 tw_horiz_c = 0.5 * (u.z + d.z);
-                tw_horiz_r = 0.5 * (ur.z + dr.z);
-                tw_horiz_l = 0.5 * (ul.z + dl.z);
+                tw_horiz_r = 0.5 * (ur_z + dr_z);
+                tw_horiz_l = 0.5 * (ul_z + dl_z);
             }
 
             let base_abs = support_u.phys_params.z;
@@ -577,23 +570,65 @@ fn fluid_full_step(
             let h_l = sh_h[s_idx - 1u];
             let h_d = sh_h[s_idx + 18u];
             let h_u = sh_h[s_idx - 18u];
-
             let c2_r = sh_c2[s_idx + 1u];
             let c2_l = sh_c2[s_idx - 1u];
             let c2_d = sh_c2[s_idx + 18u];
             let c2_u = sh_c2[s_idx - 18u];
 
-            let vel_c = sample_vel_shared(px, py, base_hx, base_hy);
-            let v_r = 0.5 * (vel_c.x + sample_vel_shared_x(px + 1, py, base_hx, base_hy));
-            let v_l = -0.5 * (vel_c.x + sample_vel_shared_x(px - 1, py, base_hx, base_hy));
-            let v_d = 0.5 * (vel_c.y + sample_vel_shared_y(px, py + 1, base_hx, base_hy));
-            let v_u = -0.5 * (vel_c.y + sample_vel_shared_y(px, py - 1, base_hx, base_hy));
-            let dt = clamp(sim.dt_sec, 0.0005, 0.05);
+            // Exact algebraic parity bilinear upsampling of face-centered half-res velocities:
+            // mathematically identical to 5 calls to `sample_vel_shared`, with zero `floor`/`fract`
+            // and 12 scalar TG loads instead of 40!
+            let bx = (lid.x >> 1u) + 1u;
+            let by = (lid.y >> 1u) + 1u;
+            let ox = lid.x & 1u;
+            let oy = lid.y & 1u;
 
-            let flux_r = water_face_flux(c.x, c.z, r.x, r.z, v_r, sim.gravity.x, grav_mag, paper_h, h_r, tw_horiz_c, tw_horiz_r, sizing, dt, out_r, flow_wall_r);
-            let flux_l = water_face_flux(c.x, c.z, l.x, l.z, v_l, -sim.gravity.x, grav_mag, paper_h, h_l, tw_horiz_c, tw_horiz_l, sizing, dt, out_l, flow_wall_l);
-            let flux_d = water_face_flux(c.x, c.z, d.x, d.z, v_d, sim.gravity.y, grav_mag, paper_h, h_d, tw_vert_c, tw_vert_d, sizing, dt, out_d, flow_wall_d);
-            let flux_u = water_face_flux(c.x, c.z, u.x, u.z, v_u, -sim.gravity.y, grav_mag, paper_h, h_u, tw_vert_c, tw_vert_u, sizing, dt, out_u, flow_wall_u);
+            let ry0 = (by - 1u + oy) * 10u;
+            let ry1 = ry0 + 10u;
+            let wy = select(0.75, 0.25, oy == 1u);
+            let vx_m = mix(sh_vel[ry0 + bx - 1u].x, sh_vel[ry1 + bx - 1u].x, wy);
+            let vx_0 = mix(sh_vel[ry0 + bx].x, sh_vel[ry1 + bx].x, wy);
+            let vx_p = mix(sh_vel[ry0 + bx + 1u].x, sh_vel[ry1 + bx + 1u].x, wy);
+            let vx_3tap = 0.125 * vx_m + 0.75 * vx_0 + 0.125 * vx_p;
+            let v_r = select(vx_3tap, 0.5 * (vx_0 + vx_p), ox == 1u);
+            let v_l = -select(0.5 * (vx_m + vx_0), vx_3tap, ox == 1u);
+
+            let cx0 = bx - 1u + ox;
+            let cx1 = cx0 + 1u;
+            let wx = select(0.75, 0.25, ox == 1u);
+            let row_ym = (by - 1u) * 10u;
+            let row_y0 = by * 10u;
+            let row_yp = (by + 1u) * 10u;
+            let vy_m = mix(sh_vel[row_ym + cx0].y, sh_vel[row_ym + cx1].y, wx);
+            let vy_0 = mix(sh_vel[row_y0 + cx0].y, sh_vel[row_y0 + cx1].y, wx);
+            let vy_p = mix(sh_vel[row_yp + cx0].y, sh_vel[row_yp + cx1].y, wx);
+            let vy_3tap = 0.125 * vy_m + 0.75 * vy_0 + 0.125 * vy_p;
+            let v_d = select(vy_3tap, 0.5 * (vy_0 + vy_p), oy == 1u);
+            let v_u = -select(0.5 * (vy_m + vy_0), vy_3tap, oy == 1u);
+
+            let dt = clamp(sim.dt_sec, 0.0005, 0.05);
+            let step_scale = dt * REF_SIM_HZ;
+
+            var flux_r = 0.0;
+            var flux_l = 0.0;
+            var flux_d = 0.0;
+            var flux_u = 0.0;
+            if (grav_mag <= 0.0001) {
+                let wm_c = smoothstep(0.02, 0.14, c.z);
+                let cap_f = min(0.19 * step_scale, 0.19);
+                let diff_cap_f = min(0.165 * step_scale, 0.165);
+                let diff_base_f = 0.115 * step_scale;
+                let out_cap_f = min(0.28 * step_scale, 0.28);
+                flux_r = water_face_flux_flat(c.x, c.z, wm_c, r.x, r.z, v_r, dt, cap_f, diff_cap_f, diff_base_f, out_cap_f, out_r, flow_wall_r);
+                flux_l = water_face_flux_flat(c.x, c.z, wm_c, l.x, l.z, v_l, dt, cap_f, diff_cap_f, diff_base_f, out_cap_f, out_l, flow_wall_l);
+                flux_d = water_face_flux_flat(c.x, c.z, wm_c, d.x, d.z, v_d, dt, cap_f, diff_cap_f, diff_base_f, out_cap_f, out_d, flow_wall_d);
+                flux_u = water_face_flux_flat(c.x, c.z, wm_c, u.x, u.z, v_u, dt, cap_f, diff_cap_f, diff_base_f, out_cap_f, out_u, flow_wall_u);
+            } else {
+                flux_r = water_face_flux(c.x, c.z, r.x, r.z, v_r, sim.gravity.x, grav_mag, paper_h, h_r, tw_horiz_c, tw_horiz_r, sizing, dt, out_r, flow_wall_r);
+                flux_l = water_face_flux(c.x, c.z, l.x, l.z, v_l, -sim.gravity.x, grav_mag, paper_h, h_l, tw_horiz_c, tw_horiz_l, sizing, dt, out_l, flow_wall_l);
+                flux_d = water_face_flux(c.x, c.z, d.x, d.z, v_d, sim.gravity.y, grav_mag, paper_h, h_d, tw_vert_c, tw_vert_d, sizing, dt, out_d, flow_wall_d);
+                flux_u = water_face_flux(c.x, c.z, u.x, u.z, v_u, -sim.gravity.y, grav_mag, paper_h, h_u, tw_vert_c, tw_vert_u, sizing, dt, out_u, flow_wall_u);
+            }
 
             var free_w = max(c.x - (flux_r + flux_l + flux_d + flux_u), 0.0);
 
@@ -602,23 +637,22 @@ fn fluid_full_step(
             let cap_absorb = max(cap_capacity - c.y, 0.0) * min(free_w * 0.72 * dt * (0.6 + 0.8 * paper_abs), free_w);
             free_w = max(free_w - cap_absorb, 0.0);
 
-            // Curtis et al. (1997) §4.3 conservative capillary diffusion into dry cotton paper fibers,
-            // modulated by paper height, gelatin sizing, and nematic fiber anisotropy (zero-flux on unallocated walls!).
-            let cf_r = cap_face_flux(c.y, r.y, paper_h, h_r, paper_c2, c2_r, 1.0, base_abs, sizing, dt, out_r, flow_wall_r);
-            let cf_l = cap_face_flux(c.y, l.y, paper_h, h_l, paper_c2, c2_l, 1.0, base_abs, sizing, dt, out_l, flow_wall_l);
-            let cf_d = cap_face_flux(c.y, d.y, paper_h, h_d, paper_c2, c2_d, -1.0, base_abs, sizing, dt, out_d, flow_wall_d);
-            let cf_u = cap_face_flux(c.y, u.y, paper_h, h_u, paper_c2, c2_u, -1.0, base_abs, sizing, dt, out_u, flow_wall_u);
+            // Curtis et al. (1997) §4.3 conservative capillary diffusion into dry cotton paper fibers.
+            let sizing_factor = clamp(1.35 - 0.70 * sizing, 0.45, 1.15);
+            let cap_lim = min(0.16 * step_scale, 0.16);
+            let cap_k_base = 0.145 * step_scale * sizing_factor;
+            let cf_r = cap_face_flux(c.y, r.y, paper_h, h_r, paper_c2, c2_r, 1.0, base_abs, cap_k_base, cap_lim, out_r, flow_wall_r);
+            let cf_l = cap_face_flux(c.y, l.y, paper_h, h_l, paper_c2, c2_l, 1.0, base_abs, cap_k_base, cap_lim, out_l, flow_wall_l);
+            let cf_d = cap_face_flux(c.y, d.y, paper_h, h_d, paper_c2, c2_d, -1.0, base_abs, cap_k_base, cap_lim, out_d, flow_wall_d);
+            let cf_u = cap_face_flux(c.y, u.y, paper_h, h_u, paper_c2, c2_u, -1.0, base_abs, cap_k_base, cap_lim, out_u, flow_wall_u);
             var cap_w = max(c.y + cap_absorb - (cf_r + cf_l + cf_d + cf_u), 0.0);
-            // Overflow above max pore saturation resurfaces cleanly into `free_w` (strict mass conservation!).
             let cap_max = 0.65;
             if (cap_w > cap_max) {
                 free_w += cap_w - cap_max;
                 cap_w = cap_max;
             }
 
-            // Wet mask with fiber-pinning hysteresis + Curtis §4.3 capillary dry-paper expansion:
-            // Both surface `free_w` and creeping pore saturation `cap_w` advance `wet_m` organically
-            // along cotton valleys and cellulose fibers!
+            // Wet mask with fiber-pinning hysteresis + Curtis §4.3 capillary dry-paper expansion.
             let advance_thresh = 0.055 + 0.030 * paper_h;
             let cap_wet_thresh = 0.058 + 0.052 * paper_h * sizing;
             let total_w = free_w + cap_w;
@@ -636,10 +670,7 @@ fn fluid_full_step(
                 wet_m = min(wet_m, smoothstep(0.010, advance_thresh, free_w + 0.50 * cap_w));
             }
 
-            // Smooth PDE harmonic vapor boundary layer (`evap_edge`), rate-independent in `dt`:
-            // Exact 1.0 along dry-air perimeter, diffusing isotropically ~14 px inward with ZERO radial streaks!
-            // Unallocated tile boundaries reflect `.z` and `.w` (Neumann zero-flux); masking-fluid
-            // boundaries keep dry-air values (`flow_wall_*` only) so edges darken cleanly against reserve.
+            // Smooth PDE harmonic vapor boundary layer (`evap_edge`), rate-independent in `dt`.
             let nb_l_z = select(l.z, c.z, wall_l);
             let nb_r_z = select(r.z, c.z, wall_r);
             let nb_u_z = select(u.z, c.z, wall_u);
@@ -652,13 +683,9 @@ fn fluid_full_step(
             let on_perimeter = clamp((0.18 - min_nb_wet) * 6.0, 0.0, 1.0) * smoothstep(0.04, 0.25, wet_m);
             let evap_relax = 1.0 - exp(-14.9 * dt);
             let evap_nbr_avg = 0.25 * (nb_l_w + nb_r_w + nb_u_w + nb_d_w);
-            // Steady-state `(evap_nbr_avg - c.w) = 0.038 * c.w` is invariant to `dt` (`evap_relax` cancels),
-            // matching the `dt = 1/60 s` baseline (`alpha = 0.220`, `decay = exp(-2.324/60)`).
             let evap_pde = clamp(c.w + evap_relax * ((evap_nbr_avg - c.w) - 0.038 * c.w), 0.0, 1.0);
             let evap_e = max(evap_pde, on_perimeter) * smoothstep(0.01, 0.12, wet_m);
 
-            // Agile continuous evaporation in true f32 precision (~14–22 s for a medium wash at 60 Hz,
-            // paused in Paused mode, ~18x accelerated physical burst in InstantBurst mode).
             var evap_scale = sim.drying_rate;
             if (drying_mode == DRYING_PAUSED) {
                 evap_scale = 0.0;
@@ -671,14 +698,11 @@ fn fluid_full_step(
             let crest_mult = 0.84 + 0.32 * paper_h;
             let evap_loss = base_evap * edge_mult * crest_mult;
 
-            // Evaporate free water first; capillary water evaporates as the free film thins out.
             let free_evap = min(free_w, evap_loss);
             free_w = max(free_w - free_evap, 0.0);
             let rem_evap = max(evap_loss - free_evap, 0.0) + evap_loss * 0.28 * (1.0 - smoothstep(0.02, 0.18, free_w));
             cap_w = max(cap_w - rem_evap, 0.0);
 
-            // Clean dry cutoff so tiles retire cleanly to zero active overhead (skipped while paused so
-            // low capillary tails conserve mass cleanly!).
             if (drying_mode != DRYING_PAUSED && free_w < 0.002 && cap_w < 0.002) {
                 free_w = 0.0;
                 cap_w = 0.0;
@@ -686,15 +710,13 @@ fn fluid_full_step(
             }
             let final_evap_e = select(0.0, evap_e, wet_m > 0.01);
 
-            // Store true f32 `(free_w, cap_w)` in `fluid_water_f32_dst` and compact RG16F `(wet_m, evap_e)` in `fluid_full_dst`.
             fluid_water_f32_dst[fw_dst_idx] = vec2<f32>(free_w, cap_w);
             fluid_full_dst[fw_dst_idx] = pack_rg16f(vec2<f32>(wet_m, final_evap_e));
 
-            // Reduce tile water max and boundary-wet frontier bits for sparse halo expansion & dry retirement.
             let w_sum = free_w + cap_w;
-            let w_total_u16 = select(0u, max(1u, u32(clamp(w_sum * 16384.0, 0.0, 65535.0))), w_sum > 0.0);
-            if (w_total_u16 > 0u) {
-                atomicMax(&wg_max_water, w_total_u16);
+            if (w_sum > 0.0) {
+                let w_total_u = max(1u, u32(clamp(w_sum * 16384.0, 0.0, 65535.0)));
+                atomicMax(&wg_max_water, w_total_u);
             }
             if (free_w > 0.022 || cap_w > 0.022 || wet_m > 0.22) {
                 var ebits = 0u;
@@ -710,14 +732,14 @@ fn fluid_full_step(
     }
 
     workgroupBarrier();
-    if (valid_tile && any_wet && lid.x == 0u && lid.y == 0u) {
+    if (valid_tile && any_wet && tid == 0u) {
         let m = atomicLoad(&wg_max_water);
         if (m > 0u) {
             atomicMax(&tile_stats_water[tile_idx], m);
         }
-        let f = atomicLoad(&wg_edge_flags);
-        if (f != 0u) {
-            atomicOr(&tile_stats_flags[tile_idx], f);
+        let e = atomicLoad(&wg_edge_flags);
+        if (e != 0u) {
+            atomicOr(&tile_stats_flags[tile_idx], e);
         }
     }
 }

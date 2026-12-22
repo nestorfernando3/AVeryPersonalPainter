@@ -32,6 +32,7 @@ use engine_media::{
 };
 
 /// LZ4-compressed CPU RAM archive of an evicted inactive layer's GPU tiles (ADR-0004/0005).
+#[derive(Clone)]
 pub(crate) struct PagedLayerArchive {
     pub(crate) tiles_lz4: Vec<((u32, TileChannelKind), Vec<u8>)>,
     pub(crate) non_empty_tiles: Vec<u32>,

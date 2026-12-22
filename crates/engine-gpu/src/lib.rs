@@ -10,6 +10,7 @@ mod compositor;
 pub mod document;
 mod engine;
 pub mod export;
+mod fast_deflate;
 mod gpu_context;
 pub mod history;
 pub mod layer_stack;

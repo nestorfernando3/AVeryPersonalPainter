@@ -635,6 +635,20 @@ impl GpuContext {
             profiler.arm_slot(slot_idx);
         }
     }
+
+    /// Share the underlying `wgpu::Instance`/`Device`/`Queue` handles for an isolated headless
+    /// replay engine (zero Metal adapter/device init cost and zero surface coupling).
+    pub(crate) fn clone_headless(&self) -> Self {
+        Self {
+            _instance: self._instance.clone(),
+            device: self.device.clone(),
+            queue: self.queue.clone(),
+            adapter_name: self.adapter_name.clone(),
+            errors: Arc::new(GpuErrorState::new()),
+            surface_ctx: None,
+            profiler: None,
+        }
+    }
 }
 
 #[cfg(test)]

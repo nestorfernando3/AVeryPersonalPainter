@@ -30,7 +30,7 @@ impl WatercolorEngine {
         target_meta: Option<&StructuralStateSnapshot>,
         target_tiles: &BTreeMap<TileChannelKey, Arc<CompressedTilePayload>>,
     ) -> Result<(), EngineError> {
-        self.apply_undo_state_internal(target_meta, target_tiles, true)
+        self.apply_undo_state_internal(target_meta, target_tiles, true, false)
     }
 
     pub(crate) fn apply_undo_state_internal(
@@ -38,6 +38,7 @@ impl WatercolorEngine {
         target_meta: Option<&StructuralStateSnapshot>,
         target_tiles: &BTreeMap<TileChannelKey, Arc<CompressedTilePayload>>,
         apply_tray: bool,
+        skip_pre_validation: bool,
     ) -> Result<(), EngineError> {
         // Phase 1: Validate ALL tile deltas and structural metadata BEFORE mutating ANY engine
         // state so a corrupted undo/redo step aborts cleanly with zero partial corruption.
@@ -73,43 +74,56 @@ impl WatercolorEngine {
         if use_streaming {
             // Phase 1 streaming validation: parallel LZ4 decompress into reusable 128 KiB/thread
             // scratch buffers (~1 MiB total) — ZERO 1.2 GiB RAM spike!
+            // Disposable time-lapse replay skips redundant double-decompression (Phase 2 still
+            // checks every tile and returns `Err` cleanly without touching the live engine).
             let work: Vec<(TileChannelKey, &CompressedTilePayload)> =
                 target_tiles.iter().map(|(&k, v)| (k, v.as_ref())).collect();
-            let threads = std::thread::available_parallelism()
-                .map(|n| n.get())
-                .unwrap_or(4)
-                .min(8)
-                .min(work.len());
-            let chunk_size = work.len().div_ceil(threads);
-            std::thread::scope(|scope| -> Result<(), EngineError> {
-                let handles: Vec<_> = work
-                    .chunks(chunk_size)
-                    .map(|chunk| {
-                        scope.spawn(move || -> Result<(), EngineError> {
-                            let mut scratch = vec![0u8; MAX_SNAPSHOT_TILE_BYTES];
-                            for &(k, payload) in chunk {
-                                if k.tile_idx >= total_tiles {
-                                    return Err(EngineError::Io(format!(
-                                        "corrupted undo tile_idx {} out of bounds (max {total_tiles})",
-                                        k.tile_idx
-                                    )));
-                                }
-                                let expected = expected_raw_tile_bytes(k.channel);
-                                payload
-                                    .validate_exact_into_scratch(expected, &mut scratch)
-                                    .map_err(EngineError::Io)?;
-                            }
-                            Ok(())
-                        })
-                    })
-                    .collect();
-                for h in handles {
-                    h.join().map_err(|_| {
-                        EngineError::Io("undo tile validation worker panicked".to_string())
-                    })??;
+            if skip_pre_validation {
+                for &(k, _) in &work {
+                    if k.tile_idx >= total_tiles {
+                        return Err(EngineError::Io(format!(
+                            "corrupted undo tile_idx {} out of bounds (max {total_tiles})",
+                            k.tile_idx
+                        )));
+                    }
                 }
-                Ok(())
-            })?;
+            } else {
+                let threads = std::thread::available_parallelism()
+                    .map(|n| n.get())
+                    .unwrap_or(4)
+                    .min(8)
+                    .min(work.len());
+                let chunk_size = work.len().div_ceil(threads);
+                std::thread::scope(|scope| -> Result<(), EngineError> {
+                    let handles: Vec<_> = work
+                        .chunks(chunk_size)
+                        .map(|chunk| {
+                            scope.spawn(move || -> Result<(), EngineError> {
+                                let mut scratch = vec![0u8; MAX_SNAPSHOT_TILE_BYTES];
+                                for &(k, payload) in chunk {
+                                    if k.tile_idx >= total_tiles {
+                                        return Err(EngineError::Io(format!(
+                                            "corrupted undo tile_idx {} out of bounds (max {total_tiles})",
+                                            k.tile_idx
+                                        )));
+                                    }
+                                    let expected = expected_raw_tile_bytes(k.channel);
+                                    payload
+                                        .validate_exact_into_scratch(expected, &mut scratch)
+                                        .map_err(EngineError::Io)?;
+                                }
+                                Ok(())
+                            })
+                        })
+                        .collect();
+                    for h in handles {
+                        h.join().map_err(|_| {
+                            EngineError::Io("undo tile validation worker panicked".to_string())
+                        })??;
+                    }
+                    Ok(())
+                })?;
+            }
             for (k, payload) in work {
                 streaming_per_layer
                     .entry(k.layer_id)
