@@ -6,6 +6,13 @@ Todos los cambios relevantes de **AVeryPersonalPainter** se documentan en este a
 
 ## [Unreleased]
 
+### Lavados planos, borde de secado y pintura que no se pierde (2026-12-22)
+- **El lavado ya no se seca hueco (`pigment_transport*.wgsl`, `common.wgsl`):** el empuje de floración expulsaba el pigmento de toda zona más mojada, así que cada pasada barría la anterior. Ahora solo actúa cuando un frente húmedo entra en un lavado que ya perdió el brillo, y el pigmento sigue una parte de la velocidad del agua. La falta de uniformidad de un lavado con agua `0,65` baja del `41 %` al `8 %`.
+- **Línea de contacto fija en tablero horizontal (`fluid_half.wgsl`, `fluid_full.wgsl`):** el agua libre no cruza hacia el papel solo humedecido por capilaridad. Desaparecen los «tentáculos» y el borde se seca nítido y más oscuro. Al inclinar el tablero, el agua corre como antes.
+- **Granulación en motas:** el pigmento se deposita en los poros del papel con ruido de floculación, en lugar de dibujar una red de células.
+- **Bloques de `64 px` borrados con la GPU atrasada (`watercolor.rs`, `tile_pool.rs`):** se ignoran las lecturas anteriores a la última pincelada, a un borrado, a deshacer o rehacer, o a la carga de un documento.
+- **Pruebas nuevas:** `wash_quality.rs` (uniformidad, huecos y borde) y `stale_tile_readback.rs`. Láminas de referencia regeneradas.
+
 ### Endurecimiento sin pánicos, fuzzing en Kaggle y compilación Linux (`BL-002a`, `BL-002b`) (2026-12-19)
 - **`#![cfg_attr(not(test), deny(clippy::unwrap_used))]` activo en los 5 *crates* Rust (`engine-core`, `engine-stroke`, `engine-media`, `engine-gpu`, `engine-ffi`):** eliminados los `.unwrap()`, `.expect()` y `assert!` en rutas de producción (`tile_pool.rs`, `watercolor.rs`, `pigment.rs`, `support.rs`, `render.rs`, `tray.rs`, `snapshot.rs`, `stroke_undo.rs`, `gpu_context.rs`), convertidos los asignadores de *slabs* a retorno `Result` y protegido `SupportMap::sample` frente a mapas vacíos o truncados y `NaN`/`dt` inválidos.
 - **Campaña `cargo-fuzz` en Kaggle (CPU/Linux):** **`828.795` ejecuciones** acumuladas sobre los 3 objetivos (`load_avpp` `450.094`, `decode_tile_blob` `213.315`, `decode_tray_blob` `165.386`) con **`0` *crashes*, pánicos, OOMs ni UB**, más compuerta de compilación cruzada en Linux para `gpu_context.rs` y `fuzz/`.

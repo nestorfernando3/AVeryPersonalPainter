@@ -385,7 +385,7 @@ fn fluid_half_advect_force(
         return;
     }
 
-    let sealed_c = has_mask && (sh_seal[s_idx] != 0u);
+    let sealed_c = (has_mask && (sh_seal[s_idx] != 0u)) || is_pinned_damp_cell(ff_c.x, ff_c.z, sim.gravity);
     if (sealed_c) {
         let packed_sealed = pack_rgba16f(vec4<f32>(0.0, 0.0, HALF_P_SEALED_SENTINEL, 0.0));
         fluid_half_dst[dst_idx] = packed_sealed.x;
@@ -441,16 +441,15 @@ fn fluid_half_advect_force(
         && (tile_table[tile_idx - sim.grid_w].fluid_half_slot == UNALLOCATED_SLOT
             || tile_table[tile_idx - sim.grid_w].fluid_full_slot == UNALLOCATED_SLOT);
     // Masking fluid seals half-cells exactly like unallocated tiles (ADR-0009).
-    let wall_r = tile_wall_r || (has_mask && sh_seal[s_idx + 1u] != 0u);
-    let wall_l = tile_wall_l || (has_mask && sh_seal[s_idx - 1u] != 0u);
-    let wall_d = tile_wall_d || (has_mask && sh_seal[s_idx + 18u] != 0u);
-    let wall_u = tile_wall_u || (has_mask && sh_seal[s_idx - 18u] != 0u);
-
-    // Neighbor water heights & wet masks from workgroup cache.
+    // So does damp paper beyond a pinned contact line.
     let ff_l = sh_ff[s_idx - 1u];
     let ff_r = sh_ff[s_idx + 1u];
     let ff_u = sh_ff[s_idx - 18u];
     let ff_d = sh_ff[s_idx + 18u];
+    let wall_r = tile_wall_r || (has_mask && sh_seal[s_idx + 1u] != 0u) || is_pinned_damp_cell(ff_r.x, ff_r.z, sim.gravity);
+    let wall_l = tile_wall_l || (has_mask && sh_seal[s_idx - 1u] != 0u) || is_pinned_damp_cell(ff_l.x, ff_l.z, sim.gravity);
+    let wall_d = tile_wall_d || (has_mask && sh_seal[s_idx + 18u] != 0u) || is_pinned_damp_cell(ff_d.x, ff_d.z, sim.gravity);
+    let wall_u = tile_wall_u || (has_mask && sh_seal[s_idx - 18u] != 0u) || is_pinned_damp_cell(ff_u.x, ff_u.z, sim.gravity);
 
     let h_c = sh_h[s_idx];
     let h_l = sh_h[s_idx - 1u];
