@@ -21,9 +21,9 @@ use crate::engine::stroke_undo::{
 };
 use crate::engine::{LayerState, PagedLayerArchive};
 use crate::export::{
-    choose_ora_composite_op, encode_png_rgba8_srgb_bytes, mapped_f16_p3_to_srgb_rgb16_into,
-    ora_stack_xml, thumbnail_rgba8_from_rgb16, OraCompositeOp, OraExportReport, OraLayerEntry,
-    OraZipWriter, ORA_THUMBNAIL_MAX_SIDE,
+    choose_ora_composite_op_sparse, encode_png_rgba8_srgb_bytes, mapped_f16_p3_tiles_to_srgb_rgb16,
+    mapped_f16_p3_to_srgb_rgb16_into, ora_stack_xml, thumbnail_rgba8_from_rgb16, OraCompositeOp,
+    OraExportReport, OraLayerEntry, OraZipWriter, SparseRgb16Tiles, ORA_THUMBNAIL_MAX_SIDE,
 };
 use crate::history::expected_raw_tile_bytes;
 use crate::layer_stack::LayerStack;
@@ -737,6 +737,39 @@ impl WatercolorEngine {
         )
     }
 
+    fn read_composite_srgb_rgb16_tiles_with_staging(
+        &self,
+        staging: &wgpu::Buffer,
+        padded_bpr: u32,
+        dirty_tiles: &[u32],
+    ) -> Result<SparseRgb16Tiles, EngineError> {
+        let (cw, ch) = self.compositor.canvas_dims();
+        let gw = cw.div_ceil(64).max(1);
+        let mut min_ty = u32::MAX;
+        let mut max_ty = 0u32;
+        for &ti in dirty_tiles {
+            let ty = ti / gw;
+            min_ty = min_ty.min(ty);
+            max_ty = max_ty.max(ty);
+        }
+        if dirty_tiles.is_empty() || min_ty > max_ty {
+            return mapped_f16_p3_tiles_to_srgb_rgb16(cw, ch, 0, &[], padded_bpr, &[]);
+        }
+        let y_start = (min_ty * 64).min(ch);
+        let y_end = ((max_ty + 1) * 64).min(ch);
+        self.compositor.with_composite_f16_rows_mapped_using(
+            &self.gpu.device,
+            &self.gpu.queue,
+            staging,
+            padded_bpr,
+            y_start,
+            y_end,
+            |w, h, ys, bpr, bytes| {
+                mapped_f16_p3_tiles_to_srgb_rgb16(w, h, ys, bytes, bpr, dirty_tiles)
+            },
+        )
+    }
+
     fn write_openraster_entries<W: std::io::Write + std::io::Seek>(
         &mut self,
         ora: &mut OraZipWriter<W>,
@@ -775,17 +808,21 @@ impl WatercolorEngine {
             any_after |= layer_is_effective[i];
         }
 
-        // Precompute union of painted tiles across visible layers that will actually be baked into
-        // the running incremental `below_cache`, allocating it ONCE for the entire O(N) export.
+        // Precompute union of painted tiles across ALL visible effective layers (for incremental
+        // bare-paper patching) AND the subset needed in `below_cache` (layers with an effective
+        // layer above them).
+        let mut all_visible_painted_tiles: Vec<u32> = Vec::new();
         let mut visible_union_tiles: Vec<u32> = Vec::new();
         for i in 0..layer_count {
-            if original_visibility.get(i).copied().unwrap_or(true)
-                && layer_is_effective[i]
-                && has_more_effective_after[i]
-            {
-                visible_union_tiles.extend_from_slice(&layer_non_empty_tiles[i]);
+            if original_visibility.get(i).copied().unwrap_or(true) && layer_is_effective[i] {
+                all_visible_painted_tiles.extend_from_slice(&layer_non_empty_tiles[i]);
+                if has_more_effective_after[i] {
+                    visible_union_tiles.extend_from_slice(&layer_non_empty_tiles[i]);
+                }
             }
         }
+        all_visible_painted_tiles.sort_unstable();
+        all_visible_painted_tiles.dedup();
         visible_union_tiles.sort_unstable();
         visible_union_tiles.dedup();
         self.compositor.prepare_incremental_below_cache(
@@ -794,11 +831,18 @@ impl WatercolorEngine {
             &visible_union_tiles,
         );
 
-        // 2. Bare paper: render with `has_below = false, has_above = false, active_opacity = 0.0`.
-        {
+        // 2. Bare paper: every tile outside `all_visible_painted_tiles` already holds exact bare
+        //    paper in both `composite_texture` and `backdrop`! Re-composite, read back, convert,
+        //    and patch ONLY `all_visible_painted_tiles`.
+        if !all_visible_painted_tiles.is_empty() {
             let active_id = self.active_layer().id;
             let active_blend = self.active_layer().blend_mode;
-            self.active_layer_mut().medium.mark_all_tiles_dirty();
+            {
+                let pool = self.active_layer_mut().medium.tile_pool_mut();
+                for &ti in &all_visible_painted_tiles {
+                    pool.mark_tile_dirty(ti);
+                }
+            }
             let mut enc = self
                 .gpu
                 .device
@@ -818,16 +862,21 @@ impl WatercolorEngine {
             if dispatched > 0 {
                 self.gpu.queue.submit(Some(enc.finish()));
             }
+            let paper_patch = self.read_composite_srgb_rgb16_tiles_with_staging(
+                &staging,
+                padded_bpr,
+                &all_visible_painted_tiles,
+            )?;
+            paper_patch.patch_into(&mut backdrop);
         }
-        self.read_composite_srgb_rgb16_with_staging_into(&staging, padded_bpr, &mut backdrop)?;
         ora.add_opaque_rgb16_png("data/paper.png", w, h, &backdrop)?;
-        let mut target = Vec::new();
 
-        // 3. Each layer bottom-to-top in O(N) total GPU bakes:
-        //    - Empty / zero-opacity layers emit a transparent PNG directly (0 GPU work).
-        //    - Non-empty layers composite ONLY their painted tiles (+ any tiles dirtied by a
-        //      preceding hidden layer) over the incremental `below_cache`, and visible layers
-        //      append onto `below_cache` in 1 GPU dispatch + O(1) swap.
+        // 3. Each layer bottom-to-top in O(N) total GPU bakes and O(painted_tiles) CPU work:
+        //    - Empty / zero-opacity layers emit a transparent PNG in O(1) (0 GPU / pixel work).
+        //    - Non-empty layers composite ONLY their painted tiles (+ tiles dirtied by a preceding
+        //      hidden layer), read back ONLY the dirty row band, convert ONLY painted tiles into a
+        //      compact `SparseRgb16Tiles` (no 96 MiB `target` buffer!), derive the filter PNG with
+        //      O(1) clean zero-rows, and patch visible tiles directly into `backdrop`.
         let mut entries = Vec::with_capacity(layer_count + 1);
         entries.push(OraLayerEntry {
             name: "Paper".to_string(),
@@ -944,9 +993,14 @@ impl WatercolorEngine {
                     .clear_all(&self.gpu.device, &self.gpu.queue);
             }
 
-            self.read_composite_srgb_rgb16_with_staging_into(&staging, padded_bpr, &mut target)?;
-            let op = choose_ora_composite_op(&backdrop, &target);
-            let clipped = ora.add_filter_layer_png(&src, w, h, &backdrop, &target, op)?;
+            let sparse_target = self.read_composite_srgb_rgb16_tiles_with_staging(
+                &staging,
+                padded_bpr,
+                &layer_non_empty_tiles[i],
+            )?;
+            let op = choose_ora_composite_op_sparse(&backdrop, &sparse_target);
+            let clipped =
+                ora.add_filter_layer_png_sparse(&src, w, h, &backdrop, &sparse_target, op)?;
             report.clipped_pixels += clipped;
             report.layer_count += 1;
             entries.push(OraLayerEntry {
@@ -957,7 +1011,7 @@ impl WatercolorEngine {
                 locked: false,
             });
             if visible {
-                std::mem::swap(&mut backdrop, &mut target);
+                sparse_target.patch_into(&mut backdrop);
                 dirty_from_prev_hidden.clear();
             } else {
                 dirty_from_prev_hidden.clear();

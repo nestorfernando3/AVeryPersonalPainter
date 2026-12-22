@@ -66,8 +66,8 @@ struct DirtyFilterUniforms {
 @group(0) @binding(16) var<storage, read> mask_buf: array<u32>;
 @group(0) @binding(17) var<storage, read> fluid_water_f32: array<vec2<f32>>;
 
-var<workgroup> sh_h0: array<u32, 64>;
-var<workgroup> sh_h1: array<u32, 64>;
+var<workgroup> sh_h0: array<u32, 256>;
+var<workgroup> sh_h1: array<u32, 256>;
 
 fn mix_u32(h: u32, v: u32) -> u32 {
     var x = h ^ (v * 0x9E3779B1u + 0x85EBCA77u);
@@ -75,7 +75,7 @@ fn mix_u32(h: u32, v: u32) -> u32 {
     return x ^ (x >> 12u);
 }
 
-@compute @workgroup_size(64, 1, 1)
+@compute @workgroup_size(256, 1, 1)
 fn filter_dirty_tiles(
     @builtin(workgroup_id) wid: vec3<u32>,
     @builtin(local_invocation_id) lid_v: vec3<u32>,
@@ -88,7 +88,7 @@ fn filter_dirty_tiles(
     let entry = tile_table[tile_idx];
 
     var h0 = mix_u32(filter_u.scene_state_hash ^ (tile_idx * 0x85EBCA6Bu), lid + 1u);
-    var h1 = mix_u32(filter_u.scene_state_hash + 0xC2B2AE35u, (tile_idx << 6u) ^ lid);
+    var h1 = mix_u32(filter_u.scene_state_hash + 0xC2B2AE35u, (tile_idx << 8u) ^ lid);
 
     if (lid == 0u) {
         h0 = mix_u32(h0, entry.flags);
@@ -103,7 +103,7 @@ fn filter_dirty_tiles(
     if (entry.fluid_full_slot != UNALLOCATED_SLOT) {
         let base_slot = entry.fluid_full_slot * 4096u;
         let hash_evap = filter_u.render_mode != 0u;
-        for (var k = lid; k < 4096u; k = k + 64u) {
+        for (var k = lid; k < 4096u; k = k + 256u) {
             let px_idx = base_slot + k;
             let fw = clamp(fluid_water_f32[px_idx], vec2<f32>(0.0), vec2<f32>(65000.0));
             let w0 = pack2x16float(fw);
@@ -116,38 +116,36 @@ fn filter_dirty_tiles(
                 h1 = mix_u32(h1, w1 ^ (k * 0x165667B1u));
             }
         }
-        // Hash 1-pixel fluid_water_f32 border strips from the 4 cardinal neighbors so cross-tile
-        // wet meniscus specular normals never miss a boundary update.
+        // Hash 1-pixel fluid_water_f32 border strips from the 4 cardinal neighbors in one 256-thread sweep!
+        let side = lid >> 6u;
+        let idx64 = lid & 63u;
         let tx = tile_idx % filter_u.grid_w;
         let ty = tile_idx / filter_u.grid_w;
-        if (tx > 0u) {
+        if (side == 0u && tx > 0u) {
             let nb_slot = tile_table[tile_idx - 1u].fluid_full_slot;
             if (nb_slot != UNALLOCATED_SLOT) {
-                let fw = clamp(fluid_water_f32[full_tile_px_idx(nb_slot, TILE_SIZE - 1u, lid)], vec2<f32>(0.0), vec2<f32>(65000.0));
+                let fw = clamp(fluid_water_f32[full_tile_px_idx(nb_slot, TILE_SIZE - 1u, idx64)], vec2<f32>(0.0), vec2<f32>(65000.0));
                 let w = pack2x16float(fw);
                 if (w != 0u) { h0 = mix_u32(h0, w ^ 0x1111u); }
             }
-        }
-        if (tx + 1u < filter_u.grid_w) {
+        } else if (side == 1u && tx + 1u < filter_u.grid_w) {
             let nb_slot = tile_table[tile_idx + 1u].fluid_full_slot;
             if (nb_slot != UNALLOCATED_SLOT) {
-                let fw = clamp(fluid_water_f32[full_tile_px_idx(nb_slot, 0u, lid)], vec2<f32>(0.0), vec2<f32>(65000.0));
+                let fw = clamp(fluid_water_f32[full_tile_px_idx(nb_slot, 0u, idx64)], vec2<f32>(0.0), vec2<f32>(65000.0));
                 let w = pack2x16float(fw);
                 if (w != 0u) { h1 = mix_u32(h1, w ^ 0x2222u); }
             }
-        }
-        if (ty > 0u) {
+        } else if (side == 2u && ty > 0u) {
             let nb_slot = tile_table[tile_idx - filter_u.grid_w].fluid_full_slot;
             if (nb_slot != UNALLOCATED_SLOT) {
-                let fw = clamp(fluid_water_f32[full_tile_px_idx(nb_slot, lid, TILE_SIZE - 1u)], vec2<f32>(0.0), vec2<f32>(65000.0));
+                let fw = clamp(fluid_water_f32[full_tile_px_idx(nb_slot, idx64, TILE_SIZE - 1u)], vec2<f32>(0.0), vec2<f32>(65000.0));
                 let w = pack2x16float(fw);
                 if (w != 0u) { h0 = mix_u32(h0, w ^ 0x3333u); }
             }
-        }
-        if (ty + 1u < filter_u.grid_h) {
+        } else if (side == 3u && ty + 1u < filter_u.grid_h) {
             let nb_slot = tile_table[tile_idx + filter_u.grid_w].fluid_full_slot;
             if (nb_slot != UNALLOCATED_SLOT) {
-                let fw = clamp(fluid_water_f32[full_tile_px_idx(nb_slot, lid, 0u)], vec2<f32>(0.0), vec2<f32>(65000.0));
+                let fw = clamp(fluid_water_f32[full_tile_px_idx(nb_slot, idx64, 0u)], vec2<f32>(0.0), vec2<f32>(65000.0));
                 let w = pack2x16float(fw);
                 if (w != 0u) { h1 = mix_u32(h1, w ^ 0x4444u); }
             }
@@ -156,7 +154,7 @@ fn filter_dirty_tiles(
 
     if (entry.wet_conc_slots.x != UNALLOCATED_SLOT) {
         let base_slot = entry.wet_conc_slots.x * 4096u;
-        for (var k = lid; k < 4096u; k = k + 64u) {
+        for (var k = lid; k < 4096u; k = k + 256u) {
             let idx = (base_slot + k) * 2u;
             let w0 = wet_conc0[idx];
             let w1 = wet_conc0[idx + 1u];
@@ -168,7 +166,7 @@ fn filter_dirty_tiles(
     }
     if (entry.wet_conc_slots.y != UNALLOCATED_SLOT) {
         let base_slot = entry.wet_conc_slots.y * 4096u;
-        for (var k = lid; k < 4096u; k = k + 64u) {
+        for (var k = lid; k < 4096u; k = k + 256u) {
             let idx = (base_slot + k) * 2u;
             let w0 = wet_conc1[idx];
             let w1 = wet_conc1[idx + 1u];
@@ -180,7 +178,7 @@ fn filter_dirty_tiles(
     }
     if (entry.wet_conc_slots.z != UNALLOCATED_SLOT) {
         let base_slot = entry.wet_conc_slots.z * 4096u;
-        for (var k = lid; k < 4096u; k = k + 64u) {
+        for (var k = lid; k < 4096u; k = k + 256u) {
             let idx = (base_slot + k) * 2u;
             let w0 = wet_conc2[idx];
             let w1 = wet_conc2[idx + 1u];
@@ -192,7 +190,7 @@ fn filter_dirty_tiles(
     }
     if (entry.wet_conc_slots.w != UNALLOCATED_SLOT) {
         let base_slot = entry.wet_conc_slots.w * 4096u;
-        for (var k = lid; k < 4096u; k = k + 64u) {
+        for (var k = lid; k < 4096u; k = k + 256u) {
             let idx = (base_slot + k) * 2u;
             let w0 = wet_conc3[idx];
             let w1 = wet_conc3[idx + 1u];
@@ -205,7 +203,7 @@ fn filter_dirty_tiles(
 
     if (entry.settled_slots.x != UNALLOCATED_SLOT) {
         let base_slot = entry.settled_slots.x * 4096u;
-        for (var k = lid; k < 4096u; k = k + 64u) {
+        for (var k = lid; k < 4096u; k = k + 256u) {
             let idx = (base_slot + k) * 2u;
             let w0 = settled_conc0[idx];
             let w1 = settled_conc0[idx + 1u];
@@ -217,7 +215,7 @@ fn filter_dirty_tiles(
     }
     if (entry.settled_slots.y != UNALLOCATED_SLOT) {
         let base_slot = entry.settled_slots.y * 4096u;
-        for (var k = lid; k < 4096u; k = k + 64u) {
+        for (var k = lid; k < 4096u; k = k + 256u) {
             let idx = (base_slot + k) * 2u;
             let w0 = settled_conc1[idx];
             let w1 = settled_conc1[idx + 1u];
@@ -229,7 +227,7 @@ fn filter_dirty_tiles(
     }
     if (entry.settled_slots.z != UNALLOCATED_SLOT) {
         let base_slot = entry.settled_slots.z * 4096u;
-        for (var k = lid; k < 4096u; k = k + 64u) {
+        for (var k = lid; k < 4096u; k = k + 256u) {
             let idx = (base_slot + k) * 2u;
             let w0 = settled_conc2[idx];
             let w1 = settled_conc2[idx + 1u];
@@ -241,7 +239,7 @@ fn filter_dirty_tiles(
     }
     if (entry.settled_slots.w != UNALLOCATED_SLOT) {
         let base_slot = entry.settled_slots.w * 4096u;
-        for (var k = lid; k < 4096u; k = k + 64u) {
+        for (var k = lid; k < 4096u; k = k + 256u) {
             let idx = (base_slot + k) * 2u;
             let w0 = settled_conc3[idx];
             let w1 = settled_conc3[idx + 1u];
@@ -254,7 +252,7 @@ fn filter_dirty_tiles(
 
     if (entry.graphite_slot != UNALLOCATED_SLOT) {
         let base_slot = entry.graphite_slot * 4096u;
-        for (var k = lid; k < 4096u; k = k + 64u) {
+        for (var k = lid; k < 4096u; k = k + 256u) {
             let gw = graphite[base_slot + k];
             if (gw != 0u) {
                 h0 = mix_u32(h0, gw ^ (k * 71u + 17u));
@@ -267,7 +265,7 @@ fn filter_dirty_tiles(
     // composite alpha channel, so mask edits must re-trigger the tile composite.
     if (entry.mask_slot != UNALLOCATED_SLOT) {
         let base_slot = entry.mask_slot * 1024u;
-        for (var k = lid; k < 1024u; k = k + 64u) {
+        for (var k = lid; k < 1024u; k = k + 256u) {
             let mw = mask_buf[base_slot + k];
             if (mw != 0u) {
                 h0 = mix_u32(h0, mw ^ (k * 79u + 19u));
@@ -280,7 +278,7 @@ fn filter_dirty_tiles(
     sh_h1[lid] = h1;
     workgroupBarrier();
 
-    for (var stride = 32u; stride > 0u; stride = stride >> 1u) {
+    for (var stride = 128u; stride > 0u; stride = stride >> 1u) {
         if (lid < stride) {
             sh_h0[lid] = mix_u32(sh_h0[lid], sh_h0[lid + stride]);
             sh_h1[lid] = mix_u32(sh_h1[lid], sh_h1[lid + stride]);
@@ -793,6 +791,7 @@ impl DummyLevelCache {
     }
 }
 
+#[derive(Clone)]
 struct PaperMacroNoiseGpu {
     seed: u32,
     texture: wgpu::Texture,
@@ -1040,73 +1039,389 @@ impl SpectralCompositor {
         canvas_height: u32,
         paper_seed: u32,
     ) -> Self {
+        // Compile all 5 independent WGSL compute shader modules and pipelines in parallel across
+        // CPU cores so cold/warm startup overlaps Metal compilation with `WatercolorPipelines`.
+        let (
+            (downsample_bgl, downsample_pipeline),
+            (filter_bgl, filter_pipeline),
+            (bgl, pipeline),
+            (level_cache_bgl, level_cache_pipeline),
+            (merge_bgl, merge_pipeline),
+        ) = std::thread::scope(|scope| {
+            let h_down = scope.spawn(|| {
+                let downsample_bgl =
+                    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                        label: Some("composite_downsample_bgl"),
+                        entries: &[
+                            wgpu::BindGroupLayoutEntry {
+                                binding: 0,
+                                visibility: wgpu::ShaderStages::COMPUTE,
+                                ty: wgpu::BindingType::Texture {
+                                    sample_type: wgpu::TextureSampleType::Float {
+                                        filterable: false,
+                                    },
+                                    view_dimension: wgpu::TextureViewDimension::D2,
+                                    multisampled: false,
+                                },
+                                count: None,
+                            },
+                            wgpu::BindGroupLayoutEntry {
+                                binding: 1,
+                                visibility: wgpu::ShaderStages::COMPUTE,
+                                ty: wgpu::BindingType::StorageTexture {
+                                    access: wgpu::StorageTextureAccess::WriteOnly,
+                                    format: wgpu::TextureFormat::Rgba16Float,
+                                    view_dimension: wgpu::TextureViewDimension::D2,
+                                },
+                                count: None,
+                            },
+                            wgpu::BindGroupLayoutEntry {
+                                binding: 2,
+                                visibility: wgpu::ShaderStages::COMPUTE,
+                                ty: wgpu::BindingType::Buffer {
+                                    ty: wgpu::BufferBindingType::Uniform,
+                                    has_dynamic_offset: true,
+                                    min_binding_size: std::num::NonZeroU64::new(
+                                        std::mem::size_of::<MipRectUniformGpu>() as u64,
+                                    ),
+                                },
+                                count: None,
+                            },
+                            bgl_storage_ro(3),
+                        ],
+                    });
+                let downsample_pl =
+                    device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                        label: Some("composite_downsample_pl"),
+                        bind_group_layouts: &[Some(&downsample_bgl)],
+                        immediate_size: 0,
+                    });
+                let downsample_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("downsample_composite_mip_shader"),
+                    source: wgpu::ShaderSource::Wgsl(DOWNSAMPLE_MIP_WGSL.into()),
+                });
+                let downsample_pipeline =
+                    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                        label: Some("downsample_composite_mip"),
+                        layout: Some(&downsample_pl),
+                        module: &downsample_module,
+                        entry_point: Some("downsample_composite_mip"),
+                        compilation_options: wgpu::PipelineCompilationOptions::default(),
+                        cache: None,
+                    });
+                (downsample_bgl, downsample_pipeline)
+            });
+
+            let h_filter = scope.spawn(|| {
+                let filter_source = format!("{COMMON_WGSL}\n{FILTER_DIRTY_TILES_WGSL}");
+                let filter_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("filter_dirty_tiles_shader"),
+                    source: wgpu::ShaderSource::Wgsl(filter_source.into()),
+                });
+                let filter_bgl =
+                    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                        label: Some("filter_dirty_tiles_bgl"),
+                        entries: &[
+                            bgl_uniform(0),
+                            bgl_storage_ro(1),
+                            bgl_storage_ro(2),
+                            bgl_storage_ro(3),
+                            bgl_storage_ro(4),
+                            bgl_storage_ro(5),
+                            bgl_storage_ro(6),
+                            bgl_storage_ro(7),
+                            bgl_storage_ro(8),
+                            bgl_storage_ro(9),
+                            bgl_storage_ro(10),
+                            bgl_storage_ro(11),
+                            bgl_storage_ro(12),
+                            bgl_storage_rw(13),
+                            bgl_storage_rw(14),
+                            bgl_storage_rw(15),
+                            bgl_storage_ro(16),
+                            bgl_storage_ro(17),
+                        ],
+                    });
+                let filter_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("filter_dirty_tiles_pl"),
+                    bind_group_layouts: &[Some(&filter_bgl)],
+                    immediate_size: 0,
+                });
+                let filter_pipeline =
+                    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                        label: Some("filter_dirty_tiles"),
+                        layout: Some(&filter_pl),
+                        module: &filter_module,
+                        entry_point: Some("filter_dirty_tiles"),
+                        compilation_options: wgpu::PipelineCompilationOptions::default(),
+                        cache: None,
+                    });
+                (filter_bgl, filter_pipeline)
+            });
+
+            let h_comp = scope.spawn(|| {
+                let comp_source = format!("{COMMON_WGSL}\n{COMPOSITE_WGSL}");
+                let comp_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("composite_dirty_tiles_shader"),
+                    source: wgpu::ShaderSource::Wgsl(comp_source.into()),
+                });
+                let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    label: Some("compositor_bgl"),
+                    entries: &[
+                        bgl_uniform(0),
+                        bgl_uniform(1),
+                        bgl_uniform(2),
+                        bgl_storage_ro(3),
+                        bgl_storage_ro(4),
+                        bgl_storage_ro(5),
+                        bgl_storage_ro(6),
+                        bgl_storage_ro(7),
+                        bgl_storage_ro(8),
+                        bgl_storage_ro(9),
+                        bgl_storage_ro(10),
+                        bgl_storage_ro(11),
+                        bgl_storage_ro(12),
+                        bgl_storage_ro(13),
+                        bgl_storage_ro(14),
+                        bgl_storage_ro(15),
+                        bgl_storage_ro(16),
+                        bgl_storage_ro(17),
+                        bgl_storage_ro(18),
+                        bgl_tex2d(19),
+                        bgl_sampler(20),
+                        bgl_tex2d(21),
+                        bgl_tex2d_array(22),
+                        bgl_storage_ro(23),
+                        bgl_storage_ro(24),
+                        bgl_tex2d_array(25),
+                        bgl_storage_ro(26),
+                        bgl_storage_ro(27),
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 28,
+                            visibility: wgpu::ShaderStages::COMPUTE,
+                            ty: wgpu::BindingType::StorageTexture {
+                                access: wgpu::StorageTextureAccess::WriteOnly,
+                                format: wgpu::TextureFormat::Rgba16Float,
+                                view_dimension: wgpu::TextureViewDimension::D2,
+                            },
+                            count: None,
+                        },
+                        bgl_storage_ro(29),
+                        bgl_storage_ro(30),
+                    ],
+                });
+                let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("compositor_pl"),
+                    bind_group_layouts: &[Some(&bgl)],
+                    immediate_size: 0,
+                });
+                let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some("composite_dirty_tiles"),
+                    layout: Some(&pl),
+                    module: &comp_module,
+                    entry_point: Some("composite_dirty_tiles"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    cache: None,
+                });
+                (bgl, pipeline)
+            });
+
+            let h_lc = scope.spawn(|| {
+                let lc_source = format!("{COMMON_WGSL}\n{BAKE_LEVEL_CACHE_WGSL}");
+                let lc_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("bake_level_cache_shader"),
+                    source: wgpu::ShaderSource::Wgsl(lc_source.into()),
+                });
+                let level_cache_bgl =
+                    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                        label: Some("level_cache_bgl"),
+                        entries: &[
+                            wgpu::BindGroupLayoutEntry {
+                                binding: 0,
+                                visibility: wgpu::ShaderStages::COMPUTE,
+                                ty: wgpu::BindingType::Buffer {
+                                    ty: wgpu::BufferBindingType::Uniform,
+                                    has_dynamic_offset: true,
+                                    min_binding_size: std::num::NonZeroU64::new(
+                                        std::mem::size_of::<LevelCacheUniformsGpu>() as u64,
+                                    ),
+                                },
+                                count: None,
+                            },
+                            bgl_uniform(1),
+                            bgl_storage_ro(2),
+                            bgl_storage_ro(3),
+                            bgl_storage_ro(4),
+                            bgl_storage_ro(5),
+                            bgl_storage_ro(6),
+                            bgl_storage_ro(7),
+                            bgl_storage_ro(8),
+                            bgl_storage_ro(9),
+                            bgl_storage_ro(10),
+                            bgl_storage_ro(11),
+                            bgl_storage_ro(12),
+                            bgl_storage_ro(13),
+                            bgl_storage_ro(14),
+                            bgl_storage_ro(15),
+                            bgl_storage_ro(16),
+                            bgl_storage_ro(17),
+                            bgl_tex2d_array(18),
+                            bgl_storage_ro(19),
+                            wgpu::BindGroupLayoutEntry {
+                                binding: 20,
+                                visibility: wgpu::ShaderStages::COMPUTE,
+                                ty: wgpu::BindingType::StorageTexture {
+                                    access: wgpu::StorageTextureAccess::WriteOnly,
+                                    format: wgpu::TextureFormat::Rgba16Float,
+                                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                                },
+                                count: None,
+                            },
+                            bgl_storage_rw(21),
+                        ],
+                    });
+                let lc_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("level_cache_pl"),
+                    bind_group_layouts: &[Some(&level_cache_bgl)],
+                    immediate_size: 0,
+                });
+                let level_cache_pipeline =
+                    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                        label: Some("bake_level_cache"),
+                        layout: Some(&lc_pl),
+                        module: &lc_module,
+                        entry_point: Some("bake_level_cache"),
+                        compilation_options: wgpu::PipelineCompilationOptions::default(),
+                        cache: None,
+                    });
+                (level_cache_bgl, level_cache_pipeline)
+            });
+
+            // Compile `merge_layers` on the calling thread while the 4 workers run in parallel.
+            let merge_source = format!("{COMMON_WGSL}\n{MERGE_LAYERS_WGSL}");
+            let merge_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("merge_layers_shader"),
+                source: wgpu::ShaderSource::Wgsl(merge_source.into()),
+            });
+            let merge_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("merge_layers_bgl"),
+                entries: &[
+                    bgl_uniform(0),
+                    bgl_storage_ro(1),
+                    bgl_storage_ro(2),
+                    bgl_storage_ro(3),
+                    bgl_storage_rw(4),
+                    bgl_storage_rw(5),
+                    bgl_storage_rw(6),
+                    bgl_storage_rw(7),
+                    bgl_storage_ro(8),
+                    bgl_storage_ro(9),
+                    bgl_storage_ro(10),
+                    bgl_storage_ro(11),
+                    bgl_storage_rw(12),
+                    bgl_storage_ro(13),
+                ],
+            });
+            let merge_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("merge_layers_pl"),
+                bind_group_layouts: &[Some(&merge_bgl)],
+                immediate_size: 0,
+            });
+            let merge_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("merge_layer_tiles"),
+                layout: Some(&merge_pl),
+                module: &merge_module,
+                entry_point: Some("merge_layer_tiles"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                cache: None,
+            });
+
+            let down = h_down.join().unwrap_or_else(|_| {
+                std::panic::resume_unwind(Box::new("downsample pipeline init panic"))
+            });
+            let filt = h_filter.join().unwrap_or_else(|_| {
+                std::panic::resume_unwind(Box::new("filter pipeline init panic"))
+            });
+            let comp = h_comp.join().unwrap_or_else(|_| {
+                std::panic::resume_unwind(Box::new("compositor pipeline init panic"))
+            });
+            let lc = h_lc.join().unwrap_or_else(|_| {
+                std::panic::resume_unwind(Box::new("level_cache pipeline init panic"))
+            });
+            (down, filt, comp, lc, (merge_bgl, merge_pipeline))
+        });
+
+        let paper_macro_noise = PaperMacroNoiseGpu::new(device, queue, paper_seed);
+        Self::from_compiled_pipelines(
+            device,
+            queue,
+            canvas_width,
+            canvas_height,
+            paper_macro_noise,
+            downsample_bgl,
+            downsample_pipeline,
+            filter_bgl,
+            filter_pipeline,
+            bgl,
+            pipeline,
+            level_cache_bgl,
+            level_cache_pipeline,
+            merge_bgl,
+            merge_pipeline,
+            spectral_to_linear_p3_matrix(),
+        )
+    }
+
+    /// Create an isolated [`SpectralCompositor`] sharing compiled GPU pipelines & macro-noise with
+    /// `self` on the same `wgpu::Device` (zero shader compilation; used for time-lapse replay).
+    pub(crate) fn new_sharing_pipelines(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        Self::from_compiled_pipelines(
+            device,
+            queue,
+            self.canvas_width,
+            self.canvas_height,
+            self.paper_macro_noise.clone(),
+            self.downsample_bgl.clone(),
+            self.downsample_pipeline.clone(),
+            self.filter_bgl.clone(),
+            self.filter_pipeline.clone(),
+            self.bgl.clone(),
+            self.pipeline.clone(),
+            self.level_cache_bgl.clone(),
+            self.level_cache_pipeline.clone(),
+            self.merge_bgl.clone(),
+            self.merge_pipeline.clone(),
+            self.p3_matrix,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn from_compiled_pipelines(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        canvas_width: u32,
+        canvas_height: u32,
+        paper_macro_noise: PaperMacroNoiseGpu,
+        downsample_bgl: wgpu::BindGroupLayout,
+        downsample_pipeline: wgpu::ComputePipeline,
+        filter_bgl: wgpu::BindGroupLayout,
+        filter_pipeline: wgpu::ComputePipeline,
+        bgl: wgpu::BindGroupLayout,
+        pipeline: wgpu::ComputePipeline,
+        level_cache_bgl: wgpu::BindGroupLayout,
+        level_cache_pipeline: wgpu::ComputePipeline,
+        merge_bgl: wgpu::BindGroupLayout,
+        merge_pipeline: wgpu::ComputePipeline,
+        p3_matrix: [[f32; 8]; 3],
+    ) -> Self {
         let total_grid_tiles =
             canvas_width.max(1).div_ceil(TILE_SIZE) * canvas_height.max(1).div_ceil(TILE_SIZE);
-
-        let downsample_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("composite_downsample_bgl"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::StorageTexture {
-                        access: wgpu::StorageTextureAccess::WriteOnly,
-                        format: wgpu::TextureFormat::Rgba16Float,
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: true,
-                        min_binding_size: std::num::NonZeroU64::new(std::mem::size_of::<
-                            MipRectUniformGpu,
-                        >()
-                            as u64),
-                    },
-                    count: None,
-                },
-                bgl_storage_ro(3),
-            ],
-        });
         let downsample_rect_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("composite_downsample_rect_uniform"),
             size: (MAX_COMPOSITE_MIPS as usize * MIP_RECT_STRIDE) as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let downsample_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("composite_downsample_pl"),
-            bind_group_layouts: &[Some(&downsample_bgl)],
-            immediate_size: 0,
-        });
-        let downsample_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("downsample_composite_mip_shader"),
-            source: wgpu::ShaderSource::Wgsl(DOWNSAMPLE_MIP_WGSL.into()),
-        });
-        let downsample_pipeline =
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("downsample_composite_mip"),
-                layout: Some(&downsample_pl),
-                module: &downsample_module,
-                entry_point: Some("downsample_composite_mip"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                cache: None,
-            });
-
         let indirect_dispatch_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("composite_indirect_dispatch_args"),
             size: 16,
@@ -1146,210 +1461,26 @@ impl SpectralCompositor {
             canvas_height,
         );
         let dummy_cache = DummyLevelCache::new(device, queue);
-        let paper_macro_noise = PaperMacroNoiseGpu::new(device, queue, paper_seed);
-
-        // --- GPU Selective Dirty-Tile Filter Pipeline ---
         let filter_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("dirty_filter_uniform_buffer"),
             size: std::mem::size_of::<DirtyFilterUniformsGpu>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let filter_source = format!("{COMMON_WGSL}\n{FILTER_DIRTY_TILES_WGSL}");
-        let filter_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("filter_dirty_tiles_shader"),
-            source: wgpu::ShaderSource::Wgsl(filter_source.into()),
-        });
-        let filter_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("filter_dirty_tiles_bgl"),
-            entries: &[
-                bgl_uniform(0),
-                bgl_storage_ro(1),
-                bgl_storage_ro(2),
-                bgl_storage_ro(3),
-                bgl_storage_ro(4),
-                bgl_storage_ro(5),
-                bgl_storage_ro(6),
-                bgl_storage_ro(7),
-                bgl_storage_ro(8),
-                bgl_storage_ro(9),
-                bgl_storage_ro(10),
-                bgl_storage_ro(11),
-                bgl_storage_ro(12),
-                bgl_storage_rw(13),
-                bgl_storage_rw(14),
-                bgl_storage_rw(15),
-                bgl_storage_ro(16),
-                bgl_storage_ro(17),
-            ],
-        });
-        let filter_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("filter_dirty_tiles_pl"),
-            bind_group_layouts: &[Some(&filter_bgl)],
-            immediate_size: 0,
-        });
-        let filter_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("filter_dirty_tiles"),
-            layout: Some(&filter_pl),
-            module: &filter_module,
-            entry_point: Some("filter_dirty_tiles"),
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-            cache: None,
-        });
         let (tile_hash_buffer, filtered_dirty_tiles_buffer) =
             Self::create_dirty_filter_buffers(device, total_grid_tiles);
-
-        // --- Dirty-Tile Spectral Compositor Pipeline ---
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("compositor_uniform_buffer"),
             size: std::mem::size_of::<CompositorUniformsGpu>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-
-        let comp_source = format!("{COMMON_WGSL}\n{COMPOSITE_WGSL}");
-        let comp_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("composite_dirty_tiles_shader"),
-            source: wgpu::ShaderSource::Wgsl(comp_source.into()),
-        });
-
-        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("compositor_bgl"),
-            entries: &[
-                bgl_uniform(0),
-                bgl_uniform(1),
-                bgl_uniform(2),
-                bgl_storage_ro(3),
-                bgl_storage_ro(4),
-                bgl_storage_ro(5),
-                bgl_storage_ro(6),
-                bgl_storage_ro(7),
-                bgl_storage_ro(8),
-                bgl_storage_ro(9),
-                bgl_storage_ro(10),
-                bgl_storage_ro(11),
-                bgl_storage_ro(12),
-                bgl_storage_ro(13),
-                bgl_storage_ro(14),
-                bgl_storage_ro(15),
-                bgl_storage_ro(16),
-                bgl_storage_ro(17),
-                bgl_storage_ro(18),
-                bgl_tex2d(19),
-                bgl_sampler(20),
-                bgl_tex2d(21),
-                bgl_tex2d_array(22),
-                bgl_storage_ro(23),
-                bgl_storage_ro(24),
-                bgl_tex2d_array(25),
-                bgl_storage_ro(26),
-                bgl_storage_ro(27),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 28,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::StorageTexture {
-                        access: wgpu::StorageTextureAccess::WriteOnly,
-                        format: wgpu::TextureFormat::Rgba16Float,
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                    },
-                    count: None,
-                },
-                bgl_storage_ro(29),
-                bgl_storage_ro(30),
-            ],
-        });
-
-        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("compositor_pl"),
-            bind_group_layouts: &[Some(&bgl)],
-            immediate_size: 0,
-        });
-
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("composite_dirty_tiles"),
-            layout: Some(&pl),
-            module: &comp_module,
-            entry_point: Some("composite_dirty_tiles"),
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-            cache: None,
-        });
-
-        // --- 3-Level Sparse Spectral Cache Builder Pipeline ---
         let level_cache_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("level_cache_uniform_buffer"),
             size: (MAX_LEVEL_BAKE_SLOTS * LEVEL_CACHE_UNIFORM_STRIDE) as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let lc_source = format!("{COMMON_WGSL}\n{BAKE_LEVEL_CACHE_WGSL}");
-        let lc_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("bake_level_cache_shader"),
-            source: wgpu::ShaderSource::Wgsl(lc_source.into()),
-        });
-        let level_cache_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("level_cache_bgl"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: true,
-                        min_binding_size: std::num::NonZeroU64::new(std::mem::size_of::<
-                            LevelCacheUniformsGpu,
-                        >()
-                            as u64),
-                    },
-                    count: None,
-                },
-                bgl_uniform(1),
-                bgl_storage_ro(2),
-                bgl_storage_ro(3),
-                bgl_storage_ro(4),
-                bgl_storage_ro(5),
-                bgl_storage_ro(6),
-                bgl_storage_ro(7),
-                bgl_storage_ro(8),
-                bgl_storage_ro(9),
-                bgl_storage_ro(10),
-                bgl_storage_ro(11),
-                bgl_storage_ro(12),
-                bgl_storage_ro(13),
-                bgl_storage_ro(14),
-                bgl_storage_ro(15),
-                bgl_storage_ro(16),
-                bgl_storage_ro(17),
-                bgl_tex2d_array(18),
-                bgl_storage_ro(19),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 20,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::StorageTexture {
-                        access: wgpu::StorageTextureAccess::WriteOnly,
-                        format: wgpu::TextureFormat::Rgba16Float,
-                        view_dimension: wgpu::TextureViewDimension::D2Array,
-                    },
-                    count: None,
-                },
-                bgl_storage_rw(21),
-            ],
-        });
-        let lc_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("level_cache_pl"),
-            bind_group_layouts: &[Some(&level_cache_bgl)],
-            immediate_size: 0,
-        });
-        let level_cache_pipeline =
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("bake_level_cache"),
-                layout: Some(&lc_pl),
-                module: &lc_module,
-                entry_point: Some("bake_level_cache"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                cache: None,
-            });
-
-        // --- GPU Layer Merge Down Pipeline ---
         let merge_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("merge_layers_uniform"),
             size: std::mem::size_of::<MergeUniformsGpu>() as u64,
@@ -1362,43 +1493,6 @@ impl SpectralCompositor {
             size: (merge_tiles_capacity * std::mem::size_of::<u32>()) as u64,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
-        });
-        let merge_source = format!("{COMMON_WGSL}\n{MERGE_LAYERS_WGSL}");
-        let merge_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("merge_layers_shader"),
-            source: wgpu::ShaderSource::Wgsl(merge_source.into()),
-        });
-        let merge_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("merge_layers_bgl"),
-            entries: &[
-                bgl_uniform(0),
-                bgl_storage_ro(1),
-                bgl_storage_ro(2),
-                bgl_storage_ro(3),
-                bgl_storage_rw(4),
-                bgl_storage_rw(5),
-                bgl_storage_rw(6),
-                bgl_storage_rw(7),
-                bgl_storage_ro(8),
-                bgl_storage_ro(9),
-                bgl_storage_ro(10),
-                bgl_storage_ro(11),
-                bgl_storage_rw(12),
-                bgl_storage_ro(13),
-            ],
-        });
-        let merge_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("merge_layers_pl"),
-            bind_group_layouts: &[Some(&merge_bgl)],
-            immediate_size: 0,
-        });
-        let merge_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("merge_layer_tiles"),
-            layout: Some(&merge_pl),
-            module: &merge_module,
-            entry_point: Some("merge_layer_tiles"),
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-            cache: None,
         });
 
         Self {
@@ -1452,7 +1546,7 @@ impl SpectralCompositor {
             merge_tiles_capacity,
             merge_bgl,
             merge_pipeline,
-            p3_matrix: spectral_to_linear_p3_matrix(),
+            p3_matrix,
         }
     }
 
@@ -3199,6 +3293,68 @@ impl SpectralCompositor {
         (staging, padded_bpr)
     }
 
+    pub(crate) fn canvas_dims(&self) -> (u32, u32) {
+        (self.canvas_width, self.canvas_height)
+    }
+
+    /// Map a horizontal row band `[y_start..y_end)` of the composite `Rgba16Float` GPU texture into
+    /// a caller-supplied reusable `staging` buffer (copies only `(y_end - y_start) * padded_bpr`
+    /// bytes on GPU instead of the entire 128 MiB 4K frame during sparse OpenRaster layer export).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn with_composite_f16_rows_mapped_using<R, F>(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        staging: &wgpu::Buffer,
+        padded_bpr: u32,
+        y_start: u32,
+        y_end: u32,
+        f: F,
+    ) -> Result<R, EngineError>
+    where
+        F: FnOnce(u32, u32, u32, u32, &[u8]) -> Result<R, EngineError>,
+    {
+        let w = self.canvas_width;
+        let h = self.canvas_height;
+        let ys = y_start.min(h);
+        let ye = y_end.min(h).max(ys);
+        let rows = ye - ys;
+        if rows == 0 {
+            return f(w, h, ys, padded_bpr, &[]);
+        }
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("copy_composite_linear_p3_rows"),
+        });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.composite_texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x: 0, y: ys, z: 0 },
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: staging,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded_bpr),
+                    rows_per_image: Some(rows),
+                },
+            },
+            wgpu::Extent3d {
+                width: w,
+                height: rows,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit(Some(encoder.finish()));
+
+        let copy_bytes = (padded_bpr as usize).saturating_mul(rows as usize);
+        read_buffer_blocking(device, staging, "composite_linear_p3_rows", |mapped| {
+            let slice = mapped.get(..copy_bytes).unwrap_or(mapped);
+            f(w, h, ys, padded_bpr, slice)
+        })
+    }
+
     /// Map the composite `Rgba16Float` GPU texture into CPU-readable memory using a caller-supplied
     /// reusable `staging` buffer (zero per-pass allocation during multi-layer OpenRaster export).
     pub(crate) fn with_composite_f16_mapped_using<R, F>(
@@ -3636,10 +3792,31 @@ impl SpectralCompositor {
                     }
                 }
             } else {
+                let f16_f32 = crate::export::f16_to_f32_lut();
+                let oetf_u8 = crate::export::oetf_u8_lut();
                 let src_w = cw as usize;
                 let src_h = ch as usize;
                 let sx_scale = src_w as f32 / out_w as f32;
                 let sy_scale = src_h as f32 / out_h as f32;
+                // Precompute horizontal resample taps once for all rows (eliminates per-pixel floor/clamp).
+                let x_taps: Vec<(usize, usize, f32)> = (0..out_w as usize)
+                    .map(|ox| {
+                        let fx =
+                            ((ox as f32 + 0.5) * sx_scale - 0.5).clamp(0.0, (src_w - 1) as f32);
+                        let x0 = fx.floor() as usize;
+                        let x1 = (x0 + 1).min(src_w - 1);
+                        (x0 * 4, x1 * 4, fx - x0 as f32)
+                    })
+                    .collect();
+                let fast_oetf = |lin: f32| -> u8 {
+                    if !lin.is_finite() || lin <= 0.0 {
+                        0
+                    } else if lin >= 1.0 {
+                        255
+                    } else {
+                        oetf_u8[(lin * 65535.0 + 0.5) as usize]
+                    }
+                };
                 for oy in 0..out_h as usize {
                     let fy = ((oy as f32 + 0.5) * sy_scale - 0.5).clamp(0.0, (src_h - 1) as f32);
                     let y0 = fy.floor() as usize;
@@ -3648,31 +3825,35 @@ impl SpectralCompositor {
                     let row0: &[u16] = bytemuck::cast_slice(
                         &mapped[y0 * padded_bpr..y0 * padded_bpr + unpadded_bpr],
                     );
-                    let row1: &[u16] = bytemuck::cast_slice(
-                        &mapped[y1 * padded_bpr..y1 * padded_bpr + unpadded_bpr],
-                    );
                     let dst_row =
                         &mut rgba[oy * (out_w as usize) * 4..(oy + 1) * (out_w as usize) * 4];
                     let (dst_px, _) = dst_row.as_chunks_mut::<4>();
-                    for (ox, dst) in dst_px.iter_mut().enumerate() {
-                        let fx =
-                            ((ox as f32 + 0.5) * sx_scale - 0.5).clamp(0.0, (src_w - 1) as f32);
-                        let x0 = fx.floor() as usize;
-                        let x1 = (x0 + 1).min(src_w - 1);
-                        let wx = fx - x0 as f32;
-                        let i0 = x0 * 4;
-                        let i1 = x1 * 4;
-                        for c in 0..3 {
-                            let c00 = f16::from_bits(row0[i0 + c]).to_f32();
-                            let c10 = f16::from_bits(row0[i1 + c]).to_f32();
-                            let c01 = f16::from_bits(row1[i0 + c]).to_f32();
-                            let c11 = f16::from_bits(row1[i1 + c]).to_f32();
-                            let top = c00 * (1.0 - wx) + c10 * wx;
-                            let bot = c01 * (1.0 - wx) + c11 * wx;
-                            let lin = top * (1.0 - wy) + bot * wy;
-                            dst[c] = oetf_f16[f16::from_f32(lin).to_bits() as usize];
+                    if y0 == y1 || wy == 0.0 {
+                        for (&(i0, i1, wx), dst) in x_taps.iter().zip(dst_px.iter_mut()) {
+                            let om_wx = 1.0 - wx;
+                            for c in 0..3 {
+                                let lin = f16_f32[row0[i0 + c] as usize] * om_wx
+                                    + f16_f32[row0[i1 + c] as usize] * wx;
+                                dst[c] = fast_oetf(lin);
+                            }
+                            dst[3] = 255;
                         }
-                        dst[3] = 255;
+                    } else {
+                        let row1: &[u16] = bytemuck::cast_slice(
+                            &mapped[y1 * padded_bpr..y1 * padded_bpr + unpadded_bpr],
+                        );
+                        let om_wy = 1.0 - wy;
+                        for (&(i0, i1, wx), dst) in x_taps.iter().zip(dst_px.iter_mut()) {
+                            let om_wx = 1.0 - wx;
+                            for c in 0..3 {
+                                let top = f16_f32[row0[i0 + c] as usize] * om_wx
+                                    + f16_f32[row0[i1 + c] as usize] * wx;
+                                let bot = f16_f32[row1[i0 + c] as usize] * om_wx
+                                    + f16_f32[row1[i1 + c] as usize] * wx;
+                                dst[c] = fast_oetf(top * om_wy + bot * wy);
+                            }
+                            dst[3] = 255;
+                        }
                     }
                 }
             }

@@ -107,20 +107,21 @@ impl WatercolorEngine {
         let paper_seed_u32 = config.paper_seed as u32;
         let device_ref = &gpu.device;
         let queue_ref = &gpu.queue;
-        let (pipelines, mut compositor, viewport_renderer) = std::thread::scope(|scope| {
-            let comp_handle = scope.spawn(|| {
-                let comp = SpectralCompositor::new(device_ref, queue_ref, cw, ch, paper_seed_u32);
-                let mut vp = ViewportRenderer::new(device_ref, surface_format);
-                vp.bind_composite(device_ref, comp.composite_view());
-                (comp, vp)
-            });
+        let (pipelines, mut compositor, mut viewport_renderer) = std::thread::scope(|scope| {
+            let comp_handle = scope
+                .spawn(|| SpectralCompositor::new(device_ref, queue_ref, cw, ch, paper_seed_u32));
+            let vp_handle = scope.spawn(|| ViewportRenderer::new(device_ref, surface_format));
             let pipes = Arc::new(WatercolorPipelines::new(device_ref, queue_ref));
             // A panicking init thread surfaces as a typed error instead of unwinding through FFI.
-            let (comp, vp) = comp_handle.join().map_err(|_| {
+            let comp = comp_handle.join().map_err(|_| {
                 EngineError::Io("compositor pipeline initialization thread panicked".to_string())
+            })?;
+            let vp = vp_handle.join().map_err(|_| {
+                EngineError::Io("viewport pipeline initialization thread panicked".to_string())
             })?;
             Ok::<_, EngineError>((pipes, comp, vp))
         })?;
+        viewport_renderer.bind_composite(&gpu.device, compositor.composite_view());
 
         let support_map = paper_thread.join().unwrap_or_else(|_| {
             ProceduralColdPressSupport::generate(SUPPORT_TEXTURE_SIZE, support_desc)

@@ -11,6 +11,17 @@ use engine_core::{
 };
 use serde::{Deserialize, Serialize};
 
+#[inline]
+fn is_all_zero(bytes: &[u8]) -> bool {
+    let (chunks, rem) = bytes.as_chunks::<16>();
+    for c in chunks {
+        if u128::from_ne_bytes(*c) != 0 {
+            return false;
+        }
+    }
+    rem.iter().all(|&b| b == 0)
+}
+
 /// Compress `raw` with 4-byte LE uncompressed length prefix using a thread-local reusable
 /// `lz4_flex::block::CompressTable` and output scratch buffer — avoids per-tile 16 KiB
 /// hash-table allocation/zeroing and oversized output buffer realloc/shrink!
@@ -99,6 +110,30 @@ impl CompressedTilePayload {
         Self {
             lz4_bytes: Some(compress_prepend_size_fast(raw)),
         }
+    }
+
+    /// Zero-alloc cached singleton for standard all-zero tile sizes (4K/8K/16K/32K/131K),
+    /// skipping both LZ4 compression and heap allocation on empty/clear tiles.
+    pub fn from_raw_arc(raw: &[u8]) -> Arc<Self> {
+        static Z_4K: OnceLock<Arc<CompressedTilePayload>> = OnceLock::new();
+        static Z_8K: OnceLock<Arc<CompressedTilePayload>> = OnceLock::new();
+        static Z_16K: OnceLock<Arc<CompressedTilePayload>> = OnceLock::new();
+        static Z_32K: OnceLock<Arc<CompressedTilePayload>> = OnceLock::new();
+        static Z_128K: OnceLock<Arc<CompressedTilePayload>> = OnceLock::new();
+        let slot = match raw.len() {
+            4_096 => Some(&Z_4K),
+            8_192 => Some(&Z_8K),
+            16_384 => Some(&Z_16K),
+            32_768 => Some(&Z_32K),
+            131_072 => Some(&Z_128K),
+            _ => None,
+        };
+        if let Some(cell) = slot {
+            if is_all_zero(raw) {
+                return Arc::clone(cell.get_or_init(|| Arc::new(Self::from_raw(raw))));
+            }
+        }
+        Arc::new(Self::from_raw(raw))
     }
 
     /// Validate and decompress into caller-supplied `scratch` (must have `scratch.len() >= expected_bytes`),

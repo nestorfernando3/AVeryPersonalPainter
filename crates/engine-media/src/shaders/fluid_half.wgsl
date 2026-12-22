@@ -4,11 +4,10 @@
 // boundaries, and open outer canvas boundary (zero wall bounce!).
 //
 // Pass 1 (`fluid_half_advect_force`) encodes dry (`z = -1024.0`) vs sealed (`z = -2048.0`) cell
-// states into `.z` (exact f16 sentinels well outside clamped pressure `[-240, 240]`). Passes 2-5
-// (`divergence`, 2x `rbgs_3x`, `project`) decode walls/dry state directly from `fluid_half_src`
-// (eliminating all `mask_buf` reads in Passes 2-5 and all `fluid_full` / `fluid_water_f32` reads
-// in both `rbgs_3x` passes, `project`, and dry `divergence` workgroups), and `project` clears all
-// non-wet cells back to `0u, 0u` at the end of Pass A.
+// states into `.z` (exact f16 sentinels well outside clamped pressure `[-240, 240]`) and precomputes
+// `evap_sink` into `.w`. Passes 2-4 (`div_rbgs_3x`, `rbgs_3x`, `project`) decode walls/dry state
+// directly from `fluid_half_src` (eliminating all `mask_buf`, `fluid_full`, and `fluid_water_f32`
+// reads in Passes 2-4), and `project` clears all non-wet cells back to `0u, 0u` at the end of Pass A.
 
 @group(0) @binding(0) var<uniform> sim: SimUniforms;
 @group(0) @binding(1) var<uniform> support_u: SupportUniform;
@@ -337,7 +336,7 @@ fn fluid_half_advect_force(
         if (ff_c.z >= 0.01 || ff_c.x >= 0.004) {
             atomicStore(&wg_any_wet, 1u);
         }
-        if (tid < 68u) {
+        if (tid < 64u) {
             sh_ff[h_idx] = read_full_block_avg_fast(h_cx, h_cy, tile_hx0, tile_hy0, full_slot);
         }
     }
@@ -345,11 +344,14 @@ fn fluid_half_advect_force(
 
     let any_wet = atomicLoad(&wg_any_wet) != 0u;
     var cur = vec4<f32>(0.0);
+    var aniso = vec2<f32>(0.0);
     if (is_active && any_wet) {
         cur = unpack_rgba16f(vec2<u32>(fluid_half_src[dst_idx], fluid_half_src[dst_idx + 1u]));
         sh_vel[s_idx] = cur.xy;
         let pxc = vec2<f32>(f32(gx) * 2.0 + 1.0, f32(gy) * 2.0 + 1.0);
-        sh_h[s_idx] = sample_paper_height_baked(pxc, support_u, paper_height_tex, paper_macro_tex, paper_sampler);
+        let ha = sample_paper_height_aniso_baked(pxc, support_u, paper_height_tex, paper_macro_tex, paper_sampler);
+        sh_h[s_idx] = ha.x;
+        aniso = ha.yz;
         if (has_mask) {
             sh_seal[s_idx] = select(0u, 1u, half_cell_sealed_fast(gx, gy, tile_hx0, tile_hy0, local_mask_slot));
         }
@@ -488,9 +490,7 @@ fn fluid_half_advect_force(
     let valley_slope = -grad_h * (0.85 * REF_SIM_HZ * smoothstep(0.05, 0.30, free_w));
 
     // Apply symmetric trace-preserving paper fiber anisotropy mobility tensor M = I + 0.18 * [[c2, s2], [s2, -c2]].
-    let inv_px_per_mm = 1.0 / max(support_u.phys_params.x, 0.5);
-    let mm_c = vec2<f32>(f32(gx) * 2.0 + 1.0, f32(gy) * 2.0 + 1.0) * inv_px_per_mm;
-    let aniso = sample_paper_macro_aniso(mm_c, paper_macro_tex, paper_sampler).zw;
+    // `aniso` was already fetched in the single `sample_paper_height_aniso_baked` call above!
     let net_force = water_press_force + edge_suction + grav_force + valley_slope;
     let aniso_force = vec2<f32>(
         net_force.x * (1.0 + 0.18 * aniso.x) + net_force.y * (0.18 * aniso.y),
@@ -519,14 +519,20 @@ fn fluid_half_advect_force(
     }
 
     // Rate-independent pressure warm-start decay (exp(-9.75 / 60) ≈ 0.85).
+    // Precompute `evap_sink` here while `ff_c` is hot so Pass 2 drops 201 MiB/step of full-res reads!
     let p_warm = clamp(cur.z * exp(-9.75 * dt), -240.0, 240.0);
-    let packed = pack_rgba16f(vec4<f32>(vel.x, vel.y, p_warm, 0.0));
+    let evap_sink = evap_e * (0.32 * REF_SIM_HZ) * sim.edge_darkening_strength * smoothstep(0.02, 0.22, free_w);
+    let packed = pack_rgba16f(vec4<f32>(vel.x, vel.y, p_warm, evap_sink));
     fluid_half_dst[dst_idx] = packed.x;
     fluid_half_dst[dst_idx + 1u] = packed.y;
 }
 
+var<workgroup> sh_jvel: array<u32, 484>;
+
+// Fused Pass 2 (`fluid_half_div_rbgs_3x`): computes velocity divergence + evap_sink in the
+// existing 22x22 halo (zero extra global loads!) and runs Sweeps 1-3 of Red-Black Gauss-Seidel SOR.
 @compute @workgroup_size(16, 16, 1)
-fn fluid_half_divergence(
+fn fluid_half_div_rbgs_3x(
     @builtin(global_invocation_id) gid: vec3<u32>,
     @builtin(local_invocation_id) lid: vec3<u32>,
     @builtin(workgroup_id) wid: vec3<u32>,
@@ -558,85 +564,163 @@ fn fluid_half_divergence(
     let hy = gid.y;
     let tile_hx0 = i32(tx * HALF_TILE_SIZE);
     let tile_hy0 = i32(ty * HALF_TILE_SIZE);
-    let base_gx = tile_hx0 + i32(wid.x * 16u) - 1;
-    let base_gy = tile_hy0 + i32(wid.y * 16u) - 1;
+    let base_gx = tile_hx0 + i32(wid.x * 16u) - 3;
+    let base_gy = tile_hy0 + i32(wid.y * 16u) - 3;
+
     var cur = vec4<f32>(0.0);
     var cur_words = vec2<u32>(0u, 0u);
-    var cur_state = 0u;
     var dst_idx = 0u;
-    let s_idx = (lid.y + 1u) * 18u + (lid.x + 1u);
 
     if (is_active) {
         dst_idx = half_tile_u32_idx(half_slot, hx, hy);
         cur_words = vec2<u32>(fluid_half_src[dst_idx], fluid_half_src[dst_idx + 1u]);
         cur = unpack_rgba16f(cur_words);
-        cur_state = decode_half_cell_state(cur.z);
-        sh_vel[s_idx] = cur.xy;
-        sh_state[s_idx] = cur_state;
+        let cur_state = decode_half_cell_state(cur.z);
+        let s_int = (lid.y + 3u) * 22u + (lid.x + 3u);
+        sh_jstate[s_int] = cur_state;
+        sh_jp[s_int] = select(0.0, cur.z, cur_state == 1u);
+        sh_jvel[s_int] = cur_words.x;
+        sh_jrhs[s_int] = cur.w;
         if (cur_state == 1u) {
             atomicStore(&wg_any_wet, 1u);
         }
-        if (tid < 64u) {
-            let side = tid >> 4u;
-            let k = tid & 15u;
+
+        if (tid < 228u) {
             var sx = 0u;
             var sy = 0u;
-            if (side == 0u) {
-                sx = 0u; sy = k + 1u;
-            } else if (side == 1u) {
-                sx = 17u; sy = k + 1u;
-            } else if (side == 2u) {
-                sx = k + 1u; sy = 0u;
+            if (tid < 66u) {
+                if (tid < 22u) {
+                    sy = 0u; sx = tid;
+                } else if (tid < 44u) {
+                    sy = 1u; sx = tid - 22u;
+                } else {
+                    sy = 2u; sx = tid - 44u;
+                }
+            } else if (tid < 132u) {
+                let b = tid - 66u;
+                if (b < 22u) {
+                    sy = 19u; sx = b;
+                } else if (b < 44u) {
+                    sy = 20u; sx = b - 22u;
+                } else {
+                    sy = 21u; sx = b - 44u;
+                }
+            } else if (tid < 180u) {
+                let l = tid - 132u;
+                if (l < 16u) {
+                    sx = 0u; sy = 3u + l;
+                } else if (l < 32u) {
+                    sx = 1u; sy = 3u + (l - 16u);
+                } else {
+                    sx = 2u; sy = 3u + (l - 32u);
+                }
             } else {
-                sx = k + 1u; sy = 17u;
+                let r = tid - 180u;
+                if (r < 16u) {
+                    sx = 19u; sy = 3u + r;
+                } else if (r < 32u) {
+                    sx = 20u; sy = 3u + (r - 16u);
+                } else {
+                    sx = 21u; sy = 3u + (r - 32u);
+                }
             }
-            let h_idx = sy * 18u + sx;
-            let nb = read_half_cell_and_state_fast(base_gx + i32(sx), base_gy + i32(sy), tile_hx0, tile_hy0, half_slot);
-            sh_vel[h_idx] = nb.cell.xy;
-            sh_state[h_idx] = nb.state;
+            let h_idx = sy * 22u + sx;
+            let sample = read_half_cell_and_state_fast(base_gx + i32(sx), base_gy + i32(sy), tile_hx0, tile_hy0, half_slot);
+            sh_jstate[h_idx] = sample.state;
+            sh_jp[h_idx] = select(0.0, sample.cell.z, sample.state == 1u);
+            sh_jvel[h_idx] = pack2x16float(sample.cell.xy);
+            sh_jrhs[h_idx] = sample.cell.w;
+            if (sample.state == 1u && sx >= 1u && sx <= 20u && sy >= 1u && sy <= 20u) {
+                atomicStore(&wg_any_wet, 1u);
+            }
         }
+    }
+    workgroupBarrier();
+
+    let any_wet = atomicLoad(&wg_any_wet) != 0u;
+
+    if (is_active && any_wet) {
+        for (var idx = tid; idx < 400u; idx = idx + 256u) {
+            let sy = (idx / 20u) + 1u;
+            let sx = (idx % 20u) + 1u;
+            let s = sy * 22u + sx;
+            if (sh_jstate[s] == 1u) {
+                let v_c = unpack2x16float(sh_jvel[s]);
+                let wall_r = sh_jstate[s + 1u] == 2u;
+                let wall_l = sh_jstate[s - 1u] == 2u;
+                let wall_d = sh_jstate[s + 22u] == 2u;
+                let wall_u = sh_jstate[s - 22u] == 2u;
+                let c_l_x = select(unpack2x16float(sh_jvel[s - 1u]).x, -v_c.x, wall_l);
+                let c_r_x = select(unpack2x16float(sh_jvel[s + 1u]).x, -v_c.x, wall_r);
+                let c_u_y = select(unpack2x16float(sh_jvel[s - 22u]).y, -v_c.y, wall_u);
+                let c_d_y = select(unpack2x16float(sh_jvel[s + 22u]).y, -v_c.y, wall_d);
+                let div_u = 0.5 * ((c_r_x - c_l_x) + (c_d_y - c_u_y));
+                sh_jrhs[s] = div_u + sh_jrhs[s];
+            }
+        }
+    }
+    workgroupBarrier();
+
+    let parity_base = u32((base_gx + base_gy) & 1);
+
+    if (is_active && any_wet && tid < 200u) {
+        let sy = (tid / 10u) + 1u;
+        let rx_half = tid % 10u;
+        let sx = 1u + rx_half * 2u + ((1u + sy + parity_base) & 1u);
+        rbgs_update_cell(sy * 22u + sx);
+    }
+    workgroupBarrier();
+    if (is_active && any_wet && tid < 200u) {
+        let sy = (tid / 10u) + 1u;
+        let rx_half = tid % 10u;
+        let sx = 1u + rx_half * 2u + ((sy + parity_base) & 1u);
+        rbgs_update_cell(sy * 22u + sx);
+    }
+    workgroupBarrier();
+
+    if (is_active && any_wet && tid < 162u) {
+        let sy = (tid / 9u) + 2u;
+        let rx_half = tid % 9u;
+        let sx = 2u + rx_half * 2u + ((sy + parity_base) & 1u);
+        rbgs_update_cell(sy * 22u + sx);
+    }
+    workgroupBarrier();
+    if (is_active && any_wet && tid < 162u) {
+        let sy = (tid / 9u) + 2u;
+        let rx_half = tid % 9u;
+        let sx = 2u + rx_half * 2u + ((1u + sy + parity_base) & 1u);
+        rbgs_update_cell(sy * 22u + sx);
+    }
+    workgroupBarrier();
+
+    if (is_active && any_wet && tid < 128u) {
+        let sy = (tid / 8u) + 3u;
+        let rx_half = tid % 8u;
+        let sx = 3u + rx_half * 2u + ((1u + sy + parity_base) & 1u);
+        rbgs_update_cell(sy * 22u + sx);
+    }
+    workgroupBarrier();
+    if (is_active && any_wet && tid < 128u) {
+        let sy = (tid / 8u) + 3u;
+        let rx_half = tid % 8u;
+        let sx = 3u + rx_half * 2u + ((sy + parity_base) & 1u);
+        rbgs_update_cell(sy * 22u + sx);
     }
     workgroupBarrier();
 
     if (!is_active) {
         return;
     }
-
-    let any_wet = atomicLoad(&wg_any_wet) != 0u;
-    if (!any_wet) {
+    let s_out = (lid.y + 3u) * 22u + (lid.x + 3u);
+    if (!any_wet || sh_jstate[s_out] != 1u) {
         fluid_half_dst[dst_idx] = cur_words.x;
         fluid_half_dst[dst_idx + 1u] = cur_words.y;
         return;
     }
 
-    if (cur_state != 1u) {
-        fluid_half_dst[dst_idx] = cur_words.x;
-        fluid_half_dst[dst_idx + 1u] = cur_words.y;
-        return;
-    }
-
-    let ff_c = read_full_block_avg_slot(full_slot, hx, hy);
-    if (ff_c.z < 0.01 && ff_c.x < 0.004) {
-        fluid_half_dst[dst_idx] = cur_words.x;
-        fluid_half_dst[dst_idx + 1u] = cur_words.y;
-        return;
-    }
-
-    let wall_r = sh_state[s_idx + 1u] == 2u;
-    let wall_l = sh_state[s_idx - 1u] == 2u;
-    let wall_d = sh_state[s_idx + 18u] == 2u;
-    let wall_u = sh_state[s_idx - 18u] == 2u;
-
-    let c_l_x = select(sh_vel[s_idx - 1u].x, -cur.x, wall_l);
-    let c_r_x = select(sh_vel[s_idx + 1u].x, -cur.x, wall_r);
-    let c_u_y = select(sh_vel[s_idx - 18u].y, -cur.y, wall_u);
-    let c_d_y = select(sh_vel[s_idx + 18u].y, -cur.y, wall_d);
-
-    let div_u = 0.5 * ((c_r_x - c_l_x) + (c_d_y - c_u_y));
-    let evap_sink = ff_c.w * (0.32 * REF_SIM_HZ) * sim.edge_darkening_strength * smoothstep(0.02, 0.22, ff_c.x);
-    let rhs = div_u + evap_sink;
-
-    let packed = pack_rgba16f(vec4<f32>(cur.x, cur.y, cur.z, rhs));
+    let p_new = sh_jp[s_out];
+    let rhs_out = sh_jrhs[s_out];
+    let packed = pack_rgba16f(vec4<f32>(cur.x, cur.y, p_new, rhs_out));
     fluid_half_dst[dst_idx] = packed.x;
     fluid_half_dst[dst_idx + 1u] = packed.y;
 }
@@ -766,24 +850,12 @@ fn rbgs_update_cell(s: u32) {
         sh_jp[s] = 0.0;
         return;
     }
-    var sum_p = 0.0;
-    var cnt = 0.0;
-    if (sh_jstate[s - 1u] != 2u) {
-        sum_p += sh_jp[s - 1u];
-        cnt += 1.0;
-    }
-    if (sh_jstate[s + 1u] != 2u) {
-        sum_p += sh_jp[s + 1u];
-        cnt += 1.0;
-    }
-    if (sh_jstate[s - 22u] != 2u) {
-        sum_p += sh_jp[s - 22u];
-        cnt += 1.0;
-    }
-    if (sh_jstate[s + 22u] != 2u) {
-        sum_p += sh_jp[s + 22u];
-        cnt += 1.0;
-    }
+    let m_l = select(0.0, 1.0, sh_jstate[s - 1u] != 2u);
+    let m_r = select(0.0, 1.0, sh_jstate[s + 1u] != 2u);
+    let m_u = select(0.0, 1.0, sh_jstate[s - 22u] != 2u);
+    let m_d = select(0.0, 1.0, sh_jstate[s + 22u] != 2u);
+    let sum_p = m_l * sh_jp[s - 1u] + m_r * sh_jp[s + 1u] + m_u * sh_jp[s - 22u] + m_d * sh_jp[s + 22u];
+    let cnt = m_l + m_r + m_u + m_d;
     if (cnt > 0.5) {
         let p_gs = (sum_p - sh_jrhs[s]) / cnt;
         sh_jp[s] = clamp(mix(sh_jp[s], p_gs, 1.35), -240.0, 240.0);
