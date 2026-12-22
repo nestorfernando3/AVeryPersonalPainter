@@ -164,7 +164,7 @@ fn water_face_flux_flat(
     if (is_outside_canvas) {
         return min(max(v_face, 0.0), out_cap) * w_c;
     }
-    let wet_both = min(wm_c, smoothstep(0.02, 0.14, m_nb));
+    let wet_both = min(wm_c, smoothstep(0.02, 0.14, m_nb)) * contact_line_mobility(m_c, m_nb, 0.0);
     if (wet_both <= 0.0) {
         return 0.0;
     }
@@ -208,7 +208,7 @@ fn water_face_flux(
         return min(out_v, min(0.28 * step_scale, 0.28)) * w_c;
     }
 
-    let wet_both = min(smoothstep(0.02, 0.14, m_c), smoothstep(0.02, 0.14, m_nb));
+    let wet_both = min(smoothstep(0.02, 0.14, m_c), smoothstep(0.02, 0.14, m_nb)) * contact_line_mobility(m_c, m_nb, grav_mag);
     let diff_w = w_c - w_nb;
     let diff_cap = min(0.165 * step_scale, 0.165);
 
@@ -680,7 +680,11 @@ fn fluid_full_step(
             let nb_u_w = select(u.w, c.w, wall_u);
             let nb_d_w = select(d.w, c.w, wall_d);
             let min_nb_wet = min(min(nb_l_z, nb_r_z), min(nb_u_z, nb_d_z));
-            let on_perimeter = clamp((0.18 - min_nb_wet) * 6.0, 0.0, 1.0) * smoothstep(0.04, 0.25, wet_m);
+            // Evaporation peaks at the sheet's outer damp rim and at the wash's own contact line, which
+            // is where the coffee-ring edge must form.
+            let damp_rim = clamp((0.18 - min_nb_wet) * 6.0, 0.0, 1.0) * smoothstep(0.04, 0.25, wet_m);
+            let contact_rim = clamp((0.92 - min_nb_wet) * 8.0, 0.0, 1.0) * smoothstep(0.86, 0.96, wet_m);
+            let on_perimeter = max(damp_rim, CONTACT_RIM_EVAP * contact_rim);
             let evap_relax = 1.0 - exp(-14.9 * dt);
             let evap_nbr_avg = 0.25 * (nb_l_w + nb_r_w + nb_u_w + nb_d_w);
             let evap_pde = clamp(c.w + evap_relax * ((evap_nbr_avg - c.w) - 0.038 * c.w), 0.0, 1.0);

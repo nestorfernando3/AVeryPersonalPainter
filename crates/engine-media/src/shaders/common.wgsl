@@ -82,6 +82,24 @@ const TILE_STAT_CHECKED_SETTLED_SHIFT: u32 = 12u;
 
 // Reference simulation frequency (60 Hz) for rate-independent dt normalization.
 const REF_SIM_HZ: f32 = 60.0;
+// Water contrast `|a-b| / (a+b)` at which a backrun starts and reaches full strength.
+const BACKRUN_C0: f32 = 0.10;
+const BACKRUN_C1: f32 = 0.40;
+// Settling multiplier of a fully granulating pigment on paper crests, and its extra gain in pits.
+const GRAN_BASE: f32 = 0.55;
+const GRAN_VALLEY: f32 = 1.45;
+// Sideways drift of suspended granulating pigment toward pits (px/step per unit of height).
+const GRAN_DRIFT: f32 = 0.06;
+// Pigment drift down a water gradient (backrun) and toward the evaporating edge, px/step.
+const BACKRUN_PUSH: f32 = 0.45;
+const EDGE_PUSH: f32 = 0.20;
+// Share of the water velocity that suspended pigment follows on a level sheet: most of it lags in the
+// paper tooth, so a new pass spreads its water without sweeping the previous one away.
+const PIGMENT_CARRY: f32 = 0.32;
+// Extra evaporation at a wash's contact line relative to the sheet's damp outer rim.
+const CONTACT_RIM_EVAP: f32 = 0.40;
+// Share of wet-in-wet diffusion that still crosses a pinned contact line (softness of a dry edge).
+const CONTACT_LINE_BLEED: f32 = 0.10;
 // Inverse physical period (1 / 286 mm) of the baked 256x256 paper macro-noise & anisotropy map.
 const INV_MACRO_NOISE_MM: f32 = 1.0 / 286.0;
 
@@ -236,6 +254,35 @@ fn value_noise_2d(p: vec2<f32>, seed: u32) -> f32 {
     let c = hash21(i + vec2<f32>(0.0, 1.0), seed);
     let d = hash21(i + vec2<f32>(1.0, 1.0), seed);
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+// On a level sheet a wash stops at its contact line: paper beyond it is only damp (`wet_mask` from
+// capillary creep stays <= 0.85), so free water and suspended pigment must not cross into it. Without
+// this, one capillary-wet pixel lets the whole puddle jet out as a tentacle. Tilt releases the pin.
+fn contact_line_mobility(m_p: f32, m_q: f32, grav_mag: f32) -> f32 {
+    let inside_wash = smoothstep(0.86, 0.96, min(m_p, m_q));
+    return mix(inside_wash, 1.0, smoothstep(0.02, 0.15, grav_mag));
+}
+
+// Half-resolution counterpart: on a level sheet, paper that is damp but holds no free water is a wall.
+fn is_pinned_damp_cell(free_w: f32, wet_m: f32, gravity: vec2<f32>) -> bool {
+    return free_w < 0.02 && wet_m < 0.90 && dot(gravity, gravity) < 0.0025;
+}
+
+// Backruns need a wet front invading a wash that has already lost its sheen. Between two passes of
+// similar or generous wetness the push is zero, otherwise every new stroke sweeps the last one away.
+fn backrun_gate(w_p: f32, w_q: f32) -> f32 {
+    let lo = min(w_p, w_q);
+    let contrast = abs(w_p - w_q) / (w_p + w_q + 0.0001);
+    return smoothstep(BACKRUN_C0, BACKRUN_C1, contrast) * (1.0 - smoothstep(0.08, 0.26, lo));
+}
+
+// Granulating pigment gathers in paper pits as separate specks. Paper valleys alone form a connected
+// net, so flocculation noise breaks them up.
+fn granulation_settle_bias(paper_h: f32, px: vec2<f32>) -> f32 {
+    let valley = pow(clamp(1.0 - paper_h, 0.0, 1.0), 1.40);
+    let floc = value_noise_2d(px * 0.46, 0x6A09E667u) * 0.6 + value_noise_2d(px * 0.19 + vec2<f32>(11.7, 5.3), 0xBB67AE85u) * 0.4;
+    return GRAN_BASE + GRAN_VALLEY * valley * (0.30 + 1.40 * smoothstep(0.30, 0.72, floc));
 }
 
 fn low_freq_sheet_variation(mm: vec2<f32>, seed: u32) -> f32 {
