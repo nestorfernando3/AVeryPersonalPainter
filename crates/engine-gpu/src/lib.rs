@@ -26,7 +26,7 @@ use engine_core::{
     PigmentSetKind, StudioTheme, SupportKind, ViewportSafeInsets,
 };
 use engine_media::{CeramicMixingTray, SupportGpuResources, WatercolorPipelines};
-use engine_stroke::{FootprintDab, StrokePipeline};
+use engine_stroke::{FootprintDab, StrokePipeline, StrokeSymmetry};
 use glam::Vec2;
 use thiserror::Error;
 
@@ -209,6 +209,7 @@ pub struct WatercolorEngine {
     pub(crate) stroke_pipeline: StrokePipeline,
     pub(crate) pending_dabs: Vec<FootprintDab>,
     pub(crate) gravity: Vec2,
+    pub(crate) symmetry: StrokeSymmetry,
     pub(crate) drying_paused: bool,
     pub(crate) drying_speed: f32,
     pub(crate) support_kind: SupportKind,

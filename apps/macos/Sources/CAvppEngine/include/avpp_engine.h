@@ -1174,6 +1174,17 @@ void engine_set_pressure_spline(struct AvppEngine *engine,
 void engine_set_gravity(struct AvppEngine *engine, float tilt_x, float tilt_y);
 
 /**
+ * Mirror or repeat new strokes around the centre of the sheet.
+ *
+ * `mode`: `0` off, `1` vertical axis, `2` horizontal axis, `3` both axes, `4` radial with
+ * `segments` branches (clamped to `2..=12`). Unknown modes turn symmetry off.
+ *
+ * # Safety
+ * `engine` must be a valid pointer to `AvppEngine`.
+ */
+void engine_set_symmetry(struct AvppEngine *engine, uint32_t mode, uint32_t segments);
+
+/**
  * Pause or resume continuous evaporation while keeping fluid motion alive.
  *
  * # Safety

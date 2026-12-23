@@ -29,6 +29,7 @@ const DAB_FLAG_DIP_PEN: u32 = 1u << 12u;
 const DAB_FLAG_CHARCOAL: u32 = 1u << 13u;
 const DAB_FLAG_MASK_APPLY: u32 = 1u << 14u;
 const DAB_FLAG_MASK_REMOVE: u32 = 1u << 15u;
+const DAB_FLAG_MIRRORED: u32 = 1u << 16u;
 
 const TOOL_WATERCOLOR_ROUND: u32 = 0u;
 const TOOL_WATER_BRUSH: u32 = 1u;

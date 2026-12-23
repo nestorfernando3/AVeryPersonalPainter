@@ -94,6 +94,7 @@
 "Autoguardado" = "Autosave";
 "Aviso y créditos (NOTICE)" = "Notices & Credits (NOTICE)";
 "Ayuda" = "Help";
+"Ayudas" = "Guides";
 "Azul atmosférico aireado" = "Airy atmospheric sky blue";
 "Añadir al estuche" = "Add to Case";
 "Añadir nueva capa" = "Add new layer";
@@ -242,12 +243,16 @@
 "Doble toque Pencil" = "Pencil Double-Tap";
 "Documento .avpp dañado o incompatible" = "Corrupted or incompatible .avpp document";
 "Documento: Nuevo, Abrir, Guardar, Volver o Exportar" = "Document: New, Open, Save, Revert, or Export";
+"Dos ejes" = "Both Axes";
+"Dos puntos de fuga" = "Two Vanishing Points";
 "Duplicar capa" = "Duplicate Layer";
 "Duplicar capa activa" = "Duplicate active layer";
 "E" = "E";
 "Editor de curva de presión" = "Pressure Curve Editor";
 "Editor de curva de presión del lápiz" = "Stylus pressure curve editor";
 "Ej. Turquesa mineral" = "e.g., Mineral Turquoise";
+"Eje horizontal" = "Horizontal Axis";
+"Eje vertical" = "Vertical Axis";
 "El archivo parece dañado o incompleto; el lienzo actual se ha conservado intacto." = "The file appears corrupted or incomplete; the current canvas has been kept intact.";
 "El dispositivo Metal/wgpu dejó de responder." = "The Metal/wgpu graphics device stopped responding.";
 "El historial no tiene pasos para el time-lapse." = "The history has no steps for a time-lapse.";
@@ -420,6 +425,8 @@
 "Imagen de referencia (%@)" = "Reference image (%@)";
 "Imagen de referencia…" = "Reference Image…";
 "Imagen exportada" = "Image exported";
+"Imprimir a tamaño real" = "Print at actual size";
+"Imprimir…" = "Print…";
 "Inclina el pliego" = "Tilt the sheet";
 "Inclinación del lienzo" = "Canvas Tilt";
 "Incompatibilidad de ABI entre la app y el motor nativo: se esperaba la versión %lld, pero se encontró la versión %lld." = "ABI mismatch between the app and native engine: expected version %lld, found version %lld.";
@@ -507,6 +514,7 @@
 "Motor gráfico detenido por seguridad" = "Graphics engine halted for safety";
 "Motor gráfico no conectado" = "Graphics engine not attached";
 "Motor gráfico recreado" = "Graphics engine recreated";
+"Mover puntos de fuga" = "Move Vanishing Points";
 "Muestra el panel técnico de telemetría sobre el borde del lienzo" = "Shows the technical telemetry panel along the edge of the canvas";
 "Muestrear" = "Sample";
 "Muestrear porcelana" = "Sample Porcelain";
@@ -540,6 +548,7 @@
 "No se pudo fusionar la capa" = "Could not merge the layer";
 "No se pudo guardar «%@»" = "Could not save “%@”";
 "No se pudo leer el fotograma %@." = "Could not read frame %@.";
+"No se pudo preparar la impresión" = "Could not prepare the print";
 "No se pudo restaurar la recuperación automática" = "Could not restore autosave recovery";
 "No se pudo secar la capa" = "Could not dry the layer";
 "Nombre de capa" = "Layer name";
@@ -590,6 +599,7 @@
 "Personalizado" = "Custom";
 "Personalizado, %@" = "Custom, %@";
 "Personalizado…" = "Custom…";
+"Perspectiva" = "Perspective";
 "Piel" = "Blush";
 "Pigmento" = "Pigment";
 "Pigmento personalizado añadido" = "Custom pigment added";
@@ -633,6 +643,7 @@
 "Pulsa para guardar la mezcla activa en este pocillo" = "Click to save the active mixture into this well";
 "Punta almendrada · pétalos y veladuras suaves" = "Almond tip · petals and soft glazes";
 "Punto de control P%lld de curva de presión" = "Pressure curve control point P%lld";
+"Punto de fuga %lld" = "Vanishing point %lld";
 "Punto fino" = "Fine Point";
 "Quitado de favoritos" = "Removed from favorites";
 "Quitar %@ de favoritos" = "Remove %@ from favorites";
@@ -640,6 +651,9 @@
 "Quitar de favoritos" = "Remove from favorites";
 "R + Arrastrar" = "R + Drag";
 "RECIENTES" = "RECENT";
+"Radial de 12" = "Radial 12";
+"Radial de 6" = "Radial 6";
+"Radial de 8" = "Radial 8";
 "Reanudar secado" = "Resume Drying";
 "Receta física (ΔE %@)" = "Physical recipe (ΔE %@)";
 "Receta tomada de la porcelana" = "Recipe sampled from porcelain";
@@ -670,6 +684,7 @@
 "Restablece tamaño, agua, carga y dinámica de %@ a sus valores de taller" = "Resets size, water, load, and dynamics of %@ to studio defaults";
 "Restablecer a 0° plano" = "Reset to 0° flat";
 "Restablecer inclinación 0°" = "Reset tilt to 0°";
+"Restablecer puntos de fuga" = "Reset Vanishing Points";
 "Restablecer rotación 0°" = "Reset Rotation 0°";
 "Restablecer rotación 0° (%@)" = "Reset rotation 0° (%@)";
 "Restablecer rotación del pliego a 0°" = "Reset sheet rotation to 0°";
@@ -724,7 +739,10 @@
 "Si cierras sin guardar, perderás los cambios realizados desde el último guardado." = "If you close without saving, you will lose changes made since the last save.";
 "Si continúas sin guardar, perderás los cambios realizados desde el último guardado." = "If you continue without saving, you will lose changes made since the last save.";
 "Siena T." = "Burnt S.";
+"Simetría" = "Symmetry";
+"Sin guías" = "No Guides";
 "Sin obras recientes" = "No recent artworks";
+"Sin simetría" = "No Symmetry";
 "Sintetiza un pigmento físico de 8 bandas Kubelka-Munk para veladuras o mezclas en el estuche." = "Synthesizes an 8-band Kubelka-Munk physical pigment for glazes or case mixes.";
 "Sitúa el cursor sobre el pliego y pulsa I" = "Place the cursor over the sheet and press I";
 "Sobrescribir con mezcla activa" = "Overwrite with Active Mix";
@@ -774,11 +792,13 @@
 "Tono suave de retrato y luz" = "Soft warm portrait and light wash";
 "Toque de %@ mezclado" = "Blended a dash of %@";
 "Transparente" = "Transparent";
+"Tres puntos de fuga" = "Three Vanishing Points";
 "Turquesa" = "Teal";
 "Turquesa mineral" = "Mineral Teal";
 "Tus 8 pocillos de mezclas guardadas y guardado rápido" = "Your 8 saved mixture wells and quick save";
 "Ultramar" = "Ultramarine";
 "Ultramar + Siena neutra viva" = "Lively Ultramarine + Burnt Sienna neutral";
+"Un punto de fuga" = "One Vanishing Point";
 "Usa las flechas del teclado o VoiceOver para ajustar el valor" = "Use arrow keys or VoiceOver to adjust the value";
 "Usa las flechas para inclinar el soporte en 360 grados o Inicio para nivelar a 0 grados" = "Use arrow keys to tilt the support 360 degrees or Home to level to 0 degrees";
 "Usa las flechas para inclinar o pulsa Intro para abrir el nivel de gravedad 360 grados" = "Use arrow keys to tilt or press Return to open the 360-degree gravity level";

@@ -130,6 +130,7 @@ impl WatercolorEngine {
             stroke_pipeline: StrokePipeline::new(StrokePipelineConfig::default()),
             pending_dabs: Vec::new(),
             gravity: self.gravity,
+            symmetry: crate::StrokeSymmetry::Off,
             drying_paused: self.drying_paused,
             drying_speed: self.drying_speed,
             support_kind: self.support_kind,

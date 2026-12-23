@@ -14,7 +14,7 @@ use engine_media::{
     create_pigment_table_buffer, tile_grid_dims, DryingMode, LayerMedium, MediumModule,
     SupportGpuResources, WatercolorMedium, WatercolorPipelines, WatercolorSimParams,
 };
-use engine_stroke::{StrokePipeline, StrokePipelineConfig};
+use engine_stroke::{StrokePipeline, StrokePipelineConfig, StrokeSymmetry};
 use glam::Vec2;
 use half::f16;
 
@@ -219,6 +219,7 @@ impl WatercolorEngine {
             stroke_pipeline: StrokePipeline::new(StrokePipelineConfig::default()),
             pending_dabs: Vec::new(),
             gravity: Vec2::ZERO,
+            symmetry: StrokeSymmetry::Off,
             drying_paused: false,
             drying_speed: 1.0,
             support_kind,

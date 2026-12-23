@@ -647,7 +647,12 @@ fileprivate struct AppAndEditingCommands: Commands {
             .studioKeyboardShortcut(.closeWindow)
         }
 
-        CommandGroup(replacing: .printItem) {}
+        CommandGroup(replacing: .printItem) {
+            Button(ShortcutsCatalog.entry(for: .printArtwork).menuTitle) {
+                ArtworkPrinting.print(model: model)
+            }
+            .studioKeyboardShortcut(.printArtwork)
+        }
 
         // MARK: Edición
         CommandGroup(replacing: .undoRedo) {
@@ -781,6 +786,36 @@ fileprivate struct StudioToolsAndHelpCommands: Commands {
     let model: StudioModel
 
     var body: some Commands {
+        // MARK: Ayudas (on-screen guides, never painted)
+        CommandMenu(StudioL10n.string("Ayudas")) {
+            Picker(StudioL10n.string("Simetría"), selection: Binding(
+                get: { model.drawingAids.symmetry },
+                set: { model.drawingAids.symmetry = $0 }
+            )) {
+                ForEach(StrokeSymmetryChoice.allCases) { Text($0.label).tag($0) }
+            }
+            .pickerStyle(.menu)
+
+            Picker(StudioL10n.string("Perspectiva"), selection: Binding(
+                get: { model.drawingAids.perspective },
+                set: { model.drawingAids.perspective = $0 }
+            )) {
+                ForEach(PerspectiveGuideChoice.allCases) { Text($0.label).tag($0) }
+            }
+            .pickerStyle(.menu)
+
+            Toggle(StudioL10n.string("Mover puntos de fuga"), isOn: Binding(
+                get: { model.drawingAids.isEditingPerspective },
+                set: { model.drawingAids.isEditingPerspective = $0 }
+            ))
+            .disabled(model.drawingAids.perspective == .off)
+
+            Button(StudioL10n.string("Restablecer puntos de fuga")) {
+                model.drawingAids.resetVanishingPoints()
+            }
+            .disabled(model.drawingAids.perspective == .off)
+        }
+
         // MARK: Capas
         CommandMenu(StudioL10n.string("Capas")) {
             Button(ShortcutsCatalog.entry(for: .newLayer).menuTitle) {
