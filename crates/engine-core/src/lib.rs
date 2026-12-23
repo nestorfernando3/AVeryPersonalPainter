@@ -913,6 +913,8 @@ pub enum ExportFormat {
     /// Layered OpenRaster (`.ora`) archive: one sRGB PNG per layer derived as a multiplicative
     /// (or screen) filter over the real paper, plus the physical merged image (ADR-0008).
     OpenRasterLayers = 5,
+    /// Layered Photoshop document (`.psd`): the same layers as OpenRaster, 8-bit sRGB.
+    PhotoshopLayers = 6,
 }
 
 impl ExportFormat {
@@ -923,6 +925,7 @@ impl ExportFormat {
             3 => Self::JpegDisplayP3,
             4 => Self::JpegSrgb,
             5 => Self::OpenRasterLayers,
+            6 => Self::PhotoshopLayers,
             _ => Self::Png8DisplayP3,
         }
     }

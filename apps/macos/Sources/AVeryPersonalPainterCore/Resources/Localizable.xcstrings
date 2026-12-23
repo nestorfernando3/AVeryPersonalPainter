@@ -9929,6 +9929,23 @@
         }
       }
     },
+    "PSD de 8 bits en sRGB con el papel y cada capa en modo multiplicar o trama": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "8-bit sRGB PSD with the paper and every layer in multiply or screen mode"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PSD de 8 bits en sRGB con el papel y cada capa en modo multiplicar o trama"
+          }
+        }
+      }
+    },
     "Paisaje": {
       "extractionState": "manual",
       "localizations": {
@@ -10197,6 +10214,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Perspectiva"
+          }
+        }
+      }
+    },
+    "Photoshop por capas": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Layered Photoshop"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Photoshop por capas"
           }
         }
       }

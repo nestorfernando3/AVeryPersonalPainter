@@ -14,6 +14,7 @@ mod fast_deflate;
 mod gpu_context;
 pub mod history;
 pub mod layer_stack;
+mod psd;
 pub mod snapshot;
 mod stroke_undo;
 mod viewport;

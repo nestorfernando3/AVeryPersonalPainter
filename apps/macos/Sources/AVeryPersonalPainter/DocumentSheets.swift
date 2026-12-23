@@ -253,6 +253,7 @@ enum StudioFilePanels {
         case .jpegDisplayP3, .jpegSrgb: [.jpeg]
         case .timelapseMovie: [.quickTimeMovie]
         case .openRasterLayers: [UTType(filenameExtension: "ora", conformingTo: .zip) ?? .zip]
+        case .photoshopLayers: [UTType(filenameExtension: "psd", conformingTo: .image) ?? .image]
         }
         panel.canCreateDirectories = true
         panel.nameFieldStringValue = "\(model.documentDisplayTitle).\(format.fileExtension)"

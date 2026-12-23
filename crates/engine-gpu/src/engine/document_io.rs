@@ -665,6 +665,9 @@ impl WatercolorEngine {
         if format == ExportFormat::OpenRasterLayers {
             return self.export_openraster(path).map(|_| ());
         }
+        if format == ExportFormat::PhotoshopLayers {
+            return self.export_psd(path).map(|_| ());
+        }
         self.flush_pending_dabs_on_active();
         self.flush_pending_async_undo_blocking();
         // Phase 1: Composite mip 0 ONLY (skip unused 5-level mipmaps) and read/compress from the
@@ -691,32 +694,58 @@ impl WatercolorEngine {
     /// directly into the ORA ZIP writer. The open document, its undo history, layer visibility,
     /// and on-screen composite are left completely untouched.
     pub fn export_openraster(&mut self, path: &Path) -> Result<OraExportReport, EngineError> {
+        self.with_layered_export(|eng, original_visibility| {
+            let mut report = OraExportReport::default();
+            write_atomic_with(path, |file| {
+                let mut ora = OraZipWriter::new(BufWriter::with_capacity(256 * 1024, file))?;
+                (report, _) = eng.write_openraster_entries(&mut ora, original_visibility)?;
+                let buf = ora.finish()?;
+                buf.into_inner()
+                    .map_err(|e| EngineError::Io(format!("ORA flush failed: {e}")))
+            })?;
+            Ok(report)
+        })
+    }
+
+    /// Export the document as a layered Photoshop file with the layers of the OpenRaster export.
+    pub fn export_psd(&mut self, path: &Path) -> Result<OraExportReport, EngineError> {
+        let (report, entries, archive) = self.with_layered_export(|eng, original_visibility| {
+            let mut ora = OraZipWriter::new(std::io::Cursor::new(Vec::new()))?;
+            let (report, entries) = eng.write_openraster_entries(&mut ora, original_visibility)?;
+            Ok((report, entries, ora.finish()?))
+        })?;
+        write_atomic_with(path, |file| {
+            let mut out = BufWriter::with_capacity(256 * 1024, file);
+            crate::psd::write_psd_from_ora(archive, &entries, &mut out)?;
+            out.into_inner()
+                .map_err(|e| EngineError::Io(format!("PSD flush failed: {e}")))
+        })?;
+        Ok(report)
+    }
+
+    /// Run a layer-by-layer export and leave the open document exactly as it was.
+    fn with_layered_export<T>(
+        &mut self,
+        export: impl FnOnce(&mut Self, &[bool]) -> Result<T, EngineError>,
+    ) -> Result<T, EngineError> {
         self.flush_pending_dabs_on_active();
         self.flush_pending_async_undo_blocking();
 
         let original_visibility: Vec<bool> = (0..self.layers.len())
             .map(|i| self.layers[i].visible)
             .collect();
-        let mut report = OraExportReport::default();
         let result = {
             let mut eng = self.enter_studio_paper_guard();
             // Only mip 0 is read back during export — skip regenerating unused 5-level mipmaps.
             eng.composite_active_dirty_internal(false);
-            let res = write_atomic_with(path, |file| {
-                let mut ora = OraZipWriter::new(BufWriter::with_capacity(256 * 1024, file))?;
-                report = eng.write_openraster_entries(&mut ora, &original_visibility)?;
-                let buf = ora.finish()?;
-                buf.into_inner()
-                    .map_err(|e| EngineError::Io(format!("ORA flush failed: {e}")))
-            });
+            let res = export(&mut eng, &original_visibility);
             // `rebuild_caches_and_recomposite()` runs immediately after drop on both Ok and Err.
             eng.skip_drop_recomposite();
             res
         };
         self.compositor.release_level_scratch();
         self.rebuild_caches_and_recomposite();
-        result?;
-        Ok(report)
+        result
     }
 
     fn read_composite_srgb_rgb16_with_staging_into(
@@ -774,7 +803,7 @@ impl WatercolorEngine {
         &mut self,
         ora: &mut OraZipWriter<W>,
         original_visibility: &[bool],
-    ) -> Result<OraExportReport, EngineError> {
+    ) -> Result<(OraExportReport, Vec<OraLayerEntry>), EngineError> {
         let mut report = OraExportReport::default();
         let (staging, padded_bpr) = self
             .compositor
@@ -1021,6 +1050,6 @@ impl WatercolorEngine {
 
         entries.reverse();
         ora.add("stack.xml", ora_stack_xml(w, h, &entries).as_bytes())?;
-        Ok(report)
+        Ok((report, entries))
     }
 }
