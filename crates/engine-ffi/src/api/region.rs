@@ -56,8 +56,10 @@ pub unsafe extern "C" fn engine_edit_region(
             )
         };
         let outline: Vec<Vec2> = outline
-            .chunks_exact(2)
-            .map(|p| Vec2::new(p[0], p[1]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&p| Vec2::from_array(p))
             .collect();
         let transform = Affine2::from_cols_array(&[m[0], m[1], m[2], m[3], m[4], m[5]]);
         match eng.inner.edit_region(&outline, transform, edit) {

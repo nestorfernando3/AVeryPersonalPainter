@@ -120,8 +120,10 @@ impl Dry {
         if self == Self::Mask {
             raw.iter().map(|&b| b as f32 / 255.0).collect()
         } else {
-            raw.chunks_exact(2)
-                .map(|b| f16::from_le_bytes([b[0], b[1]]).to_f32())
+            raw.as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&b| f16::from_le_bytes(b).to_f32())
                 .collect()
         }
     }
@@ -239,7 +241,7 @@ impl Outline {
             }
             crossings.sort_unstable_by(f32::total_cmp);
             let line = &mut coverage[row / EDGE_SAMPLES * TILE..][..TILE];
-            for pair in crossings.chunks_exact(2) {
+            for pair in crossings.as_chunks::<2>().0 {
                 let sample = |x: f32| {
                     ((x - origin.x) * EDGE_SAMPLES as f32 + 0.5)
                         .floor()

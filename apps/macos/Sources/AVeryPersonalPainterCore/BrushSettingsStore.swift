@@ -746,6 +746,12 @@ public final class BrushSettingsStore {
     public var recentTools: [ToolChoice] = [.watercolorRound, .watercolorMop, .graphite2B]
     public var favoriteTools: [ToolChoice] = ToolChoice.favoriteStudioTools
     private var toolMemories: [ToolChoice: ToolMemory]
+    public internal(set) var customBrushes: [CustomBrush] = [] {
+        didSet {
+            guard oldValue != customBrushes, let data = try? JSONEncoder().encode(customBrushes) else { return }
+            userDefaults.set(data, forKey: Self.customBrushesDefaultsKey)
+        }
+    }
     public var stylusEraserActive: Bool = false
     public var liveStylusPressure: Float = 0.0
 
@@ -833,6 +839,7 @@ public final class BrushSettingsStore {
         let loadedMemories = Self.loadToolMemories(from: userDefaults)
         self.toolMemories = loadedMemories
         self.favoriteTools = Self.loadFavoriteTools(from: userDefaults)
+        self.customBrushes = Self.loadCustomBrushes(from: userDefaults)
 
         self.suppressToolMemoryPersistence = true
         if let initialMemory = loadedMemories[self.selectedTool] {

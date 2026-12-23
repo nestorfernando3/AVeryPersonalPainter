@@ -802,6 +802,11 @@ fileprivate struct AppAndEditingCommands: Commands {
             ))
             .studioKeyboardShortcut(.toggleFocusMode)
 
+            Toggle(StudioL10n.string("Barra inferior"), isOn: Binding(
+                get: { model.chrome.showBottomRibbon },
+                set: { model.chrome.showBottomRibbon = $0 }
+            ))
+
             Toggle(StudioL10n.string("HUD de telemetría"), isOn: Binding(
                 get: { model.showTelemetryHUD },
                 set: { model.showTelemetryHUD = $0 }
@@ -916,6 +921,25 @@ fileprivate struct StudioToolsAndHelpCommands: Commands {
                 }
                 model.isBrushDynamicsPopoverOpen = true
             }
+
+            Divider()
+
+            Button(StudioL10n.string("Guardar pincel actual…")) {
+                StudioFilePanels.saveCurrentBrush(model: model)
+            }
+
+            Menu(StudioL10n.string("Mis pinceles")) {
+                ForEach(model.brushSettings.customBrushes) { brush in
+                    Button(brush.name) { model.brushSettings.applyCustomBrush(brush) }
+                }
+                Divider()
+                Menu(StudioL10n.string("Eliminar pincel")) {
+                    ForEach(model.brushSettings.customBrushes) { brush in
+                        Button(brush.name) { model.brushSettings.deleteCustomBrush(id: brush.id) }
+                    }
+                }
+            }
+            .disabled(model.brushSettings.customBrushes.isEmpty)
 
             Divider()
 

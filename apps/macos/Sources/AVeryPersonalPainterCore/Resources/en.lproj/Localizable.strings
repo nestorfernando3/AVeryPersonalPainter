@@ -105,6 +105,7 @@
 "Añadir pigmento personalizado al estuche (espacios 15–16)" = "Add custom pigment to the case (slots 15–16)";
 "Bajar capa" = "Move layer down";
 "Banco de colores de la paleta" = "Palette color bank";
+"Barra inferior" = "Bottom Bar";
 "Bienvenida al estudio" = "Welcome to the studio";
 "Bloquear capa" = "Lock Layer";
 "Bloquear capa %@" = "Lock layer %@";
@@ -279,6 +280,7 @@
 "Elige el formato y el soporte de algodón físico para iniciar una nueva obra." = "Choose the format and physical cotton support to start a new artwork.";
 "Eliminar capa" = "Delete Layer";
 "Eliminar capa activa" = "Delete active layer";
+"Eliminar pincel" = "Delete Brush";
 "Empezar a pintar" = "Start painting";
 "Enjuaga el pincel" = "Rinse the brush";
 "Enjuaga el útil con agua limpia (carga 0%)" = "Rinses the brush with clean water (0% load)";
@@ -322,6 +324,7 @@
 "Esponja marina · levanta charcos, nubes y luces" = "Sea sponge · lifts puddles, clouds, and highlights";
 "Estabilización" = "Stabilization";
 "Estabilización del trazo" = "Stroke Stabilization";
+"Este pincel necesita una versión más reciente" = "This brush needs a newer version";
 "Estuche de pigmentos" = "Pigment Case";
 "Estudio" = "Studio";
 "Estudio pictórico nativo de acuarela física (8 bandas Kubelka-Munk) y grafito seco, bajo licencia Apache-2.0." = "Native physical watercolor (8-band Kubelka-Munk) and dry graphite studio, under the Apache-2.0 license.";
@@ -397,6 +400,8 @@
 "Gris cálido clásico" = "Classic Warm Grey";
 "Grises" = "Grayscale";
 "Grueso" = "Rough";
+"Guarda %@ con su tamaño, agua, carga y dinámica actuales." = "Saves %@ with its current size, water, load and dynamics.";
+"Guarda el útil actual con su tamaño, agua, carga y dinámica" = "Saves the current tool with its size, water, load and dynamics";
 "Guarda tu obra con ⌘S" = "Save your artwork with ⌘S";
 "Guardado automático del %@" = "Autosave from %@";
 "Guardando copia de seguridad…" = "Saving recovery backup…";
@@ -417,6 +422,8 @@
 "Guardar obra (.avpp)" = "Save Artwork (.avpp)";
 "Guardar obra .avpp" = "Save .avpp artwork";
 "Guardar obra como…" = "Save artwork as…";
+"Guardar pincel" = "Save brush";
+"Guardar pincel actual…" = "Save Current Brush…";
 "Guardar y crear pliego nuevo" = "Save and Create New Sheet";
 "Guía del estudio y atajos" = "Studio Guide & Shortcuts";
 "Guía del estudio y atajos (⌘/)" = "Studio Guide & Shortcuts (⌘/)";
@@ -515,6 +522,7 @@
 "Mina blanda oscura · bruñido satinado al presionar" = "Soft dark lead · satin burnish under pressure";
 "Mina dura · encaje fino bajo veladuras de acuarela" = "Hard lead · fine underdrawing beneath watercolor washes";
 "Mis mezclas guardadas" = "My Saved Mixtures";
+"Mis pinceles" = "My Brushes";
 "Modo %@. Receta activa: %@" = "Mode %@. Active recipe: %@";
 "Modo de capa" = "Layer Mode";
 "Modo de degradado: %@" = "Gradient mode: %@";
@@ -584,6 +592,7 @@
 "Nombre de capa" = "Layer name";
 "Nombre de la mezcla" = "Mixture name";
 "Nombre del pigmento" = "Pigment name";
+"Nombre del pincel" = "Brush name";
 "Normal" = "Normal";
 "Nueva" = "New";
 "Nueva capa" = "New Layer";
@@ -646,6 +655,7 @@
 "Pincel de Agua · rehumedece, funde y crea floraciones" = "Water Brush · rewets, blends, and creates blooms";
 "Pincel de agua" = "Water Brush";
 "Pincel de agua · alternar con último pincel" = "Water brush · toggle with last paint brush";
+"Pincel guardado" = "Brush saved";
 "Pincel seco rugoso · atrapa las crestas del algodón" = "Rough dry brush · catches the cotton tooth";
 "Pinta con agua real" = "Paint with real water";
 "Pirrol" = "Pyrrol";
@@ -873,6 +883,7 @@
 "Volver a %@" = "Return to %@";
 "Volver a lo guardado" = "Revert to Saved";
 "Vídeo H.264 con cada paso del historial, sin tocar la obra abierta" = "H.264 video of every history step, leaving the open painting untouched";
+"Ya hay %lld pinceles guardados" = "There are already %lld saved brushes";
 "Ya hay una operación de archivo en curso. Espera a que termine antes de iniciar otra." = "A file operation is already in progress. Wait for it to finish before starting another.";
 "Zona muerta %lld%%" = "Deadzone %lld%%";
 "Zona muerta inicial" = "Initial Deadzone";

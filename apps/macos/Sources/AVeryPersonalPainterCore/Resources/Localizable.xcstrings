@@ -1786,6 +1786,23 @@
         }
       }
     },
+    "Barra inferior": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bottom Bar"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Barra inferior"
+          }
+        }
+      }
+    },
     "Bienvenida al estudio": {
       "extractionState": "manual",
       "localizations": {
@@ -4744,6 +4761,23 @@
         }
       }
     },
+    "Eliminar pincel": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete Brush"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eliminar pincel"
+          }
+        }
+      }
+    },
     "Empezar a pintar": {
       "extractionState": "manual",
       "localizations": {
@@ -5471,6 +5505,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Estabilización del trazo"
+          }
+        }
+      }
+    },
+    "Este pincel necesita una versión más reciente": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This brush needs a newer version"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este pincel necesita una versión más reciente"
           }
         }
       }
@@ -6750,6 +6801,40 @@
         }
       }
     },
+    "Guarda %@ con su tamaño, agua, carga y dinámica actuales.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saves %@ with its current size, water, load and dynamics."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guarda %@ con su tamaño, agua, carga y dinámica actuales."
+          }
+        }
+      }
+    },
+    "Guarda el útil actual con su tamaño, agua, carga y dinámica": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saves the current tool with its size, water, load and dynamics"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guarda el útil actual con su tamaño, agua, carga y dinámica"
+          }
+        }
+      }
+    },
     "Guarda tu obra con ⌘S": {
       "extractionState": "manual",
       "localizations": {
@@ -7086,6 +7171,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "Guardar obra como…"
+          }
+        }
+      }
+    },
+    "Guardar pincel": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save brush"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guardar pincel"
+          }
+        }
+      }
+    },
+    "Guardar pincel actual…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save Current Brush…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guardar pincel actual…"
           }
         }
       }
@@ -8756,6 +8875,23 @@
         }
       }
     },
+    "Mis pinceles": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "My Brushes"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mis pinceles"
+          }
+        }
+      }
+    },
     "Modo %@. Receta activa: %@": {
       "extractionState": "manual",
       "localizations": {
@@ -9929,6 +10065,23 @@
         }
       }
     },
+    "Nombre del pincel": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Brush name"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nombre del pincel"
+          }
+        }
+      }
+    },
     "Normal": {
       "extractionState": "manual",
       "localizations": {
@@ -10979,6 +11132,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Pincel de agua · alternar con último pincel"
+          }
+        }
+      }
+    },
+    "Pincel guardado": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Brush saved"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pincel guardado"
           }
         }
       }
@@ -14838,6 +15008,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Vídeo H.264 con cada paso del historial, sin tocar la obra abierta"
+          }
+        }
+      }
+    },
+    "Ya hay %lld pinceles guardados": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "There are already %lld saved brushes"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ya hay %lld pinceles guardados"
           }
         }
       }
