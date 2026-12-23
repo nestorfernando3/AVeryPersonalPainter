@@ -250,6 +250,9 @@ public enum FileOperationKind: String, Equatable, Hashable, Sendable {
     case drying
     /// Merging the active layer down (dries it first, then bakes it into the layer below).
     case mergingLayers
+    case editingSelection
+    case croppingSheet
+    case importingImage
 
     public var symbolName: String {
         switch self {
@@ -261,6 +264,9 @@ public enum FileOperationKind: String, Equatable, Hashable, Sendable {
         case .restoringRecovery: "arrow.counterclockwise.circle"
         case .drying: "sun.max"
         case .mergingLayers: "square.3.layers.3d.down.right"
+        case .editingSelection: "lasso"
+        case .croppingSheet: "crop"
+        case .importingImage: "photo.badge.plus"
         }
     }
 
@@ -274,6 +280,9 @@ public enum FileOperationKind: String, Equatable, Hashable, Sendable {
         case .restoringRecovery: StudioL10n.string("Restaurando recuperación automática…")
         case .drying: StudioL10n.string("Secando la capa…")
         case .mergingLayers: StudioL10n.string("Fusionando capas…")
+        case .editingSelection: StudioL10n.string("Cambiando la selección…")
+        case .croppingSheet: StudioL10n.string("Cambiando el tamaño del pliego…")
+        case .importingImage: StudioL10n.string("Importando imagen…")
         }
     }
 }

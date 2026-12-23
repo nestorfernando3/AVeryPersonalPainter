@@ -35,6 +35,7 @@ public final class StudioModel {
     public let referenceImageModel: ReferenceImageModel
     public let chrome: ChromeState
     public let drawingAids = DrawingAids()
+    public let regionSelection = RegionSelection()
     public let factoryPigments: [PigmentMetadata]
 
     public var recentDocumentsStore: RecentDocumentsStore { documentController.recentDocumentsStore }
@@ -2251,6 +2252,7 @@ public final class StudioModel {
 
     public func undo() {
         if engineBridge.undo() {
+            regionSelection.historyDidChange(isUndo: true)
             markDocumentDirty()
             refreshLayersFromEngine()
             markMixingTrayDirty()
@@ -2261,6 +2263,7 @@ public final class StudioModel {
 
     public func redo() {
         if engineBridge.redo() {
+            regionSelection.historyDidChange(isUndo: false)
             markDocumentDirty()
             refreshLayersFromEngine()
             markMixingTrayDirty()
@@ -2292,7 +2295,8 @@ public final class StudioModel {
         }
     }
 
-    private func syncDocumentStateAfterLoad() {
+    func syncDocumentStateAfterLoad() {
+        endSelection()
         let t = engineBridge.pollTelemetry()
         latestTelemetry = t
         telemetry = t

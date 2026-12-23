@@ -639,6 +639,11 @@ fileprivate struct AppAndEditingCommands: Commands {
             }
             .studioKeyboardShortcut(.exportImage)
 
+            Button(ShortcutsCatalog.entry(for: .importImage).menuTitle) {
+                StudioFilePanels.importImage(model: model)
+            }
+            .studioKeyboardShortcut(.importImage)
+
             Divider()
 
             Button(ShortcutsCatalog.entry(for: .closeWindow).menuTitle) {
@@ -690,6 +695,29 @@ fileprivate struct AppAndEditingCommands: Commands {
 
             Button(StudioL10n.string("Limpiar capa activa")) {
                 model.clearCanvas()
+            }
+
+            Divider()
+
+            Button(ShortcutsCatalog.entry(for: .selectRegion).menuTitle) {
+                model.beginSelection(.rectangle)
+            }
+            .studioKeyboardShortcut(.selectRegion)
+
+            Button(StudioL10n.string("Selección con lazo")) {
+                model.beginSelection(.lasso)
+            }
+
+            Button(StudioL10n.string("Seleccionar todo el pliego")) {
+                model.selectWholeSheet()
+            }
+
+            Button(StudioL10n.string("Pegar imagen en una capa")) {
+                StudioFilePanels.pasteImage(model: model)
+            }
+
+            Button(StudioL10n.string("Añadir papel alrededor…")) {
+                StudioFilePanels.extendSheet(model: model)
             }
         }
 
