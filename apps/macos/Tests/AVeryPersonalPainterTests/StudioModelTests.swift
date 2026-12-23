@@ -1616,7 +1616,7 @@ struct StudioModelTests {
 
     @Test("ExportFormatChoice exposes truthful colorProfileLabel and effectiveExportSize across all formats")
     func exportFormatMetadataAndEffectiveExportSize() {
-        #expect(ExportFormatChoice.allCases.count == 7)
+        #expect(ExportFormatChoice.allCases.count == 8)
 
         let expectedProfiles: [(ExportFormatChoice, String)] = [
             (.png8DisplayP3, "Display P3"),
@@ -1624,7 +1624,8 @@ struct StudioModelTests {
             (.png8Srgb, "sRGB"),
             (.jpegDisplayP3, "Display P3"),
             (.jpegSrgb, "sRGB"),
-            (.openRasterLayers, "Display P3"),
+            (.openRasterLayers, "sRGB"),
+            (.photoshopLayers, "sRGB"),
             (.timelapseMovie, "H.264 · Rec. 709"),
         ]
         for (format, expectedProfile) in expectedProfiles {
@@ -1639,6 +1640,7 @@ struct StudioModelTests {
             .jpegDisplayP3,
             .jpegSrgb,
             .openRasterLayers,
+            .photoshopLayers,
         ] {
             #expect(imageFormat.effectiveExportSize(for: a4Canvas) == a4Canvas)
         }

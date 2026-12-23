@@ -584,6 +584,7 @@
 "PNG 8-bit · Display P3" = "PNG 8-bit · Display P3";
 "PNG 8-bit · sRGB perceptual" = "PNG 8-bit · sRGB perceptual";
 "PREFERENCIAS DEL ESTUDIO" = "PREFERENCIAS DEL ESTUDIO";
+"PSD de 8 bits en sRGB con el papel y cada capa en modo multiplicar o trama" = "PSD de 8 bits en sRGB con el papel y cada capa en modo multiplicar o trama";
 "Paisaje" = "Paisaje";
 "Paleta" = "Paleta";
 "Paleta (P)" = "Paleta (P)";
@@ -600,6 +601,7 @@
 "Personalizado, %@" = "Personalizado, %@";
 "Personalizado…" = "Personalizado…";
 "Perspectiva" = "Perspectiva";
+"Photoshop por capas" = "Photoshop por capas";
 "Piel" = "Piel";
 "Pigmento" = "Pigmento";
 "Pigmento personalizado añadido" = "Pigmento personalizado añadido";

@@ -383,12 +383,16 @@ fn enum_conversions_roundtrip_all_variants_and_reject_invalid() {
             AvppExportFormat::OpenRasterLayers,
             ExportFormat::OpenRasterLayers,
         ),
+        (
+            AvppExportFormat::PhotoshopLayers,
+            ExportFormat::PhotoshopLayers,
+        ),
     ] {
         assert_eq!(AvppExportFormat::try_from(c_val as u32), Ok(c_val));
         assert_eq!(ExportFormat::from(c_val), r_val);
         assert_eq!(AvppExportFormat::from(r_val), c_val);
     }
-    assert!(AvppExportFormat::try_from(6).is_err());
+    assert!(AvppExportFormat::try_from(7).is_err());
 
     for (c_val, r_val) in [
         (

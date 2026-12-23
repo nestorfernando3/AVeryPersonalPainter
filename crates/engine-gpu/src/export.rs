@@ -1086,10 +1086,9 @@ pub fn export_linear_p3_image(
                 .map_err(|e| EngineError::Io(format!("JPEG sRGB encode failed: {e}")))?;
             jpeg_bytes
         }
-        ExportFormat::OpenRasterLayers => {
+        ExportFormat::OpenRasterLayers | ExportFormat::PhotoshopLayers => {
             return Err(EngineError::Io(
-                "OpenRaster is a layered export: use WatercolorEngine::export_openraster"
-                    .to_string(),
+                "layered export: use WatercolorEngine::export_openraster or export_psd".to_string(),
             ));
         }
     };
@@ -1285,8 +1284,8 @@ pub(crate) fn prepare_rgba16f_p3_export(
                 strips,
             }))
         }
-        ExportFormat::OpenRasterLayers => Err(EngineError::Io(
-            "OpenRaster is a layered export: use WatercolorEngine::export_openraster".to_string(),
+        ExportFormat::OpenRasterLayers | ExportFormat::PhotoshopLayers => Err(EngineError::Io(
+            "layered export: use WatercolorEngine::export_openraster or export_psd".to_string(),
         )),
         ExportFormat::JpegDisplayP3 | ExportFormat::JpegSrgb => {
             let is_p3 = matches!(format, ExportFormat::JpegDisplayP3);

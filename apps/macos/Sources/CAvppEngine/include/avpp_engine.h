@@ -354,6 +354,10 @@ enum AvppExportFormat
      * Layered OpenRaster (`.ora`): paper + one PNG per layer + physical merged image (ADR-0008).
      */
     AvppExportFormat_OpenRasterLayers = 5,
+    /**
+     * Layered Photoshop document (`.psd`) with the same layers as OpenRaster, 8-bit sRGB.
+     */
+    AvppExportFormat_PhotoshopLayers = 6,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L

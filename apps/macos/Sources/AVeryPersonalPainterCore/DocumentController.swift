@@ -150,6 +150,7 @@ public enum ExportFormatChoice: UInt32, CaseIterable, Identifiable, Sendable {
     case jpegDisplayP3 = 3
     case jpegSrgb = 4
     case openRasterLayers = 5
+    case photoshopLayers = 6
     /// Not an engine image format: the undo history replayed headlessly and encoded to H.264.
     case timelapseMovie = 100
 
@@ -166,6 +167,7 @@ public enum ExportFormatChoice: UInt32, CaseIterable, Identifiable, Sendable {
         case .jpegDisplayP3: StudioL10n.string("JPEG · Display P3")
         case .jpegSrgb: StudioL10n.string("JPEG · sRGB perceptual")
         case .openRasterLayers: StudioL10n.string("OpenRaster por capas")
+        case .photoshopLayers: StudioL10n.string("Photoshop por capas")
         case .timelapseMovie: StudioL10n.string("Time-lapse del proceso")
         }
     }
@@ -178,6 +180,7 @@ public enum ExportFormatChoice: UInt32, CaseIterable, Identifiable, Sendable {
         case .jpegDisplayP3: StudioL10n.string("Compresión ligera con perfil ICC Display P3")
         case .jpegSrgb: StudioL10n.string("Compatibilidad universal con mapeo perceptual OKLCh")
         case .openRasterLayers: StudioL10n.string("Papel y una capa por PNG para Krita o GIMP; para seguir pintando, guarda en .avpp")
+        case .photoshopLayers: StudioL10n.string("PSD de 8 bits en sRGB con el papel y cada capa en modo multiplicar o trama")
         case .timelapseMovie: StudioL10n.string("Vídeo H.264 con cada paso del historial, sin tocar la obra abierta")
         }
     }
@@ -187,6 +190,7 @@ public enum ExportFormatChoice: UInt32, CaseIterable, Identifiable, Sendable {
         case .png8DisplayP3, .png16DisplayP3, .png8Srgb: "png"
         case .jpegDisplayP3, .jpegSrgb: "jpg"
         case .openRasterLayers: "ora"
+        case .photoshopLayers: "psd"
         case .timelapseMovie: "mov"
         }
     }
@@ -199,6 +203,7 @@ public enum ExportFormatChoice: UInt32, CaseIterable, Identifiable, Sendable {
         case .jpegDisplayP3: UInt32(AvppExportFormat_JpegDisplayP3.rawValue)
         case .jpegSrgb: UInt32(AvppExportFormat_JpegSrgb.rawValue)
         case .openRasterLayers: UInt32(AvppExportFormat_OpenRasterLayers.rawValue)
+        case .photoshopLayers: UInt32(AvppExportFormat_PhotoshopLayers.rawValue)
         // Never sent to `engine_export_image` (routed to the time-lapse path); an invalid value
         // makes any accidental call fail with `InvalidArgument` instead of exporting something else.
         case .timelapseMovie: UInt32.max
@@ -207,9 +212,9 @@ public enum ExportFormatChoice: UInt32, CaseIterable, Identifiable, Sendable {
 
     public var colorProfileLabel: String {
         switch self {
-        case .png8DisplayP3, .png16DisplayP3, .jpegDisplayP3, .openRasterLayers:
+        case .png8DisplayP3, .png16DisplayP3, .jpegDisplayP3:
             "Display P3"
-        case .png8Srgb, .jpegSrgb:
+        case .png8Srgb, .jpegSrgb, .openRasterLayers, .photoshopLayers:
             "sRGB"
         case .timelapseMovie:
             "H.264 · Rec. 709"
