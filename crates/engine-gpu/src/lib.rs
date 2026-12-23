@@ -31,7 +31,7 @@ use engine_stroke::{FootprintDab, StrokePipeline, StrokeSymmetry};
 use glam::Vec2;
 use thiserror::Error;
 
-pub use engine::{timelapse_frame_name, TimelapseReport};
+pub use engine::{timelapse_frame_name, RegionEdit, TimelapseReport};
 pub use engine_core::OpticalDescriptor;
 pub use engine_media::{LayerMedium, MediumKind, MediumModule};
 pub use export::OraExportReport;

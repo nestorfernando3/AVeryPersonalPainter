@@ -14,7 +14,8 @@ use serde::{Deserialize, Serialize};
 
 pub use icc::{display_p3_icc_profile, srgb_icc_profile};
 pub use nnls::{
-    nnls_match_pigments, recipe_preview_p3, upsample_p3_to_pigment_ks, SampledRecipeResult,
+    nnls_match_pigments, recipe_preview_p3, upsample_p3_to_pigment_ks,
+    upsample_p3_to_smooth_reflectance, SampledRecipeResult,
 };
 pub use pigment::{
     CustomOpacityLevel, CustomPigmentEntry, PigmentCatalog, PigmentGpuData, PigmentId,
