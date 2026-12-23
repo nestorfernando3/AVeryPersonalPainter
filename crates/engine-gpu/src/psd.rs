@@ -86,7 +86,7 @@ pub(crate) fn write_psd_from_ora<R: Read + Seek, W: Write>(
     resources.extend_from_slice(&[0, 0]);
     resources.extend_from_slice(&be32(icc.len())?);
     resources.extend_from_slice(&icc);
-    if icc.len() % 2 != 0 {
+    if !icc.len().is_multiple_of(2) {
         resources.push(0);
     }
     head.extend_from_slice(&be32(resources.len())?);
@@ -183,13 +183,11 @@ fn visible_rect(bitmap: &Bitmap) -> Rect {
         right: 0,
     };
     for (y, row) in bitmap.rgba.chunks_exact(bitmap.width * 4).enumerate() {
-        let Some(first) = row.chunks_exact(4).position(|px| px[3] != 0) else {
+        let pixels = row.as_chunks::<4>().0;
+        let Some(first) = pixels.iter().position(|px| px[3] != 0) else {
             continue;
         };
-        let last = row
-            .chunks_exact(4)
-            .rposition(|px| px[3] != 0)
-            .unwrap_or(first);
+        let last = pixels.iter().rposition(|px| px[3] != 0).unwrap_or(first);
         rect.top = rect.top.min(y);
         rect.bottom = y + 1;
         rect.left = rect.left.min(first);
@@ -277,7 +275,7 @@ fn write_layer_record(
         .collect();
     extra.push(ascii.len() as u8);
     extra.extend_from_slice(&ascii);
-    while (extra.len() - 8) % 4 != 0 {
+    while !(extra.len() - 8).is_multiple_of(4) {
         extra.push(0);
     }
     let utf16: Vec<u16> = entry.name.encode_utf16().take(255).collect();

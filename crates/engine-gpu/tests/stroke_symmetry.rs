@@ -47,8 +47,10 @@ fn paint(symmetry: StrokeSymmetry, tool: ToolKind) -> (Vec<f32>, WatercolorEngin
         .render_to_rgba8_display_p3(N as u32, N as u32)
         .expect("render");
     let ink = rgba
-        .chunks_exact(4)
-        .zip(blank.chunks_exact(4))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(blank.as_chunks::<4>().0)
         .map(|(a, b)| (b[0] as f32 - a[0] as f32).max(0.0) / 255.0)
         .collect();
     (ink, engine)

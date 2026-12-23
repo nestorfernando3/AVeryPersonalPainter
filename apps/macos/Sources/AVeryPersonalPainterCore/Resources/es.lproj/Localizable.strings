@@ -105,6 +105,7 @@
 "Añadir pigmento personalizado al estuche (espacios 15–16)" = "Añadir pigmento personalizado al estuche (espacios 15–16)";
 "Bajar capa" = "Bajar capa";
 "Banco de colores de la paleta" = "Banco de colores de la paleta";
+"Barra inferior" = "Barra inferior";
 "Bienvenida al estudio" = "Bienvenida al estudio";
 "Bloquear capa" = "Bloquear capa";
 "Bloquear capa %@" = "Bloquear capa %@";
@@ -279,6 +280,7 @@
 "Elige el formato y el soporte de algodón físico para iniciar una nueva obra." = "Elige el formato y el soporte de algodón físico para iniciar una nueva obra.";
 "Eliminar capa" = "Eliminar capa";
 "Eliminar capa activa" = "Eliminar capa activa";
+"Eliminar pincel" = "Eliminar pincel";
 "Empezar a pintar" = "Empezar a pintar";
 "Enjuaga el pincel" = "Enjuaga el pincel";
 "Enjuaga el útil con agua limpia (carga 0%)" = "Enjuaga el útil con agua limpia (carga 0%)";
@@ -322,6 +324,7 @@
 "Esponja marina · levanta charcos, nubes y luces" = "Esponja marina · levanta charcos, nubes y luces";
 "Estabilización" = "Estabilización";
 "Estabilización del trazo" = "Estabilización del trazo";
+"Este pincel necesita una versión más reciente" = "Este pincel necesita una versión más reciente";
 "Estuche de pigmentos" = "Estuche de pigmentos";
 "Estudio" = "Estudio";
 "Estudio pictórico nativo de acuarela física (8 bandas Kubelka-Munk) y grafito seco, bajo licencia Apache-2.0." = "Estudio pictórico nativo de acuarela física (8 bandas Kubelka-Munk) y grafito seco, bajo licencia Apache-2.0.";
@@ -397,6 +400,8 @@
 "Gris cálido clásico" = "Gris cálido clásico";
 "Grises" = "Grises";
 "Grueso" = "Grueso";
+"Guarda %@ con su tamaño, agua, carga y dinámica actuales." = "Guarda %@ con su tamaño, agua, carga y dinámica actuales.";
+"Guarda el útil actual con su tamaño, agua, carga y dinámica" = "Guarda el útil actual con su tamaño, agua, carga y dinámica";
 "Guarda tu obra con ⌘S" = "Guarda tu obra con ⌘S";
 "Guardado automático del %@" = "Guardado automático del %@";
 "Guardando copia de seguridad…" = "Guardando copia de seguridad…";
@@ -417,6 +422,8 @@
 "Guardar obra (.avpp)" = "Guardar obra (.avpp)";
 "Guardar obra .avpp" = "Guardar obra .avpp";
 "Guardar obra como…" = "Guardar obra como…";
+"Guardar pincel" = "Guardar pincel";
+"Guardar pincel actual…" = "Guardar pincel actual…";
 "Guardar y crear pliego nuevo" = "Guardar y crear pliego nuevo";
 "Guía del estudio y atajos" = "Guía del estudio y atajos";
 "Guía del estudio y atajos (⌘/)" = "Guía del estudio y atajos (⌘/)";
@@ -515,6 +522,7 @@
 "Mina blanda oscura · bruñido satinado al presionar" = "Mina blanda oscura · bruñido satinado al presionar";
 "Mina dura · encaje fino bajo veladuras de acuarela" = "Mina dura · encaje fino bajo veladuras de acuarela";
 "Mis mezclas guardadas" = "Mis mezclas guardadas";
+"Mis pinceles" = "Mis pinceles";
 "Modo %@. Receta activa: %@" = "Modo %@. Receta activa: %@";
 "Modo de capa" = "Modo de capa";
 "Modo de degradado: %@" = "Modo de degradado: %@";
@@ -584,6 +592,7 @@
 "Nombre de capa" = "Nombre de capa";
 "Nombre de la mezcla" = "Nombre de la mezcla";
 "Nombre del pigmento" = "Nombre del pigmento";
+"Nombre del pincel" = "Nombre del pincel";
 "Normal" = "Normal";
 "Nueva" = "Nueva";
 "Nueva capa" = "Nueva capa";
@@ -646,6 +655,7 @@
 "Pincel de Agua · rehumedece, funde y crea floraciones" = "Pincel de Agua · rehumedece, funde y crea floraciones";
 "Pincel de agua" = "Pincel de agua";
 "Pincel de agua · alternar con último pincel" = "Pincel de agua · alternar con último pincel";
+"Pincel guardado" = "Pincel guardado";
 "Pincel seco rugoso · atrapa las crestas del algodón" = "Pincel seco rugoso · atrapa las crestas del algodón";
 "Pinta con agua real" = "Pinta con agua real";
 "Pirrol" = "Pirrol";
@@ -873,6 +883,7 @@
 "Volver a %@" = "Volver a %@";
 "Volver a lo guardado" = "Volver a lo guardado";
 "Vídeo H.264 con cada paso del historial, sin tocar la obra abierta" = "Vídeo H.264 con cada paso del historial, sin tocar la obra abierta";
+"Ya hay %lld pinceles guardados" = "Ya hay %lld pinceles guardados";
 "Ya hay una operación de archivo en curso. Espera a que termine antes de iniciar otra." = "Ya hay una operación de archivo en curso. Espera a que termine antes de iniciar otra.";
 "Zona muerta %lld%%" = "Zona muerta %lld%%";
 "Zona muerta inicial" = "Zona muerta inicial";

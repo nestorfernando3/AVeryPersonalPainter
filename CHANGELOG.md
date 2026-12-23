@@ -6,6 +6,16 @@ Todos los cambios relevantes de **AVeryPersonalPainter** se documentan en este a
 
 ## [Unreleased]
 
+### Selección, imágenes, simetría, guías, impresión y PSD (2026-12-22)
+- **Selección y transformación (`region.rs`, `RegionSelection.swift`, `SelectionOverlay.swift`):** rectángulo o lazo (`⇧⌘M`) para mover, escalar, girar, voltear, duplicar o borrar la pintura de la capa activa. Trabaja sobre la película óptica, el pigmento rehumectable, el grafito y la reserva, no sobre colores de pantalla. Mover por píxeles enteros no pierde nada. Varios ajustes seguidos cuentan como un solo paso de deshacer. La pintura húmeda se seca antes de cortarla.
+- **Importar o pegar imágenes (`⇧⌘I`):** la imagen entra en una capa nueva como película espectral opaca, así que reacciona a las veladuras que se pinten encima.
+- **Recortar o ampliar el pliego:** en pasos de `64 px`, sin remuestrear. Vacía el historial y pide confirmación.
+- **Simetría de trazo y guías de perspectiva (menú «Ayudas»):** ejes vertical, horizontal y dobles, radial de 6, 8 y 12, y uno, dos o tres puntos de fuga. Las guías no se pintan ni se exportan.
+- **Imprimir a tamaño real (`⌘P`).**
+- **Exportación a Photoshop por capas (`.psd`, `psd.rs`):** 8 bits en sRGB, con nombres, opacidad, visibilidad y modos de fusión.
+- **Pinceles propios:** guarda el útil actual con su tamaño, agua, carga y dinámica, desde la galería o el menú «Útiles».
+- **Barra inferior opcional** en el menú «Visualización».
+
 ### Lavados planos, borde de secado y pintura que no se pierde (2026-12-22)
 - **El lavado ya no se seca hueco (`pigment_transport*.wgsl`, `common.wgsl`):** el empuje de floración expulsaba el pigmento de toda zona más mojada, así que cada pasada barría la anterior. Ahora solo actúa cuando un frente húmedo entra en un lavado que ya perdió el brillo, y el pigmento sigue una parte de la velocidad del agua. La falta de uniformidad de un lavado con agua `0,65` baja del `41 %` al `8 %`.
 - **Línea de contacto fija en tablero horizontal (`fluid_half.wgsl`, `fluid_full.wgsl`):** el agua libre no cruza hacia el papel solo humedecido por capilaridad. Desaparecen los «tentáculos» y el borde se seca nítido y más oscuro. Al inclinar el tablero, el agua corre como antes.

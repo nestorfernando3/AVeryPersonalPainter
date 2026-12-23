@@ -224,6 +224,32 @@ enum StudioFilePanels {
         }
     }
 
+    static func saveCurrentBrush(model: StudioModel) {
+        let alert = NSAlert()
+        alert.messageText = StudioL10n.string("Guardar pincel")
+        alert.informativeText = StudioL10n.string(
+            "Guarda \(model.selectedTool.name) con su tamaño, agua, carga y dinámica actuales."
+        )
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        field.placeholderString = StudioL10n.string("Nombre del pincel")
+        field.stringValue = model.selectedTool.name
+        alert.accessoryView = field
+        alert.addButton(withTitle: StudioL10n.string("Guardar"))
+        alert.addButton(withTitle: StudioL10n.string("Cancelar"))
+        alert.window.initialFirstResponder = field
+        let handle: @MainActor (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .alertFirstButtonReturn else { return }
+            model.brushSettings.saveCurrentBrush(named: field.stringValue)
+        }
+        if let hostWindow = resolveMainHostWindow() {
+            alert.beginSheetModal(for: hostWindow) { response in
+                Task { @MainActor in handle(response) }
+            }
+        } else {
+            handle(alert.runModal())
+        }
+    }
+
     static func cropSheetToSelection(model: StudioModel) {
         guard let frame = RegionSelection.cropFrame(
             for: model.regionSelection.transformedBounds,
