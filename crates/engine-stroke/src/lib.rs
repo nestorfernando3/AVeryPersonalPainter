@@ -9,6 +9,7 @@
 pub mod emitter;
 pub mod one_euro;
 pub mod smoothing;
+pub mod symmetry;
 
 use core::f32::consts::FRAC_PI_2;
 
@@ -21,6 +22,8 @@ pub use one_euro::{
     smoothing_factor, wrap_angle_tau, wrap_signed_pi, CircularOneEuroFilter, OneEuroFilter,
     OneEuroFilter2D, StrokeOneEuroBank,
 };
+pub use symmetry::StrokeSymmetry;
+
 pub use smoothing::{
     centripetal_catmull_rom_segment, circular_mean, lerp_angle, weighted_circular_mean,
     CatmullRomArcResampler, CircularWindowSmoother, FilteredControlPoint, ResampledPoint,
@@ -325,6 +328,8 @@ pub const DAB_FLAG_CHARCOAL: u32 = 1 << 13;
 pub const DAB_FLAG_MASK_APPLY: u32 = 1 << 14;
 /// Masking-fluid pickup dab: rub reserve coverage off the layer's mask channel (ADR-0009).
 pub const DAB_FLAG_MASK_REMOVE: u32 = 1 << 15;
+/// Symmetric copy of the previous dab: deposits from the reservoir without depleting it.
+pub const DAB_FLAG_MIRRORED: u32 = 1 << 16;
 
 /// Configuration for the CPU stroke pipeline.
 #[derive(Copy, Clone, Debug, PartialEq)]

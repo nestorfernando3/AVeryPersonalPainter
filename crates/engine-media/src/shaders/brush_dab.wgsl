@@ -906,6 +906,10 @@ fn apply_dab_tiles(
 
 @compute @workgroup_size(1, 1, 1)
 fn reservoir_commit_dab() {
+    // Symmetric copies share the brush: only the original stroke moves and drains it.
+    if ((dab_u.flags & DAB_FLAG_MIRRORED) != 0u) {
+        return;
+    }
     let px_per_mm = max(support_u.phys_params.x, 0.5);
     let last_pos = vec2<f32>(reservoir.last_pos_x, reservoir.last_pos_y);
     let is_splatter = (dab_u.flags & DAB_FLAG_SPLATTER) != 0u || dab_u.tool_kind == TOOL_WATERCOLOR_SPLATTER;

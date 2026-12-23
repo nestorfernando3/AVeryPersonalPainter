@@ -76,6 +76,8 @@ struct StudioView: View {
                         .accessibilityHidden(true)
                 }
 
+                DrawingAidsOverlay(model: model)
+
                 if !model.isFocusMode {
                     VStack(spacing: 0) {
                         HStack(spacing: 0) {
@@ -158,7 +160,7 @@ struct StudioView: View {
                 StudioTelemetryHUDOverlay(
                     model: model,
                     sidebarOnRight: sidebarOnRight,
-                    bottomPadding: proxy.size.width < 1360 ? 86 : 18
+                    bottomPadding: 86
                 )
 
                 StudioRadialMenuOverlay(

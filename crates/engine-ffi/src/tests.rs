@@ -794,6 +794,7 @@ fn null_pointer_safety_across_all_ffi_entry_points() {
         engine_set_pressure_spline(null_eng, 0.3, 0.4, 0.7, 0.8, 0.02);
         assert_last_error(AvppStatus::NullHandle);
         engine_set_gravity(null_eng, 0.2, 0.4);
+        engine_set_symmetry(null_eng, 1, 0);
         assert_last_error(AvppStatus::NullHandle);
         engine_set_drying_paused(null_eng, true);
         assert_last_error(AvppStatus::NullHandle);

@@ -34,6 +34,7 @@ public final class StudioModel {
     public let brushSettings: BrushSettingsStore
     public let referenceImageModel: ReferenceImageModel
     public let chrome: ChromeState
+    public let drawingAids = DrawingAids()
     public let factoryPigments: [PigmentMetadata]
 
     public var recentDocumentsStore: RecentDocumentsStore { documentController.recentDocumentsStore }
@@ -250,6 +251,9 @@ public final class StudioModel {
     }
 
     private func wireSubModels() {
+        drawingAids.onSymmetryChanged = { [weak self] symmetry in
+            self?.engineBridge.setSymmetry(symmetry)
+        }
         engineBridge.onEngineHealthFailure = { [weak self] error in
             self?.documentController.reportEngineHealthFailure(error)
         }
@@ -2446,6 +2450,7 @@ public final class StudioModel {
         engineBridge.setPigmentRecipe(activeRecipe)
         brushSettings.syncToEngine()
         engineBridge.setGravity(x: gravityX, y: gravityY)
+        engineBridge.setSymmetry(drawingAids.symmetry)
         engineBridge.setDryingPaused(dryingPaused)
         engineBridge.setDryingSpeed(dryingSpeed)
         engineBridge.setRenderMode(moistureMap: renderMoistureMap)

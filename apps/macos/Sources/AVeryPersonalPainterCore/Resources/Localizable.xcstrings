@@ -1599,6 +1599,23 @@
         }
       }
     },
+    "Ayudas": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guides"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ayudas"
+          }
+        }
+      }
+    },
     "Azul atmosférico aireado": {
       "extractionState": "manual",
       "localizations": {
@@ -4115,6 +4132,40 @@
         }
       }
     },
+    "Dos ejes": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Both Axes"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dos ejes"
+          }
+        }
+      }
+    },
+    "Dos puntos de fuga": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Two Vanishing Points"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dos puntos de fuga"
+          }
+        }
+      }
+    },
     "Duplicar capa": {
       "extractionState": "manual",
       "localizations": {
@@ -4213,6 +4264,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "Ej. Turquesa mineral"
+          }
+        }
+      }
+    },
+    "Eje horizontal": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Horizontal Axis"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eje horizontal"
+          }
+        }
+      }
+    },
+    "Eje vertical": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vertical Axis"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eje vertical"
           }
         }
       }
@@ -7141,6 +7226,40 @@
         }
       }
     },
+    "Imprimir a tamaño real": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Print at actual size"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Imprimir a tamaño real"
+          }
+        }
+      }
+    },
+    "Imprimir…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Print…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Imprimir…"
+          }
+        }
+      }
+    },
     "Inclina el pliego": {
       "extractionState": "manual",
       "localizations": {
@@ -8620,6 +8739,23 @@
         }
       }
     },
+    "Mover puntos de fuga": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move Vanishing Points"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mover puntos de fuga"
+          }
+        }
+      }
+    },
     "Muestra el panel técnico de telemetría sobre el borde del lienzo": {
       "extractionState": "manual",
       "localizations": {
@@ -9177,6 +9313,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "No se pudo leer el fotograma %@."
+          }
+        }
+      }
+    },
+    "No se pudo preparar la impresión": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not prepare the print"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo preparar la impresión"
           }
         }
       }
@@ -10031,6 +10184,23 @@
         }
       }
     },
+    "Perspectiva": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Perspective"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Perspectiva"
+          }
+        }
+      }
+    },
     "Piel": {
       "extractionState": "manual",
       "localizations": {
@@ -10762,6 +10932,23 @@
         }
       }
     },
+    "Punto de fuga %lld": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vanishing point %lld"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Punto de fuga %lld"
+          }
+        }
+      }
+    },
     "Punto fino": {
       "extractionState": "manual",
       "localizations": {
@@ -10877,6 +11064,57 @@
           "stringUnit": {
             "state": "translated",
             "value": "RECIENTES"
+          }
+        }
+      }
+    },
+    "Radial de 12": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Radial 12"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Radial de 12"
+          }
+        }
+      }
+    },
+    "Radial de 6": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Radial 6"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Radial de 6"
+          }
+        }
+      }
+    },
+    "Radial de 8": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Radial 8"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Radial de 8"
           }
         }
       }
@@ -11387,6 +11625,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Restablecer inclinación 0°"
+          }
+        }
+      }
+    },
+    "Restablecer puntos de fuga": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reset Vanishing Points"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restablecer puntos de fuga"
           }
         }
       }
@@ -12309,6 +12564,40 @@
         }
       }
     },
+    "Simetría": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Symmetry"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Simetría"
+          }
+        }
+      }
+    },
+    "Sin guías": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Guides"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sin guías"
+          }
+        }
+      }
+    },
     "Sin obras recientes": {
       "extractionState": "manual",
       "localizations": {
@@ -12322,6 +12611,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Sin obras recientes"
+          }
+        }
+      }
+    },
+    "Sin simetría": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Symmetry"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sin simetría"
           }
         }
       }
@@ -13159,6 +13465,23 @@
         }
       }
     },
+    "Tres puntos de fuga": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Three Vanishing Points"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tres puntos de fuga"
+          }
+        }
+      }
+    },
     "Turquesa": {
       "extractionState": "manual",
       "localizations": {
@@ -13240,6 +13563,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Ultramar + Siena neutra viva"
+          }
+        }
+      }
+    },
+    "Un punto de fuga": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "One Vanishing Point"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un punto de fuga"
           }
         }
       }

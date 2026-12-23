@@ -1588,6 +1588,11 @@ public final class EngineBridge {
         onCanvasNeedsRedraw?()
     }
 
+    public func setSymmetry(_ symmetry: StrokeSymmetryChoice) {
+        guard let handle = activeHandle else { return }
+        engine_set_symmetry(handle, symmetry.ffiMode, UInt32(symmetry.radialSegments))
+    }
+
     public func setDryingPaused(_ paused: Bool) {
         guard let handle = activeHandle else { return }
         engine_set_drying_paused(handle, paused)

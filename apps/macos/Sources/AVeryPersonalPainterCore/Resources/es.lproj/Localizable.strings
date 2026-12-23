@@ -94,6 +94,7 @@
 "Autoguardado" = "Autoguardado";
 "Aviso y créditos (NOTICE)" = "Aviso y créditos (NOTICE)";
 "Ayuda" = "Ayuda";
+"Ayudas" = "Ayudas";
 "Azul atmosférico aireado" = "Azul atmosférico aireado";
 "Añadir al estuche" = "Añadir al estuche";
 "Añadir nueva capa" = "Añadir nueva capa";
@@ -242,12 +243,16 @@
 "Doble toque Pencil" = "Doble toque Pencil";
 "Documento .avpp dañado o incompatible" = "Documento .avpp dañado o incompatible";
 "Documento: Nuevo, Abrir, Guardar, Volver o Exportar" = "Documento: Nuevo, Abrir, Guardar, Volver o Exportar";
+"Dos ejes" = "Dos ejes";
+"Dos puntos de fuga" = "Dos puntos de fuga";
 "Duplicar capa" = "Duplicar capa";
 "Duplicar capa activa" = "Duplicar capa activa";
 "E" = "E";
 "Editor de curva de presión" = "Editor de curva de presión";
 "Editor de curva de presión del lápiz" = "Editor de curva de presión del lápiz";
 "Ej. Turquesa mineral" = "Ej. Turquesa mineral";
+"Eje horizontal" = "Eje horizontal";
+"Eje vertical" = "Eje vertical";
 "El archivo parece dañado o incompleto; el lienzo actual se ha conservado intacto." = "El archivo parece dañado o incompleto; el lienzo actual se ha conservado intacto.";
 "El dispositivo Metal/wgpu dejó de responder." = "El dispositivo Metal/wgpu dejó de responder.";
 "El historial no tiene pasos para el time-lapse." = "El historial no tiene pasos para el time-lapse.";
@@ -420,6 +425,8 @@
 "Imagen de referencia (%@)" = "Imagen de referencia (%@)";
 "Imagen de referencia…" = "Imagen de referencia…";
 "Imagen exportada" = "Imagen exportada";
+"Imprimir a tamaño real" = "Imprimir a tamaño real";
+"Imprimir…" = "Imprimir…";
 "Inclina el pliego" = "Inclina el pliego";
 "Inclinación del lienzo" = "Inclinación del lienzo";
 "Incompatibilidad de ABI entre la app y el motor nativo: se esperaba la versión %lld, pero se encontró la versión %lld." = "Incompatibilidad de ABI entre la app y el motor nativo: se esperaba la versión %lld, pero se encontró la versión %lld.";
@@ -507,6 +514,7 @@
 "Motor gráfico detenido por seguridad" = "Motor gráfico detenido por seguridad";
 "Motor gráfico no conectado" = "Motor gráfico no conectado";
 "Motor gráfico recreado" = "Motor gráfico recreado";
+"Mover puntos de fuga" = "Mover puntos de fuga";
 "Muestra el panel técnico de telemetría sobre el borde del lienzo" = "Muestra el panel técnico de telemetría sobre el borde del lienzo";
 "Muestrear" = "Muestrear";
 "Muestrear porcelana" = "Muestrear porcelana";
@@ -540,6 +548,7 @@
 "No se pudo fusionar la capa" = "No se pudo fusionar la capa";
 "No se pudo guardar «%@»" = "No se pudo guardar «%@»";
 "No se pudo leer el fotograma %@." = "No se pudo leer el fotograma %@.";
+"No se pudo preparar la impresión" = "No se pudo preparar la impresión";
 "No se pudo restaurar la recuperación automática" = "No se pudo restaurar la recuperación automática";
 "No se pudo secar la capa" = "No se pudo secar la capa";
 "Nombre de capa" = "Nombre de capa";
@@ -590,6 +599,7 @@
 "Personalizado" = "Personalizado";
 "Personalizado, %@" = "Personalizado, %@";
 "Personalizado…" = "Personalizado…";
+"Perspectiva" = "Perspectiva";
 "Piel" = "Piel";
 "Pigmento" = "Pigmento";
 "Pigmento personalizado añadido" = "Pigmento personalizado añadido";
@@ -633,6 +643,7 @@
 "Pulsa para guardar la mezcla activa en este pocillo" = "Pulsa para guardar la mezcla activa en este pocillo";
 "Punta almendrada · pétalos y veladuras suaves" = "Punta almendrada · pétalos y veladuras suaves";
 "Punto de control P%lld de curva de presión" = "Punto de control P%lld de curva de presión";
+"Punto de fuga %lld" = "Punto de fuga %lld";
 "Punto fino" = "Punto fino";
 "Quitado de favoritos" = "Quitado de favoritos";
 "Quitar %@ de favoritos" = "Quitar %@ de favoritos";
@@ -640,6 +651,9 @@
 "Quitar de favoritos" = "Quitar de favoritos";
 "R + Arrastrar" = "R + Arrastrar";
 "RECIENTES" = "RECIENTES";
+"Radial de 12" = "Radial de 12";
+"Radial de 6" = "Radial de 6";
+"Radial de 8" = "Radial de 8";
 "Reanudar secado" = "Reanudar secado";
 "Receta física (ΔE %@)" = "Receta física (ΔE %@)";
 "Receta tomada de la porcelana" = "Receta tomada de la porcelana";
@@ -670,6 +684,7 @@
 "Restablece tamaño, agua, carga y dinámica de %@ a sus valores de taller" = "Restablece tamaño, agua, carga y dinámica de %@ a sus valores de taller";
 "Restablecer a 0° plano" = "Restablecer a 0° plano";
 "Restablecer inclinación 0°" = "Restablecer inclinación 0°";
+"Restablecer puntos de fuga" = "Restablecer puntos de fuga";
 "Restablecer rotación 0°" = "Restablecer rotación 0°";
 "Restablecer rotación 0° (%@)" = "Restablecer rotación 0° (%@)";
 "Restablecer rotación del pliego a 0°" = "Restablecer rotación del pliego a 0°";
@@ -724,7 +739,10 @@
 "Si cierras sin guardar, perderás los cambios realizados desde el último guardado." = "Si cierras sin guardar, perderás los cambios realizados desde el último guardado.";
 "Si continúas sin guardar, perderás los cambios realizados desde el último guardado." = "Si continúas sin guardar, perderás los cambios realizados desde el último guardado.";
 "Siena T." = "Siena T.";
+"Simetría" = "Simetría";
+"Sin guías" = "Sin guías";
 "Sin obras recientes" = "Sin obras recientes";
+"Sin simetría" = "Sin simetría";
 "Sintetiza un pigmento físico de 8 bandas Kubelka-Munk para veladuras o mezclas en el estuche." = "Sintetiza un pigmento físico de 8 bandas Kubelka-Munk para veladuras o mezclas en el estuche.";
 "Sitúa el cursor sobre el pliego y pulsa I" = "Sitúa el cursor sobre el pliego y pulsa I";
 "Sobrescribir con mezcla activa" = "Sobrescribir con mezcla activa";
@@ -774,11 +792,13 @@
 "Tono suave de retrato y luz" = "Tono suave de retrato y luz";
 "Toque de %@ mezclado" = "Toque de %@ mezclado";
 "Transparente" = "Transparente";
+"Tres puntos de fuga" = "Tres puntos de fuga";
 "Turquesa" = "Turquesa";
 "Turquesa mineral" = "Turquesa mineral";
 "Tus 8 pocillos de mezclas guardadas y guardado rápido" = "Tus 8 pocillos de mezclas guardadas y guardado rápido";
 "Ultramar" = "Ultramar";
 "Ultramar + Siena neutra viva" = "Ultramar + Siena neutra viva";
+"Un punto de fuga" = "Un punto de fuga";
 "Usa las flechas del teclado o VoiceOver para ajustar el valor" = "Usa las flechas del teclado o VoiceOver para ajustar el valor";
 "Usa las flechas para inclinar el soporte en 360 grados o Inicio para nivelar a 0 grados" = "Usa las flechas para inclinar el soporte en 360 grados o Inicio para nivelar a 0 grados";
 "Usa las flechas para inclinar o pulsa Intro para abrir el nivel de gravedad 360 grados" = "Usa las flechas para inclinar o pulsa Intro para abrir el nivel de gravedad 360 grados";

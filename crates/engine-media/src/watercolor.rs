@@ -3771,11 +3771,10 @@ impl MediumModule for WatercolorMedium {
         }
 
         if any_watercolor {
-            if let Some(last) = dabs
-                .iter()
-                .rev()
-                .find(|d| (d.flags & DAB_FLAG_DRY_MEDIA) == 0 && !is_mask_dab(d))
-            {
+            if let Some(last) = dabs.iter().rev().find(|d| {
+                (d.flags & (DAB_FLAG_DRY_MEDIA | engine_stroke::DAB_FLAG_MIRRORED)) == 0
+                    && !is_mask_dab(d)
+            }) {
                 if (last.flags & engine_stroke::DAB_FLAG_STROKE_START) != 0 {
                     self.reservoir_state = BrushReservoirState {
                         water_remaining: 1.0,
