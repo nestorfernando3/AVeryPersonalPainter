@@ -8,11 +8,13 @@
 //! - [`tray`]: ceramic mixing tray interactions, dirty-tracked render & LZ4 snapshot cache
 //! - [`render`]: frame tick, simulation pacing, sparse dirty-tile compositing, brush preview
 //! - [`timelapse`]: headless replay of the undo history into time-lapse frames
+//! - [`region`]: selection move/copy/erase, image import and cropping
 //! - [`sampling`]: physical spectral canvas sampling & custom pigment slot 14/15 isolation
 
 mod document_io;
 mod init;
 mod layers;
+mod region;
 mod render;
 mod sampling;
 mod stroke_ingest;
@@ -21,6 +23,7 @@ mod timelapse;
 mod tray;
 mod undo_apply;
 
+pub use region::RegionEdit;
 pub use timelapse::{timelapse_frame_name, TimelapseReport};
 
 use engine_core::{
@@ -32,6 +35,7 @@ use engine_media::{
 };
 
 /// LZ4-compressed CPU RAM archive of an evicted inactive layer's GPU tiles (ADR-0004/0005).
+#[derive(Clone)]
 pub(crate) struct PagedLayerArchive {
     pub(crate) tiles_lz4: Vec<((u32, TileChannelKind), Vec<u8>)>,
     pub(crate) non_empty_tiles: Vec<u32>,

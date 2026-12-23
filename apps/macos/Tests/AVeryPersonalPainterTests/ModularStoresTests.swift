@@ -15,6 +15,38 @@ struct ModularStoresTests {
 
     // MARK: - BrushSettingsStore
 
+    @Test("Saved brushes restore their tool and settings, survive a relaunch, and can be replaced or deleted")
+    func customBrushes() throws {
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let bridge = EngineBridge()
+        let store = BrushSettingsStore(engineBridge: bridge, userDefaults: defaults)
+        store.selectTool(.watercolorFlat)
+        store.brushSize = 61
+        store.brushWater = 0.3
+        store.brushDynamics.jitter = 0.4
+        let dynamics = store.brushDynamics
+        #expect(store.saveCurrentBrush(named: "   ") == nil)
+        let saved = try #require(store.saveCurrentBrush(named: " Cielo "))
+        #expect(saved.name == "Cielo")
+
+        store.brushSize = 20
+        store.selectTool(.graphite2B)
+        let reloaded = BrushSettingsStore(engineBridge: bridge, userDefaults: defaults)
+        #expect(reloaded.customBrushes == [saved])
+        reloaded.applyCustomBrush(saved)
+        #expect(reloaded.selectedTool == .watercolorFlat)
+        #expect(reloaded.brushSize == 61)
+        #expect(abs(reloaded.brushWater - 0.3) < 1e-6)
+        #expect(reloaded.brushDynamics == dynamics)
+
+        reloaded.brushSize = 90
+        #expect(reloaded.saveCurrentBrush(named: "cielo")?.id == saved.id)
+        #expect(reloaded.customBrushes.map(\.settings.size) == [90])
+        reloaded.deleteCustomBrush(id: saved.id)
+        #expect(BrushSettingsStore(engineBridge: bridge, userDefaults: defaults).customBrushes.isEmpty)
+    }
+
     @Test("BrushSettingsStore isolates per-tool memory, dynamics, pressure spline, favorites, and debounced persistence")
     func brushSettingsStoreBehaviorAndPersistence() async throws {
         let (defaults, suiteName) = makeDefaults()

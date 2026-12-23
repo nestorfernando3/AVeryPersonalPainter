@@ -652,6 +652,26 @@ impl SingleSlabPool {
         self.capacity
     }
 
+    /// Clone this single-slab pool on the GPU via `copy_buffer_to_buffer` (zero CPU readback/LZ4).
+    pub fn clone_gpu(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder) -> Self {
+        let size = self.capacity as u64 * self.tile_bytes;
+        let buffer = Self::create_buffer(device, self.label, size);
+        let copy_bytes = self.next_fresh as u64 * self.tile_bytes;
+        if copy_bytes > 0 {
+            encoder.copy_buffer_to_buffer(&self.buffer, 0, &buffer, 0, copy_bytes);
+        }
+        Self {
+            label: self.label,
+            tile_bytes: self.tile_bytes,
+            initial_capacity: self.initial_capacity,
+            max_tiles: self.max_tiles,
+            capacity: self.capacity,
+            next_fresh: self.next_fresh,
+            free_list: self.free_list.clone(),
+            buffer,
+        }
+    }
+
     pub fn live_tiles(&self) -> u32 {
         self.next_fresh.saturating_sub(self.free_list.len() as u32)
     }
@@ -874,6 +894,30 @@ impl PingPongSlabPool {
         self.capacity
     }
 
+    /// Clone this ping-pong slab pool on the GPU via `copy_buffer_to_buffer` (zero CPU readback/LZ4).
+    pub fn clone_gpu(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder) -> Self {
+        let size = self.capacity as u64 * self.tile_bytes;
+        let a = SingleSlabPool::create_buffer(device, self.label_a, size);
+        let b = SingleSlabPool::create_buffer(device, self.label_b, size);
+        let copy_bytes = self.next_fresh as u64 * self.tile_bytes;
+        if copy_bytes > 0 {
+            encoder.copy_buffer_to_buffer(&self.buffers[0], 0, &a, 0, copy_bytes);
+            encoder.copy_buffer_to_buffer(&self.buffers[1], 0, &b, 0, copy_bytes);
+        }
+        Self {
+            label_a: self.label_a,
+            label_b: self.label_b,
+            tile_bytes: self.tile_bytes,
+            initial_capacity: self.initial_capacity,
+            max_tiles: self.max_tiles,
+            capacity: self.capacity,
+            next_fresh: self.next_fresh,
+            free_list: self.free_list.clone(),
+            buffers: [a, b],
+            read_idx: self.read_idx,
+        }
+    }
+
     pub fn live_tiles(&self) -> u32 {
         self.next_fresh.saturating_sub(self.free_list.len() as u32)
     }
@@ -891,6 +935,17 @@ pub struct DryRtMultiSlabPool {
 impl DryRtMultiSlabPool {
     pub fn new(device: &wgpu::Device) -> Self {
         Self::new_with_max_tiles(device, MAX_DRY_RT_CAPACITY_TILES)
+    }
+
+    /// Clone all allocated `DryRt` slabs directly on the GPU via `copy_buffer_to_buffer`.
+    pub fn clone_gpu(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder) -> Self {
+        Self {
+            slabs: std::array::from_fn(|i| {
+                self.slabs[i].as_ref().map(|p| p.clone_gpu(device, encoder))
+            }),
+            dummy_buffer: create_dummy_storage_buffer(device, "dry_rt_dummy"),
+            max_total_tiles: self.max_total_tiles,
+        }
     }
 
     pub fn new_with_max_tiles(device: &wgpu::Device, max_total_tiles: u32) -> Self {
@@ -1155,9 +1210,102 @@ pub struct SparseTileManager {
 
     /// Incremented whenever any backing slab buffer is reallocated (signals bind-group rebuild).
     pool_generation: u64,
+    /// Incremented whenever tile contents are replaced wholesale (clear, undo/redo, load) rather
+    /// than painted, so statistics recorded before the replacement can be recognised and dropped.
+    content_epoch: u64,
 }
 
 impl SparseTileManager {
+    /// Clone every allocated tile pool directly on GPU via `copy_buffer_to_buffer` (used by
+    /// isolated time-lapse replay to avoid GPU->CPU->LZ4->CPU->GPU archive roundtrips!).
+    pub fn clone_gpu(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> Self {
+        let total = self.entries.len();
+        let tile_table_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("tile_indirection_table_replay"),
+            size: (total.max(1) * std::mem::size_of::<GpuTileEntry>()) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let active_tiles_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("active_tiles_list_replay"),
+            size: (total.max(1) * std::mem::size_of::<u32>()) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let pigment_active_tiles_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("pigment_active_tiles_list_replay"),
+            size: (total.max(1) * std::mem::size_of::<u32>()) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let dirty_tiles_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("dirty_tiles_list_replay"),
+            size: (total.max(1) * std::mem::size_of::<u32>()) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut cloned = Self {
+            canvas_width: self.canvas_width,
+            canvas_height: self.canvas_height,
+            grid_w: self.grid_w,
+            grid_h: self.grid_h,
+            entries: self.entries.clone(),
+            tile_table_dirty_range: if total > 0 {
+                Some((0, total - 1))
+            } else {
+                None
+            },
+            tile_table_buffer,
+            fluid_half: self
+                .fluid_half
+                .as_ref()
+                .map(|p| p.clone_gpu(device, encoder)),
+            fluid_full: self
+                .fluid_full
+                .as_ref()
+                .map(|p| p.clone_gpu(device, encoder)),
+            fluid_water_f32: self
+                .fluid_water_f32
+                .as_ref()
+                .map(|p| p.clone_gpu(device, encoder)),
+            wet_conc_banks: std::array::from_fn(|i| {
+                self.wet_conc_banks[i]
+                    .as_ref()
+                    .map(|p| p.clone_gpu(device, encoder))
+            }),
+            settled_conc_banks: std::array::from_fn(|i| {
+                self.settled_conc_banks[i]
+                    .as_ref()
+                    .map(|p| p.clone_gpu(device, encoder))
+            }),
+            dry_rt: self.dry_rt.clone_gpu(device, encoder),
+            graphite: self.graphite.as_ref().map(|p| p.clone_gpu(device, encoder)),
+            mask: self.mask.as_ref().map(|p| p.clone_gpu(device, encoder)),
+            dummy_read: create_dummy_storage_buffer(device, "dummy_pool_read"),
+            dummy_write: create_dummy_storage_buffer(device, "dummy_pool_write"),
+            dummy_graphite: create_dummy_storage_buffer(device, "dummy_graphite"),
+            dummy_mask: create_dummy_storage_buffer(device, "dummy_mask"),
+            active_tiles: self.active_tiles.clone(),
+            active_set: self.active_set.clone(),
+            active_tiles_buffer,
+            pigment_active_tiles: self.pigment_active_tiles.clone(),
+            pigment_active_tiles_buffer,
+            active_tiles_dirty: true,
+            dirty_tiles: self.dirty_tiles.clone(),
+            dirty_tiles_scratch: Vec::new(),
+            dirty_tiles_buffer,
+            pool_generation: 1,
+            content_epoch: 0,
+        };
+        cloned.sync_gpu_metadata(queue);
+        cloned
+    }
+
     pub fn new(device: &wgpu::Device, canvas_width: u32, canvas_height: u32) -> Self {
         let (grid_w, grid_h) = tile_grid_dims(canvas_width, canvas_height);
         let total = (grid_w * grid_h) as usize;
@@ -1239,6 +1387,7 @@ impl SparseTileManager {
             dirty_tiles_scratch: Vec::with_capacity(total.min(512)),
             dirty_tiles_buffer,
             pool_generation: 1,
+            content_epoch: 0,
         }
     }
 
@@ -1339,6 +1488,15 @@ impl SparseTileManager {
 
     pub fn pool_generation(&self) -> u64 {
         self.pool_generation
+    }
+
+    /// See the `content_epoch` field: changes when tile contents are replaced without a dab.
+    pub fn content_epoch(&self) -> u64 {
+        self.content_epoch
+    }
+
+    pub(crate) fn bump_content_epoch(&mut self) {
+        self.content_epoch = self.content_epoch.wrapping_add(1);
     }
 
     /// Unique bind-group cache key covering pool generation + all ping-pong read indices.
@@ -3556,6 +3714,7 @@ impl SparseTileManager {
     }
 
     fn reconcile_restored_tiles(&mut self, queue: &wgpu::Queue, mut touched_tiles: Vec<u32>) {
+        self.bump_content_epoch();
         touched_tiles.sort_unstable();
         touched_tiles.dedup();
         for tile_idx in touched_tiles {
@@ -4412,6 +4571,7 @@ impl SparseTileManager {
             p.clear_preserving_capacity(encoder);
         }
 
+        self.bump_content_epoch();
         for entry in &mut self.entries {
             *entry = GpuTileEntry::default();
         }
@@ -4457,6 +4617,7 @@ impl SparseTileManager {
             self.pool_generation = self.pool_generation.wrapping_add(1);
         }
 
+        self.bump_content_epoch();
         for entry in &mut self.entries {
             *entry = GpuTileEntry::default();
         }

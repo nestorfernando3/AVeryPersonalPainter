@@ -43,10 +43,11 @@ struct StudioView: View {
         if model.isFocusMode {
             return .zero
         }
+        let bottom: Double = model.chrome.showBottomRibbon ? 86 : 20
         if sidebarOnRight {
-            return ViewportSafeInsetsModel(top: 76, left: 84, bottom: 86, right: 286)
+            return ViewportSafeInsetsModel(top: 76, left: 84, bottom: bottom, right: 286)
         } else {
-            return ViewportSafeInsetsModel(top: 76, left: 286, bottom: 86, right: 84)
+            return ViewportSafeInsetsModel(top: 76, left: 286, bottom: bottom, right: 84)
         }
     }
 
@@ -76,6 +77,9 @@ struct StudioView: View {
                         .accessibilityHidden(true)
                 }
 
+                DrawingAidsOverlay(model: model)
+                SelectionOverlay(model: model)
+
                 if !model.isFocusMode {
                     VStack(spacing: 0) {
                         HStack(spacing: 0) {
@@ -91,18 +95,20 @@ struct StudioView: View {
                     .ignoresSafeArea(.container, edges: .top)
                     .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
 
-                    VStack(spacing: 0) {
-                        Spacer(minLength: 0)
-                        HStack(spacing: 0) {
+                    if model.chrome.showBottomRibbon {
+                        VStack(spacing: 0) {
                             Spacer(minLength: 0)
-                            AquaBottomRibbonView(model: model)
-                            Spacer(minLength: 0)
+                            HStack(spacing: 0) {
+                                Spacer(minLength: 0)
+                                AquaBottomRibbonView(model: model)
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.leading, safeLeft)
+                            .padding(.trailing, safeRight)
+                            .padding(.bottom, 14)
                         }
-                        .padding(.leading, safeLeft)
-                        .padding(.trailing, safeRight)
-                        .padding(.bottom, 14)
+                        .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                     }
-                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
 
                     slimToolDockLayer(dockHeight: dockHeight)
                         .transition(
@@ -158,7 +164,7 @@ struct StudioView: View {
                 StudioTelemetryHUDOverlay(
                     model: model,
                     sidebarOnRight: sidebarOnRight,
-                    bottomPadding: proxy.size.width < 1360 ? 86 : 18
+                    bottomPadding: 86
                 )
 
                 StudioRadialMenuOverlay(

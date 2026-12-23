@@ -135,6 +135,28 @@ impl ViewportRenderer {
         }
     }
 
+    /// Clone compiled viewport pipelines onto the same `wgpu::Device` with a fresh uniform buffer
+    /// (zero shader/pipeline compilation; used by isolated time-lapse replay).
+    pub(crate) fn clone_unbound(&self, device: &wgpu::Device) -> Self {
+        let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("viewport_uniform_buffer_replay"),
+            size: std::mem::size_of::<ViewportUniformsGpu>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Self {
+            uniform_buffer,
+            sampler: self.sampler.clone(),
+            bgl: self.bgl.clone(),
+            pipeline_layout: self.pipeline_layout.clone(),
+            shader: self.shader.clone(),
+            surface_pipeline: self.surface_pipeline.clone(),
+            surface_format: self.surface_format,
+            rgba_export_pipeline: self.rgba_export_pipeline.clone(),
+            bind_group: None,
+        }
+    }
+
     fn build_pipeline(
         device: &wgpu::Device,
         layout: &wgpu::PipelineLayout,

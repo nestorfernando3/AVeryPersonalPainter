@@ -990,11 +990,15 @@ impl WatercolorEngine {
             &scratch.staging,
             "offscreen_rgba8",
             |mapped| {
-                for row in 0..h as usize {
-                    let src_start = row * padded_bpr as usize;
-                    let dst_start = row * unpadded_bpr as usize;
-                    out[dst_start..dst_start + unpadded_bpr as usize]
-                        .copy_from_slice(&mapped[src_start..src_start + unpadded_bpr as usize]);
+                if padded_bpr == unpadded_bpr {
+                    out.copy_from_slice(&mapped[..expected_len]);
+                } else {
+                    for row in 0..h as usize {
+                        let src_start = row * padded_bpr as usize;
+                        let dst_start = row * unpadded_bpr as usize;
+                        out[dst_start..dst_start + unpadded_bpr as usize]
+                            .copy_from_slice(&mapped[src_start..src_start + unpadded_bpr as usize]);
+                    }
                 }
                 Ok(())
             },
@@ -1419,8 +1423,13 @@ impl WatercolorEngine {
                     8,
                     &mut enc,
                 );
+                medium.dry_instantly_preview_encoded(
+                    &self.gpu.device,
+                    &self.gpu.queue,
+                    &mut enc,
+                    18,
+                );
                 self.gpu.queue.submit(Some(enc.finish()));
-                medium.dry_instantly(&self.gpu.device, &self.gpu.queue);
                 enc = self
                     .gpu
                     .device
@@ -1543,8 +1552,13 @@ impl WatercolorEngine {
                 if tool == ToolKind::MaskRemover {
                     // Dry the first wash, rub the reserve off the right half and glaze over it:
                     // the freed paper now takes the second wash.
+                    medium.dry_instantly_preview_encoded(
+                        &self.gpu.device,
+                        &self.gpu.queue,
+                        &mut enc,
+                        18,
+                    );
                     self.gpu.queue.submit(Some(enc.finish()));
-                    medium.dry_instantly(&self.gpu.device, &self.gpu.queue);
                     enc = self
                         .gpu
                         .device

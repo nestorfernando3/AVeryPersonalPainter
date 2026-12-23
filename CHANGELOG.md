@@ -6,6 +6,23 @@ Todos los cambios relevantes de **AVeryPersonalPainter** se documentan en este a
 
 ## [Unreleased]
 
+### Selección, imágenes, simetría, guías, impresión y PSD (2026-12-22)
+- **Selección y transformación (`region.rs`, `RegionSelection.swift`, `SelectionOverlay.swift`):** rectángulo o lazo (`⇧⌘M`) para mover, escalar, girar, voltear, duplicar o borrar la pintura de la capa activa. Trabaja sobre la película óptica, el pigmento rehumectable, el grafito y la reserva, no sobre colores de pantalla. Mover por píxeles enteros no pierde nada. Varios ajustes seguidos cuentan como un solo paso de deshacer. La pintura húmeda se seca antes de cortarla.
+- **Importar o pegar imágenes (`⇧⌘I`):** la imagen entra en una capa nueva como película espectral opaca, así que reacciona a las veladuras que se pinten encima.
+- **Recortar o ampliar el pliego:** en pasos de `64 px`, sin remuestrear. Vacía el historial y pide confirmación.
+- **Simetría de trazo y guías de perspectiva (menú «Ayudas»):** ejes vertical, horizontal y dobles, radial de 6, 8 y 12, y uno, dos o tres puntos de fuga. Las guías no se pintan ni se exportan.
+- **Imprimir a tamaño real (`⌘P`).**
+- **Exportación a Photoshop por capas (`.psd`, `psd.rs`):** 8 bits en sRGB, con nombres, opacidad, visibilidad y modos de fusión.
+- **Pinceles propios:** guarda el útil actual con su tamaño, agua, carga y dinámica, desde la galería o el menú «Útiles».
+- **Barra inferior opcional** en el menú «Visualización».
+
+### Lavados planos, borde de secado y pintura que no se pierde (2026-12-22)
+- **El lavado ya no se seca hueco (`pigment_transport*.wgsl`, `common.wgsl`):** el empuje de floración expulsaba el pigmento de toda zona más mojada, así que cada pasada barría la anterior. Ahora solo actúa cuando un frente húmedo entra en un lavado que ya perdió el brillo, y el pigmento sigue una parte de la velocidad del agua. La falta de uniformidad de un lavado con agua `0,65` baja del `41 %` al `8 %`.
+- **Línea de contacto fija en tablero horizontal (`fluid_half.wgsl`, `fluid_full.wgsl`):** el agua libre no cruza hacia el papel solo humedecido por capilaridad. Desaparecen los «tentáculos» y el borde se seca nítido y más oscuro. Al inclinar el tablero, el agua corre como antes.
+- **Granulación en motas:** el pigmento se deposita en los poros del papel con ruido de floculación, en lugar de dibujar una red de células.
+- **Bloques de `64 px` borrados con la GPU atrasada (`watercolor.rs`, `tile_pool.rs`):** se ignoran las lecturas anteriores a la última pincelada, a un borrado, a deshacer o rehacer, o a la carga de un documento.
+- **Pruebas nuevas:** `wash_quality.rs` (uniformidad, huecos y borde) y `stale_tile_readback.rs`. Láminas de referencia regeneradas.
+
 ### Endurecimiento sin pánicos, fuzzing en Kaggle y compilación Linux (`BL-002a`, `BL-002b`) (2026-12-19)
 - **`#![cfg_attr(not(test), deny(clippy::unwrap_used))]` activo en los 5 *crates* Rust (`engine-core`, `engine-stroke`, `engine-media`, `engine-gpu`, `engine-ffi`):** eliminados los `.unwrap()`, `.expect()` y `assert!` en rutas de producción (`tile_pool.rs`, `watercolor.rs`, `pigment.rs`, `support.rs`, `render.rs`, `tray.rs`, `snapshot.rs`, `stroke_undo.rs`, `gpu_context.rs`), convertidos los asignadores de *slabs* a retorno `Result` y protegido `SupportMap::sample` frente a mapas vacíos o truncados y `NaN`/`dt` inválidos.
 - **Campaña `cargo-fuzz` en Kaggle (CPU/Linux):** **`828.795` ejecuciones** acumuladas sobre los 3 objetivos (`load_avpp` `450.094`, `decode_tile_blob` `213.315`, `decode_tray_blob` `165.386`) con **`0` *crashes*, pánicos, OOMs ni UB**, más compuerta de compilación cruzada en Linux para `gpu_context.rs` y `fuzz/`.

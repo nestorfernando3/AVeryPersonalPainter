@@ -152,6 +152,8 @@ pub enum AvppExportFormat {
     JpegSrgb = 4,
     /// Layered OpenRaster (`.ora`): paper + one PNG per layer + physical merged image (ADR-0008).
     OpenRasterLayers = 5,
+    /// Layered Photoshop document (`.psd`) with the same layers as OpenRaster, 8-bit sRGB.
+    PhotoshopLayers = 6,
 }
 
 /// Result of `engine_export_timelapse_frames` (time-lapse replay of the undo history).

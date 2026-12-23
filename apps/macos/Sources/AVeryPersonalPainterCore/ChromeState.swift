@@ -292,6 +292,11 @@ public final class ChromeState {
         }
     }
 
+    /// The bottom strip repeats settings that the side panel and shortcuts also reach.
+    public var showBottomRibbon: Bool {
+        didSet { userDefaults.set(showBottomRibbon, forKey: "avpp.showBottomRibbon") }
+    }
+
     public var isFocusMode: Bool = false
     public var isActivelyPainting: Bool = false {
         didSet {
@@ -376,6 +381,7 @@ public final class ChromeState {
 
         self.isWelcomeVisible = !userDefaults.bool(forKey: Self.welcomeSeenDefaultsKey)
 
+        self.showBottomRibbon = userDefaults.object(forKey: "avpp.showBottomRibbon") as? Bool ?? true
         if userDefaults.object(forKey: "avpp.showTelemetryHUD") != nil {
             self.showTelemetryHUD = userDefaults.bool(forKey: "avpp.showTelemetryHUD")
         } else {

@@ -815,10 +815,10 @@ impl StrokeUndoRecorder {
             if changed.len() < 8 {
                 for (key, b_opt, a_opt) in changed {
                     let b_val = b_opt
-                        .map(|raw| Arc::new(CompressedTilePayload::from_raw(raw)))
+                        .map(CompressedTilePayload::from_raw_arc)
                         .unwrap_or_else(CompressedTilePayload::empty_arc);
                     let a_val = a_opt
-                        .map(|raw| Arc::new(CompressedTilePayload::from_raw(raw)))
+                        .map(CompressedTilePayload::from_raw_arc)
                         .unwrap_or_else(CompressedTilePayload::empty_arc);
                     trimmed_before.insert(key, b_val);
                     trimmed_after.insert(key, a_val);
@@ -839,14 +839,10 @@ impl StrokeUndoRecorder {
                                     .iter()
                                     .map(|&(key, b_opt, a_opt)| {
                                         let b_val = b_opt
-                                            .map(|raw| {
-                                                Arc::new(CompressedTilePayload::from_raw(raw))
-                                            })
+                                            .map(CompressedTilePayload::from_raw_arc)
                                             .unwrap_or_else(CompressedTilePayload::empty_arc);
                                         let a_val = a_opt
-                                            .map(|raw| {
-                                                Arc::new(CompressedTilePayload::from_raw(raw))
-                                            })
+                                            .map(CompressedTilePayload::from_raw_arc)
                                             .unwrap_or_else(CompressedTilePayload::empty_arc);
                                         (key, b_val, a_val)
                                     })

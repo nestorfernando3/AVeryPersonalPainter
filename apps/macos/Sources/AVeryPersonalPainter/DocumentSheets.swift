@@ -190,6 +190,116 @@ enum StudioFilePanels {
         }
     }
 
+    static func importImage(model: StudioModel) {
+        let panel = NSOpenPanel()
+        panel.title = StudioL10n.string("Importar imagen")
+        panel.prompt = StudioL10n.string("Importar")
+        panel.allowedContentTypes = [.image]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        let onSelected: @MainActor (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .OK, let url = panel.url else { return }
+            Task { await model.importImage(from: .file(url), name: url.deletingPathExtension().lastPathComponent) }
+        }
+        if let hostWindow = resolveMainHostWindow() {
+            panel.beginSheetModal(for: hostWindow) { response in
+                Task { @MainActor in onSelected(response) }
+            }
+        } else {
+            onSelected(panel.runModal())
+        }
+    }
+
+    static func pasteImage(model: StudioModel) {
+        let board = NSPasteboard.general
+        if let urls = board.readObjects(
+            forClasses: [NSURL.self],
+            options: [.urlReadingContentsConformToTypes: [UTType.image.identifier]]
+        ) as? [URL], let url = urls.first(where: \.isFileURL) {
+            Task { await model.importImage(from: .file(url), name: url.deletingPathExtension().lastPathComponent) }
+        } else if let data = board.data(forType: .png) ?? board.data(forType: .tiff) {
+            Task { await model.importImage(from: .data(data), name: StudioL10n.string("Imagen pegada")) }
+        } else {
+            model.showToast(message: StudioL10n.string("No hay ninguna imagen copiada"), detail: nil)
+        }
+    }
+
+    static func saveCurrentBrush(model: StudioModel) {
+        let alert = NSAlert()
+        alert.messageText = StudioL10n.string("Guardar pincel")
+        alert.informativeText = StudioL10n.string(
+            "Guarda \(model.selectedTool.name) con su tamaño, agua, carga y dinámica actuales."
+        )
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        field.placeholderString = StudioL10n.string("Nombre del pincel")
+        field.stringValue = model.selectedTool.name
+        alert.accessoryView = field
+        alert.addButton(withTitle: StudioL10n.string("Guardar"))
+        alert.addButton(withTitle: StudioL10n.string("Cancelar"))
+        alert.window.initialFirstResponder = field
+        let handle: @MainActor (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .alertFirstButtonReturn else { return }
+            model.brushSettings.saveCurrentBrush(named: field.stringValue)
+        }
+        if let hostWindow = resolveMainHostWindow() {
+            alert.beginSheetModal(for: hostWindow) { response in
+                Task { @MainActor in handle(response) }
+            }
+        } else {
+            handle(alert.runModal())
+        }
+    }
+
+    static func cropSheetToSelection(model: StudioModel) {
+        guard let frame = RegionSelection.cropFrame(
+            for: model.regionSelection.transformedBounds,
+            canvas: model.activeCanvasSize
+        ) else { return }
+        confirmSheetSize(
+            frame, model: model,
+            title: StudioL10n.string("¿Recortar el pliego a \(Int(frame.width)) × \(Int(frame.height)) px?"),
+            action: StudioL10n.string("Recortar")
+        )
+    }
+
+    static func extendSheet(model: StudioModel) {
+        let frame = CGRect(origin: .zero, size: model.activeCanvasSize).insetBy(dx: -256, dy: -256)
+        guard EngineBridge.validateCustomCanvasDimensions(width: Int(frame.width), height: Int(frame.height)) != nil
+        else {
+            model.showToast(
+                message: StudioL10n.string("El pliego no puede crecer más"),
+                detail: StudioL10n.string("El máximo es de 8192 px por lado y 16,7 megapíxeles.")
+            )
+            return
+        }
+        confirmSheetSize(
+            frame, model: model,
+            title: StudioL10n.string("¿Ampliar el pliego a \(Int(frame.width)) × \(Int(frame.height)) px?"),
+            action: StudioL10n.string("Ampliar")
+        )
+    }
+
+    private static func confirmSheetSize(_ frame: CGRect, model: StudioModel, title: String, action: String) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = StudioL10n.string(
+            "Los límites se ajustan a pasos de 64 px. Este cambio no se puede deshacer y vacía el historial."
+        )
+        alert.addButton(withTitle: action)
+        alert.addButton(withTitle: StudioL10n.string("Cancelar"))
+        let handle: @MainActor (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .alertFirstButtonReturn else { return }
+            Task { await model.cropSheet(to: frame) }
+        }
+        if let hostWindow = resolveMainHostWindow() {
+            alert.beginSheetModal(for: hostWindow) { response in
+                Task { @MainActor in handle(response) }
+            }
+        } else {
+            handle(alert.runModal())
+        }
+    }
+
     private static func makeSaveAvppPanel(model: StudioModel) -> NSSavePanel {
         let panel = NSSavePanel()
         panel.title = StudioL10n.string("Guardar obra (.avpp)")
@@ -253,6 +363,7 @@ enum StudioFilePanels {
         case .jpegDisplayP3, .jpegSrgb: [.jpeg]
         case .timelapseMovie: [.quickTimeMovie]
         case .openRasterLayers: [UTType(filenameExtension: "ora", conformingTo: .zip) ?? .zip]
+        case .photoshopLayers: [UTType(filenameExtension: "psd", conformingTo: .image) ?? .image]
         }
         panel.canCreateDirectories = true
         panel.nameFieldStringValue = "\(model.documentDisplayTitle).\(format.fileExtension)"

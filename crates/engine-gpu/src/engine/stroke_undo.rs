@@ -178,7 +178,7 @@ impl WatercolorEngine {
                     for &(key, _, _, off, len) in &copy_plan {
                         let s = off as usize;
                         let raw = &mapped[s..s + len as usize];
-                        map.insert(key, Arc::new(CompressedTilePayload::from_raw(raw)));
+                        map.insert(key, CompressedTilePayload::from_raw_arc(raw));
                     }
                 } else {
                     let threads = std::thread::available_parallelism()
@@ -197,7 +197,7 @@ impl WatercolorEngine {
                                         .map(|&(key, _, _, off, len)| {
                                             let s = off as usize;
                                             let raw = &mapped[s..s + len as usize];
-                                            (key, Arc::new(CompressedTilePayload::from_raw(raw)))
+                                            (key, CompressedTilePayload::from_raw_arc(raw))
                                         })
                                         .collect::<Vec<_>>()
                                 })

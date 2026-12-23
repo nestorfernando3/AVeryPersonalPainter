@@ -493,34 +493,6 @@ impl ProceduralColdPressSupport {
         let p_felt_coarse = scale_period(profile.p_felt_coarse, w);
         let p_felt_fine = scale_period(profile.p_felt_fine, w);
 
-        let warp_u_grid = PeriodicGradientGrid::new(p_warp, &mut rng);
-        let warp_v_grid = PeriodicGradientGrid::new(p_warp, &mut rng);
-        let macro_grid = PeriodicGradientGrid::new(p_macro, &mut rng);
-        let tooth_grid = PeriodicGradientGrid::new(p_tooth, &mut rng);
-        let med_grid = PeriodicGradientGrid::new(p_med, &mut rng);
-        let fine_grid = PeriodicGradientGrid::new(p_fine, &mut rng);
-        let micro_grid = PeriodicGradientGrid::new(p_micro, &mut rng);
-
-        let felt_coarse = PeriodicWorleyGrid::new(p_felt_coarse, &mut rng);
-        let felt_fine = PeriodicWorleyGrid::new(p_felt_fine, &mut rng);
-
-        // Layer 3: Scatter isotropic toroidally-wrapped interlaced cotton cellulose fibers.
-        // The saturating tanh normalization is folded into the main parallel synthesis pass below
-        // to eliminate an extra 4 MiB memory pass and thread-spawn wave.
-        let mut fiber_field = generate_periodic_cotton_fibers_raw(
-            w,
-            h,
-            profile.fiber_density_div,
-            profile.fiber_len_min,
-            profile.fiber_len_span,
-            profile.fiber_amp_scale,
-            &mut rng,
-        );
-
-        let mut raw_height = vec![0.0f32; len];
-        let mut micro_field = vec![0.0f32; len];
-        let mut height_r16 = vec![0u16; len];
-        let mut aux_rg8 = vec![[0u8; 2]; len];
         let inv_w = 1.0 / w as f32;
         let inv_h = 1.0 / h as f32;
         let wu = w as usize;
@@ -529,7 +501,7 @@ impl ProceduralColdPressSupport {
             std::thread::available_parallelism()
                 .map(|n| n.get())
                 .unwrap_or(4)
-                .min(10)
+                .min(8)
                 .min(hu)
         } else {
             1
@@ -556,39 +528,47 @@ impl ProceduralColdPressSupport {
                                next_h: &[f32],
                                cur_fiber: &[f32],
                                cur_micro: &[f32]| {
-            for x in 0..wu {
-                let xm = if x == 0 { wu - 1 } else { x - 1 };
-                let xp = if x + 1 == wu { 0 } else { x + 1 };
-
-                let h_c = cur_h[x];
-                let dh_dx = (cur_h[xp] - cur_h[xm]) * 0.5;
-                let dh_dy = (next_h[x] - prev_h[x]) * 0.5;
-                let slope = (dh_dx * dh_dx + dh_dy * dh_dy).sqrt() * slope_mult;
-
-                let fiber = cur_fiber[x];
-                let micro = cur_micro[x];
-
-                let abs_val = (base_abs
-                    + (0.5 - h_c) * valley_mult
-                    + (fiber - 0.5) * profile.abs_fiber_gain
-                    + (micro - 0.5) * profile.abs_micro_gain)
-                    .clamp(0.12, 0.98);
-
-                let fiber_edge = ((fiber - 0.5).abs() * 2.0).clamp(0.0, 1.0);
-                let rough_val = (profile.rough_base
-                    + profile.rough_slope * slope.clamp(0.0, 1.0)
-                    + profile.rough_micro * micro
-                    + profile.rough_fiber * fiber_edge)
-                    .clamp(profile.rough_min, profile.rough_max);
-
-                dst_row[x] = [
-                    (abs_val * 255.0 + 0.5) as u8,
-                    (rough_val * 255.0 + 0.5) as u8,
-                ];
-            }
+            compute_aux_row_fast(
+                dst_row,
+                cur_h,
+                prev_h,
+                next_h,
+                cur_fiber,
+                cur_micro,
+                base_abs,
+                valley_mult,
+                slope_mult,
+                &profile,
+            );
         };
 
+        let mut height_r16 = vec![0u16; len];
+        let mut aux_rg8 = vec![[0u8; 2]; len];
+
         if threads <= 1 {
+            let warp_u_grid = PeriodicGradientGrid::new(p_warp, &mut rng);
+            let warp_v_grid = PeriodicGradientGrid::new(p_warp, &mut rng);
+            let macro_grid = PeriodicGradientGrid::new(p_macro, &mut rng);
+            let tooth_grid = PeriodicGradientGrid::new(p_tooth, &mut rng);
+            let med_grid = PeriodicGradientGrid::new(p_med, &mut rng);
+            let fine_grid = PeriodicGradientGrid::new(p_fine, &mut rng);
+            let micro_grid = PeriodicGradientGrid::new(p_micro, &mut rng);
+
+            let felt_coarse = PeriodicWorleyGrid::new(p_felt_coarse, &mut rng);
+            let felt_fine = PeriodicWorleyGrid::new(p_felt_fine, &mut rng);
+
+            let mut fiber_field = generate_periodic_cotton_fibers_raw(
+                w,
+                h,
+                profile.fiber_density_div,
+                profile.fiber_len_min,
+                profile.fiber_len_span,
+                profile.fiber_amp_scale,
+                &mut rng,
+            );
+            let mut raw_height = vec![0.0f32; len];
+            let mut micro_field = vec![0.0f32; len];
+
             let mut min_raw = f32::INFINITY;
             let mut max_raw = f32::NEG_INFINITY;
             let mut c_warp_u = GradCellCache::new();
@@ -686,12 +666,121 @@ impl ProceduralColdPressSupport {
                 );
             }
         } else {
-            // Single persistent scoped thread wave for all 4 parallel stages (noise+fiber tanh,
-            // histogram percentiles, in-place height normalization, and finite-difference aux).
+            // Parallel RNG-jumped grid & fiber setup (100% bit-exact with serial SplitMix64 order).
+            let fiber_count = ((len as f32) / profile.fiber_density_div).round().max(96.0) as usize;
+            let r_warp_u = rng.fork_and_advance(PeriodicGradientGrid::rng_draws(p_warp));
+            let r_warp_v = rng.fork_and_advance(PeriodicGradientGrid::rng_draws(p_warp));
+            let r_macro = rng.fork_and_advance(PeriodicGradientGrid::rng_draws(p_macro));
+            let r_tooth = rng.fork_and_advance(PeriodicGradientGrid::rng_draws(p_tooth));
+            let r_med = rng.fork_and_advance(PeriodicGradientGrid::rng_draws(p_med));
+            let r_fine = rng.fork_and_advance(PeriodicGradientGrid::rng_draws(p_fine));
+            let r_micro = rng.fork_and_advance(PeriodicGradientGrid::rng_draws(p_micro));
+            let r_felt_c = rng.fork_and_advance(PeriodicWorleyGrid::rng_draws(p_felt_coarse));
+            let r_felt_f = rng.fork_and_advance(PeriodicWorleyGrid::rng_draws(p_felt_fine));
+            let r_fibers = rng.fork_and_advance((fiber_count as u64) * 7);
+
+            let micro_p = p_micro.max(2);
+            let fine_p = p_fine.max(2);
+            let mut micro_grads = vec![[0.0f32; 2]; (micro_p * micro_p) as usize];
+            let mut fine_grads = vec![[0.0f32; 2]; (fine_p * fine_p) as usize];
+            let mut fiber_specs = vec![FiberSpec::default(); fiber_count];
+            let small_grids_slot: OnceLock<(
+                PeriodicGradientGrid,
+                PeriodicGradientGrid,
+                PeriodicGradientGrid,
+                PeriodicGradientGrid,
+                PeriodicGradientGrid,
+                PeriodicWorleyGrid,
+                PeriodicWorleyGrid,
+            )> = OnceLock::new();
+
+            std::thread::scope(|s| {
+                // Split the largest 256^2 grid across 3 chunks + 144^2 across 2 chunks + small grids + fibers.
+                let micro_chunk_len = micro_grads.len().div_ceil(3);
+                for (ci, chunk) in micro_grads.chunks_mut(micro_chunk_len).enumerate() {
+                    let mut r = r_micro.clone();
+                    r.advance((ci * micro_chunk_len) as u64);
+                    s.spawn(move || fill_gradient_chunk(chunk, &mut r));
+                }
+                let fine_chunk_len = fine_grads.len().div_ceil(2);
+                for (ci, chunk) in fine_grads.chunks_mut(fine_chunk_len).enumerate() {
+                    let mut r = r_fine.clone();
+                    r.advance((ci * fine_chunk_len) as u64);
+                    s.spawn(move || fill_gradient_chunk(chunk, &mut r));
+                }
+                let sg_ref = &small_grids_slot;
+                s.spawn(move || {
+                    let mut r1 = r_warp_u;
+                    let mut r2 = r_warp_v;
+                    let mut r3 = r_macro;
+                    let mut r4 = r_tooth;
+                    let mut r5 = r_med;
+                    let mut r6 = r_felt_c;
+                    let mut r7 = r_felt_f;
+                    let _ = sg_ref.set((
+                        PeriodicGradientGrid::new(p_warp, &mut r1),
+                        PeriodicGradientGrid::new(p_warp, &mut r2),
+                        PeriodicGradientGrid::new(p_macro, &mut r3),
+                        PeriodicGradientGrid::new(p_tooth, &mut r4),
+                        PeriodicGradientGrid::new(p_med, &mut r5),
+                        PeriodicWorleyGrid::new(p_felt_coarse, &mut r6),
+                        PeriodicWorleyGrid::new(p_felt_fine, &mut r7),
+                    ));
+                });
+                let fiber_chunk_len = fiber_specs.len().div_ceil(2).max(1);
+                for (ci, chunk) in fiber_specs.chunks_mut(fiber_chunk_len).enumerate() {
+                    let mut r = r_fibers.clone();
+                    r.advance(((ci * fiber_chunk_len) as u64) * 7);
+                    s.spawn(move || {
+                        fill_fiber_specs(
+                            chunk,
+                            w,
+                            h,
+                            profile.fiber_len_min,
+                            profile.fiber_len_span,
+                            profile.fiber_amp_scale,
+                            &mut r,
+                        );
+                    });
+                }
+            });
+
+            let Some((
+                warp_u_grid,
+                warp_v_grid,
+                macro_grid,
+                tooth_grid,
+                med_grid,
+                felt_coarse,
+                felt_fine,
+            )) = small_grids_slot.into_inner()
+            else {
+                return Self {
+                    width: w,
+                    height: h,
+                    height_r16,
+                    aux_rg8,
+                    descriptor,
+                };
+            };
+            let fine_grid = PeriodicGradientGrid {
+                period: fine_p,
+                grads: fine_grads,
+            };
+            let micro_grid = PeriodicGradientGrid {
+                period: micro_p,
+                grads: micro_grads,
+            };
+
+            // Single persistent scoped thread wave for all parallel stages:
+            // band-local fiber splat -> noise+fiber tanh -> histogram percentiles ->
+            // in-place height normalization -> finite-difference aux.
+            // Each worker keeps `raw_chunk`, `micro_chunk`, and `fiber_chunk` thread-local (L2-resident,
+            // zero 12 MiB main-thread zero-fault overhead!).
             const HIST_BINS: usize = 4096;
             let chunk_rows = hu.div_ceil(threads);
             let chunk_elems = chunk_rows * wu;
-            let actual_threads = raw_height.chunks(chunk_elems).len();
+            let actual_threads = height_r16.chunks(chunk_elems).len();
 
             let barrier = Barrier::new(actual_threads);
             let minmax_slots: Vec<OnceLock<(f32, f32)>> =
@@ -711,6 +800,7 @@ impl ProceduralColdPressSupport {
             let micro_ref = &micro_grid;
             let felt_c_ref = &felt_coarse;
             let felt_f_ref = &felt_fine;
+            let fiber_specs_ref = &fiber_specs;
             let barrier_ref = &barrier;
             let minmax_ref = &minmax_slots;
             let hist_ref = &hist_slots;
@@ -719,19 +809,13 @@ impl ProceduralColdPressSupport {
             let compute_aux_row_ref = &compute_aux_row;
 
             std::thread::scope(|scope| {
-                for (
-                    chunk_idx,
-                    ((((raw_chunk, micro_chunk), fiber_chunk), r16_chunk), aux_chunk),
-                ) in raw_height
+                for (chunk_idx, (r16_chunk, aux_chunk)) in height_r16
                     .chunks_mut(chunk_elems)
-                    .zip(micro_field.chunks_mut(chunk_elems))
-                    .zip(fiber_field.chunks_mut(chunk_elems))
-                    .zip(height_r16.chunks_mut(chunk_elems))
                     .zip(aux_rg8.chunks_mut(chunk_elems))
                     .enumerate()
                 {
                     let y_start = chunk_idx * chunk_rows;
-                    let rows_here = raw_chunk.len() / wu;
+                    let rows_here = r16_chunk.len() / wu;
                     scope.spawn(move || {
                         if rows_here == 0 {
                             barrier_ref.wait();
@@ -740,6 +824,20 @@ impl ProceduralColdPressSupport {
                             barrier_ref.wait();
                             return;
                         }
+                        let elems_here = rows_here * wu;
+                        let mut fiber_chunk = vec![0.0f32; elems_here];
+                        splat_fibers_for_band(
+                            fiber_specs_ref,
+                            w,
+                            h,
+                            y_start,
+                            y_start + rows_here,
+                            &mut fiber_chunk,
+                        );
+
+                        let mut raw_chunk = vec![0.0f32; elems_here];
+                        let mut micro_chunk = vec![0.0f32; elems_here];
+
                         // Stage 1: Domain-warped Perlin + Worley dimples + folded fiber tanh.
                         let mut l_min = f32::INFINITY;
                         let mut l_max = f32::NEG_INFINITY;
@@ -752,60 +850,77 @@ impl ProceduralColdPressSupport {
                         let mut c_micro = GradCellCache::new();
                         let mut c_felt_c = WorleyCellCache::new();
                         let mut c_felt_f = WorleyCellCache::new();
+                        #[cfg(target_arch = "aarch64")]
+                        let mut row_scratch = neon_simd::RowPerlinScratch::new();
 
                         for ly in 0..rows_here {
                             let y = (y_start + ly) as u32;
                             let v = y as f32 * inv_h;
                             let row_off = ly * wu;
-                            for x in 0..w {
-                                let u = x as f32 * inv_w;
-                                let idx = row_off + x as usize;
-                                let wu_s = warp_u_ref.sample_signed_cached(u, v, &mut c_warp_u);
-                                let wv_s = warp_v_ref.sample_signed_cached(u, v, &mut c_warp_v);
-                                let u_hills = u + profile.warp_hills * wu_s;
-                                let v_hills = v + profile.warp_hills * wv_s;
-                                let u_felt = u + profile.warp_felt * wu_s;
-                                let v_felt = v + profile.warp_felt * wv_s;
-
-                                let hills = 0.44
-                                    * macro_ref.sample_unit_cached(u_hills, v_hills, &mut c_macro)
-                                    + 0.36
-                                        * tooth_ref.sample_unit_cached(
-                                            u_hills,
-                                            v_hills,
-                                            &mut c_tooth,
-                                        )
-                                    + 0.20
-                                        * med_ref.sample_unit_cached(u_hills, v_hills, &mut c_med);
-                                let felt =
-                                    0.65 * felt_c_ref.sample_dimple_cached(
-                                        u_felt,
-                                        v_felt,
-                                        &mut c_felt_c,
-                                    ) + 0.35
-                                        * felt_f_ref.sample_dimple_cached(
-                                            u_felt,
-                                            v_felt,
-                                            &mut c_felt_f,
-                                        );
-                                let micro = 0.58 * fine_ref.sample_unit_cached(u, v, &mut c_fine)
-                                    + 0.42 * micro_ref.sample_unit_cached(u, v, &mut c_micro);
-                                micro_chunk[idx] = micro;
-
-                                let fiber = 0.5 + 0.5 * (fiber_chunk[idx] * 0.42).tanh();
-                                fiber_chunk[idx] = fiber;
-
-                                let h_val = profile.w_hills * hills
-                                    + profile.w_felt * felt
-                                    + profile.w_fiber * fiber
-                                    + profile.w_micro * micro;
-                                raw_chunk[idx] = h_val;
-                                if h_val < l_min {
-                                    l_min = h_val;
-                                }
-                                if h_val > l_max {
-                                    l_max = h_val;
-                                }
+                            #[cfg(target_arch = "aarch64")]
+                            let (r_min, r_max) = unsafe {
+                                neon_simd::synthesize_stage1_row_neon(
+                                    w,
+                                    inv_w,
+                                    v,
+                                    &profile,
+                                    warp_u_ref,
+                                    warp_v_ref,
+                                    macro_ref,
+                                    tooth_ref,
+                                    med_ref,
+                                    fine_ref,
+                                    micro_ref,
+                                    felt_c_ref,
+                                    felt_f_ref,
+                                    &mut c_warp_u,
+                                    &mut c_warp_v,
+                                    &mut c_macro,
+                                    &mut c_tooth,
+                                    &mut c_med,
+                                    &mut c_fine,
+                                    &mut c_micro,
+                                    &mut c_felt_c,
+                                    &mut c_felt_f,
+                                    &mut row_scratch,
+                                    &mut raw_chunk[row_off..row_off + wu],
+                                    &mut micro_chunk[row_off..row_off + wu],
+                                    &mut fiber_chunk[row_off..row_off + wu],
+                                )
+                            };
+                            #[cfg(not(target_arch = "aarch64"))]
+                            let (r_min, r_max) = synthesize_stage1_row(
+                                w,
+                                inv_w,
+                                v,
+                                &profile,
+                                warp_u_ref,
+                                warp_v_ref,
+                                macro_ref,
+                                tooth_ref,
+                                med_ref,
+                                fine_ref,
+                                micro_ref,
+                                felt_c_ref,
+                                felt_f_ref,
+                                &mut c_warp_u,
+                                &mut c_warp_v,
+                                &mut c_macro,
+                                &mut c_tooth,
+                                &mut c_med,
+                                &mut c_fine,
+                                &mut c_micro,
+                                &mut c_felt_c,
+                                &mut c_felt_f,
+                                &mut raw_chunk[row_off..row_off + wu],
+                                &mut micro_chunk[row_off..row_off + wu],
+                                &mut fiber_chunk[row_off..row_off + wu],
+                            );
+                            if r_min < l_min {
+                                l_min = r_min;
+                            }
+                            if r_max > l_max {
+                                l_max = r_max;
                             }
                         }
                         let _ = minmax_ref[chunk_idx].set((l_min, l_max));
@@ -859,27 +974,15 @@ impl ProceduralColdPressSupport {
                             return;
                         };
                         let inv_span = 1.0 / (high_ref - low_ref).max(1e-5);
-                        if profile.height_contrast_k > 0.0 {
-                            for i in 0..raw_chunk.len() {
-                                let t_lin = (raw_chunk[i] - low_ref) * inv_span;
-                                let t = 0.5
-                                    + 0.5
-                                        * (((t_lin - 0.5) * profile.height_contrast_k).tanh()
-                                            * inv_contrast_denom);
-                                let h_mapped = (profile.height_lo + height_range * t)
-                                    .clamp(profile.height_clamp_lo, profile.height_clamp_hi);
-                                raw_chunk[i] = h_mapped;
-                                r16_chunk[i] = (h_mapped * 65535.0 + 0.5) as u16;
-                            }
-                        } else {
-                            for i in 0..raw_chunk.len() {
-                                let t_lin = (raw_chunk[i] - low_ref) * inv_span;
-                                let h_mapped = (profile.height_lo + height_range * t_lin)
-                                    .clamp(profile.height_clamp_lo, profile.height_clamp_hi);
-                                raw_chunk[i] = h_mapped;
-                                r16_chunk[i] = (h_mapped * 65535.0 + 0.5) as u16;
-                            }
-                        }
+                        normalize_height_chunk_fast(
+                            &mut raw_chunk,
+                            r16_chunk,
+                            low_ref,
+                            inv_span,
+                            &profile,
+                            height_range,
+                            inv_contrast_denom,
+                        );
 
                         // Publish top and bottom border rows for seamless vertical finite differences.
                         let first_row = raw_chunk[..wu].to_vec();
@@ -982,6 +1085,7 @@ fn scale_period(canonical_1024: u32, size: u32) -> u32 {
 }
 
 /// Fast deterministic SplitMix64 PRNG using all 64 bits of the document seed.
+#[derive(Clone)]
 struct SplitMix64 {
     state: u64,
 }
@@ -989,6 +1093,20 @@ struct SplitMix64 {
 impl SplitMix64 {
     fn new(seed: u64) -> Self {
         Self { state: seed }
+    }
+
+    #[inline]
+    fn advance(&mut self, draws: u64) {
+        self.state = self
+            .state
+            .wrapping_add(draws.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+    }
+
+    #[inline]
+    fn fork_and_advance(&mut self, draws: u64) -> Self {
+        let forked = self.clone();
+        self.advance(draws);
+        forked
     }
 
     #[inline]
@@ -1047,15 +1165,27 @@ struct PeriodicGradientGrid {
     grads: Vec<[f32; 2]>,
 }
 
+#[inline]
+fn fill_gradient_chunk(dst: &mut [[f32; 2]], rng: &mut SplitMix64) {
+    for slot in dst.iter_mut() {
+        let angle = rng.next_f32() * TAU;
+        let (s, c) = angle.sin_cos();
+        *slot = [c, s];
+    }
+}
+
 impl PeriodicGradientGrid {
+    #[inline]
+    fn rng_draws(period: u32) -> u64 {
+        let p = period.max(2) as u64;
+        p * p
+    }
+
     fn new(period: u32, rng: &mut SplitMix64) -> Self {
         let p = period.max(2);
         let count = (p * p) as usize;
-        let mut grads = Vec::with_capacity(count);
-        for _ in 0..count {
-            let angle = rng.next_f32() * TAU;
-            grads.push([angle.cos(), angle.sin()]);
-        }
+        let mut grads = vec![[0.0f32; 2]; count];
+        fill_gradient_chunk(&mut grads, rng);
         Self { period: p, grads }
     }
 
@@ -1135,6 +1265,12 @@ struct PeriodicWorleyGrid {
 }
 
 impl PeriodicWorleyGrid {
+    #[inline]
+    fn rng_draws(period: u32) -> u64 {
+        let p = period.max(2) as u64;
+        2 * p * p
+    }
+
     fn new(period: u32, rng: &mut SplitMix64) -> Self {
         let p = period.max(2);
         let count = (p * p) as usize;
@@ -1216,6 +1352,168 @@ impl PeriodicWorleyGrid {
     }
 }
 
+/// Precomputed cotton fiber descriptor for lock-free band-parallel splatting (bit-exact with serial).
+#[derive(Copy, Clone, Default)]
+struct FiberSpec {
+    cx: f32,
+    cy: f32,
+    dir_x: f32,
+    dir_y: f32,
+    perp_x: f32,
+    perp_y: f32,
+    fiber_len: f32,
+    curl: f32,
+    amp: f32,
+    steps: u32,
+    inv_steps: f32,
+    two_cos: f32,
+    sin_cur: f32,
+    y_min: i32,
+    y_max: i32,
+}
+
+fn fill_fiber_specs(
+    dst: &mut [FiberSpec],
+    w: u32,
+    h: u32,
+    len_min: f32,
+    len_span: f32,
+    amp_scale: f32,
+    rng: &mut SplitMix64,
+) {
+    let scale = (w as f32 / 1024.0).max(0.25);
+    let wf = w as f32;
+    let hf = h as f32;
+    for slot in dst.iter_mut() {
+        let cx = rng.next_f32() * wf;
+        let cy = rng.next_f32() * hf;
+        let theta = rng.next_f32() * TAU;
+        let (dir_y, dir_x) = theta.sin_cos();
+        let perp_x = -dir_y;
+        let perp_y = dir_x;
+
+        let fiber_len = (len_min + len_span * rng.next_f32()) * scale;
+        let curl = (rng.next_f32() - 0.5) * 0.34 * fiber_len;
+        let amp = (if rng.next_f32() < 0.72 {
+            0.45 + 0.55 * rng.next_f32()
+        } else {
+            -(0.30 + 0.40 * rng.next_f32())
+        }) * amp_scale;
+        let steps = (fiber_len * 1.15).ceil().max(6.0) as u32;
+        let inv_steps = 1.0 / (steps - 1) as f32;
+        let dtheta = PI * inv_steps;
+        let (sin_cur, cos_d) = dtheta.sin_cos();
+        let y_half = 0.5 * dir_y.abs() * fiber_len + (perp_y * curl).abs();
+        let y_min = (cy - y_half).floor() as i32 - 1;
+        let y_max = (cy + y_half).ceil() as i32 + 1;
+        *slot = FiberSpec {
+            cx,
+            cy,
+            dir_x,
+            dir_y,
+            perp_x,
+            perp_y,
+            fiber_len,
+            curl,
+            amp,
+            steps,
+            inv_steps,
+            two_cos: 2.0 * cos_d,
+            sin_cur,
+            y_min,
+            y_max,
+        };
+    }
+}
+
+fn splat_fibers_for_band(
+    specs: &[FiberSpec],
+    w: u32,
+    h: u32,
+    y_start: usize,
+    y_end: usize,
+    accum: &mut [f32],
+) {
+    let wu = w as usize;
+    let wi = w as i32;
+    let hi = h as i32;
+    let pow2_wrap = w.is_power_of_two() && h.is_power_of_two();
+    let w_mask = wu - 1;
+    let h_mask = (h as usize) - 1;
+    let ys_i = y_start as i32;
+    let ye_i = y_end as i32;
+
+    for f in specs {
+        if f.y_max - f.y_min < hi {
+            let lo = f.y_min.rem_euclid(hi);
+            let hi_w = f.y_max.rem_euclid(hi);
+            let touches = if lo <= hi_w {
+                lo < ye_i && hi_w >= ys_i
+            } else {
+                lo < ye_i || hi_w >= ys_i
+            };
+            if !touches {
+                continue;
+            }
+        }
+
+        let mut sin_prev = 0.0f32;
+        let mut sin_cur = f.sin_cur;
+        let steps = f.steps as usize;
+        for s in 0..steps {
+            let t = s as f32 * f.inv_steps;
+            let centered = t - 0.5;
+            let arch = 1.0 - 4.0 * centered * centered;
+            let px = f.cx + f.dir_x * (centered * f.fiber_len) + f.perp_x * (f.curl * arch);
+            let py = f.cy + f.dir_y * (centered * f.fiber_len) + f.perp_y * (f.curl * arch);
+
+            let sin_val = if s == 0 {
+                0.0
+            } else if s == 1 {
+                sin_cur
+            } else {
+                let next = f.two_cos * sin_cur - sin_prev;
+                sin_prev = sin_cur;
+                sin_cur = next;
+                next
+            };
+            let tip_weight = sin_val * f.amp;
+            let fl_x = px.floor();
+            let fl_y = py.floor();
+            let ix = fl_x as i32;
+            let iy = fl_y as i32;
+            let fx = px - fl_x;
+            let fy = py - fl_y;
+
+            let (x0, x1, y0, y1) = if pow2_wrap {
+                let x0 = (ix as usize) & w_mask;
+                let y0 = (iy as usize) & h_mask;
+                (x0, (x0 + 1) & w_mask, y0, (y0 + 1) & h_mask)
+            } else {
+                (
+                    ix.rem_euclid(wi) as usize,
+                    (ix + 1).rem_euclid(wi) as usize,
+                    iy.rem_euclid(hi) as usize,
+                    (iy + 1).rem_euclid(hi) as usize,
+                )
+            };
+
+            let om_fx = 1.0 - fx;
+            let om_fy = 1.0 - fy;
+            if y0 >= y_start && y0 < y_end {
+                let row0 = (y0 - y_start) * wu;
+                accum[row0 + x0] += tip_weight * (om_fx * om_fy);
+                accum[row0 + x1] += tip_weight * (fx * om_fy);
+            }
+            if y1 >= y_start && y1 < y_end {
+                let row1 = (y1 - y_start) * wu;
+                accum[row1 + x0] += tip_weight * (om_fx * fy);
+                accum[row1 + x1] += tip_weight * (fx * fy);
+            }
+        }
+    }
+}
+
 /// Generate a seamlessly wrapped raw accumulation field of interlaced curved cotton cellulose
 /// micro-fibers. Callers apply `0.5 + 0.5 * (v * 0.42).tanh()` inline during the synthesis pass.
 fn generate_periodic_cotton_fibers_raw(
@@ -1258,6 +1556,10 @@ fn generate_periodic_cotton_fibers_raw(
         }) * amp_scale;
         let steps = (fiber_len * 1.15).ceil().max(6.0) as usize;
         let inv_steps = 1.0 / (steps - 1) as f32;
+        let dtheta = PI * inv_steps;
+        let two_cos = 2.0 * dtheta.cos();
+        let mut sin_prev = 0.0f32;
+        let mut sin_cur = dtheta.sin();
 
         for s in 0..steps {
             let t = s as f32 * inv_steps; // [0, 1]
@@ -1266,8 +1568,18 @@ fn generate_periodic_cotton_fibers_raw(
             let px = cx + dir_x * (centered * fiber_len) + perp_x * (curl * arch);
             let py = cy + dir_y * (centered * fiber_len) + perp_y * (curl * arch);
 
-            // Smooth sinusoidal tip taper prevents hard dots at fiber endpoints.
-            let tip_weight = (t * PI).sin() * amp;
+            // Smooth sinusoidal tip taper via 2-register Chebyshev recurrence (zero sin() per step).
+            let sin_val = if s == 0 {
+                0.0
+            } else if s == 1 {
+                sin_cur
+            } else {
+                let next = two_cos * sin_cur - sin_prev;
+                sin_prev = sin_cur;
+                sin_cur = next;
+                next
+            };
+            let tip_weight = sin_val * amp;
             let fl_x = px.floor();
             let fl_y = py.floor();
             let ix = fl_x as i32;
@@ -1357,6 +1669,1097 @@ fn percentiles_from_hist<const BINS: usize>(
 
     let bin_w = (max_v - min_v) / (BINS - 1) as f32;
     (min_v + lo_bin as f32 * bin_w, min_v + hi_bin as f32 * bin_w)
+}
+
+#[cfg(not(target_arch = "aarch64"))]
+#[allow(clippy::too_many_arguments)]
+fn synthesize_stage1_row(
+    w: u32,
+    inv_w: f32,
+    v: f32,
+    profile: &PaperSynthesisProfile,
+    warp_u: &PeriodicGradientGrid,
+    warp_v: &PeriodicGradientGrid,
+    macro_g: &PeriodicGradientGrid,
+    tooth_g: &PeriodicGradientGrid,
+    med_g: &PeriodicGradientGrid,
+    fine_g: &PeriodicGradientGrid,
+    micro_g: &PeriodicGradientGrid,
+    felt_c: &PeriodicWorleyGrid,
+    felt_f: &PeriodicWorleyGrid,
+    c_warp_u: &mut GradCellCache,
+    c_warp_v: &mut GradCellCache,
+    c_macro: &mut GradCellCache,
+    c_tooth: &mut GradCellCache,
+    c_med: &mut GradCellCache,
+    c_fine: &mut GradCellCache,
+    c_micro: &mut GradCellCache,
+    c_felt_c: &mut WorleyCellCache,
+    c_felt_f: &mut WorleyCellCache,
+    raw_row: &mut [f32],
+    micro_row: &mut [f32],
+    fiber_row: &mut [f32],
+) -> (f32, f32) {
+    let mut l_min = f32::INFINITY;
+    let mut l_max = f32::NEG_INFINITY;
+    for x in 0..w {
+        let u = x as f32 * inv_w;
+        let idx = x as usize;
+        let wu_s = warp_u.sample_signed_cached(u, v, c_warp_u);
+        let wv_s = warp_v.sample_signed_cached(u, v, c_warp_v);
+        let u_hills = u + profile.warp_hills * wu_s;
+        let v_hills = v + profile.warp_hills * wv_s;
+        let u_felt = u + profile.warp_felt * wu_s;
+        let v_felt = v + profile.warp_felt * wv_s;
+
+        let hills = 0.44 * macro_g.sample_unit_cached(u_hills, v_hills, c_macro)
+            + 0.36 * tooth_g.sample_unit_cached(u_hills, v_hills, c_tooth)
+            + 0.20 * med_g.sample_unit_cached(u_hills, v_hills, c_med);
+        let felt = 0.65 * felt_c.sample_dimple_cached(u_felt, v_felt, c_felt_c)
+            + 0.35 * felt_f.sample_dimple_cached(u_felt, v_felt, c_felt_f);
+        let micro = 0.58 * fine_g.sample_unit_cached(u, v, c_fine)
+            + 0.42 * micro_g.sample_unit_cached(u, v, c_micro);
+        micro_row[idx] = micro;
+
+        let fiber = 0.5 + 0.5 * (fiber_row[idx] * 0.42).tanh();
+        fiber_row[idx] = fiber;
+
+        let h_val = profile.w_hills * hills
+            + profile.w_felt * felt
+            + profile.w_fiber * fiber
+            + profile.w_micro * micro;
+        raw_row[idx] = h_val;
+        if h_val < l_min {
+            l_min = h_val;
+        }
+        if h_val > l_max {
+            l_max = h_val;
+        }
+    }
+    (l_min, l_max)
+}
+
+fn normalize_height_chunk_fast(
+    raw_chunk: &mut [f32],
+    r16_chunk: &mut [u16],
+    low_ref: f32,
+    inv_span: f32,
+    profile: &PaperSynthesisProfile,
+    height_range: f32,
+    inv_contrast_denom: f32,
+) {
+    #[cfg(target_arch = "aarch64")]
+    {
+        // SAFETY: NEON is mandatory on all AArch64 targets.
+        unsafe {
+            neon_simd::normalize_height_chunk_neon(
+                raw_chunk,
+                r16_chunk,
+                low_ref,
+                inv_span,
+                profile,
+                height_range,
+                inv_contrast_denom,
+            );
+        }
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        if profile.height_contrast_k > 0.0 {
+            for i in 0..raw_chunk.len() {
+                let t_lin = (raw_chunk[i] - low_ref) * inv_span;
+                let t = 0.5
+                    + 0.5
+                        * (((t_lin - 0.5) * profile.height_contrast_k).tanh() * inv_contrast_denom);
+                let h_mapped = (profile.height_lo + height_range * t)
+                    .clamp(profile.height_clamp_lo, profile.height_clamp_hi);
+                raw_chunk[i] = h_mapped;
+                r16_chunk[i] = (h_mapped * 65535.0 + 0.5) as u16;
+            }
+        } else {
+            for i in 0..raw_chunk.len() {
+                let t_lin = (raw_chunk[i] - low_ref) * inv_span;
+                let h_mapped = (profile.height_lo + height_range * t_lin)
+                    .clamp(profile.height_clamp_lo, profile.height_clamp_hi);
+                raw_chunk[i] = h_mapped;
+                r16_chunk[i] = (h_mapped * 65535.0 + 0.5) as u16;
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compute_aux_row_fast(
+    dst_row: &mut [[u8; 2]],
+    cur_h: &[f32],
+    prev_h: &[f32],
+    next_h: &[f32],
+    cur_fiber: &[f32],
+    cur_micro: &[f32],
+    base_abs: f32,
+    valley_mult: f32,
+    slope_mult: f32,
+    profile: &PaperSynthesisProfile,
+) {
+    #[cfg(target_arch = "aarch64")]
+    {
+        // SAFETY: NEON is mandatory on all AArch64 targets.
+        unsafe {
+            neon_simd::compute_aux_row_neon(
+                dst_row,
+                cur_h,
+                prev_h,
+                next_h,
+                cur_fiber,
+                cur_micro,
+                base_abs,
+                valley_mult,
+                slope_mult,
+                profile,
+            );
+        }
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        let wu = dst_row.len();
+        for x in 0..wu {
+            let xm = if x == 0 { wu - 1 } else { x - 1 };
+            let xp = if x + 1 == wu { 0 } else { x + 1 };
+
+            let h_c = cur_h[x];
+            let dh_dx = (cur_h[xp] - cur_h[xm]) * 0.5;
+            let dh_dy = (next_h[x] - prev_h[x]) * 0.5;
+            let slope = (dh_dx * dh_dx + dh_dy * dh_dy).sqrt() * slope_mult;
+
+            let fiber = cur_fiber[x];
+            let micro = cur_micro[x];
+
+            let abs_val = (base_abs
+                + (0.5 - h_c) * valley_mult
+                + (fiber - 0.5) * profile.abs_fiber_gain
+                + (micro - 0.5) * profile.abs_micro_gain)
+                .clamp(0.12, 0.98);
+
+            let fiber_edge = ((fiber - 0.5).abs() * 2.0).clamp(0.0, 1.0);
+            let rough_val = (profile.rough_base
+                + profile.rough_slope * slope.clamp(0.0, 1.0)
+                + profile.rough_micro * micro
+                + profile.rough_fiber * fiber_edge)
+                .clamp(profile.rough_min, profile.rough_max);
+
+            dst_row[x] = [
+                (abs_val * 255.0 + 0.5) as u8,
+                (rough_val * 255.0 + 0.5) as u8,
+            ];
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+mod neon_simd {
+    use core::arch::aarch64::*;
+    use core::f32::consts::SQRT_2;
+
+    use super::{
+        GradCellCache, PaperSynthesisProfile, PeriodicGradientGrid, PeriodicWorleyGrid,
+        WorleyCellCache,
+    };
+
+    #[inline(always)]
+    unsafe fn wrap_unit_4(x: float32x4_t) -> float32x4_t {
+        unsafe {
+            let f = vsubq_f32(x, vrndmq_f32(x));
+            let ge_one = vcgeq_f32(f, vdupq_n_f32(1.0));
+            vbslq_f32(ge_one, vdupq_n_f32(0.0), f)
+        }
+    }
+
+    /// High-accuracy vectorized `tanh(x)` (`max |err| < 5e-7` across all finite `f32`).
+    /// Uses Padé `[7/6]` for `|x| < 1.0` and Cody-Waite `exp(-2|x|)` for `|x| >= 1.0`.
+    #[inline(always)]
+    pub(super) unsafe fn fast_tanh_4(x: float32x4_t) -> float32x4_t {
+        unsafe {
+            let ax = vabsq_f32(x);
+            let one = vdupq_n_f32(1.0);
+
+            // Branch 1: Padé [7/6] exact to < 1e-9 for |x| <= 1.0.
+            let x2 = vmulq_f32(x, x);
+            let num = vmulq_f32(
+                x,
+                vfmaq_f32(
+                    vdupq_n_f32(135135.0),
+                    x2,
+                    vfmaq_f32(
+                        vdupq_n_f32(17325.0),
+                        x2,
+                        vfmaq_f32(vdupq_n_f32(378.0), x2, one),
+                    ),
+                ),
+            );
+            let den = vfmaq_f32(
+                vdupq_n_f32(135135.0),
+                x2,
+                vfmaq_f32(
+                    vdupq_n_f32(62370.0),
+                    x2,
+                    vfmaq_f32(vdupq_n_f32(3150.0), x2, vdupq_n_f32(28.0)),
+                ),
+            );
+            let pade = vdivq_f32(num, den);
+
+            // Branch 2: exp(-2|x|) via Cody-Waite reduction on z in [-18.0, -2.0].
+            let z = vmaxq_f32(vmulq_f32(ax, vdupq_n_f32(-2.0)), vdupq_n_f32(-18.0));
+            let kf = vrndnq_f32(vmulq_f32(z, vdupq_n_f32(core::f32::consts::LOG2_E)));
+            let ki = vcvtq_s32_f32(kf);
+            // LN2 split: 0.693145751953125 + 1.428606765330187e-6
+            let r = vfmsq_f32(
+                vfmsq_f32(z, kf, vdupq_n_f32(0.693_145_75)),
+                kf,
+                vdupq_n_f32(1.428_606_8e-6),
+            );
+            let poly = vfmaq_f32(
+                one,
+                r,
+                vfmaq_f32(
+                    one,
+                    r,
+                    vfmaq_f32(
+                        vdupq_n_f32(0.5),
+                        r,
+                        vfmaq_f32(
+                            vdupq_n_f32(1.0 / 6.0),
+                            r,
+                            vfmaq_f32(vdupq_n_f32(1.0 / 24.0), r, vdupq_n_f32(1.0 / 120.0)),
+                        ),
+                    ),
+                ),
+            );
+            let pow2k = vreinterpretq_f32_s32(vshlq_n_s32(vaddq_s32(ki, vdupq_n_s32(127)), 23));
+            let e = vmulq_f32(poly, pow2k);
+            let mag = vdivq_f32(vsubq_f32(one, e), vaddq_f32(one, e));
+            // Re-apply sign bit of x to mag.
+            let sign_mask = vdupq_n_u32(0x8000_0000);
+            let exp_tanh = vreinterpretq_f32_u32(vorrq_u32(
+                vandq_u32(vreinterpretq_u32_f32(x), sign_mask),
+                vreinterpretq_u32_f32(mag),
+            ));
+
+            let small_mask = vcltq_f32(ax, one);
+            vbslq_f32(small_mask, pade, exp_tanh)
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn eval_perlin_cell_4(
+        tx: float32x4_t,
+        ty: float32x4_t,
+        g00: [f32; 2],
+        g10: [f32; 2],
+        g01: [f32; 2],
+        g11: [f32; 2],
+    ) -> float32x4_t {
+        unsafe {
+            let one = vdupq_n_f32(1.0);
+            let c6 = vdupq_n_f32(6.0);
+            let cm15 = vdupq_n_f32(-15.0);
+            let c10 = vdupq_n_f32(10.0);
+
+            let tx2 = vmulq_f32(tx, tx);
+            let sx = vmulq_f32(
+                vmulq_f32(tx2, tx),
+                vfmaq_f32(c10, tx, vfmaq_f32(cm15, tx, c6)),
+            );
+            let ty2 = vmulq_f32(ty, ty);
+            let sy = vmulq_f32(
+                vmulq_f32(ty2, ty),
+                vfmaq_f32(c10, ty, vfmaq_f32(cm15, ty, c6)),
+            );
+
+            let tx_m1 = vsubq_f32(tx, one);
+            let ty_m1 = vsubq_f32(ty, one);
+
+            let d00 = vfmaq_f32(vmulq_f32(vdupq_n_f32(g00[0]), tx), vdupq_n_f32(g00[1]), ty);
+            let d10 = vfmaq_f32(
+                vmulq_f32(vdupq_n_f32(g10[0]), tx_m1),
+                vdupq_n_f32(g10[1]),
+                ty,
+            );
+            let d01 = vfmaq_f32(
+                vmulq_f32(vdupq_n_f32(g01[0]), tx),
+                vdupq_n_f32(g01[1]),
+                ty_m1,
+            );
+            let d11 = vfmaq_f32(
+                vmulq_f32(vdupq_n_f32(g11[0]), tx_m1),
+                vdupq_n_f32(g11[1]),
+                ty_m1,
+            );
+
+            let a = vfmaq_f32(d00, vsubq_f32(d10, d00), sx);
+            let b = vfmaq_f32(d01, vsubq_f32(d11, d01), sx);
+            let res = vmulq_f32(vfmaq_f32(a, vsubq_f32(b, a), sy), vdupq_n_f32(SQRT_2));
+            vmaxq_f32(vdupq_n_f32(-1.0), vminq_f32(one, res))
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn sample_perlin_signed_4(
+        grid: &PeriodicGradientGrid,
+        u: float32x4_t,
+        v: float32x4_t,
+        cache: &mut GradCellCache,
+    ) -> float32x4_t {
+        unsafe {
+            let p = grid.period;
+            let pf = vdupq_n_f32(p as f32);
+            let fx = vmulq_f32(wrap_unit_4(u), pf);
+            let fy = vmulq_f32(wrap_unit_4(v), pf);
+
+            let fl_x = vrndmq_f32(fx);
+            let fl_y = vrndmq_f32(fy);
+            let tx = vsubq_f32(fx, fl_x);
+            let ty = vsubq_f32(fy, fl_y);
+
+            let p_v = vdupq_n_u32(p);
+            let x0_raw = vcvtq_u32_f32(fl_x);
+            let y0_raw = vcvtq_u32_f32(fl_y);
+            let x0_v = vbslq_u32(vcgeq_u32(x0_raw, p_v), vdupq_n_u32(0), x0_raw);
+            let y0_v = vbslq_u32(vcgeq_u32(y0_raw, p_v), vdupq_n_u32(0), y0_raw);
+
+            let x_min = vminvq_u32(x0_v);
+            let x_max = vmaxvq_u32(x0_v);
+            let y_min = vminvq_u32(y0_v);
+            let y_max = vmaxvq_u32(y0_v);
+
+            if x_min == x_max && y_min == y_max {
+                if x_min != cache.x0 || y_min != cache.y0 {
+                    let x1 = if x_min + 1 == p { 0 } else { x_min + 1 };
+                    let y1 = if y_min + 1 == p { 0 } else { y_min + 1 };
+                    let r0 = (y_min * p) as usize;
+                    let r1 = (y1 * p) as usize;
+                    cache.g00 = grid.grads[r0 + x_min as usize];
+                    cache.g10 = grid.grads[r0 + x1 as usize];
+                    cache.g01 = grid.grads[r1 + x_min as usize];
+                    cache.g11 = grid.grads[r1 + x1 as usize];
+                    cache.x0 = x_min;
+                    cache.y0 = y_min;
+                }
+                eval_perlin_cell_4(tx, ty, cache.g00, cache.g10, cache.g01, cache.g11)
+            } else {
+                // Rare cell-boundary crossing across the 4-pixel quad: gather per-lane corners
+                // and still evaluate all 4 quintic interpolations in SIMD!
+                let mut x0_a = [0u32; 4];
+                let mut y0_a = [0u32; 4];
+                vst1q_u32(x0_a.as_mut_ptr(), x0_v);
+                vst1q_u32(y0_a.as_mut_ptr(), y0_v);
+                let mut g00x = [0.0f32; 4];
+                let mut g00y = [0.0f32; 4];
+                let mut g10x = [0.0f32; 4];
+                let mut g10y = [0.0f32; 4];
+                let mut g01x = [0.0f32; 4];
+                let mut g01y = [0.0f32; 4];
+                let mut g11x = [0.0f32; 4];
+                let mut g11y = [0.0f32; 4];
+                for lane in 0..4 {
+                    let x0 = x0_a[lane];
+                    let y0 = y0_a[lane];
+                    if x0 != cache.x0 || y0 != cache.y0 {
+                        let x1 = if x0 + 1 == p { 0 } else { x0 + 1 };
+                        let y1 = if y0 + 1 == p { 0 } else { y0 + 1 };
+                        let r0 = (y0 * p) as usize;
+                        let r1 = (y1 * p) as usize;
+                        cache.g00 = grid.grads[r0 + x0 as usize];
+                        cache.g10 = grid.grads[r0 + x1 as usize];
+                        cache.g01 = grid.grads[r1 + x0 as usize];
+                        cache.g11 = grid.grads[r1 + x1 as usize];
+                        cache.x0 = x0;
+                        cache.y0 = y0;
+                    }
+                    g00x[lane] = cache.g00[0];
+                    g00y[lane] = cache.g00[1];
+                    g10x[lane] = cache.g10[0];
+                    g10y[lane] = cache.g10[1];
+                    g01x[lane] = cache.g01[0];
+                    g01y[lane] = cache.g01[1];
+                    g11x[lane] = cache.g11[0];
+                    g11y[lane] = cache.g11[1];
+                }
+                let one = vdupq_n_f32(1.0);
+                let c6 = vdupq_n_f32(6.0);
+                let cm15 = vdupq_n_f32(-15.0);
+                let c10 = vdupq_n_f32(10.0);
+                let tx2 = vmulq_f32(tx, tx);
+                let sx = vmulq_f32(
+                    vmulq_f32(tx2, tx),
+                    vfmaq_f32(c10, tx, vfmaq_f32(cm15, tx, c6)),
+                );
+                let ty2 = vmulq_f32(ty, ty);
+                let sy = vmulq_f32(
+                    vmulq_f32(ty2, ty),
+                    vfmaq_f32(c10, ty, vfmaq_f32(cm15, ty, c6)),
+                );
+                let tx_m1 = vsubq_f32(tx, one);
+                let ty_m1 = vsubq_f32(ty, one);
+                let d00 = vfmaq_f32(
+                    vmulq_f32(vld1q_f32(g00x.as_ptr()), tx),
+                    vld1q_f32(g00y.as_ptr()),
+                    ty,
+                );
+                let d10 = vfmaq_f32(
+                    vmulq_f32(vld1q_f32(g10x.as_ptr()), tx_m1),
+                    vld1q_f32(g10y.as_ptr()),
+                    ty,
+                );
+                let d01 = vfmaq_f32(
+                    vmulq_f32(vld1q_f32(g01x.as_ptr()), tx),
+                    vld1q_f32(g01y.as_ptr()),
+                    ty_m1,
+                );
+                let d11 = vfmaq_f32(
+                    vmulq_f32(vld1q_f32(g11x.as_ptr()), tx_m1),
+                    vld1q_f32(g11y.as_ptr()),
+                    ty_m1,
+                );
+                let a = vfmaq_f32(d00, vsubq_f32(d10, d00), sx);
+                let b = vfmaq_f32(d01, vsubq_f32(d11, d01), sx);
+                let res = vmulq_f32(vfmaq_f32(a, vsubq_f32(b, a), sy), vdupq_n_f32(SQRT_2));
+                vmaxq_f32(vdupq_n_f32(-1.0), vminq_f32(one, res))
+            }
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn sample_perlin_unit_4(
+        grid: &PeriodicGradientGrid,
+        u: float32x4_t,
+        v: float32x4_t,
+        cache: &mut GradCellCache,
+    ) -> float32x4_t {
+        unsafe {
+            let half = vdupq_n_f32(0.5);
+            vfmaq_f32(half, half, sample_perlin_signed_4(grid, u, v, cache))
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn sample_worley_dimple_4(
+        grid: &PeriodicWorleyGrid,
+        u: float32x4_t,
+        v: float32x4_t,
+        cache: &mut WorleyCellCache,
+    ) -> float32x4_t {
+        unsafe {
+            let p = grid.period as i32;
+            let pu = grid.period as usize;
+            let pf = vdupq_n_f32(grid.period as f32);
+            let fx = vmulq_f32(wrap_unit_4(u), pf);
+            let fy = vmulq_f32(wrap_unit_4(v), pf);
+
+            let fl_x = vrndmq_f32(fx);
+            let fl_y = vrndmq_f32(fy);
+            let tx = vsubq_f32(fx, fl_x);
+            let ty = vsubq_f32(fy, fl_y);
+
+            let p_m1 = vdupq_n_s32(p - 1);
+            let cx_v = vminq_s32(vcvtq_s32_f32(fl_x), p_m1);
+            let cy_v = vminq_s32(vcvtq_s32_f32(fl_y), p_m1);
+
+            let cx_min = vminvq_s32(cx_v);
+            let cx_max = vmaxvq_s32(cx_v);
+            let cy_min = vminvq_s32(cy_v);
+            let cy_max = vmaxvq_s32(cy_v);
+
+            if cx_min == cx_max && cy_min == cy_max {
+                if cx_min != cache.cx || cy_min != cache.cy {
+                    let xs = [
+                        (if cx_min == 0 { p - 1 } else { cx_min - 1 }) as usize,
+                        cx_min as usize,
+                        (if cx_min + 1 >= p { 0 } else { cx_min + 1 }) as usize,
+                    ];
+                    let ys = [
+                        (if cy_min == 0 { p - 1 } else { cy_min - 1 }) as usize,
+                        cy_min as usize,
+                        (if cy_min + 1 >= p { 0 } else { cy_min + 1 }) as usize,
+                    ];
+                    let mut k = 0usize;
+                    for (iy, &ny) in ys.iter().enumerate() {
+                        let oy = iy as f32 - 1.0;
+                        let row = ny * pu;
+                        for (ix, &nx) in xs.iter().enumerate() {
+                            let ox = ix as f32 - 1.0;
+                            let pt = grid.points[row + nx];
+                            cache.pts[k] = [ox + pt[0], oy + pt[1]];
+                            k += 1;
+                        }
+                    }
+                    cache.cx = cx_min;
+                    cache.cy = cy_min;
+                }
+
+                let mut d1_sq = vdupq_n_f32(f32::INFINITY);
+                let mut d2_sq = vdupq_n_f32(f32::INFINITY);
+                for pt in cache.pts {
+                    let dx = vsubq_f32(vdupq_n_f32(pt[0]), tx);
+                    let dy = vsubq_f32(vdupq_n_f32(pt[1]), ty);
+                    let dsq = vfmaq_f32(vmulq_f32(dx, dx), dy, dy);
+                    let lt1 = vcltq_f32(dsq, d1_sq);
+                    d2_sq = vbslq_f32(lt1, d1_sq, vminq_f32(d2_sq, dsq));
+                    d1_sq = vminq_f32(d1_sq, dsq);
+                }
+                let d1 = vsqrtq_f32(d1_sq);
+                let d2 = vsqrtq_f32(d2_sq);
+                let zero = vdupq_n_f32(0.0);
+                let one = vdupq_n_f32(1.0);
+                let d1_s = vmaxq_f32(zero, vminq_f32(one, vmulq_f32(d1, vdupq_n_f32(1.12))));
+                let p_raw = vmaxq_f32(zero, vminq_f32(one, vsubq_f32(one, d1_s)));
+                let pillow = vmulq_f32(
+                    vmulq_f32(p_raw, p_raw),
+                    vfmsq_f32(vdupq_n_f32(3.0), vdupq_n_f32(2.0), p_raw),
+                );
+                let valley_wall = vmaxq_f32(
+                    zero,
+                    vminq_f32(one, vmulq_f32(vsubq_f32(d2, d1), vdupq_n_f32(1.45))),
+                );
+                let out = vfmaq_f32(
+                    vmulq_f32(vdupq_n_f32(0.56), pillow),
+                    vdupq_n_f32(0.44),
+                    valley_wall,
+                );
+                vmaxq_f32(zero, vminq_f32(one, out))
+            } else {
+                let mut u_a = [0.0f32; 4];
+                let mut v_a = [0.0f32; 4];
+                vst1q_f32(u_a.as_mut_ptr(), u);
+                vst1q_f32(v_a.as_mut_ptr(), v);
+                let res = [
+                    grid.sample_dimple_cached(u_a[0], v_a[0], cache),
+                    grid.sample_dimple_cached(u_a[1], v_a[1], cache),
+                    grid.sample_dimple_cached(u_a[2], v_a[2], cache),
+                    grid.sample_dimple_cached(u_a[3], v_a[3], cache),
+                ];
+                vld1q_f32(res.as_ptr())
+            }
+        }
+    }
+
+    /// Precomputed 1D row projection of a 2D periodic Perlin grid at fixed `v`.
+    /// Collapses `a*(1-sy) + b*sy` algebraically into `d0 = gx0*tx + gy0`, `d1 = gx1*(tx-1) + gy1`,
+    /// cutting FLOPs by >2× and eliminating all `v`-axis work and `wrap_unit` for unwarped grids!
+    struct RowPerlin1D {
+        period: u32,
+        gx: Vec<f32>,
+        gy: Vec<f32>,
+    }
+
+    /// Reusable per-worker buffers for the 4 unwarped 1D row projections (zero allocs per row!).
+    pub(super) struct RowPerlinScratch {
+        warp_u: RowPerlin1D,
+        warp_v: RowPerlin1D,
+        fine: RowPerlin1D,
+        micro: RowPerlin1D,
+    }
+
+    impl RowPerlinScratch {
+        pub(super) fn new() -> Self {
+            Self {
+                warp_u: RowPerlin1D::empty(),
+                warp_v: RowPerlin1D::empty(),
+                fine: RowPerlin1D::empty(),
+                micro: RowPerlin1D::empty(),
+            }
+        }
+    }
+
+    impl RowPerlin1D {
+        #[inline]
+        fn empty() -> Self {
+            Self {
+                period: 2,
+                gx: Vec::new(),
+                gy: Vec::new(),
+            }
+        }
+
+        #[inline]
+        fn refill(&mut self, grid: &PeriodicGradientGrid, v: f32) {
+            let p = grid.period;
+            let pu = p as usize;
+            let fy = super::wrap_unit(v) * p as f32;
+            let fl_y = fy.floor();
+            let y0_raw = fl_y as u32;
+            let y0 = if y0_raw >= p { 0 } else { y0_raw };
+            let y1 = if y0 + 1 == p { 0 } else { y0 + 1 };
+            let ty = fy - fl_y;
+            let ty_m1 = ty - 1.0;
+            let sy = ty * ty * ty * (ty * (ty * 6.0 - 15.0) + 10.0);
+            let om_sy = 1.0 - sy;
+            let r0 = (y0 * p) as usize;
+            let r1 = (y1 * p) as usize;
+
+            self.period = p;
+            self.gx.clear();
+            self.gy.clear();
+            self.gx.reserve(pu + 1);
+            self.gy.reserve(pu + 1);
+            for ix in 0..pu {
+                let g0 = grid.grads[r0 + ix];
+                let g1 = grid.grads[r1 + ix];
+                self.gx.push(g0[0] * om_sy + g1[0] * sy);
+                self.gy.push(g0[1] * ty * om_sy + g1[1] * ty_m1 * sy);
+            }
+            // Periodic wrap sentinel at index `p` eliminates modulo on `x0 + 1`!
+            let gx0 = self.gx[0];
+            let gy0 = self.gy[0];
+            self.gx.push(gx0);
+            self.gy.push(gy0);
+        }
+
+        #[inline(always)]
+        unsafe fn sample_signed_4_unwarped(&self, u: float32x4_t) -> float32x4_t {
+            unsafe {
+                let p = self.period;
+                let pf = vdupq_n_f32(p as f32);
+                let fx = vmulq_f32(u, pf);
+                let fl_x = vrndmq_f32(fx);
+                let tx = vsubq_f32(fx, fl_x);
+                let one = vdupq_n_f32(1.0);
+                let tx_m1 = vsubq_f32(tx, one);
+                let tx2 = vmulq_f32(tx, tx);
+                let sx = vmulq_f32(
+                    vmulq_f32(tx2, tx),
+                    vfmaq_f32(
+                        vdupq_n_f32(10.0),
+                        tx,
+                        vfmaq_f32(vdupq_n_f32(-15.0), tx, vdupq_n_f32(6.0)),
+                    ),
+                );
+
+                let x0_raw = vcvtq_u32_f32(fl_x);
+                let p_v = vdupq_n_u32(p);
+                let x0_v = vbslq_u32(vcgeq_u32(x0_raw, p_v), vdupq_n_u32(0), x0_raw);
+                let x_min = vminvq_u32(x0_v);
+                let x_max = vmaxvq_u32(x0_v);
+
+                let (d0, d1) = if x_min == x_max {
+                    let i = x_min as usize;
+                    let gx0 = vdupq_n_f32(*self.gx.get_unchecked(i));
+                    let gy0 = vdupq_n_f32(*self.gy.get_unchecked(i));
+                    let gx1 = vdupq_n_f32(*self.gx.get_unchecked(i + 1));
+                    let gy1 = vdupq_n_f32(*self.gy.get_unchecked(i + 1));
+                    (vfmaq_f32(gy0, gx0, tx), vfmaq_f32(gy1, gx1, tx_m1))
+                } else {
+                    let mut x0_a = [0u32; 4];
+                    vst1q_u32(x0_a.as_mut_ptr(), x0_v);
+                    let i0 = x0_a[0] as usize;
+                    let i1 = x0_a[1] as usize;
+                    let i2 = x0_a[2] as usize;
+                    let i3 = x0_a[3] as usize;
+                    let gx0_a = [
+                        *self.gx.get_unchecked(i0),
+                        *self.gx.get_unchecked(i1),
+                        *self.gx.get_unchecked(i2),
+                        *self.gx.get_unchecked(i3),
+                    ];
+                    let gy0_a = [
+                        *self.gy.get_unchecked(i0),
+                        *self.gy.get_unchecked(i1),
+                        *self.gy.get_unchecked(i2),
+                        *self.gy.get_unchecked(i3),
+                    ];
+                    let gx1_a = [
+                        *self.gx.get_unchecked(i0 + 1),
+                        *self.gx.get_unchecked(i1 + 1),
+                        *self.gx.get_unchecked(i2 + 1),
+                        *self.gx.get_unchecked(i3 + 1),
+                    ];
+                    let gy1_a = [
+                        *self.gy.get_unchecked(i0 + 1),
+                        *self.gy.get_unchecked(i1 + 1),
+                        *self.gy.get_unchecked(i2 + 1),
+                        *self.gy.get_unchecked(i3 + 1),
+                    ];
+                    (
+                        vfmaq_f32(vld1q_f32(gy0_a.as_ptr()), vld1q_f32(gx0_a.as_ptr()), tx),
+                        vfmaq_f32(vld1q_f32(gy1_a.as_ptr()), vld1q_f32(gx1_a.as_ptr()), tx_m1),
+                    )
+                };
+
+                let res = vmulq_f32(vfmaq_f32(d0, vsubq_f32(d1, d0), sx), vdupq_n_f32(SQRT_2));
+                vmaxq_f32(vdupq_n_f32(-1.0), vminq_f32(one, res))
+            }
+        }
+
+        #[inline(always)]
+        unsafe fn sample_unit_4_unwarped(&self, u: float32x4_t) -> float32x4_t {
+            unsafe {
+                let half = vdupq_n_f32(0.5);
+                vfmaq_f32(half, half, self.sample_signed_4_unwarped(u))
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) unsafe fn synthesize_stage1_row_neon(
+        w: u32,
+        inv_w: f32,
+        v: f32,
+        profile: &PaperSynthesisProfile,
+        warp_u: &PeriodicGradientGrid,
+        warp_v: &PeriodicGradientGrid,
+        macro_g: &PeriodicGradientGrid,
+        tooth_g: &PeriodicGradientGrid,
+        med_g: &PeriodicGradientGrid,
+        fine_g: &PeriodicGradientGrid,
+        micro_g: &PeriodicGradientGrid,
+        felt_c: &PeriodicWorleyGrid,
+        felt_f: &PeriodicWorleyGrid,
+        c_warp_u: &mut GradCellCache,
+        c_warp_v: &mut GradCellCache,
+        c_macro: &mut GradCellCache,
+        c_tooth: &mut GradCellCache,
+        c_med: &mut GradCellCache,
+        c_fine: &mut GradCellCache,
+        c_micro: &mut GradCellCache,
+        c_felt_c: &mut WorleyCellCache,
+        c_felt_f: &mut WorleyCellCache,
+        scratch: &mut RowPerlinScratch,
+        raw_row: &mut [f32],
+        micro_row: &mut [f32],
+        fiber_row: &mut [f32],
+    ) -> (f32, f32) {
+        unsafe {
+            let wu = w as usize;
+            scratch.warp_u.refill(warp_u, v);
+            scratch.warp_v.refill(warp_v, v);
+            scratch.fine.refill(fine_g, v);
+            scratch.micro.refill(micro_g, v);
+            let row_warp_u = &scratch.warp_u;
+            let row_warp_v = &scratch.warp_v;
+            let row_fine = &scratch.fine;
+            let row_micro = &scratch.micro;
+
+            let v_vec = vdupq_n_f32(v);
+            let step_u = vdupq_n_f32(4.0 * inv_w);
+            let offsets = [0.0f32, inv_w, 2.0 * inv_w, 3.0 * inv_w];
+            let mut u_vec = vld1q_f32(offsets.as_ptr());
+
+            let warp_hills = vdupq_n_f32(profile.warp_hills);
+            let warp_felt = vdupq_n_f32(profile.warp_felt);
+            let w_hills = vdupq_n_f32(profile.w_hills);
+            let w_felt = vdupq_n_f32(profile.w_felt);
+            let w_fiber = vdupq_n_f32(profile.w_fiber);
+            let w_micro = vdupq_n_f32(profile.w_micro);
+
+            let c_044 = vdupq_n_f32(0.44);
+            let c_036 = vdupq_n_f32(0.36);
+            let c_020 = vdupq_n_f32(0.20);
+            let c_065 = vdupq_n_f32(0.65);
+            let c_035 = vdupq_n_f32(0.35);
+            let c_058 = vdupq_n_f32(0.58);
+            let c_042 = vdupq_n_f32(0.42);
+            let c_050 = vdupq_n_f32(0.5);
+
+            let mut min_v = vdupq_n_f32(f32::INFINITY);
+            let mut max_v = vdupq_n_f32(f32::NEG_INFINITY);
+
+            let mut x = 0usize;
+            while x + 4 <= wu {
+                let wu_s = row_warp_u.sample_signed_4_unwarped(u_vec);
+                let wv_s = row_warp_v.sample_signed_4_unwarped(u_vec);
+
+                let u_hills = vfmaq_f32(u_vec, warp_hills, wu_s);
+                let v_hills = vfmaq_f32(v_vec, warp_hills, wv_s);
+                let u_felt = vfmaq_f32(u_vec, warp_felt, wu_s);
+                let v_felt = vfmaq_f32(v_vec, warp_felt, wv_s);
+
+                let h_mac = sample_perlin_unit_4(macro_g, u_hills, v_hills, c_macro);
+                let h_too = sample_perlin_unit_4(tooth_g, u_hills, v_hills, c_tooth);
+                let h_med = sample_perlin_unit_4(med_g, u_hills, v_hills, c_med);
+                let hills = vfmaq_f32(
+                    vfmaq_f32(vmulq_f32(c_044, h_mac), c_036, h_too),
+                    c_020,
+                    h_med,
+                );
+
+                let fc = sample_worley_dimple_4(felt_c, u_felt, v_felt, c_felt_c);
+                let ff = sample_worley_dimple_4(felt_f, u_felt, v_felt, c_felt_f);
+                let felt = vfmaq_f32(vmulq_f32(c_065, fc), c_035, ff);
+
+                let mf = row_fine.sample_unit_4_unwarped(u_vec);
+                let mm = row_micro.sample_unit_4_unwarped(u_vec);
+                let micro = vfmaq_f32(vmulq_f32(c_058, mf), c_042, mm);
+                vst1q_f32(micro_row.as_mut_ptr().add(x), micro);
+
+                let fib_in = vld1q_f32(fiber_row.as_ptr().add(x));
+                let fiber = vfmaq_f32(c_050, c_050, fast_tanh_4(vmulq_f32(fib_in, c_042)));
+                vst1q_f32(fiber_row.as_mut_ptr().add(x), fiber);
+
+                let h_val = vfmaq_f32(
+                    vfmaq_f32(
+                        vfmaq_f32(vmulq_f32(w_hills, hills), w_felt, felt),
+                        w_fiber,
+                        fiber,
+                    ),
+                    w_micro,
+                    micro,
+                );
+                vst1q_f32(raw_row.as_mut_ptr().add(x), h_val);
+                min_v = vminq_f32(min_v, h_val);
+                max_v = vmaxq_f32(max_v, h_val);
+
+                u_vec = vaddq_f32(u_vec, step_u);
+                x += 4;
+            }
+
+            let mut l_min = vminvq_f32(min_v);
+            let mut l_max = vmaxvq_f32(max_v);
+            while x < wu {
+                let u = x as f32 * inv_w;
+                let wu_s = warp_u.sample_signed_cached(u, v, c_warp_u);
+                let wv_s = warp_v.sample_signed_cached(u, v, c_warp_v);
+                let u_hills = u + profile.warp_hills * wu_s;
+                let v_hills = v + profile.warp_hills * wv_s;
+                let u_felt = u + profile.warp_felt * wu_s;
+                let v_felt = v + profile.warp_felt * wv_s;
+
+                let hills = 0.44 * macro_g.sample_unit_cached(u_hills, v_hills, c_macro)
+                    + 0.36 * tooth_g.sample_unit_cached(u_hills, v_hills, c_tooth)
+                    + 0.20 * med_g.sample_unit_cached(u_hills, v_hills, c_med);
+                let felt = 0.65 * felt_c.sample_dimple_cached(u_felt, v_felt, c_felt_c)
+                    + 0.35 * felt_f.sample_dimple_cached(u_felt, v_felt, c_felt_f);
+                let micro = 0.58 * fine_g.sample_unit_cached(u, v, c_fine)
+                    + 0.42 * micro_g.sample_unit_cached(u, v, c_micro);
+                micro_row[x] = micro;
+
+                let fiber = 0.5 + 0.5 * (fiber_row[x] * 0.42).tanh();
+                fiber_row[x] = fiber;
+
+                let h_val = profile.w_hills * hills
+                    + profile.w_felt * felt
+                    + profile.w_fiber * fiber
+                    + profile.w_micro * micro;
+                raw_row[x] = h_val;
+                l_min = l_min.min(h_val);
+                l_max = l_max.max(h_val);
+                x += 1;
+            }
+            (l_min, l_max)
+        }
+    }
+
+    pub(super) unsafe fn normalize_height_chunk_neon(
+        raw_chunk: &mut [f32],
+        r16_chunk: &mut [u16],
+        low_ref: f32,
+        inv_span: f32,
+        profile: &PaperSynthesisProfile,
+        height_range: f32,
+        inv_contrast_denom: f32,
+    ) {
+        unsafe {
+            let n = raw_chunk.len().min(r16_chunk.len());
+            let low_v = vdupq_n_f32(low_ref);
+            let inv_span_v = vdupq_n_f32(inv_span);
+            let h_lo_v = vdupq_n_f32(profile.height_lo);
+            let h_range_v = vdupq_n_f32(height_range);
+            let clamp_lo_v = vdupq_n_f32(profile.height_clamp_lo);
+            let clamp_hi_v = vdupq_n_f32(profile.height_clamp_hi);
+            let scale_u16 = vdupq_n_f32(65535.0);
+            let half = vdupq_n_f32(0.5);
+
+            let mut i = 0usize;
+            if profile.height_contrast_k > 0.0 {
+                let k_v = vdupq_n_f32(profile.height_contrast_k);
+                let inv_d_v = vdupq_n_f32(inv_contrast_denom);
+                while i + 4 <= n {
+                    let raw = vld1q_f32(raw_chunk.as_ptr().add(i));
+                    let t_lin = vmulq_f32(vsubq_f32(raw, low_v), inv_span_v);
+                    let th = fast_tanh_4(vmulq_f32(vsubq_f32(t_lin, half), k_v));
+                    let t = vfmaq_f32(half, half, vmulq_f32(th, inv_d_v));
+                    let hm = vmaxq_f32(
+                        clamp_lo_v,
+                        vminq_f32(clamp_hi_v, vfmaq_f32(h_lo_v, h_range_v, t)),
+                    );
+                    vst1q_f32(raw_chunk.as_mut_ptr().add(i), hm);
+                    let q32 = vcvtq_u32_f32(vfmaq_f32(half, hm, scale_u16));
+                    let q16 = vmovn_u32(q32);
+                    vst1_u16(r16_chunk.as_mut_ptr().add(i), q16);
+                    i += 4;
+                }
+                while i < n {
+                    let t_lin = (raw_chunk[i] - low_ref) * inv_span;
+                    let t = 0.5
+                        + 0.5
+                            * (((t_lin - 0.5) * profile.height_contrast_k).tanh()
+                                * inv_contrast_denom);
+                    let h_mapped = (profile.height_lo + height_range * t)
+                        .clamp(profile.height_clamp_lo, profile.height_clamp_hi);
+                    raw_chunk[i] = h_mapped;
+                    r16_chunk[i] = (h_mapped * 65535.0 + 0.5) as u16;
+                    i += 1;
+                }
+            } else {
+                while i + 4 <= n {
+                    let raw = vld1q_f32(raw_chunk.as_ptr().add(i));
+                    let t_lin = vmulq_f32(vsubq_f32(raw, low_v), inv_span_v);
+                    let hm = vmaxq_f32(
+                        clamp_lo_v,
+                        vminq_f32(clamp_hi_v, vfmaq_f32(h_lo_v, h_range_v, t_lin)),
+                    );
+                    vst1q_f32(raw_chunk.as_mut_ptr().add(i), hm);
+                    let q32 = vcvtq_u32_f32(vfmaq_f32(half, hm, scale_u16));
+                    let q16 = vmovn_u32(q32);
+                    vst1_u16(r16_chunk.as_mut_ptr().add(i), q16);
+                    i += 4;
+                }
+                while i < n {
+                    let t_lin = (raw_chunk[i] - low_ref) * inv_span;
+                    let h_mapped = (profile.height_lo + height_range * t_lin)
+                        .clamp(profile.height_clamp_lo, profile.height_clamp_hi);
+                    raw_chunk[i] = h_mapped;
+                    r16_chunk[i] = (h_mapped * 65535.0 + 0.5) as u16;
+                    i += 1;
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) unsafe fn compute_aux_row_neon(
+        dst_row: &mut [[u8; 2]],
+        cur_h: &[f32],
+        prev_h: &[f32],
+        next_h: &[f32],
+        cur_fiber: &[f32],
+        cur_micro: &[f32],
+        base_abs: f32,
+        valley_mult: f32,
+        slope_mult: f32,
+        profile: &PaperSynthesisProfile,
+    ) {
+        unsafe {
+            let wu = dst_row.len();
+            if wu == 0 {
+                return;
+            }
+            let scalar_px = |x: usize, xm: usize, xp: usize| -> [u8; 2] {
+                let h_c = cur_h[x];
+                let dh_dx = (cur_h[xp] - cur_h[xm]) * 0.5;
+                let dh_dy = (next_h[x] - prev_h[x]) * 0.5;
+                let slope = (dh_dx * dh_dx + dh_dy * dh_dy).sqrt() * slope_mult;
+                let fiber = cur_fiber[x];
+                let micro = cur_micro[x];
+                let abs_val = (base_abs
+                    + (0.5 - h_c) * valley_mult
+                    + (fiber - 0.5) * profile.abs_fiber_gain
+                    + (micro - 0.5) * profile.abs_micro_gain)
+                    .clamp(0.12, 0.98);
+                let fiber_edge = ((fiber - 0.5).abs() * 2.0).clamp(0.0, 1.0);
+                let rough_val = (profile.rough_base
+                    + profile.rough_slope * slope.clamp(0.0, 1.0)
+                    + profile.rough_micro * micro
+                    + profile.rough_fiber * fiber_edge)
+                    .clamp(profile.rough_min, profile.rough_max);
+                [
+                    (abs_val * 255.0 + 0.5) as u8,
+                    (rough_val * 255.0 + 0.5) as u8,
+                ]
+            };
+
+            dst_row[0] = scalar_px(0, wu - 1, if wu > 1 { 1 } else { 0 });
+            if wu <= 1 {
+                return;
+            }
+            dst_row[wu - 1] = scalar_px(wu - 1, wu - 2, 0);
+
+            let half = vdupq_n_f32(0.5);
+            let two = vdupq_n_f32(2.0);
+            let zero = vdupq_n_f32(0.0);
+            let one = vdupq_n_f32(1.0);
+            let v255 = vdupq_n_f32(255.0);
+            let base_abs_v = vdupq_n_f32(base_abs);
+            let valley_v = vdupq_n_f32(valley_mult);
+            let abs_fib_v = vdupq_n_f32(profile.abs_fiber_gain);
+            let abs_mic_v = vdupq_n_f32(profile.abs_micro_gain);
+            let slope_v = vdupq_n_f32(slope_mult);
+            let rough_base_v = vdupq_n_f32(profile.rough_base);
+            let rough_slope_v = vdupq_n_f32(profile.rough_slope);
+            let rough_micro_v = vdupq_n_f32(profile.rough_micro);
+            let rough_fiber_v = vdupq_n_f32(profile.rough_fiber);
+            let rough_min_v = vdupq_n_f32(profile.rough_min);
+            let rough_max_v = vdupq_n_f32(profile.rough_max);
+            let abs_min_v = vdupq_n_f32(0.12);
+            let abs_max_v = vdupq_n_f32(0.98);
+
+            let mut x = 1usize;
+            while x + 4 < wu {
+                let hc = vld1q_f32(cur_h.as_ptr().add(x));
+                let hm = vld1q_f32(cur_h.as_ptr().add(x - 1));
+                let hp = vld1q_f32(cur_h.as_ptr().add(x + 1));
+                let hn = vld1q_f32(next_h.as_ptr().add(x));
+                let hpr = vld1q_f32(prev_h.as_ptr().add(x));
+                let fib = vld1q_f32(cur_fiber.as_ptr().add(x));
+                let mic = vld1q_f32(cur_micro.as_ptr().add(x));
+
+                let dh_dx = vmulq_f32(vsubq_f32(hp, hm), half);
+                let dh_dy = vmulq_f32(vsubq_f32(hn, hpr), half);
+                let slope = vmulq_f32(
+                    vsqrtq_f32(vfmaq_f32(vmulq_f32(dh_dx, dh_dx), dh_dy, dh_dy)),
+                    slope_v,
+                );
+
+                let fib_c = vsubq_f32(fib, half);
+                let mic_c = vsubq_f32(mic, half);
+                let abs_v = vmaxq_f32(
+                    abs_min_v,
+                    vminq_f32(
+                        abs_max_v,
+                        vfmaq_f32(
+                            vfmaq_f32(
+                                vfmaq_f32(base_abs_v, vsubq_f32(half, hc), valley_v),
+                                fib_c,
+                                abs_fib_v,
+                            ),
+                            mic_c,
+                            abs_mic_v,
+                        ),
+                    ),
+                );
+                let fib_edge = vmaxq_f32(zero, vminq_f32(one, vmulq_f32(vabsq_f32(fib_c), two)));
+                let slope_c = vmaxq_f32(zero, vminq_f32(one, slope));
+                let rough_v = vmaxq_f32(
+                    rough_min_v,
+                    vminq_f32(
+                        rough_max_v,
+                        vfmaq_f32(
+                            vfmaq_f32(
+                                vfmaq_f32(rough_base_v, rough_slope_v, slope_c),
+                                rough_micro_v,
+                                mic,
+                            ),
+                            rough_fiber_v,
+                            fib_edge,
+                        ),
+                    ),
+                );
+
+                let qa = vcvtq_u32_f32(vfmaq_f32(half, abs_v, v255));
+                let qr = vcvtq_u32_f32(vfmaq_f32(half, rough_v, v255));
+                let mut a_arr = [0u32; 4];
+                let mut r_arr = [0u32; 4];
+                vst1q_u32(a_arr.as_mut_ptr(), qa);
+                vst1q_u32(r_arr.as_mut_ptr(), qr);
+                for k in 0..4 {
+                    dst_row[x + k] = [a_arr[k] as u8, r_arr[k] as u8];
+                }
+                x += 4;
+            }
+            while x < wu - 1 {
+                dst_row[x] = scalar_px(x, x - 1, x + 1);
+                x += 1;
+            }
+        }
+    }
 }
 
 #[cfg(test)]

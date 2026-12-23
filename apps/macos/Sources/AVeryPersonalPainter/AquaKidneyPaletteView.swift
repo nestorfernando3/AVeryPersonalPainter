@@ -575,7 +575,7 @@ struct AquaKidneyPaletteView: View {
 
         func compactCode(for pigment: PigmentMetadata) -> String {
             if pigment.id == 11 { return "Payne" }
-            if pigment.id == 9 { return StudioL10n.string("Sombra") }
+            if pigment.id == 9 { return StudioL10n.string("Viridian") }
             if pigment.id == 8 { return "PB15" }
             if pigment.isCustom { return pigment.code }
             return pigment.code
