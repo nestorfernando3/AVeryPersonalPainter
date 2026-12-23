@@ -1141,6 +1141,50 @@ bool engine_preview_recipes_p3(const struct AvppEngine *engine,
                                float *out_rgb);
 
 /**
+ * Move (`edit = 0`), copy (`1`) or erase (`2`) the active layer's paint inside a closed outline.
+ *
+ * `outline_xy` holds `point_count` interleaved `x, y` canvas pixels and `transform` six floats
+ * `a, b, c, d, tx, ty` mapping `(x, y)` to `(a x + c y + tx, b x + d y + ty)`. Wet paint is dried
+ * first. Returns `1` when the sheet changed, `0` when there was nothing to change and `-1` on error.
+ *
+ * # Safety
+ * `engine` must be a valid pointer to `AvppEngine`, `outline_xy` must point to `2 * point_count`
+ * readable floats and `transform` to six readable floats.
+ */
+int32_t engine_edit_region(struct AvppEngine *engine,
+                           const float *outline_xy,
+                           uintptr_t point_count,
+                           const float *transform,
+                           uint32_t edit);
+
+/**
+ * Add a layer holding a Display P3 RGBA8 image (straight alpha), centred and scaled to fit.
+ * Returns the new layer index, or `u32::MAX` on error.
+ *
+ * # Safety
+ * `engine` must be a valid pointer to `AvppEngine`, `name_utf8` null or a valid C string, and
+ * `rgba` must point to `width * height * 4` readable bytes.
+ */
+uint32_t engine_import_image_layer(struct AvppEngine *engine,
+                                   const char *name_utf8,
+                                   const uint8_t *rgba,
+                                   uint32_t width,
+                                   uint32_t height);
+
+/**
+ * Change the sheet to a window of the current one. All values are multiples of 64 px; negative
+ * origins and larger sizes add blank paper. Discards the undo history. Returns `true` on success.
+ *
+ * # Safety
+ * `engine` must be a valid pointer to `AvppEngine`.
+ */
+bool engine_crop_canvas(struct AvppEngine *engine,
+                        int32_t x,
+                        int32_t y,
+                        uint32_t width,
+                        uint32_t height);
+
+/**
  * Set stroke stabilization mode (Direct 1€ Filter vs. Smooth Circular).
  *
  * # Safety

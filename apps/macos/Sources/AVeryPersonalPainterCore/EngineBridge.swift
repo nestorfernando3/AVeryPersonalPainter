@@ -495,6 +495,56 @@ private actor EngineFileIOActor {
         return Self.captureOutcome(ok: ok, handle: handle, fallbackContext: "engine_merge_layer_down")
     }
 
+    /// Returns the outcome and whether any paint changed. `replacingLast` first undoes the previous edit.
+    func editRegion(
+        handleAddress: UInt,
+        outline: [Float],
+        transform: [Float],
+        mode: RegionEditMode,
+        replacingLast: Bool
+    ) -> (EngineFileIOOutcome, Bool) {
+        guard let handle = OpaquePointer(bitPattern: handleAddress) else {
+            return (Self.detachedOutcome(StudioL10n.string("Selección")), false)
+        }
+        if replacingLast { _ = engine_undo(handle) }
+        let code = engine_edit_region(handle, outline, UInt(outline.count / 2), transform, mode.rawValue)
+        return (
+            Self.captureOutcome(ok: code >= 0, handle: handle, fallbackContext: "engine_edit_region"),
+            code > 0
+        )
+    }
+
+    func importImageLayer(handleAddress: UInt, image: ImportedImage, name: String) -> EngineFileIOOutcome {
+        guard let handle = OpaquePointer(bitPattern: handleAddress) else {
+            return Self.detachedOutcome(StudioL10n.string("Importar imagen"))
+        }
+        let index = image.rgba.withUnsafeBytes { raw in
+            engine_import_image_layer(
+                handle, name, raw.bindMemory(to: UInt8.self).baseAddress, UInt32(image.width), UInt32(image.height)
+            )
+        }
+        return Self.captureOutcome(
+            ok: index != UInt32.max, handle: handle, fallbackContext: "engine_import_image_layer"
+        )
+    }
+
+    func cropCanvas(handleAddress: UInt, x: Int32, y: Int32, width: UInt32, height: UInt32) -> EngineFileIOOutcome {
+        guard let handle = OpaquePointer(bitPattern: handleAddress) else {
+            return Self.detachedOutcome(StudioL10n.string("Recortar el pliego"))
+        }
+        let ok = engine_crop_canvas(handle, x, y, width, height)
+        return Self.captureOutcome(ok: ok, handle: handle, fallbackContext: "engine_crop_canvas")
+    }
+
+    private static func detachedOutcome(_ operation: String) -> EngineFileIOOutcome {
+        EngineFileIOOutcome(
+            result: .failure(.engineNotAttached(operation: operation)),
+            isPoisoned: false,
+            isDeviceLost: false,
+            gpuDiagnostic: nil
+        )
+    }
+
     func loadAvpp(handleAddress: UInt, path: String) -> EngineFileIOOutcome {
         guard let handle = OpaquePointer(bitPattern: handleAddress) else {
             return EngineFileIOOutcome(
@@ -2220,6 +2270,58 @@ public final class EngineBridge {
             clearSamplesBeforeLease: false
         ) { actor, handleAddress in
             await actor.mergeLayerDown(handleAddress: handleAddress, index: index)
+        }
+        onCanvasNeedsRedraw?()
+        return result
+    }
+
+    /// Move, copy or erase the active layer's paint inside `outline`. Succeeds with `false` when
+    /// there was nothing to change.
+    public func editRegionAsync(
+        outline: [CGPoint],
+        transform: CGAffineTransform,
+        mode: RegionEditMode,
+        replacingLastEdit: Bool
+    ) async -> Result<Bool, EngineError> {
+        let points = outline.flatMap { [Float($0.x), Float($0.y)] }
+        let matrix = [transform.a, transform.b, transform.c, transform.d, transform.tx, transform.ty].map { Float($0) }
+        let changed = OSAllocatedUnfairLock(initialState: false)
+        let result = await performSerializedBackgroundIO(
+            operationName: StudioL10n.string("Selección"),
+            clearSamplesBeforeLease: false
+        ) { actor, handleAddress in
+            let (outcome, didChange) = await actor.editRegion(
+                handleAddress: handleAddress, outline: points, transform: matrix, mode: mode,
+                replacingLast: replacingLastEdit
+            )
+            changed.withLock { $0 = didChange }
+            return outcome
+        }
+        onCanvasNeedsRedraw?()
+        return result.map { changed.withLock { $0 } }
+    }
+
+    public func importImageLayerAsync(_ image: ImportedImage, name: String) async -> Result<Void, EngineError> {
+        let result = await performSerializedBackgroundIO(
+            operationName: StudioL10n.string("Importar imagen"),
+            clearSamplesBeforeLease: false
+        ) { actor, handleAddress in
+            await actor.importImageLayer(handleAddress: handleAddress, image: image, name: name)
+        }
+        onCanvasNeedsRedraw?()
+        return result
+    }
+
+    public func cropCanvasAsync(frame: CGRect) async -> Result<Void, EngineError> {
+        guard let x = Int32(exactly: frame.minX), let y = Int32(exactly: frame.minY),
+              let width = UInt32(exactly: frame.width), let height = UInt32(exactly: frame.height) else {
+            return .failure(EngineError(status: .invalidArgument, diagnosticMessage: "Invalid crop frame \(frame)"))
+        }
+        let result = await performSerializedBackgroundIO(
+            operationName: StudioL10n.string("Recortar el pliego"),
+            clearSamplesBeforeLease: true
+        ) { actor, handleAddress in
+            await actor.cropCanvas(handleAddress: handleAddress, x: x, y: y, width: width, height: height)
         }
         onCanvasNeedsRedraw?()
         return result

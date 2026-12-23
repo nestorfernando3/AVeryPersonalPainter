@@ -1276,6 +1276,23 @@
         }
       }
     },
+    "Ampliar": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Extend"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ampliar"
+          }
+        }
+      }
+    },
     "Ancho (px)": {
       "extractionState": "manual",
       "localizations": {
@@ -1476,6 +1493,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Arrastrar pastilla"
+          }
+        }
+      }
+    },
+    "Arrástrala o usa los tiradores para colocarla.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Drag it or use the handles to place it."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Arrástrala o usa los tiradores para colocarla."
           }
         }
       }
@@ -1684,6 +1718,23 @@
         }
       }
     },
+    "Añadir papel alrededor…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add Paper Around…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Añadir papel alrededor…"
+          }
+        }
+      }
+    },
     "Añadir pigmento personalizado al estuche (espacios 15–16)": {
       "extractionState": "manual",
       "localizations": {
@@ -1837,6 +1888,23 @@
         }
       }
     },
+    "Borrar": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Erase"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Borrar"
+          }
+        }
+      }
+    },
     "Botánico": {
       "extractionState": "manual",
       "localizations": {
@@ -1935,6 +2003,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "Calidez del papel"
+          }
+        }
+      }
+    },
+    "Cambiando el tamaño del pliego…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Changing the sheet size…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cambiando el tamaño del pliego…"
+          }
+        }
+      }
+    },
+    "Cambiando la selección…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Changing the selection…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cambiando la selección…"
           }
         }
       }
@@ -3571,6 +3673,23 @@
         }
       }
     },
+    "Desbloquéala para cambiar su pintura.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unlock it to change its paint."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desbloquéala para cambiar su pintura."
+          }
+        }
+      }
+    },
     "Descartar": {
       "extractionState": "manual",
       "localizations": {
@@ -4166,6 +4285,23 @@
         }
       }
     },
+    "Duplicar": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Duplicate"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Duplicar"
+          }
+        }
+      }
+    },
     "Duplicar capa": {
       "extractionState": "manual",
       "localizations": {
@@ -4438,6 +4574,23 @@
         }
       }
     },
+    "El máximo es de 8192 px por lado y 16,7 megapíxeles.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The maximum is 8192 px per side and 16.7 megapixels."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El máximo es de 8192 px por lado y 16,7 megapíxeles."
+          }
+        }
+      }
+    },
     "El pigmento fluye mientras el papel está húmedo. Pulsa D para secar la capa al instante.": {
       "extractionState": "manual",
       "localizations": {
@@ -4451,6 +4604,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "El pigmento fluye mientras el papel está húmedo. Pulsa D para secar la capa al instante."
+          }
+        }
+      }
+    },
+    "El pliego no puede crecer más": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The sheet cannot grow any further"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El pliego no puede crecer más"
           }
         }
       }
@@ -4859,6 +5029,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Error perceptual CIE76 entre el objetivo muestreado y la mezcla física conseguida"
+          }
+        }
+      }
+    },
+    "Escalar la selección": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scale the selection"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escalar la selección"
           }
         }
       }
@@ -5798,6 +5985,23 @@
         }
       }
     },
+    "Forma de la selección": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selection shape"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Forma de la selección"
+          }
+        }
+      }
+    },
     "Formato %@, soporte %@, útil %@, pigmento %@, capa %@, estado %@, zoom %lld%%": {
       "extractionState": "manual",
       "localizations": {
@@ -6083,6 +6287,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Gestos bimanuales, porcelana de mezcla y control fluido del soporte."
+          }
+        }
+      }
+    },
+    "Girar la selección": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rotate the selection"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Girar la selección"
           }
         }
       }
@@ -7209,6 +7430,23 @@
         }
       }
     },
+    "Imagen en una capa nueva": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Image on a new layer"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Imagen en una capa nueva"
+          }
+        }
+      }
+    },
     "Imagen exportada": {
       "extractionState": "manual",
       "localizations": {
@@ -7222,6 +7460,108 @@
           "stringUnit": {
             "state": "translated",
             "value": "Imagen exportada"
+          }
+        }
+      }
+    },
+    "Imagen pegada": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pasted image"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Imagen pegada"
+          }
+        }
+      }
+    },
+    "Importando imagen…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importing image…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importando imagen…"
+          }
+        }
+      }
+    },
+    "Importar": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importar"
+          }
+        }
+      }
+    },
+    "Importar imagen": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import image"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importar imagen"
+          }
+        }
+      }
+    },
+    "Importar imagen a una capa nueva": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import an image to a new layer"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importar imagen a una capa nueva"
+          }
+        }
+      }
+    },
+    "Importar imagen…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import Image…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importar imagen…"
           }
         }
       }
@@ -7430,6 +7770,23 @@
         }
       }
     },
+    "La capa está bloqueada": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The layer is locked"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La capa está bloqueada"
+          }
+        }
+      }
+    },
     "La configuración del estudio se ha conservado": {
       "extractionState": "manual",
       "localizations": {
@@ -7460,6 +7817,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "La exportación de time-lapse requiere la ruta asíncrona."
+          }
+        }
+      }
+    },
+    "La selección actúa solo sobre la capa activa.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selections only affect the active layer."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La selección actúa solo sobre la capa activa."
           }
         }
       }
@@ -7528,6 +7902,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Lavado fluido · alternar Mopa y Redondo"
+          }
+        }
+      }
+    },
+    "Lazo": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lasso"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lazo"
           }
         }
       }
@@ -7766,6 +8157,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Listo"
+          }
+        }
+      }
+    },
+    "Los límites se ajustan a pasos de 64 px. Este cambio no se puede deshacer y vacía el historial.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Edges snap to 64 px steps. This change cannot be undone and clears the history."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los límites se ajustan a pasos de 64 px. Este cambio no se puede deshacer y vacía el historial."
           }
         }
       }
@@ -9181,6 +9589,40 @@
         }
       }
     },
+    "No hay ninguna imagen copiada": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No image has been copied"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No hay ninguna imagen copiada"
+          }
+        }
+      }
+    },
+    "No hay pintura en la selección": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "There is no paint in the selection"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No hay pintura en la selección"
+          }
+        }
+      }
+    },
     "No hay una superficie Metal activa disponible para recrear el motor gráfico.": {
       "extractionState": "manual",
       "localizations": {
@@ -9228,6 +9670,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "No se pudo abrir «%@»"
+          }
+        }
+      }
+    },
+    "No se pudo cambiar el tamaño del pliego": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The sheet size could not be changed"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo cambiar el tamaño del pliego"
+          }
+        }
+      }
+    },
+    "No se pudo cambiar la selección": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The selection could not be changed"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo cambiar la selección"
           }
         }
       }
@@ -9300,6 +9776,23 @@
         }
       }
     },
+    "No se pudo importar la imagen": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The image could not be imported"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo importar la imagen"
+          }
+        }
+      }
+    },
     "No se pudo leer el fotograma %@.": {
       "extractionState": "manual",
       "localizations": {
@@ -9313,6 +9806,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "No se pudo leer el fotograma %@."
+          }
+        }
+      }
+    },
+    "No se pudo leer la imagen": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The image could not be read"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo leer la imagen"
           }
         }
       }
@@ -10116,6 +10626,23 @@
         }
       }
     },
+    "Pegar imagen en una capa": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paste Image as Layer"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pegar imagen en una capa"
+          }
+        }
+      }
+    },
     "Pelo de ardilla · gran carga para cielos y lavados": {
       "extractionState": "manual",
       "localizations": {
@@ -10554,6 +11081,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Plegar paleta — %@"
+          }
+        }
+      }
+    },
+    "Pliego de %lld × %lld px": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sheet of %lld × %lld px"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pliego de %lld × %lld px"
           }
         }
       }
@@ -11221,6 +11765,57 @@
         }
       }
     },
+    "Recortar": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Crop"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recortar"
+          }
+        }
+      }
+    },
+    "Recortar el pliego": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Crop the sheet"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recortar el pliego"
+          }
+        }
+      }
+    },
+    "Recortar el pliego…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Crop sheet…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recortar el pliego…"
+          }
+        }
+      }
+    },
     "Recrea el motor gráfico para continuar pintando sin perder el documento ni la configuración del estudio.": {
       "extractionState": "manual",
       "localizations": {
@@ -11251,6 +11846,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Recrear motor gráfico"
+          }
+        }
+      }
+    },
+    "Rectángulo": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rectangle"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rectángulo"
           }
         }
       }
@@ -12526,6 +13138,91 @@
           "stringUnit": {
             "state": "translated",
             "value": "Seleccionar pigmento"
+          }
+        }
+      }
+    },
+    "Seleccionar todo el pliego": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select Whole Sheet"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Seleccionar todo el pliego"
+          }
+        }
+      }
+    },
+    "Seleccionar y transformar pintura": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select and transform paint"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Seleccionar y transformar pintura"
+          }
+        }
+      }
+    },
+    "Selección": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selection"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selección"
+          }
+        }
+      }
+    },
+    "Selección con lazo": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lasso Selection"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selección con lazo"
+          }
+        }
+      }
+    },
+    "Selección rectangular": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rectangular Selection"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selección rectangular"
           }
         }
       }
@@ -14026,6 +14723,23 @@
         }
       }
     },
+    "Voltear": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Flip"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Voltear"
+          }
+        }
+      }
+    },
     "Volteo espejo horizontal": {
       "extractionState": "manual",
       "localizations": {
@@ -14298,6 +15012,23 @@
         }
       }
     },
+    "¿Ampliar el pliego a %lld × %lld px?": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Extend the sheet to %lld × %lld px?"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "¿Ampliar el pliego a %lld × %lld px?"
+          }
+        }
+      }
+    },
     "¿Cambiar el formato del pliego?": {
       "extractionState": "manual",
       "localizations": {
@@ -14349,6 +15080,23 @@
         }
       }
     },
+    "¿Recortar el pliego a %lld × %lld px?": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Crop the sheet to %lld × %lld px?"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "¿Recortar el pliego a %lld × %lld px?"
+          }
+        }
+      }
+    },
     "Ámbar rosado luminoso": {
       "extractionState": "manual",
       "localizations": {
@@ -14362,6 +15110,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Ámbar rosado luminoso"
+          }
+        }
+      }
+    },
+    "Área de selección": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selection area"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Área de selección"
           }
         }
       }

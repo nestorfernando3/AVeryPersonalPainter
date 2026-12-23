@@ -76,6 +76,8 @@ public enum StudioShortcutID: String, CaseIterable, Hashable, Sendable {
     case saveDocumentAs
     case exportImage
     case printArtwork
+    case importImage
+    case selectRegion
     case closeWindow
     case preferences
     case shortcutsGuide
@@ -496,6 +498,22 @@ public enum ShortcutsCatalog {
                 menuTitle: StudioL10n.string("Imprimir…"),
                 guideLabel: StudioL10n.string("Imprimir a tamaño real"),
                 menuBinding: MenuKeyBinding(key: "p", modifiers: [.command])
+            ),
+            StudioShortcutEntry(
+                id: .importImage,
+                category: .layersAndFile,
+                displayKeys: "⇧⌘I",
+                menuTitle: StudioL10n.string("Importar imagen…"),
+                guideLabel: StudioL10n.string("Importar imagen a una capa nueva"),
+                menuBinding: MenuKeyBinding(key: "i", modifiers: [.command, .shift])
+            ),
+            StudioShortcutEntry(
+                id: .selectRegion,
+                category: .layersAndFile,
+                displayKeys: "⇧⌘M",
+                menuTitle: StudioL10n.string("Selección rectangular"),
+                guideLabel: StudioL10n.string("Seleccionar y transformar pintura"),
+                menuBinding: MenuKeyBinding(key: "m", modifiers: [.command, .shift])
             ),
             StudioShortcutEntry(
                 id: .closeWindow,

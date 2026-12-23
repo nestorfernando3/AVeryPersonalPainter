@@ -77,6 +77,7 @@ struct StudioView: View {
                 }
 
                 DrawingAidsOverlay(model: model)
+                SelectionOverlay(model: model)
 
                 if !model.isFocusMode {
                     VStack(spacing: 0) {
