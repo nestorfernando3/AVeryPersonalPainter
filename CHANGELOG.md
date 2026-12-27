@@ -6,6 +6,12 @@ Todos los cambios relevantes de **AVeryPersonalPainter** se documentan en este a
 
 ## [Unreleased]
 
+### Sistema de diseño Apple HIG · Liquid Glass, overlays y legibilidad (2026-12-26)
+- **Especificación oficial de tokens (`DESIGN.md`):** fuente única de verdad alineada con **Apple Human Interface Guidelines + macOS Liquid Glass** (tipografía con suelo `10 pt`, Display P3 + WCAG 2.1 AA, márgenes seguros, arquitectura de 4 zonas, radios continuos concéntricos, biseles Fresnel/sombras/resortes, áreas de impacto y umbrales de ventana `1020×680` / `<780` / `<800 pt`).
+- **Overlays de selección y perspectiva en Liquid Glass (`SelectionOverlay.swift`, `DrawingAidsOverlay.swift`, `StudioView.swift`, `AtelierTopBarView.swift`):** cápsulas flotantes nativas `.liquidGlassCapsule` alineadas a `14 pt` del borde inferior (ocultando automáticamente la cinta inferior mientras se editan selección o puntos de fuga), control segmentado con lente viajera (`Rectángulo`/`Lazo`), botón prominente `.liquidGlassNativeButton(prominent: true)`, reenvío de gestos de lienzo bajo overlays (`forwardsCanvasGestures`), accesos rápidos de importación/impresión/selección en la barra superior y tiradores continuos con tokens Display P3.
+- **Estabilidad al editar perspectiva (`DrawingAidsOverlay.swift`):** corregido el cierre inesperado (`Index out of range`) en `DrawingAids.canvasPosition` al reducir o desactivar puntos de fuga iterando una instantánea segura de puntos.
+- **Suelo tipográfico `10 pt` y coherencia C.I. (`AquaKidneyPaletteView.swift`, `PhysicalPaletteView.swift`, `GravityLevelView.swift`):** eliminados los textos legibles `< 10 pt` en favor de tokens de `LiquidGlassTokens.Typography`, reforzado el contraste en insignias y pistas secundarias, y corregido el truncamiento de `Viridian` en la paleta riñón mostrando su código C.I. **`PG18`** sin recortes.
+
 ### Selección, imágenes, simetría, guías, impresión y PSD (2026-12-22)
 - **Selección y transformación (`region.rs`, `RegionSelection.swift`, `SelectionOverlay.swift`):** rectángulo o lazo (`⇧⌘M`) para mover, escalar, girar, voltear, duplicar o borrar la pintura de la capa activa. Trabaja sobre la película óptica, el pigmento rehumectable, el grafito y la reserva, no sobre colores de pantalla. Mover por píxeles enteros no pierde nada. Varios ajustes seguidos cuentan como un solo paso de deshacer. La pintura húmeda se seca antes de cortarla.
 - **Importar o pegar imágenes (`⇧⌘I`):** la imagen entra en una capa nueva como película espectral opaca, así que reacciona a las veladuras que se pinten encima.

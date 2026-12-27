@@ -177,6 +177,7 @@ xattr -dr com.apple.quarantine /Applications/AVeryPersonalPainter.app
 
 - **Licencia:** [Apache License 2.0](./LICENSE) — consulta las atribuciones y procedencia de calibración espectral en [NOTICE](./NOTICE) y la política de dependencias en [ADR-0002](./docs/adr/0002-apache-2-license-and-permissive-oss-policy.md).
 - **Arquitectura:** [`docs/architecture.md`](./docs/architecture.md)
+- **Sistema de diseño (Apple HIG · Liquid Glass):** [`DESIGN.md`](./DESIGN.md)
 - **Rendimiento y benchmarks reproducibles:** [`docs/perf.md`](./docs/perf.md)
 - **Fuzzing de parsers no confiables:** [`fuzz/README.md`](./fuzz/README.md)
 - **Seguridad y reporte de vulnerabilidades:** [`SECURITY.md`](./SECURITY.md)
