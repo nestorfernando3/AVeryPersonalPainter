@@ -7685,6 +7685,23 @@
         }
       }
     },
+    "Importar imagen… (⇧⌘I)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import Image… (⇧⌘I)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importar imagen… (⇧⌘I)"
+          }
+        }
+      }
+    },
     "Imprimir a tamaño real": {
       "extractionState": "manual",
       "localizations": {
@@ -7715,6 +7732,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Imprimir…"
+          }
+        }
+      }
+    },
+    "Imprimir… (⌘P)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Print… (⌘P)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Imprimir… (⌘P)"
           }
         }
       }
@@ -13393,6 +13427,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Selección rectangular"
+          }
+        }
+      }
+    },
+    "Selección rectangular (⇧⌘M)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rectangular Selection (⇧⌘M)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selección rectangular (⇧⌘M)"
           }
         }
       }

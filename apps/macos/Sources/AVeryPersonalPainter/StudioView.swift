@@ -39,11 +39,21 @@ struct StudioView: View {
         sidebarOnRight ? .trailing : .leading
     }
 
+    /// A tool is drawing its own handles and actions over the sheet.
+    private var isPlacingOverSheet: Bool {
+        model.regionSelection.isActive || model.drawingAids.isEditingPerspective
+    }
+
+    /// The strip makes room for the actions of the selection and perspective tools.
+    private var showsBottomRibbon: Bool {
+        model.chrome.showBottomRibbon && !isPlacingOverSheet
+    }
+
     private var computedSafeInsets: ViewportSafeInsetsModel {
         if model.isFocusMode {
             return .zero
         }
-        let bottom: Double = model.chrome.showBottomRibbon ? 86 : 20
+        let bottom: Double = showsBottomRibbon || isPlacingOverSheet ? 86 : 20
         if sidebarOnRight {
             return ViewportSafeInsetsModel(top: 76, left: 84, bottom: bottom, right: 286)
         } else {
@@ -95,7 +105,7 @@ struct StudioView: View {
                     .ignoresSafeArea(.container, edges: .top)
                     .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
 
-                    if model.chrome.showBottomRibbon {
+                    if showsBottomRibbon {
                         VStack(spacing: 0) {
                             Spacer(minLength: 0)
                             HStack(spacing: 0) {

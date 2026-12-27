@@ -452,8 +452,10 @@
 "Importar imagen" = "Import image";
 "Importar imagen a una capa nueva" = "Import an image to a new layer";
 "Importar imagen…" = "Import Image…";
+"Importar imagen… (⇧⌘I)" = "Import Image… (⇧⌘I)";
 "Imprimir a tamaño real" = "Print at actual size";
 "Imprimir…" = "Print…";
+"Imprimir… (⌘P)" = "Print… (⌘P)";
 "Inclina el pliego" = "Tilt the sheet";
 "Inclinación del lienzo" = "Canvas Tilt";
 "Incompatibilidad de ABI entre la app y el motor nativo: se esperaba la versión %lld, pero se encontró la versión %lld." = "ABI mismatch between the app and native engine: expected version %lld, found version %lld.";
@@ -788,6 +790,7 @@
 "Selección" = "Selection";
 "Selección con lazo" = "Lasso Selection";
 "Selección rectangular" = "Rectangular Selection";
+"Selección rectangular (⇧⌘M)" = "Rectangular Selection (⇧⌘M)";
 "Semiopaco" = "Semi-Opaque";
 "Si cierras sin guardar, perderás los cambios realizados desde el último guardado." = "If you close without saving, you will lose changes made since the last save.";
 "Si continúas sin guardar, perderás los cambios realizados desde el último guardado." = "If you continue without saving, you will lose changes made since the last save.";

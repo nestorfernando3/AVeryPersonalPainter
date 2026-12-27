@@ -283,16 +283,16 @@ struct PhysicalPaletteView: View {
 
                 VStack(spacing: 1) {
                     Text(pigment.shortDisplayName)
-                        .font(.system(size: 10, weight: isSelected ? .semibold : .medium))
+                        .font(isSelected ? LiquidGlassTokens.Typography.captionSemibold : LiquidGlassTokens.Typography.captionMedium)
                         .foregroundStyle(isSelected ? .primary : .secondary)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.72)
+                        .minimumScaleFactor(0.75)
 
                     Text(pigment.code)
-                        .font(.system(size: 9, weight: .medium, design: .monospaced))
-                        .foregroundStyle(isSelected ? accentForeground : .secondary.opacity(0.85))
+                        .font(LiquidGlassTokens.Typography.monoMicro)
+                        .foregroundStyle(isSelected ? accentForeground : .secondary)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.70)
+                        .minimumScaleFactor(0.75)
                 }
             }
             .saturation(isDimmedByHarmony ? 0.45 : 1.0)
@@ -332,11 +332,12 @@ struct PhysicalPaletteView: View {
 
     private func traitMicroBadge(_ letter: String) -> some View {
         Text(letter)
-            .font(.system(size: 9, weight: .bold, design: .rounded))
+            .font(LiquidGlassTokens.Typography.roundedChip)
+            .minimumScaleFactor(0.85)
             .foregroundStyle(.white)
-            .padding(.horizontal, 2.8)
-            .padding(.vertical, 0.8)
-            .background(Color.black.opacity(0.48), in: RoundedRectangle(cornerRadius: 3, style: .continuous))
+            .padding(.horizontal, 3.5)
+            .padding(.vertical, 1)
+            .background(Color.black.opacity(0.62), in: RoundedRectangle(cornerRadius: 3.5, style: .continuous))
     }
 
     // MARK: - Mixing Column (356 pt): Mesa de Mezcla de Porcelana
@@ -732,7 +733,7 @@ fileprivate struct SavedMixtureMiniWellView: View {
             )
             .overlay(
                 Image(systemName: "plus")
-                    .font(.system(size: 9, weight: .semibold))
+                    .font(LiquidGlassTokens.Typography.iconMicro)
                     .foregroundStyle(plusColor)
             )
     }

@@ -230,6 +230,12 @@ fileprivate struct AtelierDocumentMenuItems: View {
         Button(StudioL10n.string("Exportar imagen… (⇧⌘E)")) {
             model.isExportImageSheetOpen = true
         }
+        Button(StudioL10n.string("Importar imagen… (⇧⌘I)")) {
+            StudioFilePanels.importImage(model: model)
+        }
+        Button(StudioL10n.string("Imprimir… (⌘P)")) {
+            ArtworkPrinting.print(model: model)
+        }
     }
 }
 
@@ -348,6 +354,15 @@ fileprivate struct AtelierLienzoMenuItem: View {
                 model.redo()
             }
             .disabled(!model.canRedo)
+
+            Divider()
+
+            Button(StudioL10n.string("Selección rectangular (⇧⌘M)")) {
+                model.beginSelection(.rectangle)
+            }
+            Button(StudioL10n.string("Selección con lazo")) {
+                model.beginSelection(.lasso)
+            }
 
             Divider()
 

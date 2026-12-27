@@ -452,8 +452,10 @@
 "Importar imagen" = "Importar imagen";
 "Importar imagen a una capa nueva" = "Importar imagen a una capa nueva";
 "Importar imagen…" = "Importar imagen…";
+"Importar imagen… (⇧⌘I)" = "Importar imagen… (⇧⌘I)";
 "Imprimir a tamaño real" = "Imprimir a tamaño real";
 "Imprimir…" = "Imprimir…";
+"Imprimir… (⌘P)" = "Imprimir… (⌘P)";
 "Inclina el pliego" = "Inclina el pliego";
 "Inclinación del lienzo" = "Inclinación del lienzo";
 "Incompatibilidad de ABI entre la app y el motor nativo: se esperaba la versión %lld, pero se encontró la versión %lld." = "Incompatibilidad de ABI entre la app y el motor nativo: se esperaba la versión %lld, pero se encontró la versión %lld.";
@@ -788,6 +790,7 @@
 "Selección" = "Selección";
 "Selección con lazo" = "Selección con lazo";
 "Selección rectangular" = "Selección rectangular";
+"Selección rectangular (⇧⌘M)" = "Selección rectangular (⇧⌘M)";
 "Semiopaco" = "Semiopaco";
 "Si cierras sin guardar, perderás los cambios realizados desde el último guardado." = "Si cierras sin guardar, perderás los cambios realizados desde el último guardado.";
 "Si continúas sin guardar, perderás los cambios realizados desde el último guardado." = "Si continúas sin guardar, perderás los cambios realizados desde el último guardado.";
