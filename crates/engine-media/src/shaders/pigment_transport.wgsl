@@ -254,9 +254,9 @@ fn pigment_face_flux(
     let film_link = min(film_p, film_q);
     let h_mid = 0.5 * (h_p + h_q);
 
-    let v_edge = 0.74 * step_scale * sim.edge_darkening_strength * (ff_q.w - ff_p.w);
+    let v_edge = EDGE_PUSH * step_scale * sim.edge_darkening_strength * (ff_q.w - ff_p.w);
     let backrun_tooth = 1.38 - 0.78 * h_mid;
-    let v_backrun = 1.15 * step_scale * sim.backrun_strength * (ff_p.x - ff_q.x) * film_link * backrun_tooth;
+    let v_backrun = BACKRUN_PUSH * step_scale * sim.backrun_strength * (ff_p.x - ff_q.x) * film_link * backrun_tooth * backrun_gate(ff_p.x, ff_q.x);
     var v_grav = 0.0;
     if (grav_mag > 0.0001) {
         let valley_mid = clamp(1.0 - h_mid, 0.0, 1.0);
@@ -265,9 +265,10 @@ fn pigment_face_flux(
         let v_slope = (h_p - h_q) * (0.28 * grav_mag * film_link * step_scale);
         v_grav = v_slope + v_grav_out - v_grav_in;
     }
-    let v_base = (v_face + v_edge + v_backrun + v_grav) * wet_link;
+    let carry = mix(PIGMENT_CARRY, 1.0, smoothstep(0.02, 0.15, grav_mag));
+    let v_base = (carry * v_face + v_edge + v_backrun + v_grav) * wet_link * contact_line_mobility(ff_p.z, ff_q.z, grav_mag);
 
-    let valley_slope = (h_p - h_q) * (0.34 * sim.granulation_strength * film_link * wet_link * step_scale);
+    let valley_slope = (h_p - h_q) * (GRAN_DRIFT * sim.granulation_strength * film_link * wet_link * step_scale);
     let is_tilted = grav_mag > 0.10;
     let is_diag_tilt = abs(sim.gravity.x) > 0.15 && abs(sim.gravity.y) > 0.15;
     let base_cap_60 = select(0.185, select(0.13, 0.12, is_diag_tilt), is_tilted);
@@ -287,7 +288,7 @@ fn pigment_face_flux(
     let deep_wet = min(smoothstep(0.20, 0.52, ff_p.x), smoothstep(0.20, 0.52, ff_q.x));
     let diff_base = mix(0.105, 0.135, deep_wet) * step_scale;
     let diff_cap = min(0.135 * step_scale, 0.135);
-    let d_coeff = clamp(diff_rates * (diff_base * film_link * wet_link), vec4<f32>(0.0), vec4<f32>(diff_cap));
+    let d_coeff = clamp(diff_rates * (diff_base * film_link * wet_link * mix(CONTACT_LINE_BLEED, 1.0, contact_line_mobility(ff_p.z, ff_q.z, grav_mag))), vec4<f32>(0.0), vec4<f32>(diff_cap));
     let diff = d_coeff * (c_p - c_q);
 
     return clamp(adv + diff, -cap_in * c_q, cap_out * c_p);
@@ -547,8 +548,7 @@ fn pigment_transport_step(
             let cap_w = ff_c.y;
             let evap_e = ff_c.w;
 
-            let valley = pow(clamp(1.0 - h_c, 0.0, 1.0), 1.40);
-            let gran_bias = mix(vec4<f32>(1.0), vec4<f32>(0.14 + 2.45 * valley), clamp(gran_vec * sim.granulation_strength, vec4<f32>(0.0), vec4<f32>(1.0)));
+            let gran_bias = mix(vec4<f32>(1.0), vec4<f32>(granulation_settle_bias(h_c, vec2<f32>(f32(px), f32(py)))), clamp(gran_vec * sim.granulation_strength, vec4<f32>(0.0), vec4<f32>(1.0)));
 
             let flow_keep_suspended = 1.0 - 0.80 * clamp(grav_mag, 0.0, 1.0) * smoothstep(0.05, 0.22, free_w);
 

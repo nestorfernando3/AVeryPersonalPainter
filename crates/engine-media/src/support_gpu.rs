@@ -81,20 +81,22 @@ impl SupportGpuResources {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: height_format,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
 
-        let height_f16_owned: Vec<u16>;
+        let height_f16_buf: Vec<u16>;
         let height_bytes: &[u8] = if use_r16_unorm {
             bytemuck::cast_slice(heights)
         } else {
-            height_f16_owned = heights
+            height_f16_buf = heights
                 .iter()
                 .map(|&v| f16::from_f32(v as f32 / 65535.0).to_bits())
                 .collect();
-            bytemuck::cast_slice(&height_f16_owned)
+            bytemuck::cast_slice(&height_f16_buf)
         };
 
         queue.write_texture(
@@ -128,7 +130,9 @@ impl SupportGpuResources {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rg8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
@@ -168,7 +172,9 @@ impl SupportGpuResources {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
@@ -251,6 +257,72 @@ impl SupportGpuResources {
             height_bias,
             height_gain,
             vram_bytes,
+        }
+    }
+
+    /// Clone this support resource for an isolated replay engine sharing the same `wgpu::Device`:
+    /// reuses the immutable 4 MiB `height_texture` & `aux_texture` directly (zero CPU synthesis or
+    /// upload!) while giving the clone its own 48-byte `uniform_buffer` and 256 KiB `macro_noise`
+    /// texture so paper warmth/seed undo steps on the clone never mutate the live engine.
+    pub fn clone_for_isolated_replay(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> Self {
+        let desc = self.descriptor();
+        let macro_noise_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("support_macro_noise_256_replay"),
+            size: wgpu::Extent3d {
+                width: MACRO_NOISE_TEXTURE_SIZE,
+                height: MACRO_NOISE_TEXTURE_SIZE,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let macro_noise_view =
+            macro_noise_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        encoder.copy_texture_to_texture(
+            self.macro_noise_texture.as_image_copy(),
+            macro_noise_texture.as_image_copy(),
+            wgpu::Extent3d {
+                width: MACRO_NOISE_TEXTURE_SIZE,
+                height: MACRO_NOISE_TEXTURE_SIZE,
+                depth_or_array_layers: 1,
+            },
+        );
+        let uniform = Self::build_uniform(&desc, self.height_bias, self.height_gain);
+        let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("support_gpu_uniform_replay"),
+            size: std::mem::size_of::<SupportGpuUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(&uniform_buffer, 0, bytemuck::bytes_of(&uniform));
+        let seed_u32 = self.baked_macro_seed.load(Ordering::Relaxed);
+        Self {
+            height_texture: self.height_texture.clone(),
+            height_view: self.height_view.clone(),
+            aux_texture: self.aux_texture.clone(),
+            aux_view: self.aux_view.clone(),
+            macro_noise_texture,
+            macro_noise_view,
+            sampler: self.sampler.clone(),
+            uniform_buffer,
+            descriptor: std::sync::RwLock::new(desc),
+            fiber_aniso_ba: self.fiber_aniso_ba.clone(),
+            baked_macro_seed: AtomicU32::new(seed_u32),
+            height_bias: self.height_bias,
+            height_gain: self.height_gain,
+            vram_bytes: self.vram_bytes,
         }
     }
 
@@ -455,70 +527,175 @@ fn compute_fiber_anisotropy_map(w: u32, h: u32, heights: &[u16], seed: u32) -> V
     let mut jxx = vec![0.0f32; total];
     let mut jxy = vec![0.0f32; total];
     let mut jyy = vec![0.0f32; total];
-    let mut counts = vec![0u32; total];
 
     let wi = w as usize;
     let hi = h as usize;
+    let threads = std::thread::available_parallelism()
+        .map(|t| t.get())
+        .unwrap_or(4)
+        .clamp(1, 8)
+        .min(n);
+
     if wi >= 2 && hi >= 2 && heights.len() == wi * hi {
-        let inv_65535 = 1.0 / 65535.0;
-        for y in 0..hi {
-            let ym = if y == 0 { hi - 1 } else { y - 1 };
-            let yp = if y + 1 == hi { 0 } else { y + 1 };
-            let by = (y * n) / hi;
-            let row = y * wi;
-            let row_m = ym * wi;
-            let row_p = yp * wi;
-            for x in 0..wi {
-                let xm = if x == 0 { wi - 1 } else { x - 1 };
-                let xp = if x + 1 == wi { 0 } else { x + 1 };
-                let gx = (heights[row + xp] as f32 - heights[row + xm] as f32) * (0.5 * inv_65535);
-                let gy =
-                    (heights[row_p + x] as f32 - heights[row_m + x] as f32) * (0.5 * inv_65535);
-                let bx = (x * n) / wi;
-                let dst = by * n + bx;
-                jxx[dst] += gx * gx;
-                jxy[dst] += gx * gy;
-                jyy[dst] += gy * gy;
-                counts[dst] += 1;
+        let inv_65535 = 0.5 / 65535.0;
+        let exact_div = wi.is_multiple_of(n) && hi.is_multiple_of(n);
+        if exact_div {
+            let sx = wi / n;
+            let sy = hi / n;
+            let inv_cnt = 1.0 / (sx * sy) as f32;
+            let chunk_rows = n.div_ceil(threads);
+            let chunk_elems = chunk_rows * n;
+            std::thread::scope(|scope| {
+                for (ci, ((cxx, cxy), cyy)) in jxx
+                    .chunks_mut(chunk_elems)
+                    .zip(jxy.chunks_mut(chunk_elems))
+                    .zip(jyy.chunks_mut(chunk_elems))
+                    .enumerate()
+                {
+                    let by_start = ci * chunk_rows;
+                    let rows_here = cxx.len() / n;
+                    scope.spawn(move || {
+                        for lby in 0..rows_here {
+                            let by = by_start + lby;
+                            let out_off = lby * n;
+                            let y0 = by * sy;
+                            for y in y0..y0 + sy {
+                                let ym = if y == 0 { hi - 1 } else { y - 1 };
+                                let yp = if y + 1 == hi { 0 } else { y + 1 };
+                                let row = y * wi;
+                                let row_m = ym * wi;
+                                let row_p = yp * wi;
+                                for bx in 0..n {
+                                    let x0 = bx * sx;
+                                    let mut acc_xx = 0.0f32;
+                                    let mut acc_xy = 0.0f32;
+                                    let mut acc_yy = 0.0f32;
+                                    for x in x0..x0 + sx {
+                                        let xm = if x == 0 { wi - 1 } else { x - 1 };
+                                        let xp = if x + 1 == wi { 0 } else { x + 1 };
+                                        let gx = (heights[row + xp] as f32
+                                            - heights[row + xm] as f32)
+                                            * inv_65535;
+                                        let gy = (heights[row_p + x] as f32
+                                            - heights[row_m + x] as f32)
+                                            * inv_65535;
+                                        acc_xx += gx * gx;
+                                        acc_xy += gx * gy;
+                                        acc_yy += gy * gy;
+                                    }
+                                    cxx[out_off + bx] += acc_xx;
+                                    cxy[out_off + bx] += acc_xy;
+                                    cyy[out_off + bx] += acc_yy;
+                                }
+                            }
+                            for bx in 0..n {
+                                cxx[out_off + bx] *= inv_cnt;
+                                cxy[out_off + bx] *= inv_cnt;
+                                cyy[out_off + bx] *= inv_cnt;
+                            }
+                        }
+                    });
+                }
+            });
+        } else {
+            let mut counts = vec![0u32; total];
+            for y in 0..hi {
+                let ym = if y == 0 { hi - 1 } else { y - 1 };
+                let yp = if y + 1 == hi { 0 } else { y + 1 };
+                let by = (y * n) / hi;
+                let row = y * wi;
+                let row_m = ym * wi;
+                let row_p = yp * wi;
+                for x in 0..wi {
+                    let xm = if x == 0 { wi - 1 } else { x - 1 };
+                    let xp = if x + 1 == wi { 0 } else { x + 1 };
+                    let gx = (heights[row + xp] as f32 - heights[row + xm] as f32) * inv_65535;
+                    let gy = (heights[row_p + x] as f32 - heights[row_m + x] as f32) * inv_65535;
+                    let bx = (x * n) / wi;
+                    let dst = by * n + bx;
+                    jxx[dst] += gx * gx;
+                    jxy[dst] += gx * gy;
+                    jyy[dst] += gy * gy;
+                    counts[dst] += 1;
+                }
+            }
+            for i in 0..total {
+                if counts[i] > 0 {
+                    let inv = 1.0 / counts[i] as f32;
+                    jxx[i] *= inv;
+                    jxy[i] *= inv;
+                    jyy[i] *= inv;
+                }
             }
         }
-        for i in 0..total {
-            if counts[i] > 0 {
-                let inv = 1.0 / counts[i] as f32;
-                jxx[i] *= inv;
-                jxy[i] *= inv;
-                jyy[i] *= inv;
-            }
-        }
-        // Two periodic 3x3 smoothing passes extract coherent cellulose fiber bundle orientation.
+
+        // Two periodic 3x3 smoothing passes (parallelized across rows, zero inner modulo).
         let mut txx = vec![0.0f32; total];
         let mut txy = vec![0.0f32; total];
         let mut tyy = vec![0.0f32; total];
+        let chunk_rows = n.div_ceil(threads);
+        let chunk_elems = chunk_rows * n;
         for _ in 0..2 {
-            for y in 0..n {
-                let ym = (y + n - 1) % n;
-                let yp = (y + 1) % n;
-                for x in 0..n {
-                    let xm = (x + n - 1) % n;
-                    let xp = (x + 1) % n;
-                    let mut sxx = 0.0f32;
-                    let mut sxy = 0.0f32;
-                    let mut syy = 0.0f32;
-                    for &ry in &[ym, y, yp] {
-                        let r = ry * n;
-                        for &rx in &[xm, x, xp] {
-                            let idx = r + rx;
-                            sxx += jxx[idx];
-                            sxy += jxy[idx];
-                            syy += jyy[idx];
+            let rxx: &[f32] = &jxx;
+            let rxy: &[f32] = &jxy;
+            let ryy: &[f32] = &jyy;
+            std::thread::scope(|scope| {
+                for (ci, ((oxx, oxy), oyy)) in txx
+                    .chunks_mut(chunk_elems)
+                    .zip(txy.chunks_mut(chunk_elems))
+                    .zip(tyy.chunks_mut(chunk_elems))
+                    .enumerate()
+                {
+                    let y_start = ci * chunk_rows;
+                    let rows_here = oxx.len() / n;
+                    scope.spawn(move || {
+                        let inv9 = 1.0 / 9.0;
+                        for ly in 0..rows_here {
+                            let y = y_start + ly;
+                            let ym = if y == 0 { n - 1 } else { y - 1 };
+                            let yp = if y + 1 == n { 0 } else { y + 1 };
+                            let rm = ym * n;
+                            let rc = y * n;
+                            let rp = yp * n;
+                            let dst_row = ly * n;
+                            for x in 0..n {
+                                let xm = if x == 0 { n - 1 } else { x - 1 };
+                                let xp = if x + 1 == n { 0 } else { x + 1 };
+                                oxx[dst_row + x] = (rxx[rm + xm]
+                                    + rxx[rm + x]
+                                    + rxx[rm + xp]
+                                    + rxx[rc + xm]
+                                    + rxx[rc + x]
+                                    + rxx[rc + xp]
+                                    + rxx[rp + xm]
+                                    + rxx[rp + x]
+                                    + rxx[rp + xp])
+                                    * inv9;
+                                oxy[dst_row + x] = (rxy[rm + xm]
+                                    + rxy[rm + x]
+                                    + rxy[rm + xp]
+                                    + rxy[rc + xm]
+                                    + rxy[rc + x]
+                                    + rxy[rc + xp]
+                                    + rxy[rp + xm]
+                                    + rxy[rp + x]
+                                    + rxy[rp + xp])
+                                    * inv9;
+                                oyy[dst_row + x] = (ryy[rm + xm]
+                                    + ryy[rm + x]
+                                    + ryy[rm + xp]
+                                    + ryy[rc + xm]
+                                    + ryy[rc + x]
+                                    + ryy[rc + xp]
+                                    + ryy[rp + xm]
+                                    + ryy[rp + x]
+                                    + ryy[rp + xp])
+                                    * inv9;
+                            }
                         }
-                    }
-                    let dst = y * n + x;
-                    txx[dst] = sxx * (1.0 / 9.0);
-                    txy[dst] = sxy * (1.0 / 9.0);
-                    tyy[dst] = syy * (1.0 / 9.0);
+                    });
                 }
-            }
+            });
             core::mem::swap(&mut jxx, &mut txx);
             core::mem::swap(&mut jxy, &mut txy);
             core::mem::swap(&mut jyy, &mut tyy);
@@ -527,46 +704,61 @@ fn compute_fiber_anisotropy_map(w: u32, h: u32, heights: &[u16], seed: u32) -> V
 
     let inv_n = 1.0 / n as f32;
     let mut out = vec![[128u8, 128u8]; total];
-    for y in 0..n {
-        let v = (y as f32 + 0.5) * inv_n;
-        for x in 0..n {
-            let u = (x as f32 + 0.5) * inv_n;
-            let idx = y * n + x;
-            // Fiber tangent runs perpendicular to height gradient: double-angle = (Jyy - Jxx, -2*Jxy).
-            let trace = jxx[idx] + jyy[idx];
-            let (st_c2, st_s2) = if trace > 1e-9 {
-                let d1 = jyy[idx] - jxx[idx];
-                let d2 = -2.0 * jxy[idx];
-                let mag = d1.hypot(d2);
-                let coh = (mag / trace).clamp(0.0, 1.0);
-                if mag > 1e-12 {
-                    (coh * (d1 / mag), coh * (d2 / mag))
-                } else {
-                    (0.0, 0.0)
+    let chunk_rows = n.div_ceil(threads);
+    let chunk_elems = chunk_rows * n;
+    let jxx_ref: &[f32] = &jxx;
+    let jxy_ref: &[f32] = &jxy;
+    let jyy_ref: &[f32] = &jyy;
+    std::thread::scope(|scope| {
+        for (ci, out_chunk) in out.chunks_mut(chunk_elems).enumerate() {
+            let y_start = ci * chunk_rows;
+            let rows_here = out_chunk.len() / n;
+            scope.spawn(move || {
+                for ly in 0..rows_here {
+                    let y = y_start + ly;
+                    let v = (y as f32 + 0.5) * inv_n;
+                    let row_global = y * n;
+                    let row_local = ly * n;
+                    for x in 0..n {
+                        let u = (x as f32 + 0.5) * inv_n;
+                        let idx = row_global + x;
+                        let trace = jxx_ref[idx] + jyy_ref[idx];
+                        let (st_c2, st_s2) = if trace > 1e-9 {
+                            let d1 = jyy_ref[idx] - jxx_ref[idx];
+                            let d2 = -2.0 * jxy_ref[idx];
+                            let mag = d1.hypot(d2);
+                            let coh = (mag / trace).clamp(0.0, 1.0);
+                            if mag > 1e-12 {
+                                (coh * (d1 / mag), coh * (d2 / mag))
+                            } else {
+                                (0.0, 0.0)
+                            }
+                        } else {
+                            (0.0, 0.0)
+                        };
+
+                        let grain_theta = periodic_value_noise_2d(u, v, 11, seed ^ 0x6A09_E667)
+                            * core::f32::consts::TAU;
+                        let (gs, gc) = (2.0 * grain_theta).sin_cos();
+                        let gr_c2 = gc * 0.45;
+                        let gr_s2 = gs * 0.45;
+
+                        let mut c2 = 0.72 * st_c2 + 0.28 * gr_c2;
+                        let mut s2 = 0.72 * st_s2 + 0.28 * gr_s2;
+                        let mag = c2.hypot(s2);
+                        if mag > 0.85 {
+                            let scale = 0.85 / mag;
+                            c2 *= scale;
+                            s2 *= scale;
+                        }
+                        let b_u8 = ((0.5 + 0.5 * c2).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                        let a_u8 = ((0.5 + 0.5 * s2).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                        out_chunk[row_local + x] = [b_u8, a_u8];
+                    }
                 }
-            } else {
-                (0.0, 0.0)
-            };
-
-            // Gentle periodic cellulose grain field ensures organic fiber direction everywhere.
-            let grain_theta =
-                periodic_value_noise_2d(u, v, 11, seed ^ 0x6A09_E667) * core::f32::consts::TAU;
-            let gr_c2 = (2.0 * grain_theta).cos() * 0.45;
-            let gr_s2 = (2.0 * grain_theta).sin() * 0.45;
-
-            let mut c2 = 0.72 * st_c2 + 0.28 * gr_c2;
-            let mut s2 = 0.72 * st_s2 + 0.28 * gr_s2;
-            let mag = c2.hypot(s2);
-            if mag > 0.85 {
-                let scale = 0.85 / mag;
-                c2 *= scale;
-                s2 *= scale;
-            }
-            let b_u8 = ((0.5 + 0.5 * c2).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-            let a_u8 = ((0.5 + 0.5 * s2).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-            out[idx] = [b_u8, a_u8];
+            });
         }
-    }
+    });
     out
 }
 
@@ -574,21 +766,39 @@ fn bake_macro_noise_rgba8(seed: u32, fiber_aniso_ba: &[[u8; 2]]) -> Vec<u8> {
     let n = MACRO_NOISE_TEXTURE_SIZE as usize;
     let inv_n = 1.0 / n as f32;
     let mut out = vec![0u8; n * n * 4];
-    for y in 0..n {
-        let v = (y as f32 + 0.5) * inv_n;
-        for x in 0..n {
-            let u = (x as f32 + 0.5) * inv_n;
-            let idx = y * n + x;
-            let macro_primary = periodic_low_freq_sheet_variation(u, v, seed);
-            let macro_tone = periodic_low_freq_sheet_variation(u, v, seed ^ 0x7712);
-            let [b_u8, a_u8] = fiber_aniso_ba[idx];
-            let base = idx * 4;
-            out[base] = (macro_primary * 255.0 + 0.5) as u8;
-            out[base + 1] = (macro_tone * 255.0 + 0.5) as u8;
-            out[base + 2] = b_u8;
-            out[base + 3] = a_u8;
+    let threads = std::thread::available_parallelism()
+        .map(|t| t.get())
+        .unwrap_or(4)
+        .clamp(1, 8)
+        .min(n);
+    let chunk_rows = n.div_ceil(threads);
+    let chunk_bytes = chunk_rows * n * 4;
+    std::thread::scope(|scope| {
+        for (ci, out_chunk) in out.chunks_mut(chunk_bytes).enumerate() {
+            let y_start = ci * chunk_rows;
+            let rows_here = out_chunk.len() / (n * 4);
+            scope.spawn(move || {
+                for ly in 0..rows_here {
+                    let y = y_start + ly;
+                    let v = (y as f32 + 0.5) * inv_n;
+                    let row_global = y * n;
+                    let row_out = ly * n * 4;
+                    for x in 0..n {
+                        let u = (x as f32 + 0.5) * inv_n;
+                        let idx = row_global + x;
+                        let macro_primary = periodic_low_freq_sheet_variation(u, v, seed);
+                        let macro_tone = periodic_low_freq_sheet_variation(u, v, seed ^ 0x7712);
+                        let [b_u8, a_u8] = fiber_aniso_ba[idx];
+                        let base = row_out + x * 4;
+                        out_chunk[base] = (macro_primary * 255.0 + 0.5) as u8;
+                        out_chunk[base + 1] = (macro_tone * 255.0 + 0.5) as u8;
+                        out_chunk[base + 2] = b_u8;
+                        out_chunk[base + 3] = a_u8;
+                    }
+                }
+            });
         }
-    }
+    });
     out
 }
 

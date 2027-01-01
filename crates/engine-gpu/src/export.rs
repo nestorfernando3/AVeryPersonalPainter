@@ -16,11 +16,11 @@ use half::f16;
 use jpeg_rusturbo::{ChromaSubsampling, JpegEncoder};
 
 use crate::document::{checked_rgba_len, write_atomic_with, write_bytes_atomic};
+use crate::fast_deflate::{adler32_combine, FastStripDeflater};
 use crate::EngineError;
 
 const JPEG_EXPORT_QUALITY: u8 = 95;
 pub(crate) const PNG_SIGNATURE: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
-const ADLER32_MOD: u64 = 65521;
 
 /// Exact CIE D65 Linear Display P3 -> Linear sRGB transformation matrix
 /// (`M_XYZ_to_sRGB * M_P3_to_XYZ`, rows sum to `1.000000000000`).
@@ -55,31 +55,37 @@ struct ParallelIdatStrip {
     raw_len: usize,
 }
 
-/// Exact RFC-1950 Adler-32 stream combination: `adler32(A || B)` from `(adler32(A), adler32(B), len(B))`.
-#[inline]
-fn adler32_combine(adler1: u32, adler2: u32, len2: usize) -> u32 {
-    let rem = (len2 as u64) % ADLER32_MOD;
-    let s1_1 = (adler1 & 0xFFFF) as u64;
-    let s2_1 = (adler1 >> 16) as u64;
-    let s1_2 = (adler2 & 0xFFFF) as u64;
-    let s2_2 = (adler2 >> 16) as u64;
-    let sum1 = (s1_1 + s1_2 + ADLER32_MOD - 1) % ADLER32_MOD;
-    let sum2 = ((rem * s1_1) % ADLER32_MOD + s2_1 + s2_2 + ADLER32_MOD - rem) % ADLER32_MOD;
-    ((sum2 << 16) | sum1) as u32
-}
-
-/// Apply PNG Filter Type 1 (`Sub`) into `out` (`out.len() == raw.len() + 1`).
+/// Apply PNG Filter Type 1 (`Sub`) into `out` (`out.len() == raw.len() + 1`),
+/// using 16-byte AArch64 NEON vector subtraction on the main body.
 #[inline]
 fn apply_png_sub_filter(raw: &[u8], out: &mut [u8], bpp: usize) {
     debug_assert_eq!(out.len(), raw.len() + 1);
     out[0] = 1; // PNG Filter::Sub
     let dst = &mut out[1..];
-    let head = bpp.min(raw.len());
+    let n = raw.len();
+    let head = bpp.min(n);
     dst[..head].copy_from_slice(&raw[..head]);
-    for ((d, &cur), &prev) in dst[head..]
+    let mut i = head;
+    #[cfg(target_arch = "aarch64")]
+    {
+        // SAFETY: NEON is mandatory on all AArch64 targets; loop bounds guarantee `[i..i+16]`
+        // and `[i-bpp..i-bpp+16]` are in-bounds inside `raw` and `dst`.
+        unsafe {
+            use core::arch::aarch64::{vld1q_u8, vst1q_u8, vsubq_u8};
+            let raw_ptr = raw.as_ptr();
+            let dst_ptr = dst.as_mut_ptr();
+            while i + 16 <= n {
+                let cur = vld1q_u8(raw_ptr.add(i));
+                let prev = vld1q_u8(raw_ptr.add(i - bpp));
+                vst1q_u8(dst_ptr.add(i), vsubq_u8(cur, prev));
+                i += 16;
+            }
+        }
+    }
+    for ((d, &cur), &prev) in dst[i..]
         .iter_mut()
-        .zip(&raw[head..])
-        .zip(&raw[..raw.len() - head])
+        .zip(&raw[i..])
+        .zip(&raw[i - head..n - head])
     {
         *d = cur.wrapping_sub(prev);
     }
@@ -245,12 +251,31 @@ fn encode_png_parallel_strips_with_count<F>(
 where
     F: Fn(usize, &mut [u8]) + Sync,
 {
+    encode_png_parallel_strips_sparse(width, height, bit_depth, strip_count, |_y| true, fill_row)
+}
+
+/// Parallel multi-strip RFC-1950/1951/2083 lossless RGBA PNG encoder backed by `FastStripDeflater`.
+/// Rows where `row_is_dirty(y)` returns `false` are emitted in O(1) as bulk `Filter::None` zero
+/// runs without touching any pixel buffer or calling `fill_row`.
+fn encode_png_parallel_strips_sparse<P, F>(
+    width: u32,
+    height: u32,
+    bit_depth: u8,
+    strip_count: usize,
+    row_is_dirty: P,
+    fill_row: F,
+) -> Result<Vec<ParallelIdatStrip>, EngineError>
+where
+    P: Fn(usize) -> bool + Sync,
+    F: Fn(usize, &mut [u8]) + Sync,
+{
     let bpp = if bit_depth == 16 { 8usize } else { 4usize };
     let row_bytes = (width as usize) * bpp;
     let filtered_row_len = row_bytes + 1;
     let hu = height as usize;
     let strip_count = strip_count.max(1).min(hu.max(1));
     let rows_per_strip = hu.div_ceil(strip_count);
+    let dirty_ref = &row_is_dirty;
     let fill_ref = &fill_row;
 
     let mut strips: Vec<ParallelIdatStrip> = std::thread::scope(|scope| {
@@ -266,35 +291,38 @@ where
             handles.push(
                 scope.spawn(move || -> Result<ParallelIdatStrip, EngineError> {
                     let rows_here = y_end - y_start;
-                    let mut raw_row = vec![0u8; row_bytes];
-                    let mut filtered_row = vec![0u8; filtered_row_len];
-                    let mut deflater = Compress::new(Compression::fast(), false);
-                    let mut payload = Vec::with_capacity((rows_here * filtered_row_len) / 3 + 64);
-                    if is_first {
-                        // RFC 1950 zlib header: CM=8 (DEFLATE), CINFO=7 (32K window), FLEVEL=0, FCHECK=1
-                        payload.extend_from_slice(&[0x78, 0x01]);
-                    }
-                    let mut adler = simd_adler32::Adler32::new();
+                    let mut raw_row = Vec::new();
+                    let mut filtered_row = Vec::new();
+                    let cap_hint = if bit_depth == 16 {
+                        (rows_here * filtered_row_len) / 2 + 256
+                    } else {
+                        (rows_here * filtered_row_len) / 3 + 256
+                    };
+                    let mut deflater =
+                        FastStripDeflater::new(bit_depth, is_first, is_last, cap_hint);
 
-                    for y in y_start..y_end {
+                    let mut y = y_start;
+                    while y < y_end {
+                        if !dirty_ref(y) {
+                            let z0 = y;
+                            y += 1;
+                            while y < y_end && !dirty_ref(y) {
+                                y += 1;
+                            }
+                            deflater.write_zero_rows(y - z0, filtered_row_len);
+                            continue;
+                        }
+                        if raw_row.is_empty() {
+                            raw_row.resize(row_bytes, 0);
+                            filtered_row.resize(filtered_row_len, 0);
+                        }
                         fill_ref(y, &mut raw_row);
                         apply_png_sub_filter(&raw_row, &mut filtered_row, bpp);
-                        adler.write(&filtered_row);
-                        deflate_push(
-                            &mut deflater,
-                            &filtered_row,
-                            &mut payload,
-                            FlushCompress::None,
-                        )?;
+                        deflater.write_filtered_row(&filtered_row);
+                        y += 1;
                     }
 
-                    let final_flush = if is_last {
-                        FlushCompress::Finish
-                    } else {
-                        FlushCompress::Sync
-                    };
-                    deflate_push(&mut deflater, &[], &mut payload, final_flush)?;
-
+                    let (payload, adler, raw_len) = deflater.finish();
                     let mut crc = crc32fast::Hasher::new();
                     crc.update(b"IDAT");
                     crc.update(&payload);
@@ -302,8 +330,8 @@ where
                     Ok(ParallelIdatStrip {
                         payload,
                         crc,
-                        adler: adler.finish(),
-                        raw_len: rows_here * filtered_row_len,
+                        adler,
+                        raw_len,
                     })
                 }),
             );
@@ -509,8 +537,46 @@ pub fn encode_png_rgba16_display_p3(
     Ok(out)
 }
 
+/// Stream-encode an sRGB RGBA8 buffer directly into `writer` using a caller-chosen strip count
+/// (allows pipelined time-lapse workers to run concurrently without oversubscribing CPU cores).
+pub(crate) fn encode_png_rgba8_srgb_to_writer_with_strips<W: Write>(
+    writer: &mut W,
+    width: u32,
+    height: u32,
+    rgba8_srgb: &[u8],
+    strip_count: usize,
+) -> Result<(), EngineError> {
+    let expected = checked_rgba_len(width, height, 4)?;
+    if rgba8_srgb.len() != expected {
+        return Err(EngineError::Io(format!(
+            "sRGB RGBA8 buffer size mismatch: expected {expected} bytes for {width}x{height}, got {}",
+            rgba8_srgb.len()
+        )));
+    }
+    if height >= 256 {
+        let row_bytes = (width as usize) * 4;
+        let strips =
+            encode_png_parallel_strips_with_count(width, height, 8, strip_count, |y, dst| {
+                dst.copy_from_slice(&rgba8_srgb[y * row_bytes..(y + 1) * row_bytes]);
+            })?;
+        return write_png_from_strips(
+            writer,
+            width,
+            height,
+            8,
+            PngColorProfile::SrgbPerceptual,
+            &strips,
+        );
+    }
+    let bytes = encode_png_rgba8_srgb(width, height, rgba8_srgb)?;
+    writer
+        .write_all(&bytes)
+        .map_err(|e| EngineError::Io(format!("PNG8 sRGB write failed: {e}")))
+}
+
 /// Stream-encode an sRGB RGBA8 buffer directly into `writer` (used by time-lapse export to avoid
 /// allocating an intermediate full-frame PNG `Vec<u8>`).
+#[allow(dead_code)]
 pub(crate) fn encode_png_rgba8_srgb_to_writer<W: Write>(
     writer: &mut W,
     width: u32,
@@ -707,7 +773,7 @@ fn srgb_oetf_f64(linear: f64) -> f64 {
 }
 
 /// 65,536-entry L1-cache-resident sRGB/Display-P3 OETF table (`<= 0.025 LSB` error vs `f64::powf`).
-fn oetf_u8_lut() -> &'static [u8; 65536] {
+pub(crate) fn oetf_u8_lut() -> &'static [u8; 65536] {
     static LUT: OnceLock<Box<[u8; 65536]>> = OnceLock::new();
     LUT.get_or_init(|| {
         let mut table = Box::new([0u8; 65536]);
@@ -784,7 +850,7 @@ fn f16_unit_u16_be_lut() -> &'static [[u8; 2]; 65536] {
 }
 
 /// Exact 65,536-entry `f16` bit-pattern -> `f32` table (256 KiB, avoids software bit-unpacking).
-fn f16_to_f32_lut() -> &'static [f32; 65536] {
+pub(crate) fn f16_to_f32_lut() -> &'static [f32; 65536] {
     static LUT: OnceLock<Box<[f32; 65536]>> = OnceLock::new();
     LUT.get_or_init(|| {
         let mut table = Box::new([0.0f32; 65536]);
@@ -1020,10 +1086,9 @@ pub fn export_linear_p3_image(
                 .map_err(|e| EngineError::Io(format!("JPEG sRGB encode failed: {e}")))?;
             jpeg_bytes
         }
-        ExportFormat::OpenRasterLayers => {
+        ExportFormat::OpenRasterLayers | ExportFormat::PhotoshopLayers => {
             return Err(EngineError::Io(
-                "OpenRaster is a layered export: use WatercolorEngine::export_openraster"
-                    .to_string(),
+                "layered export: use WatercolorEngine::export_openraster or export_psd".to_string(),
             ));
         }
     };
@@ -1219,8 +1284,8 @@ pub(crate) fn prepare_rgba16f_p3_export(
                 strips,
             }))
         }
-        ExportFormat::OpenRasterLayers => Err(EngineError::Io(
-            "OpenRaster is a layered export: use WatercolorEngine::export_openraster".to_string(),
+        ExportFormat::OpenRasterLayers | ExportFormat::PhotoshopLayers => Err(EngineError::Io(
+            "layered export: use WatercolorEngine::export_openraster or export_psd".to_string(),
         )),
         ExportFormat::JpegDisplayP3 | ExportFormat::JpegSrgb => {
             let is_p3 = matches!(format, ExportFormat::JpegDisplayP3);
@@ -1262,16 +1327,7 @@ pub(crate) fn prepare_rgba16f_p3_export(
                             }
                         }
                     } else {
-                        for (px, dst) in src_px.iter().zip(dst_px.iter_mut()) {
-                            let srgb = gamut_map_linear_p3_to_linear_srgb_oklch(ColorP3 {
-                                r: f16_f32[px[0] as usize],
-                                g: f16_f32[px[1] as usize],
-                                b: f16_f32[px[2] as usize],
-                            });
-                            dst[0] = linear_to_oetf_u8_fast(srgb[0], oetf_f32);
-                            dst[1] = linear_to_oetf_u8_fast(srgb[1], oetf_f32);
-                            dst[2] = linear_to_oetf_u8_fast(srgb[2], oetf_f32);
-                        }
+                        convert_f16_p3_span_to_srgb_rgb8(src_px, dst_px, f16_f32, oetf_f32);
                     }
                 }
             };
@@ -1440,6 +1496,410 @@ where
     });
 }
 
+/// Fast 4-pixel-wide Linear P3 (`f16` bits) -> perceptual sRGB RGB8 row converter.
+/// In-gamut quads execute purely in `f32`/NEON (zero `f64` casts); out-of-gamut pixels fall back
+/// per-lane to exact OKLCh chroma compression.
+#[inline]
+fn convert_f16_p3_span_to_srgb_rgb8(
+    src_px: &[[u16; 4]],
+    dst_px: &mut [[u8; 3]],
+    f16_f32: &[f32; 65536],
+    oetf_f32: &[u8; 65536],
+) {
+    const M00: f32 = LINEAR_P3_TO_LINEAR_SRGB[0][0] as f32;
+    const M01: f32 = LINEAR_P3_TO_LINEAR_SRGB[0][1] as f32;
+    const M10: f32 = LINEAR_P3_TO_LINEAR_SRGB[1][0] as f32;
+    const M11: f32 = LINEAR_P3_TO_LINEAR_SRGB[1][1] as f32;
+    const M20: f32 = LINEAR_P3_TO_LINEAR_SRGB[2][0] as f32;
+    const M21: f32 = LINEAR_P3_TO_LINEAR_SRGB[2][1] as f32;
+    const M22: f32 = LINEAR_P3_TO_LINEAR_SRGB[2][2] as f32;
+
+    let n = src_px.len().min(dst_px.len());
+    let mut i = 0usize;
+    #[cfg(target_arch = "aarch64")]
+    {
+        // SAFETY: NEON is mandatory on all AArch64 targets.
+        unsafe {
+            use core::arch::aarch64::*;
+            let zero = vdupq_n_f32(0.0);
+            let one = vdupq_n_f32(1.0);
+            let m00 = vdupq_n_f32(M00);
+            let m01 = vdupq_n_f32(M01);
+            let m10 = vdupq_n_f32(M10);
+            let m11 = vdupq_n_f32(M11);
+            let m20 = vdupq_n_f32(M20);
+            let m21 = vdupq_n_f32(M21);
+            let m22 = vdupq_n_f32(M22);
+            while i + 4 <= n {
+                let p0 = src_px[i];
+                let p1 = src_px[i + 1];
+                let p2 = src_px[i + 2];
+                let p3 = src_px[i + 3];
+                let max_bits = p0[0]
+                    .max(p0[1])
+                    .max(p0[2])
+                    .max(p1[0])
+                    .max(p1[1])
+                    .max(p1[2])
+                    .max(p2[0])
+                    .max(p2[1])
+                    .max(p2[2])
+                    .max(p3[0])
+                    .max(p3[1])
+                    .max(p3[2]);
+                if max_bits <= 0x3C00 {
+                    let r_a = [
+                        f16_f32[p0[0] as usize],
+                        f16_f32[p1[0] as usize],
+                        f16_f32[p2[0] as usize],
+                        f16_f32[p3[0] as usize],
+                    ];
+                    let g_a = [
+                        f16_f32[p0[1] as usize],
+                        f16_f32[p1[1] as usize],
+                        f16_f32[p2[1] as usize],
+                        f16_f32[p3[1] as usize],
+                    ];
+                    let b_a = [
+                        f16_f32[p0[2] as usize],
+                        f16_f32[p1[2] as usize],
+                        f16_f32[p2[2] as usize],
+                        f16_f32[p3[2] as usize],
+                    ];
+                    let rv = vld1q_f32(r_a.as_ptr());
+                    let gv = vld1q_f32(g_a.as_ptr());
+                    let bv = vld1q_f32(b_a.as_ptr());
+                    let sr = vfmaq_f32(vmulq_f32(m00, rv), m01, gv);
+                    let sg = vfmaq_f32(vmulq_f32(m10, rv), m11, gv);
+                    let sb = vfmaq_f32(vfmaq_f32(vmulq_f32(m22, bv), m20, rv), m21, gv);
+                    let min_c = vminq_f32(vminq_f32(sr, sg), sb);
+                    let max_c = vmaxq_f32(vmaxq_f32(sr, sg), sb);
+                    let ok = vandq_u32(vcgeq_f32(min_c, zero), vcleq_f32(max_c, one));
+                    if vminvq_u32(ok) != 0 {
+                        let mut sr_a = [0.0f32; 4];
+                        let mut sg_a = [0.0f32; 4];
+                        let mut sb_a = [0.0f32; 4];
+                        vst1q_f32(sr_a.as_mut_ptr(), sr);
+                        vst1q_f32(sg_a.as_mut_ptr(), sg);
+                        vst1q_f32(sb_a.as_mut_ptr(), sb);
+                        for k in 0..4 {
+                            dst_px[i + k] = [
+                                linear_to_oetf_u8_fast(sr_a[k], oetf_f32),
+                                linear_to_oetf_u8_fast(sg_a[k], oetf_f32),
+                                linear_to_oetf_u8_fast(sb_a[k], oetf_f32),
+                            ];
+                        }
+                        i += 4;
+                        continue;
+                    }
+                }
+                for k in 0..4 {
+                    let px = src_px[i + k];
+                    let srgb = gamut_map_linear_p3_to_linear_srgb_oklch(ColorP3 {
+                        r: f16_f32[px[0] as usize],
+                        g: f16_f32[px[1] as usize],
+                        b: f16_f32[px[2] as usize],
+                    });
+                    dst_px[i + k] = [
+                        linear_to_oetf_u8_fast(srgb[0], oetf_f32),
+                        linear_to_oetf_u8_fast(srgb[1], oetf_f32),
+                        linear_to_oetf_u8_fast(srgb[2], oetf_f32),
+                    ];
+                }
+                i += 4;
+            }
+        }
+    }
+    while i < n {
+        let px = src_px[i];
+        let srgb = gamut_map_linear_p3_to_linear_srgb_oklch(ColorP3 {
+            r: f16_f32[px[0] as usize],
+            g: f16_f32[px[1] as usize],
+            b: f16_f32[px[2] as usize],
+        });
+        dst_px[i] = [
+            linear_to_oetf_u8_fast(srgb[0], oetf_f32),
+            linear_to_oetf_u8_fast(srgb[1], oetf_f32),
+            linear_to_oetf_u8_fast(srgb[2], oetf_f32),
+        ];
+        i += 1;
+    }
+}
+
+/// Fast 4-pixel-wide Linear P3 (`f16` bits) -> perceptual sRGB RGB16 row converter.
+#[inline]
+fn convert_f16_p3_span_to_srgb_rgb16(
+    src_px: &[[u16; 4]],
+    dst_px: &mut [[u16; 3]],
+    f16_f32: &[f32; 65536],
+    oetf_u16: &[f32; 16385],
+) {
+    const M00: f32 = LINEAR_P3_TO_LINEAR_SRGB[0][0] as f32;
+    const M01: f32 = LINEAR_P3_TO_LINEAR_SRGB[0][1] as f32;
+    const M10: f32 = LINEAR_P3_TO_LINEAR_SRGB[1][0] as f32;
+    const M11: f32 = LINEAR_P3_TO_LINEAR_SRGB[1][1] as f32;
+    const M20: f32 = LINEAR_P3_TO_LINEAR_SRGB[2][0] as f32;
+    const M21: f32 = LINEAR_P3_TO_LINEAR_SRGB[2][1] as f32;
+    const M22: f32 = LINEAR_P3_TO_LINEAR_SRGB[2][2] as f32;
+
+    let n = src_px.len().min(dst_px.len());
+    let mut i = 0usize;
+    #[cfg(target_arch = "aarch64")]
+    {
+        // SAFETY: NEON is mandatory on all AArch64 targets.
+        unsafe {
+            use core::arch::aarch64::*;
+            let zero = vdupq_n_f32(0.0);
+            let one = vdupq_n_f32(1.0);
+            let m00 = vdupq_n_f32(M00);
+            let m01 = vdupq_n_f32(M01);
+            let m10 = vdupq_n_f32(M10);
+            let m11 = vdupq_n_f32(M11);
+            let m20 = vdupq_n_f32(M20);
+            let m21 = vdupq_n_f32(M21);
+            let m22 = vdupq_n_f32(M22);
+            while i + 4 <= n {
+                let p0 = src_px[i];
+                let p1 = src_px[i + 1];
+                let p2 = src_px[i + 2];
+                let p3 = src_px[i + 3];
+                let max_bits = p0[0]
+                    .max(p0[1])
+                    .max(p0[2])
+                    .max(p1[0])
+                    .max(p1[1])
+                    .max(p1[2])
+                    .max(p2[0])
+                    .max(p2[1])
+                    .max(p2[2])
+                    .max(p3[0])
+                    .max(p3[1])
+                    .max(p3[2]);
+                if max_bits <= 0x3C00 {
+                    let r_a = [
+                        f16_f32[p0[0] as usize],
+                        f16_f32[p1[0] as usize],
+                        f16_f32[p2[0] as usize],
+                        f16_f32[p3[0] as usize],
+                    ];
+                    let g_a = [
+                        f16_f32[p0[1] as usize],
+                        f16_f32[p1[1] as usize],
+                        f16_f32[p2[1] as usize],
+                        f16_f32[p3[1] as usize],
+                    ];
+                    let b_a = [
+                        f16_f32[p0[2] as usize],
+                        f16_f32[p1[2] as usize],
+                        f16_f32[p2[2] as usize],
+                        f16_f32[p3[2] as usize],
+                    ];
+                    let rv = vld1q_f32(r_a.as_ptr());
+                    let gv = vld1q_f32(g_a.as_ptr());
+                    let bv = vld1q_f32(b_a.as_ptr());
+                    let sr = vfmaq_f32(vmulq_f32(m00, rv), m01, gv);
+                    let sg = vfmaq_f32(vmulq_f32(m10, rv), m11, gv);
+                    let sb = vfmaq_f32(vfmaq_f32(vmulq_f32(m22, bv), m20, rv), m21, gv);
+                    let min_c = vminq_f32(vminq_f32(sr, sg), sb);
+                    let max_c = vmaxq_f32(vmaxq_f32(sr, sg), sb);
+                    let ok = vandq_u32(vcgeq_f32(min_c, zero), vcleq_f32(max_c, one));
+                    if vminvq_u32(ok) != 0 {
+                        let mut sr_a = [0.0f32; 4];
+                        let mut sg_a = [0.0f32; 4];
+                        let mut sb_a = [0.0f32; 4];
+                        vst1q_f32(sr_a.as_mut_ptr(), sr);
+                        vst1q_f32(sg_a.as_mut_ptr(), sg);
+                        vst1q_f32(sb_a.as_mut_ptr(), sb);
+                        for k in 0..4 {
+                            dst_px[i + k] = [
+                                linear_to_oetf_u16_fast(sr_a[k], oetf_u16),
+                                linear_to_oetf_u16_fast(sg_a[k], oetf_u16),
+                                linear_to_oetf_u16_fast(sb_a[k], oetf_u16),
+                            ];
+                        }
+                        i += 4;
+                        continue;
+                    }
+                }
+                for k in 0..4 {
+                    let px = src_px[i + k];
+                    let srgb = gamut_map_linear_p3_to_linear_srgb_oklch(ColorP3 {
+                        r: f16_f32[px[0] as usize],
+                        g: f16_f32[px[1] as usize],
+                        b: f16_f32[px[2] as usize],
+                    });
+                    dst_px[i + k] = [
+                        linear_to_oetf_u16_fast(srgb[0], oetf_u16),
+                        linear_to_oetf_u16_fast(srgb[1], oetf_u16),
+                        linear_to_oetf_u16_fast(srgb[2], oetf_u16),
+                    ];
+                }
+                i += 4;
+            }
+        }
+    }
+    while i < n {
+        let px = src_px[i];
+        let srgb = gamut_map_linear_p3_to_linear_srgb_oklch(ColorP3 {
+            r: f16_f32[px[0] as usize],
+            g: f16_f32[px[1] as usize],
+            b: f16_f32[px[2] as usize],
+        });
+        dst_px[i] = [
+            linear_to_oetf_u16_fast(srgb[0], oetf_u16),
+            linear_to_oetf_u16_fast(srgb[1], oetf_u16),
+            linear_to_oetf_u16_fast(srgb[2], oetf_u16),
+        ];
+        i += 1;
+    }
+}
+
+/// Compact sparse container holding encoded sRGB RGB16 pixels only for the painted `64x64` tiles
+/// of one OpenRaster layer (eliminates 96 MiB full-frame `target` allocations and conversion!).
+pub(crate) struct SparseRgb16Tiles {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) grid_w: u32,
+    /// Sorted unique painted tile indices.
+    pub(crate) tile_indices: Vec<u32>,
+    /// Per tile-row `ty`: list of `(tx, slot)` pairs present in that row.
+    pub(crate) row_tiles: Vec<Vec<(u32, usize)>>,
+    /// Packed `tile_indices.len() * 64 * 64 * 3` RGB16 triplets (row-major within each 64x64 tile).
+    pub(crate) pixels: Vec<u16>,
+}
+
+const ORA_TILE_SIZE: usize = 64;
+const ORA_TILE_RGB16_LEN: usize = ORA_TILE_SIZE * ORA_TILE_SIZE * 3;
+
+impl SparseRgb16Tiles {
+    /// Patch all stored dirty tiles directly into a full-frame `backdrop_rgb16` buffer.
+    pub(crate) fn patch_into(&self, backdrop_rgb16: &mut [u16]) {
+        let wu = self.width as usize;
+        let hu = self.height as usize;
+        let gw = self.grid_w as usize;
+        let row_triplets = wu * 3;
+        for (slot, &ti) in self.tile_indices.iter().enumerate() {
+            let tx = (ti as usize) % gw;
+            let ty = (ti as usize) / gw;
+            let x0 = tx * ORA_TILE_SIZE;
+            let y0 = ty * ORA_TILE_SIZE;
+            let x1 = (x0 + ORA_TILE_SIZE).min(wu);
+            let y1 = (y0 + ORA_TILE_SIZE).min(hu);
+            let span_u16 = (x1 - x0) * 3;
+            let tile_base = slot * ORA_TILE_RGB16_LEN;
+            for y in y0..y1 {
+                let ly = y - y0;
+                let src_off = tile_base + ly * ORA_TILE_SIZE * 3;
+                let dst_off = y * row_triplets + x0 * 3;
+                backdrop_rgb16[dst_off..dst_off + span_u16]
+                    .copy_from_slice(&self.pixels[src_off..src_off + span_u16]);
+            }
+        }
+    }
+}
+
+/// Convert ONLY `dirty_tiles` (sorted unique tile indices) from a row-band mapped GPU `Rgba16Float`
+/// buffer starting at canvas row `y_origin` into a compact [`SparseRgb16Tiles`] container.
+pub(crate) fn mapped_f16_p3_tiles_to_srgb_rgb16(
+    width: u32,
+    height: u32,
+    y_origin: u32,
+    mapped_f16_bytes: &[u8],
+    padded_bytes_per_row: u32,
+    dirty_tiles: &[u32],
+) -> Result<SparseRgb16Tiles, EngineError> {
+    let wu = width as usize;
+    let hu = height as usize;
+    let gw = width.div_ceil(ORA_TILE_SIZE as u32);
+    let gh = height.div_ceil(ORA_TILE_SIZE as u32);
+    let gwu = gw as usize;
+    let padded_bpr = padded_bytes_per_row as usize;
+    let unpadded_bpr = checked_rgba_len(width, 1, 8)?;
+    if padded_bpr < unpadded_bpr {
+        return Err(EngineError::Io(format!(
+            "mapped f16 tile band row stride {padded_bpr} < {unpadded_bpr}"
+        )));
+    }
+    let y_orig_u = y_origin as usize;
+    let f16_f32 = f16_to_f32_lut();
+    let oetf_u16 = oetf_u16_f32_lut();
+
+    let count = dirty_tiles.len();
+    let mut row_tiles: Vec<Vec<(u32, usize)>> = vec![Vec::new(); gh as usize];
+    for (slot, &ti) in dirty_tiles.iter().enumerate() {
+        let tx = ti % gw;
+        let ty = ti / gw;
+        if (ty as usize) < row_tiles.len() {
+            row_tiles[ty as usize].push((tx, slot));
+        }
+    }
+
+    let mut pixels = vec![0u16; count * ORA_TILE_RGB16_LEN];
+    let convert_tile = |ti: u32, tile_out: &mut [u16]| {
+        let tx = (ti as usize) % gwu;
+        let ty = (ti as usize) / gwu;
+        let x0 = tx * ORA_TILE_SIZE;
+        let y0 = ty * ORA_TILE_SIZE;
+        let x1 = (x0 + ORA_TILE_SIZE).min(wu);
+        let y1 = (y0 + ORA_TILE_SIZE).min(hu);
+        let tile_w = x1 - x0;
+        for y in y0..y1 {
+            let band_y = y.saturating_sub(y_orig_u);
+            let byte_off = band_y * padded_bpr + x0 * 8;
+            if byte_off + tile_w * 8 > mapped_f16_bytes.len() {
+                continue;
+            }
+            let halves: &[u16] =
+                bytemuck::cast_slice(&mapped_f16_bytes[byte_off..byte_off + tile_w * 8]);
+            let (src_px, _) = halves.as_chunks::<4>();
+            let ly = y - y0;
+            let dst_row =
+                &mut tile_out[ly * ORA_TILE_SIZE * 3..ly * ORA_TILE_SIZE * 3 + tile_w * 3];
+            let (dst_px, _) = dst_row.as_chunks_mut::<3>();
+            convert_f16_p3_span_to_srgb_rgb16(src_px, dst_px, f16_f32, oetf_u16);
+        }
+    };
+
+    if count >= 16 {
+        let threads = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .clamp(1, 10)
+            .min(count);
+        let chunk_tiles = count.div_ceil(threads);
+        let chunk_u16 = chunk_tiles * ORA_TILE_RGB16_LEN;
+        let convert_ref = &convert_tile;
+        std::thread::scope(|scope| {
+            for (ci, chunk) in pixels.chunks_mut(chunk_u16).enumerate() {
+                let start = ci * chunk_tiles;
+                let end = (start + chunk_tiles).min(count);
+                let slice = &dirty_tiles[start..end];
+                scope.spawn(move || {
+                    for (&ti, tile_out) in slice.iter().zip(chunk.chunks_mut(ORA_TILE_RGB16_LEN)) {
+                        convert_ref(ti, tile_out);
+                    }
+                });
+            }
+        });
+    } else {
+        for (&ti, tile_out) in dirty_tiles
+            .iter()
+            .zip(pixels.chunks_mut(ORA_TILE_RGB16_LEN))
+        {
+            convert_tile(ti, tile_out);
+        }
+    }
+
+    Ok(SparseRgb16Tiles {
+        width,
+        height,
+        grid_w: gw,
+        tile_indices: dirty_tiles.to_vec(),
+        row_tiles,
+        pixels,
+    })
+}
+
 /// Convert a mapped `Rgba16Float` Linear Display P3 composite into perceptually gamut-mapped,
 /// transfer-encoded sRGB `[r, g, b]` triplets normalized to `u16` (the domain OpenRaster readers blend in),
 /// reusing caller-supplied `out` storage to avoid repeated multi-megabyte allocations across layers.
@@ -1475,16 +1935,7 @@ pub(crate) fn mapped_f16_p3_to_srgb_rgb16_into(
             let halves: &[u16] = bytemuck::cast_slice(row_bytes);
             let (src_px, _) = halves.as_chunks::<4>();
             let (dst_px, _) = dst_row.as_chunks_mut::<3>();
-            for (px, dst) in src_px.iter().zip(dst_px.iter_mut()) {
-                let srgb = gamut_map_linear_p3_to_linear_srgb_oklch(ColorP3 {
-                    r: f16_f32[px[0] as usize],
-                    g: f16_f32[px[1] as usize],
-                    b: f16_f32[px[2] as usize],
-                });
-                dst[0] = linear_to_oetf_u16_fast(srgb[0], oetf_u16);
-                dst[1] = linear_to_oetf_u16_fast(srgb[1], oetf_u16);
-                dst[2] = linear_to_oetf_u16_fast(srgb[2], oetf_u16);
-            }
+            convert_f16_p3_span_to_srgb_rgb16(src_px, dst_px, f16_f32, oetf_u16);
         }
     });
     Ok(())
@@ -1601,10 +2052,95 @@ pub fn derive_ora_filter_pixel(
     }
 }
 
+/// Sparse equivalent of [`choose_ora_composite_op`]: scans ONLY painted tiles (bit-exact same
+/// decision since untouched tiles have zero difference from `backdrop_rgb16`).
+pub(crate) fn choose_ora_composite_op_sparse(
+    backdrop_rgb16: &[u16],
+    sparse: &SparseRgb16Tiles,
+) -> OraCompositeOp {
+    const TOL_U16: i32 = 257;
+    let wu = sparse.width as usize;
+    let hu = sparse.height as usize;
+    let gw = sparse.grid_w as usize;
+    let row_triplets = wu * 3;
+    let count = sparse.tile_indices.len();
+
+    let scan_range = |start: usize, end: usize| -> (u64, u64, u64) {
+        let (mut changed, mut lightens, mut darkens) = (0u64, 0u64, 0u64);
+        for slot in start..end {
+            let ti = sparse.tile_indices[slot] as usize;
+            let tx = ti % gw;
+            let ty = ti / gw;
+            let x0 = tx * ORA_TILE_SIZE;
+            let y0 = ty * ORA_TILE_SIZE;
+            let x1 = (x0 + ORA_TILE_SIZE).min(wu);
+            let y1 = (y0 + ORA_TILE_SIZE).min(hu);
+            let span_u16 = (x1 - x0) * 3;
+            let tile_base = slot * ORA_TILE_RGB16_LEN;
+            for y in y0..y1 {
+                let ly = y - y0;
+                let t_off = tile_base + ly * ORA_TILE_SIZE * 3;
+                let b_off = y * row_triplets + x0 * 3;
+                let (b_px, _) = backdrop_rgb16[b_off..b_off + span_u16].as_chunks::<3>();
+                let (t_px, _) = sparse.pixels[t_off..t_off + span_u16].as_chunks::<3>();
+                for (b, t) in b_px.iter().zip(t_px.iter()) {
+                    let d0 = t[0] as i32 - b[0] as i32;
+                    let d1 = t[1] as i32 - b[1] as i32;
+                    let d2 = t[2] as i32 - b[2] as i32;
+                    let up = d0 > TOL_U16 || d1 > TOL_U16 || d2 > TOL_U16;
+                    let down = d0 < -TOL_U16 || d1 < -TOL_U16 || d2 < -TOL_U16;
+                    changed += u64::from(up || down);
+                    lightens += u64::from(up);
+                    darkens += u64::from(down);
+                }
+            }
+        }
+        (changed, lightens, darkens)
+    };
+
+    let (changed, lightens, darkens) = if count >= 16 {
+        let threads = std::thread::available_parallelism()
+            .map(|t| t.get())
+            .unwrap_or(4)
+            .clamp(1, 10)
+            .min(count);
+        let chunk = count.div_ceil(threads);
+        std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(threads);
+            let mut s = 0usize;
+            while s < count {
+                let e = (s + chunk).min(count);
+                handles.push(scope.spawn(move || scan_range(s, e)));
+                s = e;
+            }
+            let (mut c, mut l, mut d) = (0u64, 0u64, 0u64);
+            for h in handles {
+                let (hc, hl, hd) = h.join().unwrap_or((0, 0, 0));
+                c += hc;
+                l += hl;
+                d += hd;
+            }
+            (c, l, d)
+        })
+    } else {
+        scan_range(0, count)
+    };
+
+    let allowed = changed / 500;
+    if lightens <= allowed {
+        OraCompositeOp::Multiply
+    } else if darkens <= allowed {
+        OraCompositeOp::Screen
+    } else {
+        OraCompositeOp::SrcOver
+    }
+}
+
 /// Pick the operator that reproduces a layer's measured effect: `Multiply` when it only darkens
 /// (transparent watercolour), `Screen` when it only lightens, `SrcOver` when it does both
 /// (e.g. an opaque light pigment over a dark wash). A small fraction of clamped pixels
 /// (`<= 0.2 %` of the pixels the layer changes) is tolerated before falling back.
+#[allow(dead_code)]
 pub(crate) fn choose_ora_composite_op(
     backdrop_rgb16: &[u16],
     target_rgb16: &[u16],
@@ -1667,7 +2203,8 @@ pub(crate) fn choose_ora_composite_op(
     }
 }
 
-/// Box-filter encoded RGB16 down to an opaque RGBA8 thumbnail whose longest side is `max_side`.
+/// Box-filter encoded RGB16 down to an opaque RGBA8 thumbnail whose longest side is `max_side`,
+/// parallelized across output rows.
 pub(crate) fn thumbnail_rgba8_from_rgb16(
     width: u32,
     height: u32,
@@ -1684,30 +2221,35 @@ pub(crate) fn thumbnail_rgba8_from_rgb16(
         )
     };
     let (wu, hu) = (width as usize, height as usize);
-    let mut out = vec![0u8; tw as usize * th as usize * 4];
-    for ty in 0..th as usize {
-        let y0 = ty * hu / th as usize;
-        let y1 = ((ty + 1) * hu / th as usize).max(y0 + 1).min(hu);
-        for tx in 0..tw as usize {
-            let x0 = tx * wu / tw as usize;
-            let x1 = ((tx + 1) * wu / tw as usize).max(x0 + 1).min(wu);
-            let mut acc = [0u64; 3];
-            for y in y0..y1 {
-                for x in x0..x1 {
-                    let p = (y * wu + x) * 3;
-                    acc[0] += rgb16[p] as u64;
-                    acc[1] += rgb16[p + 1] as u64;
-                    acc[2] += rgb16[p + 2] as u64;
+    let (twu, thu) = (tw as usize, th as usize);
+    let mut out = vec![0u8; twu * thu * 4];
+    parallel_row_chunks(&mut out, twu * 4, thu, |ty0, chunk| {
+        for (row_off, dst_row) in chunk.chunks_mut(twu * 4).enumerate() {
+            let ty = ty0 + row_off;
+            let y0 = ty * hu / thu;
+            let y1 = ((ty + 1) * hu / thu).max(y0 + 1).min(hu);
+            for tx in 0..twu {
+                let x0 = tx * wu / twu;
+                let x1 = ((tx + 1) * wu / twu).max(x0 + 1).min(wu);
+                let mut acc = [0u64; 3];
+                for y in y0..y1 {
+                    let row_p = (y * wu + x0) * 3;
+                    let (pxs, _) = rgb16[row_p..row_p + (x1 - x0) * 3].as_chunks::<3>();
+                    for px in pxs {
+                        acc[0] += px[0] as u64;
+                        acc[1] += px[1] as u64;
+                        acc[2] += px[2] as u64;
+                    }
                 }
+                let count = ((y1 - y0) * (x1 - x0)).max(1) as u64;
+                let o = tx * 4;
+                dst_row[o] = ((acc[0] / count + 128) / 257).min(255) as u8;
+                dst_row[o + 1] = ((acc[1] / count + 128) / 257).min(255) as u8;
+                dst_row[o + 2] = ((acc[2] / count + 128) / 257).min(255) as u8;
+                dst_row[o + 3] = 255;
             }
-            let count = ((y1 - y0) * (x1 - x0)).max(1) as u64;
-            let o = (ty * tw as usize + tx) * 4;
-            for c in 0..3 {
-                out[o + c] = ((acc[c] / count + 128) / 257).min(255) as u8;
-            }
-            out[o + 3] = 255;
         }
-    }
+    });
     (tw, th, out)
 }
 
@@ -1837,9 +2379,89 @@ impl<W: Write + std::io::Seek> OraZipWriter<W> {
         self.write_srgb_png16_strips(name, width, height, &strips)
     }
 
+    /// Stream-derive an OpenRaster filter layer (full-canvas `(width, height)` big-endian RGBA16
+    /// sRGB ICC PNG) directly from [`SparseRgb16Tiles`]: clean tile-rows emit in O(1) as bulk
+    /// `Filter::None` zero runs, and dirty rows derive pixels only inside painted 64px tiles.
+    pub(crate) fn add_filter_layer_png_sparse(
+        &mut self,
+        name: &str,
+        width: u32,
+        height: u32,
+        backdrop_rgb16: &[u16],
+        sparse: &SparseRgb16Tiles,
+        op: OraCompositeOp,
+    ) -> Result<u64, EngineError> {
+        let wu = width as usize;
+        let hu = height as usize;
+        if backdrop_rgb16.len() != wu * hu * 3 || sparse.width != width || sparse.height != height {
+            return Err(EngineError::Io(format!(
+                "OpenRaster sparse layer buffer mismatch for {width}x{height}"
+            )));
+        }
+        let row_triplets = wu * 3;
+        let clipped = std::sync::atomic::AtomicU64::new(0);
+        let threads = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .min(10)
+            .min(hu.max(1));
+        let strip_count = if hu >= 256 { threads } else { 1 };
+        let strips = encode_png_parallel_strips_sparse(
+            width,
+            height,
+            16,
+            strip_count,
+            |y| {
+                let ty = y / ORA_TILE_SIZE;
+                sparse.row_tiles.get(ty).is_some_and(|v| !v.is_empty())
+            },
+            |y, dst_row| {
+                dst_row.fill(0);
+                let ty = y / ORA_TILE_SIZE;
+                let ly = y - ty * ORA_TILE_SIZE;
+                let Some(tiles_in_row) = sparse.row_tiles.get(ty) else {
+                    return;
+                };
+                let b_row = &backdrop_rgb16[y * row_triplets..(y + 1) * row_triplets];
+                let (dst_px, _) = dst_row.as_chunks_mut::<8>();
+                let mut local_clipped = 0u64;
+                for &(tx, slot) in tiles_in_row {
+                    let x0 = (tx as usize) * ORA_TILE_SIZE;
+                    let x1 = (x0 + ORA_TILE_SIZE).min(wu);
+                    let span_px = x1 - x0;
+                    let t_off = slot * ORA_TILE_RGB16_LEN + ly * ORA_TILE_SIZE * 3;
+                    let (b_px, _) = b_row[x0 * 3..x1 * 3].as_chunks::<3>();
+                    let (t_px, _) = sparse.pixels[t_off..t_off + span_px * 3].as_chunks::<3>();
+                    for ((b, t), dst) in b_px.iter().zip(t_px.iter()).zip(dst_px[x0..x1].iter_mut())
+                    {
+                        if b == t {
+                            continue;
+                        }
+                        let (px, was_clipped) = derive_ora_filter_pixel(
+                            [u16_unit(b[0]), u16_unit(b[1]), u16_unit(b[2])],
+                            [u16_unit(t[0]), u16_unit(t[1]), u16_unit(t[2])],
+                            op,
+                        );
+                        local_clipped += u64::from(was_clipped);
+                        dst[0..2].copy_from_slice(&unit_u16(px[0]).to_be_bytes());
+                        dst[2..4].copy_from_slice(&unit_u16(px[1]).to_be_bytes());
+                        dst[4..6].copy_from_slice(&unit_u16(px[2]).to_be_bytes());
+                        dst[6..8].copy_from_slice(&unit_u16(px[3]).to_be_bytes());
+                    }
+                }
+                if local_clipped > 0 {
+                    clipped.fetch_add(local_clipped, std::sync::atomic::Ordering::Relaxed);
+                }
+            },
+        )?;
+        self.write_srgb_png16_strips(name, width, height, &strips)?;
+        Ok(clipped.into_inner())
+    }
+
     /// Stream-derive an OpenRaster filter layer (big-endian RGBA16 sRGB ICC PNG) directly into the
     /// ORA ZIP inside the parallel strip encoder callback — eliminates both the 128 MiB RGBA16
     /// intermediate and the full-layer PNG `Vec<u8>` copy, and fast-paths unchanged pixels.
+    #[allow(dead_code)]
     pub(crate) fn add_filter_layer_png(
         &mut self,
         name: &str,
@@ -1890,17 +2512,16 @@ impl<W: Write + std::io::Seek> OraZipWriter<W> {
         Ok(clipped.into_inner())
     }
 
-    /// Stream an empty fully-transparent 16-bit sRGB ICC PNG directly into the ORA ZIP (used for
-    /// blank or zero-opacity layers with zero GPU compositing or readback).
+    /// Stream an empty fully-transparent 16-bit sRGB ICC PNG directly into the ORA ZIP in O(1)
+    /// via bulk `Filter::None` zero-row emission (zero GPU compositing, readback, or pixel work).
     pub(crate) fn add_transparent_rgba16_png(
         &mut self,
         name: &str,
         width: u32,
         height: u32,
     ) -> Result<(), EngineError> {
-        let strips = encode_png_parallel_strips(width, height, 16, |_y, dst_row| {
-            dst_row.fill(0);
-        })?;
+        let strips =
+            encode_png_parallel_strips_sparse(width, height, 16, 1, |_y| false, |_y, _dst| {})?;
         self.write_srgb_png16_strips(name, width, height, &strips)
     }
 

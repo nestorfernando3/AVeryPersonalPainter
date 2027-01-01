@@ -575,7 +575,6 @@ struct AquaKidneyPaletteView: View {
 
         func compactCode(for pigment: PigmentMetadata) -> String {
             if pigment.id == 11 { return "Payne" }
-            if pigment.id == 9 { return StudioL10n.string("Sombra") }
             if pigment.id == 8 { return "PB15" }
             if pigment.isCustom { return pigment.code }
             return pigment.code
@@ -1596,11 +1595,11 @@ struct AquaKidneyPaletteView: View {
 
     private func toneAxisBadge(_ title: String) -> some View {
         Text(title)
-            .font(.system(size: 9, weight: .semibold))
+            .font(LiquidGlassTokens.Typography.captionSemibold)
             .foregroundStyle(.white)
-            .padding(.horizontal, 5)
+            .padding(.horizontal, 6)
             .padding(.vertical, 1.5)
-            .background(Capsule().fill(Color.black.opacity(0.56)))
+            .background(Capsule(style: .continuous).fill(Color.black.opacity(0.62)))
     }
 
     private func floatingGradientLoupe(sample: KidneyGradientSample?, dark: Bool) -> some View {
@@ -1688,7 +1687,7 @@ struct AquaKidneyPaletteView: View {
 
                 if !gradientIsCancelling {
                     Text(verbatim: "💧 \(waterPct)%  ·  ● \(loadPct)%")
-                        .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                        .font(LiquidGlassTokens.Typography.monoMicro)
                         .monospacedDigit()
                         .foregroundStyle(secondaryInk)
                         .fixedSize()
@@ -1711,7 +1710,7 @@ struct AquaKidneyPaletteView: View {
     private func gradientBloomFooterPill(mode: KidneyGradientMode, dark: Bool) -> some View {
         let accent = LiquidGlassTokens.accentForeground(for: colorScheme, contrast: colorSchemeContrast)
         let inactiveInk = dark ? Color.white.opacity(0.76) : Color.black.opacity(0.62)
-        let hintInk = dark ? Color.white.opacity(0.58) : Color.black.opacity(0.50)
+        let hintInk = dark ? Color.white.opacity(0.72) : Color.black.opacity(0.64)
         let pillFill = dark
             ? Color(.displayP3, red: 0.092, green: 0.104, blue: 0.126, opacity: 0.96)
             : Color.white.opacity(0.96)
@@ -1734,7 +1733,7 @@ struct AquaKidneyPaletteView: View {
             LiquidGlassDivider(.vertical(height: 10))
 
             Text(StudioL10n.string("Espacio · Rueda"))
-                .font(.system(size: 9.5, weight: .medium))
+                .font(LiquidGlassTokens.Typography.captionMedium)
                 .foregroundStyle(hintInk)
                 .fixedSize()
         }
@@ -2504,7 +2503,7 @@ struct AquaKidneyPaletteView: View {
             } label: {
                 HStack(spacing: 3) {
                     Image(systemName: mode.symbolName)
-                        .font(.system(size: 9.5, weight: .semibold))
+                        .font(LiquidGlassTokens.Typography.iconMicro)
                     Text(mode.shortLabel)
                         .font(LiquidGlassTokens.Typography.microSemibold)
                         .fixedSize()
@@ -3566,15 +3565,16 @@ fileprivate struct AquaConcaveWellButton: View {
 
                 // Crisp high-contrast label pill anchored cleanly at the lower lip of each crystal dish
                 Text(well.pillLabel)
-                    .font(.system(size: 8.5, weight: .bold, design: isCuratedOrSavedText ? .rounded : .monospaced))
+                    .font(isCuratedOrSavedText ? LiquidGlassTokens.Typography.roundedChip : LiquidGlassTokens.Typography.monoBadge)
                     .foregroundStyle(.white)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.72)
-                    .padding(.horizontal, 3.6)
-                    .padding(.vertical, 0.75)
+                    .minimumScaleFactor(0.75)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 4.5)
+                    .padding(.vertical, 1)
                     .background(
                         Capsule(style: .continuous)
-                            .fill(Color.black.opacity(dark ? 0.74 : 0.64))
+                            .fill(Color.black.opacity(dark ? 0.78 : 0.72))
                     )
                     .offset(y: bowlSize * 0.44)
                     .allowsHitTesting(false)

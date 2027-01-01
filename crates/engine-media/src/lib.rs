@@ -342,6 +342,28 @@ impl LayerMedium {
         Self::Custom(module)
     }
 
+    /// Clone GPU state directly via `copy_buffer_to_buffer` when backed by [`WatercolorMedium`].
+    /// Returns `None` for custom polymorphic modules so callers can fall back cleanly.
+    pub fn clone_gpu(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        support: std::sync::Arc<SupportGpuResources>,
+        pigment_uniform_buffer: std::sync::Arc<wgpu::Buffer>,
+    ) -> Option<Self> {
+        match self {
+            Self::Watercolor(m) => Some(Self::Watercolor(Box::new(m.clone_gpu(
+                device,
+                queue,
+                encoder,
+                support,
+                pigment_uniform_buffer,
+            )))),
+            Self::Custom(_) => None,
+        }
+    }
+
     /// Borrow the underlying polymorphic [`MediumModule`] trait object.
     #[inline]
     pub fn as_module(&self) -> &dyn MediumModule {

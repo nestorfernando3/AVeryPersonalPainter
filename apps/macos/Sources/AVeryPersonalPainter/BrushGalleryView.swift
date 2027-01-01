@@ -180,14 +180,15 @@ struct BrushGalleryView: View {
     }
 
     private var gridMaxScrollHeight: CGFloat {
-        // Reserve clean headroom for header + category tabs + padding (~118 pt)
-        max(maxAvailableHeight - 118, 240)
+        // Reserve clean headroom for header + category tabs + padding and saved brushes (~152 pt)
+        max(maxAvailableHeight - 152, 240)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             headerBar
             categoryTabBar
+            customBrushRow
             adaptiveGalleryGrid
         }
         .padding(14)
@@ -329,6 +330,31 @@ struct BrushGalleryView: View {
                     : (dark ? Color.primary.opacity(0.78) : Color.secondary)
             )
         }
+    }
+
+    private var customBrushRow: some View {
+        HStack(spacing: 8) {
+            Button {
+                StudioFilePanels.saveCurrentBrush(model: model)
+            } label: {
+                Label(StudioL10n.string("Guardar pincel"), systemImage: "plus")
+            }
+            .help(StudioL10n.string("Guarda el útil actual con su tamaño, agua, carga y dinámica"))
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(model.brushSettings.customBrushes) { brush in
+                        Button(brush.name) { model.brushSettings.applyCustomBrush(brush) }
+                            .contextMenu {
+                                Button(StudioL10n.string("Eliminar pincel"), role: .destructive) {
+                                    model.brushSettings.deleteCustomBrush(id: brush.id)
+                                }
+                            }
+                    }
+                }
+            }
+        }
+        .controlSize(.small)
     }
 
     private var gridContent: some View {

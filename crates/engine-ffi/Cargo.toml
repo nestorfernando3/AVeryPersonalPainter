@@ -13,5 +13,6 @@ engine-core.workspace = true
 engine-gpu.workspace = true
 engine-media.workspace = true
 engine-stroke.workspace = true
+glam.workspace = true
 env_logger.workspace = true
 log.workspace = true

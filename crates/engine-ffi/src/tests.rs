@@ -383,12 +383,16 @@ fn enum_conversions_roundtrip_all_variants_and_reject_invalid() {
             AvppExportFormat::OpenRasterLayers,
             ExportFormat::OpenRasterLayers,
         ),
+        (
+            AvppExportFormat::PhotoshopLayers,
+            ExportFormat::PhotoshopLayers,
+        ),
     ] {
         assert_eq!(AvppExportFormat::try_from(c_val as u32), Ok(c_val));
         assert_eq!(ExportFormat::from(c_val), r_val);
         assert_eq!(AvppExportFormat::from(r_val), c_val);
     }
-    assert!(AvppExportFormat::try_from(6).is_err());
+    assert!(AvppExportFormat::try_from(7).is_err());
 
     for (c_val, r_val) in [
         (
@@ -794,6 +798,7 @@ fn null_pointer_safety_across_all_ffi_entry_points() {
         engine_set_pressure_spline(null_eng, 0.3, 0.4, 0.7, 0.8, 0.02);
         assert_last_error(AvppStatus::NullHandle);
         engine_set_gravity(null_eng, 0.2, 0.4);
+        engine_set_symmetry(null_eng, 1, 0);
         assert_last_error(AvppStatus::NullHandle);
         engine_set_drying_paused(null_eng, true);
         assert_last_error(AvppStatus::NullHandle);
@@ -2577,6 +2582,43 @@ fn custom_canvas_dims_and_has_mask_ffi_roundtrip() {
         assert!(!engine_get_layer_info(eng, 1).has_mask);
         assert!(engine_get_layer_info(eng, 0).has_mask);
 
+        engine_destroy(eng);
+    }
+}
+
+#[test]
+fn region_import_and_crop_reject_bad_arguments_and_report_changes() {
+    let inner = WatercolorEngine::new_headless(EngineConfig::default()).expect("headless engine");
+    let eng = AvppEngine::new_headless_for_test(inner);
+    let outline = [100.0f32, 100.0, 400.0, 100.0, 400.0, 300.0, 100.0, 300.0];
+    let shift = [1.0f32, 0.0, 0.0, 1.0, 500.0, 0.0];
+    let image = [180u8; 32 * 16 * 4];
+
+    // SAFETY: `eng` is a live headless engine and every buffer has the stated length.
+    unsafe {
+        let edit = |points: *const f32, n: usize, mode: u32| {
+            engine_edit_region(eng, points, n, shift.as_ptr(), mode)
+        };
+        assert_eq!(edit(core::ptr::null(), 4, 0), -1);
+        assert_eq!(engine_last_status(), AvppStatus::InvalidArgument as u32);
+        assert_eq!(edit(outline.as_ptr(), 2, 0), -1);
+        assert_eq!(edit(outline.as_ptr(), 4, 9), -1);
+        assert_eq!(edit(outline.as_ptr(), 4, 0), 0, "nothing painted yet");
+
+        let name = c"Foto";
+        let import =
+            |w: u32, h: u32| engine_import_image_layer(eng, name.as_ptr(), image.as_ptr(), w, h);
+        assert_eq!(import(0, 16), u32::MAX);
+        assert_eq!(import(32, 16), 1);
+        assert_eq!(engine_layer_count(eng), 2);
+        let middle = [900.0f32, 900.0, 1100.0, 900.0, 1100.0, 1100.0];
+        assert_eq!(edit(middle.as_ptr(), 3, 2), 1);
+        assert!(engine_undo(eng));
+
+        assert!(!engine_crop_canvas(eng, 10, 0, 1024, 1024));
+        assert!(engine_crop_canvas(eng, 512, 512, 1024, 1024));
+        assert_eq!(engine_get_telemetry(eng).canvas_width, 1024);
+        assert_eq!(engine_layer_count(eng), 2);
         engine_destroy(eng);
     }
 }

@@ -10,6 +10,7 @@ use engine_core::{
 use engine_media::{DryingMode, MediumModule};
 use engine_stroke::{
     PressureCurvePreset, PressureSpline, StabilizationMode, StrokePhase, StrokeSample,
+    StrokeSymmetry,
 };
 use glam::Vec2;
 
@@ -155,6 +156,30 @@ impl WatercolorEngine {
         });
     }
 
+    /// Mirror or repeat every following stroke around the centre of the sheet.
+    pub fn set_symmetry(&mut self, symmetry: StrokeSymmetry) {
+        self.symmetry = symmetry;
+    }
+
+    pub fn symmetry(&self) -> StrokeSymmetry {
+        self.symmetry
+    }
+
+    fn ingest_sample(&mut self, sample: &StrokeSample) {
+        let first_new = self.pending_dabs.len();
+        self.stroke_pipeline.process_samples(
+            core::slice::from_ref(sample),
+            &self.brush,
+            &mut self.pending_dabs,
+        );
+        let (width, height) = self.config.canvas_preset.dimensions();
+        self.symmetry.expand(
+            &mut self.pending_dabs,
+            first_new,
+            Vec2::new(width as f32, height as f32) * 0.5,
+        );
+    }
+
     pub fn set_gravity(&mut self, tilt_x: f32, tilt_y: f32) {
         let g = Vec2::new(tilt_x, tilt_y).clamp(Vec2::splat(-1.0), Vec2::splat(1.0));
         self.gravity = g;
@@ -262,11 +287,7 @@ impl WatercolorEngine {
             match sample.phase {
                 StrokePhase::Hover => continue,
                 StrokePhase::Cancel => {
-                    self.stroke_pipeline.process_samples(
-                        &[*sample],
-                        &self.brush,
-                        &mut self.pending_dabs,
-                    );
+                    self.ingest_sample(sample);
                     self.cancel_active_stroke_and_revert();
                     continue;
                 }
@@ -283,11 +304,7 @@ impl WatercolorEngine {
                     let scope = self.stroke_capture_scope();
                     let layer_id = self.active_layer().id;
                     self.stroke_undo.begin_stroke(layer_id, label, scope);
-                    self.stroke_pipeline.process_samples(
-                        &[*sample],
-                        &self.brush,
-                        &mut self.pending_dabs,
-                    );
+                    self.ingest_sample(sample);
                 }
                 StrokePhase::Move => {
                     if !self.stroke_undo.is_active() {
@@ -296,18 +313,10 @@ impl WatercolorEngine {
                         self.stroke_undo
                             .begin_stroke(layer_id, "Trazo".to_string(), scope);
                     }
-                    self.stroke_pipeline.process_samples(
-                        &[*sample],
-                        &self.brush,
-                        &mut self.pending_dabs,
-                    );
+                    self.ingest_sample(sample);
                 }
                 StrokePhase::Up => {
-                    self.stroke_pipeline.process_samples(
-                        &[*sample],
-                        &self.brush,
-                        &mut self.pending_dabs,
-                    );
+                    self.ingest_sample(sample);
                     // Coalesce pen-up `apply_dabs` + `cow_after_tile_capture` + `composite_dirty`
                     // + `ensure_mipmaps_fresh` into ONE CommandEncoder and ONE `queue.submit()`!
                     let mut enc =

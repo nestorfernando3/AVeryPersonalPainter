@@ -93,7 +93,7 @@ fn upsample_hessian_cache() -> &'static UpsampleHessianCache {
 /// CIE 1931 2° D65 -> Linear Display P3 projection matches `color` via active-set projected
 /// damped Gauss-Newton on the strictly convex regularized least-squares objective:
 /// `0.5 * ||M r - c||^2 + 0.5 * λ₁ ||D₁ r||^2 + 0.5 * λ₂ ||D₂ r||^2`.
-fn upsample_p3_to_smooth_reflectance(color: ColorP3) -> Spectral8 {
+pub fn upsample_p3_to_smooth_reflectance(color: ColorP3) -> Spectral8 {
     let mapped = gamut_map_linear_p3_oklch(color);
     let target = [mapped.r as f64, mapped.g as f64, mapped.b as f64];
 

@@ -2,7 +2,7 @@
 
 use core::slice;
 
-use engine_stroke::{PressureCurvePreset, StabilizationMode};
+use engine_stroke::{PressureCurvePreset, StabilizationMode, StrokeSymmetry};
 
 use crate::convert::{parse_enum, sanitize_f32, stroke_sample_from_c};
 use crate::guard::{with_engine_mut, AvppEngine, AvppEngineBody};
@@ -88,6 +88,24 @@ pub unsafe extern "C" fn engine_set_gravity(engine: *mut AvppEngine, tilt_x: f32
         with_engine_mut("engine_set_gravity", engine, (), |eng| {
             eng.inner
                 .set_gravity(sanitize_f32(tilt_x, 0.0), sanitize_f32(tilt_y, 0.0));
+        });
+    }
+}
+
+/// Mirror or repeat new strokes around the centre of the sheet.
+///
+/// `mode`: `0` off, `1` vertical axis, `2` horizontal axis, `3` both axes, `4` radial with
+/// `segments` branches (clamped to `2..=12`). Unknown modes turn symmetry off.
+///
+/// # Safety
+/// `engine` must be a valid pointer to `AvppEngine`.
+#[no_mangle]
+pub unsafe extern "C" fn engine_set_symmetry(engine: *mut AvppEngine, mode: u32, segments: u32) {
+    // SAFETY: Caller guarantees `engine` is null or a valid live `AvppEngine` pointer.
+    unsafe {
+        with_engine_mut("engine_set_symmetry", engine, (), |eng| {
+            eng.inner
+                .set_symmetry(StrokeSymmetry::from_parts(mode, segments));
         });
     }
 }

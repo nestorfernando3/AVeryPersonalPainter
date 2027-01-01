@@ -639,6 +639,11 @@ fileprivate struct AppAndEditingCommands: Commands {
             }
             .studioKeyboardShortcut(.exportImage)
 
+            Button(ShortcutsCatalog.entry(for: .importImage).menuTitle) {
+                StudioFilePanels.importImage(model: model)
+            }
+            .studioKeyboardShortcut(.importImage)
+
             Divider()
 
             Button(ShortcutsCatalog.entry(for: .closeWindow).menuTitle) {
@@ -647,7 +652,12 @@ fileprivate struct AppAndEditingCommands: Commands {
             .studioKeyboardShortcut(.closeWindow)
         }
 
-        CommandGroup(replacing: .printItem) {}
+        CommandGroup(replacing: .printItem) {
+            Button(ShortcutsCatalog.entry(for: .printArtwork).menuTitle) {
+                ArtworkPrinting.print(model: model)
+            }
+            .studioKeyboardShortcut(.printArtwork)
+        }
 
         // MARK: Edición
         CommandGroup(replacing: .undoRedo) {
@@ -685,6 +695,29 @@ fileprivate struct AppAndEditingCommands: Commands {
 
             Button(StudioL10n.string("Limpiar capa activa")) {
                 model.clearCanvas()
+            }
+
+            Divider()
+
+            Button(ShortcutsCatalog.entry(for: .selectRegion).menuTitle) {
+                model.beginSelection(.rectangle)
+            }
+            .studioKeyboardShortcut(.selectRegion)
+
+            Button(StudioL10n.string("Selección con lazo")) {
+                model.beginSelection(.lasso)
+            }
+
+            Button(StudioL10n.string("Seleccionar todo el pliego")) {
+                model.selectWholeSheet()
+            }
+
+            Button(StudioL10n.string("Pegar imagen en una capa")) {
+                StudioFilePanels.pasteImage(model: model)
+            }
+
+            Button(StudioL10n.string("Añadir papel alrededor…")) {
+                StudioFilePanels.extendSheet(model: model)
             }
         }
 
@@ -769,6 +802,11 @@ fileprivate struct AppAndEditingCommands: Commands {
             ))
             .studioKeyboardShortcut(.toggleFocusMode)
 
+            Toggle(StudioL10n.string("Barra inferior"), isOn: Binding(
+                get: { model.chrome.showBottomRibbon },
+                set: { model.chrome.showBottomRibbon = $0 }
+            ))
+
             Toggle(StudioL10n.string("HUD de telemetría"), isOn: Binding(
                 get: { model.showTelemetryHUD },
                 set: { model.showTelemetryHUD = $0 }
@@ -781,6 +819,36 @@ fileprivate struct StudioToolsAndHelpCommands: Commands {
     let model: StudioModel
 
     var body: some Commands {
+        // MARK: Ayudas (on-screen guides, never painted)
+        CommandMenu(StudioL10n.string("Ayudas")) {
+            Picker(StudioL10n.string("Simetría"), selection: Binding(
+                get: { model.drawingAids.symmetry },
+                set: { model.drawingAids.symmetry = $0 }
+            )) {
+                ForEach(StrokeSymmetryChoice.allCases) { Text($0.label).tag($0) }
+            }
+            .pickerStyle(.menu)
+
+            Picker(StudioL10n.string("Perspectiva"), selection: Binding(
+                get: { model.drawingAids.perspective },
+                set: { model.drawingAids.perspective = $0 }
+            )) {
+                ForEach(PerspectiveGuideChoice.allCases) { Text($0.label).tag($0) }
+            }
+            .pickerStyle(.menu)
+
+            Toggle(StudioL10n.string("Mover puntos de fuga"), isOn: Binding(
+                get: { model.drawingAids.isEditingPerspective },
+                set: { model.drawingAids.isEditingPerspective = $0 }
+            ))
+            .disabled(model.drawingAids.perspective == .off)
+
+            Button(StudioL10n.string("Restablecer puntos de fuga")) {
+                model.drawingAids.resetVanishingPoints()
+            }
+            .disabled(model.drawingAids.perspective == .off)
+        }
+
         // MARK: Capas
         CommandMenu(StudioL10n.string("Capas")) {
             Button(ShortcutsCatalog.entry(for: .newLayer).menuTitle) {
@@ -853,6 +921,25 @@ fileprivate struct StudioToolsAndHelpCommands: Commands {
                 }
                 model.isBrushDynamicsPopoverOpen = true
             }
+
+            Divider()
+
+            Button(StudioL10n.string("Guardar pincel actual…")) {
+                StudioFilePanels.saveCurrentBrush(model: model)
+            }
+
+            Menu(StudioL10n.string("Mis pinceles")) {
+                ForEach(model.brushSettings.customBrushes) { brush in
+                    Button(brush.name) { model.brushSettings.applyCustomBrush(brush) }
+                }
+                Divider()
+                Menu(StudioL10n.string("Eliminar pincel")) {
+                    ForEach(model.brushSettings.customBrushes) { brush in
+                        Button(brush.name) { model.brushSettings.deleteCustomBrush(id: brush.id) }
+                    }
+                }
+            }
+            .disabled(model.brushSettings.customBrushes.isEmpty)
 
             Divider()
 

@@ -10,9 +10,11 @@ mod compositor;
 pub mod document;
 mod engine;
 pub mod export;
+mod fast_deflate;
 mod gpu_context;
 pub mod history;
 pub mod layer_stack;
+mod psd;
 pub mod snapshot;
 mod stroke_undo;
 mod viewport;
@@ -25,11 +27,11 @@ use engine_core::{
     PigmentSetKind, StudioTheme, SupportKind, ViewportSafeInsets,
 };
 use engine_media::{CeramicMixingTray, SupportGpuResources, WatercolorPipelines};
-use engine_stroke::{FootprintDab, StrokePipeline};
+use engine_stroke::{FootprintDab, StrokePipeline, StrokeSymmetry};
 use glam::Vec2;
 use thiserror::Error;
 
-pub use engine::{timelapse_frame_name, TimelapseReport};
+pub use engine::{timelapse_frame_name, RegionEdit, TimelapseReport};
 pub use engine_core::OpticalDescriptor;
 pub use engine_media::{LayerMedium, MediumKind, MediumModule};
 pub use export::OraExportReport;
@@ -208,6 +210,7 @@ pub struct WatercolorEngine {
     pub(crate) stroke_pipeline: StrokePipeline,
     pub(crate) pending_dabs: Vec<FootprintDab>,
     pub(crate) gravity: Vec2,
+    pub(crate) symmetry: StrokeSymmetry,
     pub(crate) drying_paused: bool,
     pub(crate) drying_speed: f32,
     pub(crate) support_kind: SupportKind,
